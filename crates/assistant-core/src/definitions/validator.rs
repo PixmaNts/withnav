@@ -70,6 +70,8 @@ pub const MAX_ASK_OPTION: usize = 120;
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
 /// The longest name of a projected field.
 const MAX_TASK_DATA_NAME: usize = 32;
+/// The most containers (arrays or objects) a tool or transform result field may nest.
+const MAX_RESULT_CONTAINERS: usize = 3;
 
 /// The longest `transform` program text accepted, in bytes. Matches the N1 worker's
 /// `MAX_PROGRAM_BYTES` (`crates/assistant-n1-worker/src/protocol.rs`): its parse and compile run
@@ -1203,8 +1205,67 @@ fn task_update(
     }
 }
 
+/// Count the containers (arrays and objects) along a result field's deepest path. Primitives and
+/// optional wrappers add none.
+fn result_containers(ty: &schema::Type) -> usize {
+    match ty {
+        schema::Type::List(item) => 1 + result_containers(item),
+        schema::Type::Object(fields) => {
+            1 + fields.values().map(result_containers).max().unwrap_or(0)
+        }
+        schema::Type::Optional(inner) => result_containers(inner),
+        _ => 0,
+    }
+}
+
+/// Check one declared tool or transform result field: a valid name, a schema inside the admitted
+/// primitive/array/object subset, and at most [`MAX_RESULT_CONTAINERS`] nested containers.
+fn check_result_field(
+    field: &str,
+    declared: &Value,
+    result_path: &str,
+    id: &str,
+    invalid_code: &'static str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let field_path = ptr(result_path, field);
+    let valid_name = field.len() <= MAX_TASK_DATA_NAME
+        && field
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+        && !field.is_empty();
+    if !valid_name {
+        errors.push(diag(
+            invalid_code,
+            &field_path,
+            Some(id),
+            "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive, array or object schema whose required names are declared properties",
+        ));
+        return;
+    }
+    match schema::from_schema(declared) {
+        Ok(ty) if result_containers(&ty) <= MAX_RESULT_CONTAINERS => {}
+        Ok(_) => errors.push(diag(
+            "result_container_depth",
+            &field_path,
+            Some(id),
+            &format!(
+                "a result field nests at most {MAX_RESULT_CONTAINERS} containers (arrays or objects)"
+            ),
+        )),
+        Err(_) => errors.push(diag(
+            invalid_code,
+            &field_path,
+            Some(id),
+            "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive, array or object schema whose required names are declared properties",
+        )),
+    }
+}
+
 /// Check a `tool` step the schema shaped: a tool the persona may call now, scalar arguments
-/// compatible with its advertised input schema, and a result of named primitive fields.
+/// compatible with its advertised input schema, and a result of named primitive, array or
+/// object fields nested at most three containers.
 fn tool_call(
     walker: &Walker<'_>,
     tool: &serde_json::Map<String, Value>,
@@ -1303,20 +1364,14 @@ fn tool_call(
     }
     let result_path = ptr(path, "result");
     for (field, declared) in tool["result"].as_object().expect("schema checked") {
-        let valid_name = field.len() <= MAX_TASK_DATA_NAME
-            && field
-                .bytes()
-                .enumerate()
-                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
-            && !field.is_empty();
-        if !valid_name || schema::from_schema(declared).is_err() {
-            errors.push(diag(
-                "invalid_tool_result",
-                &ptr(&result_path, field),
-                Some(id),
-                "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive type",
-            ));
-        }
+        check_result_field(
+            field,
+            declared,
+            &result_path,
+            id,
+            "invalid_tool_result",
+            errors,
+        );
     }
 }
 
@@ -1424,7 +1479,8 @@ fn model_arguments(
 
 /// Check a `transform` step the schema shaped: a program the worker runs (never parsed here), a
 /// source object projected from at most a few named N0 arguments of any serializable value, a
-/// closed set of primitive result fields later steps read, and limits within the worker's bounds.
+/// closed set of primitive, array or object result fields nested at most three containers later
+/// steps read, and limits within the worker's bounds.
 fn transform_step(
     walker: &Walker<'_>,
     transform: &serde_json::Map<String, Value>,
@@ -1493,20 +1549,14 @@ fn transform_step(
     }
     let result_path = ptr(path, "result");
     for (field, declared) in transform["result"].as_object().expect("schema checked") {
-        let valid_name = field.len() <= MAX_TASK_DATA_NAME
-            && field
-                .bytes()
-                .enumerate()
-                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
-            && !field.is_empty();
-        if !valid_name || schema::from_schema(declared).is_err() {
-            errors.push(diag(
-                "invalid_transform_result",
-                &ptr(&result_path, field),
-                Some(id),
-                "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive type",
-            ));
-        }
+        check_result_field(
+            field,
+            declared,
+            &result_path,
+            id,
+            "invalid_transform_result",
+            errors,
+        );
     }
     // Ceilings, not floors: a limit below 1 is refused by the schema's `minimum`, so a limit that
     // reaches this walk is `>= 1` and only the ceiling can breach. The check names the offending

@@ -1046,6 +1046,254 @@ fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
     );
 }
 
+/// A result declaring `offers`: a list of objects with required `title`, `url`, `price` and an
+/// optional `note`.
+fn offers_result() -> serde_json::Value {
+    serde_json::json!({
+        "offers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["title", "url", "price"],
+                "properties": {
+                    "title": {"type": "string"},
+                    "url": {"type": "string"},
+                    "price": {"type": "number"},
+                    "note": {"type": "string"}
+                }
+            }
+        }
+    })
+}
+
+// Given an engine that runs tool, output, task and loop steps and a tool whose result declares
+//   `offers`, a list of objects with required `title`, `url`, `price` and an optional `note`
+// When a later expression reads `len(search.offers)` and `search.offers[0].title`, a misspelled
+//   field, an unguarded optional field, and the same optional field behind `is_set`
+// Then the list, its length and the title type-check; the misspelled field is refused at its
+//   path with its N0 code and the unguarded optional field with `n0.unguarded_optional`
+#[test]
+fn a_tool_result_list_of_objects_types_later_expressions() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let offers = offers_result();
+    let run = |title: &str, note: &str| {
+        let steps = serde_json::json!([
+            {"id": "search", "tool": {
+                "server": "shop", "name": "stock", "arguments": {},
+                "result": offers.clone()
+            }},
+            {"id": "out", "output": {
+                "count": "len(search.offers)",
+                "title": title,
+                "priced": "search.offers[0].price > 0",
+                "note_present": note
+            }}
+        ]);
+        document(
+            &steps.to_string(),
+            r#"{"count":{"type":"integer"},"title":{"type":"string"},"priced":{"type":"boolean"},"note_present":{"type":"boolean"}}"#,
+            r#"[{"event":"demo.list@1"}]"#,
+        )
+    };
+    assert_eq!(
+        validate(
+            &run(
+                "search.offers[0].title",
+                "is_set(search.offers[0].note) and search.offers[0].note != ''"
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+    let misspelled = validate(&run("search.offers[0].titel", "False"), &ctx);
+    assert!(
+        misspelled
+            .iter()
+            .any(|e| e.code == "n0.unknown_field" && e.path == "/steps/1/output/title"),
+        "{misspelled:?}"
+    );
+    let unguarded = validate(
+        &run("search.offers[0].title", "search.offers[0].note != ''"),
+        &ctx,
+    );
+    assert!(
+        unguarded
+            .iter()
+            .any(|e| e.code == "n0.unguarded_optional" && e.path == "/steps/1/output/note_present"),
+        "{unguarded:?}"
+    );
+}
+
+// Given the same tool result
+// When a task step inside a loop body reads `item.title` over `search.offers`
+// Then the workflow validates: the loop walks a list result of an earlier step and types its items
+#[test]
+fn a_loop_over_a_tool_result_list_types_the_item_fields() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "search", "tool": {
+            "server": "shop", "name": "stock", "arguments": {},
+            "result": offers_result()
+        }},
+        {"id": "each", "loop": {
+            "over": "search.offers", "max": 3, "as": "item",
+            "do": [{"id": "create", "task": {"create": {
+                "assignee": "owner", "title": "item.title", "category": "notes", "data": {}
+            }}}]
+        }}
+    ]);
+    assert_eq!(
+        validate(
+            &document(&steps.to_string(), "{}", r#"[{"event":"demo.list@1"}]"#,),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given the same tool step
+// When a loop that runs first walks `search.offers` and the tool step comes after it
+// Then the loop's `over` expression is refused as an unknown name at its path
+#[test]
+fn a_loop_cannot_walk_a_step_that_runs_after_it() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "search.offers", "max": 3, "as": "item",
+            "do": [loop_task("create", "'t'")]
+        }},
+        {"id": "search", "tool": {
+            "server": "shop", "name": "stock", "arguments": {},
+            "result": offers_result()
+        }}
+    ]);
+    let errors = validate(
+        &document(&steps.to_string(), "{}", r#"[{"event":"demo.list@1"}]"#),
+        &ctx,
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "n0.unknown_name"
+            && e.path == "/steps/0/loop/over"
+            && e.step_id.as_deref() == Some("each")),
+        "{errors:?}"
+    );
+}
+
+// Given the same result declared on a transform step
+// When a later expression reads `len(shape.offers)` and `shape.offers[0].title`
+// Then the workflow validates
+#[test]
+fn a_transform_result_list_of_objects_validates() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let mut t = transform();
+    t["result"] = offers_result();
+    let steps = serde_json::json!([
+        {"id": "shape", "transform": t},
+        {"id": "out", "output": {
+            "count": "len(shape.offers)",
+            "title": "shape.offers[0].title"
+        }}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"count":{"type":"integer"},"title":{"type":"string"}}"#,
+                INVOICE,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given a result field schema
+// When it nests three containers, four containers, or names an unknown `required` property
+// Then three containers validate; four containers are refused at the field with the container
+//   depth code; an undeclared required property is refused at the field as an invalid result
+#[test]
+fn a_result_field_nests_at_most_three_containers_and_requires_declared_properties() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let check = |result: serde_json::Value| {
+        let steps = serde_json::json!([
+            {"id": "search", "tool": {
+                "server": "shop", "name": "stock", "arguments": {}, "result": result
+            }},
+            {"id": "out", "output": {"ok": "True"}}
+        ]);
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"ok":{"type":"boolean"}}"#,
+                r#"[{"event":"demo.list@1"}]"#,
+            ),
+            &ctx,
+        )
+    };
+    let three = serde_json::json!({"offers": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["tags"],
+            "properties": {"tags": {"type": "array", "items": {"type": "string"}}}
+        }
+    }});
+    assert_eq!(check(three), vec![]);
+    let four = serde_json::json!({"deep": {
+        "type": "array",
+        "items": {"type": "array", "items": {"type": "array",
+            "items": {"type": "array", "items": {"type": "string"}}}}
+    }});
+    let errors = check(four);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "result_container_depth" && e.path == "/steps/0/tool/result/deep"),
+        "{errors:?}"
+    );
+    let unknown_required = serde_json::json!({"item": {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+        "required": ["titel"]
+    }});
+    let errors = check(unknown_required);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "invalid_tool_result" && e.path == "/steps/0/tool/result/item"),
+        "{errors:?}"
+    );
+}
+
+// Given the workflow's `outputs`
+// When an output is declared as a list of objects
+// Then the schema still refuses it at the output's path: outputs admit primitives only
+#[test]
+fn a_workflow_output_declared_as_a_list_is_still_refused() {
+    let doc = document(
+        r#"[{"id":"out","output":{"offers":"True"}}]"#,
+        &offers_result().to_string(),
+        "[]",
+    );
+    let errors = validate(&doc, &context());
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "schema" && e.path.starts_with("/outputs/offers")),
+        "{errors:?}"
+    );
+}
+
 fn agent_document(agent: serde_json::Value, after: &str) -> Vec<u8> {
     document(
         &format!(r#"[{{"id":"classify","agent":{agent}}},{after}]"#),
@@ -1850,11 +2098,11 @@ fn a_transform_argument_is_checked_against_the_visible_scope() {
 }
 
 // Given the same engine
-// When result fields have an invalid name, are empty, or declare a non-primitive type
-// Then each is refused: the invalid name at its field, the empty and non-primitive forms by the
-//   schema (minProperties and the primitive outputSchema)
+// When result fields have an invalid name, are empty, or declare an object without properties
+// Then each is refused: the invalid name at its field, the empty and malformed object forms by
+//   the schema (minProperties and the result schema requiring properties)
 #[test]
-fn a_transform_result_is_a_nonempty_set_of_well_named_primitive_fields() {
+fn a_transform_result_is_a_nonempty_set_of_well_named_fields() {
     let schema = transform_invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
     let ctx = transform_context(&schemas);
@@ -1873,10 +2121,10 @@ fn a_transform_result_is_a_nonempty_set_of_well_named_primitive_fields() {
             .iter()
             .any(|e| e.code == "schema")
     );
-    let mut non_primitive = transform();
-    non_primitive["result"] = serde_json::json!({"nested": {"type": "object"}});
+    let mut malformed = transform();
+    malformed["result"] = serde_json::json!({"nested": {"type": "object"}});
     assert!(
-        validate(&transform_document(non_primitive, TRANSFORM_READ), &ctx)
+        validate(&transform_document(malformed, TRANSFORM_READ), &ctx)
             .iter()
             .any(|e| e.code == "schema")
     );

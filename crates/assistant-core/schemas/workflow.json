@@ -39,6 +39,33 @@
       "type": "object", "additionalProperties": false, "required": ["type"],
       "properties": { "type": { "enum": ["boolean", "integer", "number", "string"] } }
     },
+    "resultSchema": {
+      "$comment": "A tool or transform result field: a primitive, an array of fields, or an object with declared properties and optional required names. Closed: unknown keywords are refused. The validator bounds nesting to three containers (arrays or objects) and requires every required name to be a declared property.",
+      "oneOf": [
+        { "$ref": "#/$defs/primitiveResult" },
+        { "$ref": "#/$defs/arrayResult" },
+        { "$ref": "#/$defs/objectResult" }
+      ]
+    },
+    "primitiveResult": {
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": { "type": { "enum": ["boolean", "integer", "number", "string"] } }
+    },
+    "arrayResult": {
+      "type": "object", "additionalProperties": false, "required": ["type", "items"],
+      "properties": {
+        "type": { "const": "array" },
+        "items": { "$ref": "#/$defs/resultSchema" }
+      }
+    },
+    "objectResult": {
+      "type": "object", "additionalProperties": false, "required": ["type", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/resultSchema" } },
+        "required": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "block": { "type": "array", "items": { "$ref": "#/$defs/step" } },
     "step": {
       "$comment": "Closed provisional registry: the unmodelled step shapes below are always refused; the illustrative shapes are not approval evidence until the runtime executor registry and validator are integrated.",
@@ -84,7 +111,7 @@
       }
     },
     "transformStep": {
-      "$comment": "One N1 transform run in a supervised Monty worker: `program` is the sandboxed code whose final expression is the result (assistant-core never parses it; the worker does, at execution), `arguments` projects the N0 values bound to the worker's `source` (evaluated by the engine, dates and datetimes as ISO-8601 text), `result` declares the closed set of primitive fields later steps read, and `limits` bounds the run. The ceilings are enforced by the validator, which names the offending field; a limit below 1 is refused here.",
+      "$comment": "One N1 transform run in a supervised Monty worker: `program` is the sandboxed code whose final expression is the result (assistant-core never parses it; the worker does, at execution), `arguments` projects the N0 values bound to the worker's `source` (evaluated by the engine, dates and datetimes as ISO-8601 text), `result` declares the closed set of primitive, array or object fields (nested at most three containers) later steps read, and `limits` bounds the run. The ceilings are enforced by the validator, which names the offending field; a limit below 1 is refused here.",
       "type": "object", "additionalProperties": false, "required": ["id", "transform"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
@@ -93,7 +120,7 @@
           "properties": {
             "program": { "type": "string", "minLength": 1 },
             "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
-            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/outputSchema" } },
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/resultSchema" } },
             "limits": {
               "type": "object", "additionalProperties": false,
               "properties": {
@@ -127,7 +154,7 @@
       }
     },
     "toolStep": {
-      "$comment": "One call of an MCP tool granted to the workflow's persona: the exact server id and the tool's own name there, never a wire name. Each argument is an N0 expression; `result` declares the closed set of primitive fields later steps read from the tool's structured content.",
+      "$comment": "One call of an MCP tool granted to the workflow's persona: the exact server id and the tool's own name there, never a wire name. Each argument is an N0 expression; `result` declares the closed set of primitive, array or object fields (nested at most three containers) later steps read from the tool's structured content.",
       "type": "object", "additionalProperties": false, "required": ["id", "tool"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
@@ -137,7 +164,7 @@
             "server": { "type": "string", "minLength": 1 },
             "name": { "type": "string", "minLength": 1 },
             "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
-            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/outputSchema" } }
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/resultSchema" } }
           }
         }
       }

@@ -147,6 +147,9 @@ pub struct PersonaHost {
 /// What the host and its definition editor share.
 pub(crate) struct HostCore {
     pub(crate) dirs: AssistantDirs,
+    /// The engine the host serves, which the editor wakes when automatic tasks are switched on
+    /// or off.
+    pub(crate) engine: Engine,
     /// The definitions in effect for new sessions and for every grant check.
     pub(crate) live: Arc<LiveRoster>,
     /// The definitions the host started with: the roots, the MCP servers and the Coordinator's
@@ -347,6 +350,7 @@ impl PersonaHost {
             .collect();
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
+            engine: engine.clone(),
             live,
             started: roster,
             roots,

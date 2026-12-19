@@ -225,6 +225,9 @@ pub struct HostState {
     conversations: Option<Conversations>,
     /// Only attempts claimed by this router via the owner's start route.
     owner_turns: handlers::OwnerTurns,
+    /// The automatic-task loop's running turns, so a stopping host stops them before its
+    /// personas close and leaves their tasks for the next start's recovery.
+    auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// The inbound mail intake `serve` runs, when configured.
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
@@ -256,6 +259,7 @@ impl HostState {
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             conversations: None,
             owner_turns: Default::default(),
+            auto_turns: Default::default(),
             mail_intake: None,
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),

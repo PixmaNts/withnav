@@ -10,6 +10,37 @@ use super::HostState;
 use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 
 impl HostState {
+    /// Runs the automatic-task loop for as long as the host serves: fail task locks that expired
+    /// past their margin, start every eligible automatic task the bounds allow, then wait for a
+    /// board change or 30 seconds.
+    pub async fn run_auto_tasks(self) {
+        loop {
+            match self.engine.fail_expired_delegations(LEASE_MARGIN).await {
+                Ok(_) => {}
+                Err(error) => tracing::error!(%error, "failing expired task locks failed"),
+            }
+            while self.start_auto_task().await {}
+            self.engine.wait_for_board_change().await;
+        }
+    }
+
+    /// Aborts every automatic-task turn still running and waits for its task to stop, so a
+    /// stopping host leaves those tasks running for the next start to fail as interrupted
+    /// instead of closing them from a session that is closing anyway.
+    pub async fn stop_auto_tasks(&self) {
+        let turns = {
+            let mut turns = self
+                .auto_turns
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::take(&mut *turns)
+        };
+        for turn in turns {
+            turn.abort();
+            let _ = turn.await;
+        }
+    }
+
     /// Starts at most one eligible automatic task and returns whether it claimed one; a caller
     /// loops while this returns true. The personas are the served personas whose live
     /// definition has automatic tasks on, and the bounds are those read from `assistant.json`.
@@ -46,7 +77,7 @@ impl HostState {
         };
         let handle = self.owner_turns.register(&started.task);
         let engine = self.engine.clone();
-        tokio::spawn(async move {
+        let join = tokio::spawn(async move {
             let target = started.task.item.assignee.id.as_deref().and_then(|id| {
                 host.live.current().persona(id).cloned().filter(|target| {
                     host.services.contains_key(target)
@@ -92,6 +123,12 @@ impl HostState {
             }
             drop(handle);
         });
+        let mut turns = self
+            .auto_turns
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        turns.retain(|turn| !turn.is_finished());
+        turns.push(join);
         true
     }
 }

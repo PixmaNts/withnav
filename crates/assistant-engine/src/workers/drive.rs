@@ -34,6 +34,7 @@ use assistant_core::n0::{eval, schema, syntax, value};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::sync::Notify;
 
 use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
@@ -124,13 +125,15 @@ fn run_error(error: RunError) -> EngineError {
     store_error(format!("run: {error:?}"))
 }
 
-/// What the host gave the engine to run steps with: its MCP tools, its personas and its N1 worker.
+/// What the host gave the engine to run steps with: its MCP tools, its personas, its N1 worker
+/// and the signal waking the automatic-task loop after a task step commits.
 #[derive(Clone, Default)]
 pub(crate) struct HostPorts {
     pub(crate) tools: Option<Arc<dyn PersonaTools>>,
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
     pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
     pub(crate) transforms: Option<Arc<dyn crate::ports::transform::TransformRunner>>,
+    pub(crate) board_changed: Option<Arc<Notify>>,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
@@ -1598,6 +1601,7 @@ async fn drive(
             }
         }
         let next_node = next.unwrap_or(END_NODE).to_owned();
+        let writes_task = task.is_some() || task_update.is_some();
         let committed = checkpoint::checkpoint(
             store,
             &mut run,
@@ -1616,7 +1620,12 @@ async fn drive(
         )
         .await;
         match committed {
-            Ok(()) => reading.record(&definition, &at.next_node, at.iteration, &result),
+            Ok(()) => {
+                reading.record(&definition, &at.next_node, at.iteration, &result);
+                if writes_task && let Some(changed) = &ports.board_changed {
+                    changed.notify_one();
+                }
+            }
             Err(RunError::StaleClaim) => return Ok(Driven::Lost),
             Err(RunError::AllowanceExhausted) => {
                 run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {

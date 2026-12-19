@@ -8,7 +8,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 
@@ -158,6 +158,9 @@ pub struct Engine {
     /// Woken after the owner's task write commits, so the owner-completion worker drives the
     /// runs that write may have started.
     owner_done: Arc<tokio::sync::Notify>,
+    /// Woken after a board write commits that may make a task eligible for an automatic start
+    /// or free a bound, so the host's automatic-task loop looks again.
+    board_changed: Arc<tokio::sync::Notify>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
     /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
@@ -214,6 +217,7 @@ impl Engine {
             cron_drive: Arc::new(tokio::sync::Notify::new()),
             cron_handled: Arc::default(),
             owner_done: Arc::new(tokio::sync::Notify::new()),
+            board_changed: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
             pause_key,
@@ -290,6 +294,7 @@ impl Engine {
             agents: self.agents(),
             models: self.models(),
             transforms: self.transforms(),
+            board_changed: Some(Arc::clone(&self.board_changed)),
         }
     }
 
@@ -321,6 +326,25 @@ impl Engine {
     /// handle remains), so another `open` finds it free at once.
     pub fn close(self) {
         self.store.close();
+    }
+
+    /// Wakes the host's automatic-task loop after a board write that may have made a task
+    /// eligible or freed a bound. One permit is kept while nobody waits, so a change made
+    /// during a pass is not lost.
+    pub fn notify_board_changed(&self) {
+        self.board_changed.notify_one();
+    }
+
+    /// Waits until a board write may have made a task eligible or freed a bound, or 30 seconds
+    /// passed, whichever comes first, so a missed wake is still checked promptly.
+    pub async fn wait_for_board_change(&self) {
+        const MAX_SLEEP: Duration = Duration::from_secs(30);
+        let changed = self.board_changed.notified();
+        let wake = self.clock.now() + MAX_SLEEP;
+        tokio::select! {
+            () = self.clock.wait_until(wake) => {}
+            () = changed => {}
+        }
     }
 
     /// Tasks, newest first, filtered by equality on state, assignee and category.

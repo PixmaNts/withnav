@@ -503,6 +503,9 @@ impl PersonaEditor {
                 }
             }
         }
+        if before.auto_tasks != after.auto_tasks {
+            self.core.engine.notify_board_changed();
+        }
         Ok(self.render_view(
             persona,
             file,

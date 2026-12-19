@@ -159,6 +159,7 @@ impl Engine {
             let created = self.store.create_task(input).await?;
             match created {
                 CreateResult::Created => {
+                    self.notify_board_changed();
                     return self.task(&id)?.ok_or_else(|| {
                         EngineError::Store("a created task could not be read back".into())
                     });
@@ -323,6 +324,9 @@ impl Engine {
             UpdateResult::Applied { .. } => {
                 // Committed: a workflow woken by this completion has a run for its worker.
                 self.owner_done.notify_one();
+                // Committed: the completed task frees its persona's running start and may
+                // unblock another automatic task.
+                self.notify_board_changed();
                 Finish::Done(Box::new(self.task(id)?.ok_or_else(|| {
                     EngineError::Store("a finished task could not be read back".into())
                 })?))
@@ -542,6 +546,9 @@ impl Engine {
             UpdateResult::Applied { .. } => {
                 // Committed: a workflow woken by this edit to done has a run for its worker.
                 self.owner_done.notify_one();
+                // Committed: an edited or reopened task may be eligible for an automatic start,
+                // or closing one frees its persona's running start.
+                self.notify_board_changed();
                 Edit::Edited(Box::new(self.task(id)?.ok_or_else(|| {
                     EngineError::Store("an edited task could not be read back".into())
                 })?))

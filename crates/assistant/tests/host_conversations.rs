@@ -29,6 +29,15 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PROBLEM: &str = "application/problem+json";
 
+/// What [`Host::serving_with`] writes before starting the persona services.
+#[derive(Default)]
+struct ServingSettings {
+    declarations: Option<Value>,
+    global_mcp: Option<Value>,
+    judged: bool,
+    assistant_json: Option<Value>,
+}
+
 struct Host {
     _root: tempfile::TempDir,
     dirs: AssistantDirs,
@@ -105,8 +114,8 @@ impl Host {
         Self::serving(provider, base, &[Persona::Coordinator], None, None, false).await
     }
 
-    /// A host serving `personas`, with `declarations` as its `persona-mcp.json` and
-    /// `global_mcp` as `config.json`'s `mcp`, both written before any persona starts.
+    /// A host serving `personas`, with its `persona-mcp.json`, global `mcp` and optional
+    /// `assistant.json` written before any persona starts.
     async fn serving(
         provider: MockServer,
         base: &str,
@@ -119,9 +128,12 @@ impl Host {
             provider,
             base,
             personas,
-            declarations,
-            global_mcp,
-            judged,
+            ServingSettings {
+                declarations,
+                global_mcp,
+                judged,
+                ..ServingSettings::default()
+            },
             |roster| roster,
         )
         .await
@@ -132,11 +144,15 @@ impl Host {
         provider: MockServer,
         base: &str,
         personas: &[Persona],
-        declarations: Option<Value>,
-        global_mcp: Option<Value>,
-        judged: bool,
+        settings: ServingSettings,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Self {
+        let ServingSettings {
+            declarations,
+            global_mcp,
+            judged,
+            assistant_json,
+        } = settings;
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure_provider(&dirs, base, judged);
@@ -152,6 +168,14 @@ impl Host {
             )
             .unwrap();
         }
+        if let Some(assistant) = assistant_json {
+            std::fs::write(
+                dirs.config_dir.join("assistant.json"),
+                assistant.to_string(),
+            )
+            .unwrap();
+        }
+        let dirs = dirs.configured().unwrap();
         let engine_db = dirs.data_dir.join("engine.db");
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
@@ -260,6 +284,46 @@ impl Host {
         edit.auto_tasks = Some(on);
         let saved = editor.save(&target, edit).await.unwrap();
         assert_eq!(saved.auto_tasks, on);
+    }
+
+    /// Turns automatic tasks on or off for `persona` through the definition route.
+    async fn save_auto_tasks(&self, persona: &str, on: bool) -> Value {
+        let path = format!("/api/v1/personas/{persona}/definition");
+        let view = json_body(self.read(&path).await).await;
+        let response = self.owner("PUT", &path, definition_edit(&view, on)).await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["auto_tasks"], on, "{body}");
+        body
+    }
+
+    /// Spawns the host's automatic-task loop.
+    fn start_auto_tasks(&self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.state.clone().run_auto_tasks())
+    }
+
+    /// Creates an ordinary task as the owner.
+    async fn new_task(&self, title: &str, description: &str, assignee: &str) -> String {
+        let created = self
+            .owner(
+                "POST",
+                "/api/v1/tasks",
+                json!({
+                    "title": title,
+                    "description": description,
+                    "category": "test",
+                    "assignee": assignee
+                }),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        json_body(created).await["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The task detail at `/api/v1/tasks/{id}`.
+    async fn task_detail(&self, id: &str) -> Value {
+        json_body(self.read(&format!("/api/v1/tasks/{id}")).await).await
     }
 
     async fn send(
@@ -852,6 +916,91 @@ async fn message_sources(host: &Host, persona: Persona, id: &str) -> Vec<String>
         .collect()
 }
 
+/// A definition edit body turning automatic tasks `on`, built from the route's view.
+fn definition_edit(view: &Value, on: bool) -> Value {
+    let tools: Vec<Value> = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            let granted: Vec<&Value> = group["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|tool| tool["granted"] == true)
+                .map(|tool| &tool["name"])
+                .collect();
+            json!({
+                "group": group["id"],
+                "whole": group["whole"],
+                "granted": granted
+            })
+        })
+        .collect();
+    let mcp: Vec<Value> = view["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|server| {
+            json!({
+                "server": server["id"],
+                "whole": server["whole"],
+                "tools": server["granted"]
+            })
+        })
+        .collect();
+    json!({
+        "revision": view["revision"],
+        "description": view["description"],
+        "role": view["role"],
+        "model": view["model"]["configured"],
+        "access": view["access"],
+        "root": view["root"]["configured"],
+        "tools": tools,
+        "mcp": mcp,
+        "auto_tasks": on
+    })
+}
+
+/// Polls task `path` until `until` matches, within `bound`.
+async fn wait_task(
+    host: &Host,
+    path: &str,
+    bound: Duration,
+    until: impl Fn(&Value) -> bool,
+) -> Value {
+    tokio::time::timeout(bound, async {
+        loop {
+            let task = json_body(host.read(path).await).await;
+            if until(&task) {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{path} did not reach the expected state within {bound:?}"))
+}
+
+/// Polls the scripted model's requests until `until` matches, within `bound`.
+async fn wait_requests(
+    host: &Host,
+    bound: Duration,
+    until: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    tokio::time::timeout(bound, async {
+        loop {
+            let requests = support::model_requests(&host.provider).await;
+            if until(&requests) {
+                break requests;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("model requests did not reach the expected state within {bound:?}"))
+}
+
 // Given a workflow-created todo task assigned to Shopper, carrying outside text data
 // When the owner starts it by hand
 // Then the task runs to done on Shopper's own conversation, keeping its workflow creator, and
@@ -1326,6 +1475,595 @@ async fn an_automatic_task_start_never_takes_a_workflow_task() {
     assert_eq!(task["state"], "todo", "{task}");
     assert_eq!(task["revision"], 0, "{task}");
     assert!(host.provider.received_requests().await.unwrap().is_empty());
+    host.personas.close().await;
+}
+
+// Given Budget with automatic tasks on and the automatic-task loop running
+// When the owner creates a task assigned to Budget
+// Then the loop starts it without any other request, the model receives the automatic
+//   instruction and the task ends done with the model's answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_runs_an_owner_created_task_assigned_to_a_switched_on_persona() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let id = host
+        .new_task("Loop task", "Handle the loop work", "persona:budget")
+        .await;
+    let path = format!("/api/v1/tasks/{id}");
+    let done = wait_task(&host, &path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["result"]["answer"], "done", "{done}");
+    assert_eq!(done["revision"], 2);
+    assert_eq!(done["creator"]["kind"], "owner");
+    let evidence = done["evidence"][0].as_str().unwrap();
+    assert!(evidence.starts_with("conversation:budget/"), "{evidence}");
+    let requests = wait_requests(&host, Duration::from_secs(2), |requests| {
+        requests.len() == 1
+    })
+    .await;
+    let prompt = last_user_prompt(&requests[0]);
+    assert!(
+        prompt.starts_with(
+            "The board started this task because the owner switched automatic tasks on for this persona."
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Title: Loop task\nDescription:\nHandle the loop work"),
+        "{prompt}"
+    );
+    let conversation = evidence.strip_prefix("conversation:budget/").unwrap();
+    assert_eq!(
+        message_sources(&host, Persona::Budget, conversation).await,
+        ["task:auto"]
+    );
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given Budget switched on and the loop running in a host whose permission flow asks nothing
+// When the owner asks the Coordinator in its conversation to create a task for Budget
+// Then the Coordinator creates it with task_create and the loop runs it to done with the
+//   model's answer; the owner asked the Coordinator and started nothing on the board
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_runs_a_task_the_coordinator_creates_in_the_owners_conversation() {
+    let provider = support::scripted_model_judging(Some(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    }))
+    .await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        true,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let coordinator = host.create_for("coordinator").await;
+    let ask = format!(
+        "call task_create {}",
+        json!({
+            "title": "Coordinator loop task",
+            "description": "Created by the Coordinator",
+            "category": "test",
+            "assignee": "persona:budget"
+        })
+    );
+    let frames = host.turn("coordinator", &coordinator, &ask).await;
+    assert!(
+        payloads(&frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    let created = single_result(&frames);
+    assert_eq!(created["status"], "ok", "{created}");
+    let row = task_rows(&host)
+        .into_iter()
+        .find(|row| row.title == "Coordinator loop task")
+        .expect("task_create stored the task");
+    assert_eq!(row.creator, ("persona".into(), Some("coordinator".into())));
+    assert_eq!(row.assignee, ("persona".into(), Some("budget".into())));
+    let path = format!("/api/v1/tasks/{}", row.id);
+    let done = wait_task(&host, &path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["result"]["answer"], "done", "{done}");
+    assert_eq!(done["revision"], 2);
+    assert_eq!(
+        (
+            done["creator"]["kind"].as_str(),
+            done["creator"]["id"].as_str()
+        ),
+        (Some("persona"), Some("coordinator"))
+    );
+    assert!(
+        done["evidence"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("conversation:budget/"),
+        "{done}"
+    );
+    let requests = wait_requests(&host, Duration::from_secs(2), |requests| {
+        requests
+            .iter()
+            .any(|request| last_user_prompt(request).starts_with(
+                "The board started this task because the owner switched automatic tasks on for this persona."
+            ))
+    })
+    .await;
+    let automatic = requests
+        .iter()
+        .filter(|request| {
+            last_user_prompt(request).starts_with(
+                "The board started this task because the owner switched automatic tasks on for this persona.",
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(automatic.len(), 1, "{requests:?}");
+    let prompt = last_user_prompt(automatic[0]);
+    assert!(
+        prompt.contains("Title: Coordinator loop task\nDescription:\nCreated by the Coordinator"),
+        "{prompt}"
+    );
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given Budget switched on and a slow first task, then a second task created while the first
+//   runs
+// When the first task closes
+// Then the second stays to do while the first runs and starts within five seconds of the
+//   first closing, woken by the close rather than by the thirty-second wait
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_starts_the_next_task_after_the_first_closes() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if last_user_prompt(&body).contains("Title: First slow task") {
+                support::text("first answer").set_delay(Duration::from_millis(1000))
+            } else {
+                support::text("second answer")
+            }
+        })
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let first = host
+        .new_task("First slow task", "Hold the turn", "persona:budget")
+        .await;
+    let first_path = format!("/api/v1/tasks/{first}");
+    wait_task(&host, &first_path, Duration::from_secs(5), |task| {
+        task["state"] == "running"
+    })
+    .await;
+    wait_requests(&host, Duration::from_secs(5), |requests| {
+        requests.len() == 1
+    })
+    .await;
+    let second = host
+        .new_task(
+            "Second waiting task",
+            "Run after the first",
+            "persona:budget",
+        )
+        .await;
+    let second_path = format!("/api/v1/tasks/{second}");
+    let watching_until = tokio::time::Instant::now() + Duration::from_millis(250);
+    while tokio::time::Instant::now() < watching_until {
+        let first = host.task_detail(&first).await;
+        let second = host.task_detail(&second).await;
+        assert_eq!(first["state"], "running", "{first}");
+        assert_eq!(second["state"], "todo", "{second}");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let first_done = wait_task(&host, &first_path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(
+        first_done["result"]["answer"], "first answer",
+        "{first_done}"
+    );
+    let closed = tokio::time::Instant::now();
+    let second_done = wait_task(&host, &second_path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert!(
+        closed.elapsed() < Duration::from_secs(5),
+        "the second task did not start after the first close's wake"
+    );
+    assert_eq!(
+        second_done["result"]["answer"], "second answer",
+        "{second_done}"
+    );
+    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given Budget with automatic tasks off and two tasks created while the loop runs
+// When the owner turns automatic tasks on through the definition route
+// Then neither task runs while the switch is off, then the oldest starts first within five
+//   seconds of the save and both end done
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_automatic_tasks_on_through_the_definition_route_starts_the_oldest_task() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    let worker = host.start_auto_tasks();
+    let older = host
+        .new_task("Older automatic task", "Run first", "persona:budget")
+        .await;
+    let newer = host
+        .new_task("Newer automatic task", "Run second", "persona:budget")
+        .await;
+    let watching_until = tokio::time::Instant::now() + Duration::from_millis(250);
+    while tokio::time::Instant::now() < watching_until {
+        assert_eq!(host.task_detail(&older).await["state"], "todo");
+        assert_eq!(host.task_detail(&newer).await["state"], "todo");
+        assert!(support::model_requests(&host.provider).await.is_empty());
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let saved = host.save_auto_tasks("budget", true).await;
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        "{saved}"
+    );
+    let requests = wait_requests(&host, Duration::from_secs(5), |requests| {
+        !requests.is_empty()
+    })
+    .await;
+    let first_prompt = last_user_prompt(&requests[0]);
+    assert!(
+        first_prompt.contains("Title: Older automatic task"),
+        "{first_prompt}"
+    );
+    let older_path = format!("/api/v1/tasks/{older}");
+    let newer_path = format!("/api/v1/tasks/{newer}");
+    wait_task(&host, &older_path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    wait_task(&host, &newer_path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given Budget switched on and a workflow-created task assigned to Budget already on the
+//   board
+// When an owner-created task for Budget arrives after it
+// Then the loop runs the owner-created task to done and leaves the workflow-created task to do
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_leaves_a_workflow_created_task_to_do_when_an_owner_task_arrives() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(2)).unwrap();
+    db.execute(
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
+         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]','[]')",
+        rusqlite::params![
+            "wf-loop-held",
+            "Workflow created",
+            "Left alone by the loop"
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let worker = host.start_auto_tasks();
+    let owner_task = host
+        .new_task("Owner-created task", "Runs now", "persona:budget")
+        .await;
+    let owner_path = format!("/api/v1/tasks/{owner_task}");
+    let done = wait_task(&host, &owner_path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["result"]["answer"], "done", "{done}");
+    let workflow = host.task_detail("wf-loop-held").await;
+    assert_eq!(workflow["state"], "todo", "{workflow}");
+    assert_eq!(workflow["revision"], 0, "{workflow}");
+    let requests = support::model_requests(&host.provider).await;
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let prompt = last_user_prompt(&requests[0]);
+    assert!(prompt.contains("Title: Owner-created task"), "{prompt}");
+    assert!(!prompt.contains("Workflow created"), "{prompt}");
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given a home whose assistant.json allows two automatic starts per hour and Budget switched on
+// When the owner creates three tasks for Budget
+// Then two run to done and the third stays to do
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_honors_the_hourly_bound_from_assistant_json() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving_with(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        ServingSettings {
+            assistant_json: Some(json!({"auto_tasks": {"per_hour": 2}})),
+            ..ServingSettings::default()
+        },
+        |roster| roster,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let first = host
+        .new_task("Hourly task one", "First", "persona:budget")
+        .await;
+    let second = host
+        .new_task("Hourly task two", "Second", "persona:budget")
+        .await;
+    let third = host
+        .new_task("Hourly task three", "Third", "persona:budget")
+        .await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let first = host.task_detail(&first).await;
+            let second = host.task_detail(&second).await;
+            if first["state"] == "done" && second["state"] == "done" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let watching_until = tokio::time::Instant::now() + Duration::from_millis(250);
+    while tokio::time::Instant::now() < watching_until {
+        let third = host.task_detail(&third).await;
+        assert_eq!(third["state"], "todo", "{third}");
+        assert_eq!(third["revision"], 0, "{third}");
+        assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given a host whose permission flow asks for every call, so a turn calling tasks_read ends
+//   blocked, and Coordinator switched on
+// When the loop runs that blocked task, then the owner creates unrelated owner tasks to wake
+//   the loop a few times
+// Then the blocked task keeps its state and revision and no further model request arrives
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_never_retries_a_blocked_task() {
+    let provider = support::scripted_model_judging(Some(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    }))
+    .await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        true,
+    )
+    .await;
+    host.set_auto_tasks("coordinator", true).await;
+    let worker = host.start_auto_tasks();
+    let blocked_id = host
+        .new_task(
+            "Blocked automatic task",
+            "call tasks_read {}",
+            "persona:coordinator",
+        )
+        .await;
+    let blocked_path = format!("/api/v1/tasks/{blocked_id}");
+    let blocked = wait_task(&host, &blocked_path, Duration::from_secs(8), |task| {
+        task["state"] == "blocked"
+    })
+    .await;
+    assert!(
+        blocked["block_reason"]
+            .as_str()
+            .unwrap()
+            .contains("tasks_read"),
+        "{blocked}"
+    );
+    let requests = support::model_requests(&host.provider).await;
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    for index in 0..3 {
+        let unrelated = host
+            .new_task(&format!("Unrelated wake {index}"), "", "owner")
+            .await;
+        let unrelated = host.task_detail(&unrelated).await;
+        assert_eq!(unrelated["state"], "todo", "{unrelated}");
+        let watching_until = tokio::time::Instant::now() + Duration::from_millis(200);
+        while tokio::time::Instant::now() < watching_until {
+            let current = host.task_detail(&blocked_id).await;
+            assert_eq!(current, blocked, "{current}");
+            let requests = support::model_requests(&host.provider).await;
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given Budget switched on, the loop running and an automatic task whose model reply is held
+// When the host stops and starts again on the same home and the interrupted tasks are failed
+// Then the task is failed with the restart reason, the restarted loop runs it never again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_fails_a_running_automatic_task_and_never_runs_it_again() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(support::text("done").set_delay(Duration::from_secs(30)))
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let id = host
+        .new_task(
+            "Interrupted automatic task",
+            "Held answer",
+            "persona:budget",
+        )
+        .await;
+    let path = format!("/api/v1/tasks/{id}");
+    wait_task(&host, &path, Duration::from_secs(5), |task| {
+        task["state"] == "running"
+    })
+    .await;
+    wait_requests(&host, Duration::from_secs(5), |requests| {
+        requests.len() == 1
+    })
+    .await;
+    worker.abort();
+    let _ = worker.await;
+    host.state.stop_auto_tasks().await;
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    assert_eq!(host.engine.fail_interrupted_delegations().await.unwrap(), 1);
+    let failed = host.task_detail(&id).await;
+    assert_eq!(failed["state"], "failure", "{failed}");
+    assert_eq!(
+        failed["result"],
+        json!({"error": "the assistant stopped before the delegated turn ended"}),
+        "{failed}"
+    );
+    let worker = host.start_auto_tasks();
+    host.new_task("Wake after restart", "", "owner").await;
+    let requests_before = support::model_requests(&host.provider).await.len();
+    let watching_until = tokio::time::Instant::now() + Duration::from_millis(300);
+    while tokio::time::Instant::now() < watching_until {
+        assert_eq!(host.task_detail(&id).await, failed);
+        assert_eq!(
+            support::model_requests(&host.provider).await.len(),
+            requests_before
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given the automatic-task loop running and a running task under a delegation lock expired
+//   past the lease margin, seeded after the host started
+// When an unrelated owner task wakes the loop
+// Then the loop's sweep fails the expired task with the turn-ended-unrecorded reason and runs
+//   no model call
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loop_sweeps_a_running_task_whose_delegation_lock_expired() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let worker = host.start_auto_tasks();
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(2)).unwrap();
+    let expired = now_ms() - 120_000;
+    db.execute(
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,lock_owner,lock_expiry,last_lock_generation,revision)
+         VALUES (?1,?2,?3,'task','test','running','persona','budget','owner','[]','[]',?4,?5,1,1)",
+        rusqlite::params![
+            "swept-auto-task",
+            "Stale automatic task",
+            "Lost its worker",
+            "delegation:owner-task:auto:expired-seed",
+            expired
+        ],
+    )
+    .unwrap();
+    drop(db);
+    host.new_task("Unrelated wake task", "", "owner").await;
+    let swept = wait_task(
+        &host,
+        "/api/v1/tasks/swept-auto-task",
+        Duration::from_secs(5),
+        |task| task["state"] == "failure",
+    )
+    .await;
+    assert_eq!(
+        swept["result"],
+        json!({"error": "the task's turn ended without recording an outcome"}),
+        "{swept}"
+    );
+    assert_eq!(
+        swept["block_reason"], "the task's turn ended without recording an outcome",
+        "{swept}"
+    );
+    assert_eq!(swept["revision"], 2, "{swept}");
+    assert!(support::model_requests(&host.provider).await.is_empty());
+    worker.abort();
     host.personas.close().await;
 }
 
@@ -3750,10 +4488,19 @@ async fn a_grant_revoked_while_its_card_waits_runs_nothing() {
     .await;
     let base = model.uri();
     let grants = Arc::new(Revocable::default());
-    let host = Host::serving_with(model, &base, &[Persona::Coordinator], None, None, true, {
-        let grants = grants.clone();
-        move |_| grants as Arc<dyn PersonaGrants>
-    })
+    let host = Host::serving_with(
+        model,
+        &base,
+        &[Persona::Coordinator],
+        ServingSettings {
+            judged: true,
+            ..ServingSettings::default()
+        },
+        {
+            let grants = grants.clone();
+            move |_| grants as Arc<dyn PersonaGrants>
+        },
+    )
     .await;
     let id = host.create_for("coordinator").await;
     let frames = host.turn("coordinator", &id, &create_edf()).await;
@@ -3989,9 +4736,10 @@ async fn unattended_host(mcp: &MockServer, grants: Arc<Revocable>) -> Host {
         model,
         &base,
         &[Persona::Coordinator, Persona::Shopper],
-        Some(support::declaration(mcp)),
-        None,
-        false,
+        ServingSettings {
+            declarations: Some(support::declaration(mcp)),
+            ..ServingSettings::default()
+        },
         move |_| grants as Arc<dyn PersonaGrants>,
     )
     .await;

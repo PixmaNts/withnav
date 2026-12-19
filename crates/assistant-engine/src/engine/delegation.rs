@@ -200,10 +200,14 @@ impl Engine {
     /// it opened the engine and before it serves: no delegation of its own runs yet, and none
     /// of a previous process can still finish. Nothing is run again.
     pub async fn fail_interrupted_delegations(&self) -> Result<usize, EngineError> {
-        Ok(self
+        let failed = self
             .store
             .fail_interrupted_delegations(INTERRUPTED.into())
-            .await?)
+            .await?;
+        if failed > 0 {
+            self.notify_board_changed();
+        }
+        Ok(failed)
     }
 
     /// Fails every running ordinary task under a delegation lock whose lock expired more than
@@ -212,10 +216,14 @@ impl Engine {
     /// its worker; nothing is run again.
     pub async fn fail_expired_delegations(&self, margin: Duration) -> Result<usize, EngineError> {
         let margin_ms = i64::try_from(margin.as_millis()).unwrap_or(i64::MAX);
-        Ok(self
+        let failed = self
             .store
             .fail_expired_delegations(TURN_ENDED_UNRECORDED.into(), margin_ms, self.clock.clone())
-            .await?)
+            .await?;
+        if failed > 0 {
+            self.notify_board_changed();
+        }
+        Ok(failed)
     }
 
     /// Records `end` on the delegated task `task_id`, if `session_id` still holds its lock at
@@ -272,7 +280,10 @@ impl Engine {
             })
             .await?;
         match closed {
-            UpdateResult::Applied { .. } => Ok(self.task(task_id)?),
+            UpdateResult::Applied { .. } => {
+                self.notify_board_changed();
+                Ok(self.task(task_id)?)
+            }
             _ => Ok(None),
         }
     }

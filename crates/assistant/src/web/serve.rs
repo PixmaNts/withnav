@@ -122,6 +122,9 @@ pub async fn serve(
     // expiring overdue cards on the same tick: no other worker drives these runs.
     let events = tokio::spawn(engine.clone().run_event_runs());
     let missions = tokio::spawn(personas.run_missions(engine));
+    // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
+    // under the host's bounds, after failing any task lock that expired past its margin.
+    let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
     let intake = intake.map(|intake| {
         eprintln!("mail intake: polling the configured folder (read only)");
         tokio::spawn(intake.run())
@@ -136,6 +139,8 @@ pub async fn serve(
     let stop_owner_done = owner_done.abort_handle();
     let stop_webhook = webhook.abort_handle();
     let stop_events = events.abort_handle();
+    let stop_auto_tasks = auto_tasks.abort_handle();
+    let shutdown_state = state.clone();
     let url = config
         .public_origin
         .clone()
@@ -156,6 +161,8 @@ pub async fn serve(
         stop_owner_done.abort();
         stop_webhook.abort();
         stop_events.abort();
+        stop_auto_tasks.abort();
+        shutdown_state.stop_auto_tasks().await;
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
         personas.close().await;

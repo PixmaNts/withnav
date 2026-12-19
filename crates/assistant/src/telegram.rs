@@ -38,7 +38,8 @@
 //! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
 //! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
 //! with one reminder after six hours and one line when the workflow works again; an effect's
-//! outcome unknown is an incident to resolve in the web app, and board-started task endings are
+//! outcome unknown or a workflow disabled after three failures is an incident to resolve in the
+//! web app, a stopped webhook source is told once per stop, and board-started task endings are
 //! told too. Lines carry no message text and no data, only ids, counts and causes; events are
 //! grouped into one message, and at most `max_per_hour` messages go out per hour (the rest wait
 //! for the next one). What already existed when notifications were first switched on is never
@@ -50,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{CardItem, CardQuery, CardSubject, FinishedRun, TaskQuery};
+use assistant_api::web::{CardItem, CardQuery, CardSubject, FinishedRun, TaskDetail, TaskQuery};
 use assistant_core::time::zone::{PARIS, to_local};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
@@ -1551,34 +1552,100 @@ impl Drop for Claim {
     }
 }
 
-/// The incidents and endings the owner is told about, oldest first: the incidents of effects
-/// whose outcome is unknown and the terminal tasks whose last attempt the board started. Each
-/// line holds ids, a cause or state and, for a task, its title, never a run's handled data, a
-/// result, a description or a block reason. With `web_url` set, a task's line ends at its page in
-/// the web app. With `results` on, a board-started task ended done with a text answer becomes a
-/// result of its own instead of a line.
+/// The workflow id a `workflow_failure` incident carries in its evidence (`workflow=<id> ...`)
+/// or data, if any.
+fn incident_workflow(detail: &TaskDetail) -> Option<String> {
+    detail
+        .evidence
+        .iter()
+        .find_map(|entry| {
+            entry.split_whitespace().find_map(|token| {
+                token
+                    .strip_prefix("workflow=")
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .or_else(|| {
+            detail
+                .data
+                .as_ref()
+                .and_then(|data| {
+                    data.get("workflow")
+                        .or_else(|| data.get("workflow_id"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+/// The line announcing that a workflow was disabled after three failures: its id, or the
+/// incident's title with a note that the id is missing, then where to open the incident.
+fn workflow_failure_line(
+    workflow: Option<&str>,
+    title: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let subject = match workflow {
+        Some(workflow) => clip(workflow, 60),
+        None => format!("{} (workflow inconnu)", clip(title, 60)),
+    };
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la fiche dans l'application ({id})"),
+    };
+    format!("{subject} désactivé après trois échecs ; {reference}")
+}
+
+/// The incidents, stopped webhook source and task endings the owner is told about, oldest
+/// first: the incidents of effects whose outcome is unknown, the workflows disabled after three
+/// failures, a webhook source the owner stopped, and the terminal tasks whose last attempt the
+/// board started. Each line holds ids, a cause or state and, for a task, its title, never a
+/// run's handled data, a result, a description or a block reason. With `web_url` set, a task's
+/// line ends at its page in the web app. With `results` on, a board-started task ended done with
+/// a text answer becomes a result of its own instead of a line.
 fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
-    let page = engine
-        .tasks(&TaskQuery {
-            category: Some("effect_recovery".to_owned()),
-            limit: Some(ALERT_SCAN),
-            ..TaskQuery::default()
-        })
-        .map_err(failed)?;
-    for task in page
-        .items
-        .into_iter()
-        .rev()
-        .filter(|t| t.kind == "incident")
+    for category in ["effect_recovery", "workflow_failure"] {
+        let page = engine
+            .tasks(&TaskQuery {
+                category: Some(category.to_owned()),
+                limit: Some(ALERT_SCAN),
+                ..TaskQuery::default()
+            })
+            .map_err(failed)?;
+        for task in page
+            .items
+            .into_iter()
+            .rev()
+            .filter(|t| t.kind == "incident")
+        {
+            let line = if category == "effect_recovery" {
+                format!(
+                    "Incident: an effect's outcome is unknown ({}); resolve it in the web app.",
+                    clip(&task.id, 60)
+                )
+            } else {
+                let detail = engine.task(&task.id).map_err(failed)?;
+                let workflow = detail.as_ref().and_then(incident_workflow);
+                workflow_failure_line(workflow.as_deref(), &task.title, &task.id, web_url)
+            };
+            found.lines.push(Alert {
+                key: format!("incident:{}", task.id),
+                line,
+            });
+        }
+    }
+    if let Some(source) = engine.webhook_source().map_err(failed)?
+        && source.state == "stopped"
     {
         found.lines.push(Alert {
-            key: format!("incident:{}", task.id),
-            line: format!(
-                "Incident: an effect's outcome is unknown ({}); resolve it in the web app.",
-                clip(&task.id, 60)
-            ),
+            key: format!("webhook-stopped:{}", source.generation),
+            line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
+                .to_owned(),
         });
     }
     let tasks = engine.terminal_board_tasks(ALERT_SCAN).map_err(failed)?;

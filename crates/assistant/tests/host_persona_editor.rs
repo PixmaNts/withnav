@@ -5066,6 +5066,181 @@ async fn first_time_notifications_with_past_failures_announce_nothing() {
     host.personas.close().await;
 }
 
+// Given notify on and a workflow failing three times in a row
+// When the channel polls, then polls again
+// Then one message carries the episode opening line and one « désactivé » line naming the
+//   workflow and the incident task, and later polls repeat neither
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_failing_three_times_announces_the_episode_and_one_disabled_line() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(incidents.len(), 1);
+    let incident = incidents[0].id.clone();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let since = host.state()["episodes"][0]["since"].as_u64().unwrap();
+    assert_eq!(
+        sent[0].split('\n').collect::<Vec<_>>(),
+        [
+            episode_line_text("tri", 3, since, "échec"),
+            format!(
+                "tri désactivé après trois échecs ; voir la fiche dans l'application ({incident})"
+            ),
+        ]
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "neither line is repeated");
+    host.personas.close().await;
+}
+
+// Given notify on with a web_url and a workflow failing three times
+// When the channel polls
+// Then the disabled line ends at the incident's page in the web app
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_disabled_line_links_to_the_incident_page_when_web_url_is_set() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "web_url": "https://assistant.example/",
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let incident = incidents[0].id.clone();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let disabled = sent[0]
+        .split('\n')
+        .find(|line| line.contains("désactivé après trois échecs"))
+        .expect("a disabled line");
+    assert_eq!(
+        disabled,
+        format!(
+            "tri désactivé après trois échecs ; https://assistant.example/#taches/{}",
+            incident.replace(':', "%3A")
+        )
+    );
+    assert!(!disabled.contains("voir la fiche"), "{disabled}");
+    host.personas.close().await;
+}
+
+// Given notify on and a webhook source stopped at generation 1, then replaced at generation 2
+//   and stopped again
+// When the channel polls after each change
+// Then the first stop is one line, the replacement says nothing, the second stop is one more
+//   line, and later polls repeat nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_webhook_source_is_announced_once_per_stop() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let first = "1".repeat(64);
+    let second = "2".repeat(64);
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &first, false)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 1 }
+    );
+    host.engine.stop_webhook(1).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let line = "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service.";
+    assert_eq!(bot.sent().await, [line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line], "the stop is announced once");
+
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &second, true)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 2 }
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "an active source says nothing");
+    host.engine.stop_webhook(2).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line, line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(
+        bot.sent().await.len(),
+        2,
+        "the second stop is announced once"
+    );
+    host.personas.close().await;
+}
+
+// Given notify on with an existing workflow-failure incident and a stopped webhook source
+// When the channel first polls
+// Then nothing is announced and later polls announce nothing either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_an_incident_and_stopped_source_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &"3".repeat(64), false)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 1 }
+    );
+    host.engine.stop_webhook(1).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
 // Given a workflow that fails and the channel given the engine, with no notify setting, then
 //   with notify present but disabled
 // When runs fail and the channel polls

@@ -591,15 +591,17 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
 
 export type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
 export type TaskWaitFind = { step: string; find: Record<string, unknown>; findTasks: boolean }
-export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[] }
+export type TaskAutoStart = { step: string; persona: string }
+export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[]; autoStarts: TaskAutoStart[] }
 
 const TASK_FIND_CRITERIA = ["category", "assignee", "state", "waiting_for"] as const
 const hasFindCriteria = (find: Record<string, unknown>) => TASK_FIND_CRITERIA.some((key) => key in find)
 
 /**
- * The waiting task creations and task searches of a definition, branches included: a `task.create` carrying
- * `waiting_for`, and a `task.find` or `find_tasks` carrying criteria, each with its step id. Null when the text is not
- * a definition object with a steps list.
+ * The waiting task creations, automatic-start task creations and task searches of a definition, branches included: a
+ * `task.create` carrying `waiting_for`, a `task.create` carrying `start: "auto"` with its persona assignee, and a
+ * `task.find` or `find_tasks` carrying criteria, each with its step id. Null when the text is not a definition object
+ * with a steps list.
  */
 export function taskWaits(definition: string): TaskWaits | null {
   let parsed: unknown
@@ -607,6 +609,7 @@ export function taskWaits(definition: string): TaskWaits | null {
   if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
   const creations: TaskWaitCreation[] = []
   const finds: TaskWaitFind[] = []
+  const autoStarts: TaskAutoStart[] = []
   for (const step of allSteps(parsed.steps)) {
     if (!isObject(step) || typeof step.id !== "string" || !step.id) continue
     const task = isObject(step.task) ? step.task : undefined
@@ -615,12 +618,16 @@ export function taskWaits(definition: string): TaskWaits | null {
       && Object.values(creation.waiting_for).every((expression) => typeof expression === "string")) {
       creations.push({ step: step.id, creation })
     }
+    if (creation && creation.start === "auto" && typeof creation.assignee === "string" && creation.assignee.startsWith("persona:")) {
+      const persona = creation.assignee.slice("persona:".length)
+      if (persona) autoStarts.push({ step: step.id, persona })
+    }
     const find = task && isObject(task.find) && hasFindCriteria(task.find) ? task.find : undefined
     if (find) finds.push({ step: step.id, find, findTasks: false })
     const findTasks = isObject(step.find_tasks) && hasFindCriteria(step.find_tasks) ? step.find_tasks : undefined
     if (findTasks) finds.push({ step: step.id, find: findTasks, findTasks: true })
   }
-  return { creations, finds }
+  return { creations, finds, autoStarts }
 }
 
 const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"

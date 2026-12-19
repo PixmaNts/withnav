@@ -64,4 +64,39 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
     expect(document.querySelector('[data-section="card-waits"]')).toBeNull()
     expect(screen.queryByText("Attentes et recherches de tâches")).toBeNull()
   })
+
+  const autoStep = (id: string, assignee: string) => ({
+    id, task: { create: { assignee, start: "auto", title: "event.payload.text", category: "notes", data: {} } },
+  })
+
+  it("annonce le démarrage automatique demandé avec le persona du destinataire", () => {
+    const body = { ...definition, steps: [autoStep("buy", "persona:shopper")] }
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
+    expect(section).toBeTruthy()
+    expect(section.querySelector('[data-auto-start-step="buy"]')).toBeTruthy()
+    expect(section.textContent).toContain("Démarrage automatique demandé : shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
+  })
+
+  it("lit aussi une demande de démarrage automatique dans le corps d’une boucle", () => {
+    const body = {
+      ...definition,
+      steps: [{ id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [autoStep("created", "persona:shopper")] } }],
+    }
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
+    expect(section).toBeTruthy()
+    expect(section.querySelector('[data-auto-start-step="created"]')).toBeTruthy()
+    expect(section.textContent).toContain("Démarrage automatique demandé : shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
+  })
+
+  it("n’affiche aucune phrase de démarrage automatique sans l’option", () => {
+    const body = {
+      ...definition,
+      steps: [{ id: "plain", task: { create: { assignee: "persona:shopper", title: "event.payload.text", category: "notes", data: {} } } }],
+    }
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    expect(document.body.textContent).not.toContain("Démarrage automatique demandé")
+    expect(document.querySelector('[data-section="card-waits"]')).toBeNull()
+  })
 })

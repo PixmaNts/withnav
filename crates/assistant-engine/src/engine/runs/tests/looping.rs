@@ -964,3 +964,445 @@ async fn the_claim_is_renewed_before_a_later_step_of_a_loop_body() {
     let (_, outputs) = super::branch::route(&engine, &run.id);
     assert_eq!(output_of(&outputs, "done"), Some(json!(true)));
 }
+
+/// The `ask` step used in a loop body: each option and the refusal create a task naming the item.
+fn loop_ask_step() -> Value {
+    json!({"id": "which", "ask": {
+        "context": "item",
+        "options": ["keep", "drop"],
+        "on_answer": {
+            "keep": [{"id": "kept", "task": {"create": {
+                "assignee": "owner", "title": "item", "category": "keep", "data": {}}}}],
+            "drop": [{"id": "dropped", "task": {"create": {
+                "assignee": "owner", "title": "item", "category": "drop", "data": {}}}}]
+        },
+        "on_refused": [{"id": "refused", "task": {"create": {
+            "assignee": "owner", "title": "item", "category": "refused", "data": {}}}}]
+    }})
+}
+
+fn ask_loop_workflow(id: &str, body: Value) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
+        "outputs": {},
+        "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
+            "then": [{"id": "each", "loop": {
+                "over": "event.payload.items", "max": 3, "as": "item", "do": body
+            }}],
+            "else": []}]
+    })
+}
+
+fn step_task(engine: &Engine, run_id: &str, node: &str, iteration: i64) -> TaskItem {
+    engine
+        .task(&format!("run:{run_id}:{node}:{iteration}"))
+        .unwrap()
+        .unwrap()
+        .item
+}
+
+// Given an approved workflow whose loop body asks the owner on every item
+// When a note with three items runs and the owner answers each card in turn
+// Then the run waits on one pending card per iteration, answering resumes it to the next
+//   iteration's card, and the three tasks match the answers given
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
+    let (_dir, _clock, engine) = fresh();
+    let id = super::ask::approved(
+        &engine,
+        &ask_loop_workflow("loop-ask", json!([loop_ask_step()])),
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("waiting"));
+    let card = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(
+        card.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 0,
+        }
+    );
+    assert_eq!(card.request["context"], "one");
+    assert_eq!(super::ask::step_cards(&engine), 1);
+
+    for (iteration, option, expected_node, expected_title) in [
+        (0, "keep", "kept", "one"),
+        (1, "drop", "dropped", "two"),
+        (2, "keep", "kept", "three"),
+    ] {
+        let card = super::ask::pending_card(&engine, &run.run_id).await;
+        assert_eq!(
+            card.subject,
+            assistant_api::web::CardSubject::Step {
+                run_id: run.run_id.clone(),
+                node_id: "which".into(),
+                iteration: iteration as u64,
+            }
+        );
+        assert_eq!(card.request["context"], expected_title);
+        let answered = engine
+            .answer_card(&card.id, &card.binding, option, Surface::Web)
+            .await
+            .unwrap();
+        assert!(
+            matches!(answered, crate::CardAnswered::Answered(_)),
+            "{answered:?}"
+        );
+        let finished = engine.drain_runs().await.unwrap();
+        assert_eq!(finished, u64::from(iteration == 2), "iteration {iteration}");
+        let task = step_task(&engine, &run.run_id, expected_node, iteration);
+        assert_eq!(task.title, expected_title);
+        assert_eq!(
+            super::ask::step_cards(&engine),
+            (iteration as usize + 2).min(3)
+        );
+        if iteration < 2 {
+            assert_eq!(super::ask::run_state(&engine, &run.run_id), "waiting");
+        }
+    }
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 0).category, "keep");
+    assert_eq!(
+        step_task(&engine, &run.run_id, "dropped", 1).category,
+        "drop"
+    );
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 2).category, "keep");
+}
+
+// Given a loop body asking on every item, a run waiting on iteration 1's card and the engine
+//   closed and reopened on the same file
+// When the card is read and answered after the reopen
+// Then the same card is the only pending one, no iteration 0 step ran again, and answering it
+//   continues at iteration 1
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
+    let (dir, clock, engine) = fresh();
+    let id = super::ask::approved(
+        &engine,
+        &ask_loop_workflow("loop-ask", json!([loop_ask_step()])),
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    engine
+        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(
+        card1.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 1,
+        }
+    );
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+    engine.close();
+
+    let engine = super::open(&dir.path().join("engine.db"), &clock);
+    let same = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(same.id, card1.id);
+    assert_eq!(same.subject, card1.subject);
+    assert_eq!(super::ask::step_cards(&engine), 2);
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
+
+    engine
+        .answer_card(&same.id, &same.binding, "drop", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(
+        card2.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 2,
+        }
+    );
+    assert_eq!(step_task(&engine, &run.run_id, "dropped", 1).title, "two");
+    engine
+        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
+}
+
+// Given a run waiting on iteration 1's card after iteration 0's card was answered
+// When an answer is submitted again with iteration 0's card id and binding
+// Then it is refused as already answered, iteration 1's card is still the only pending one, and
+//   its own answer continues the loop
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
+    let (_dir, _clock, engine) = fresh();
+    let id = super::ask::approved(
+        &engine,
+        &ask_loop_workflow("loop-ask", json!([loop_ask_step()])),
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    engine
+        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(
+        card1.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 1,
+        }
+    );
+    let stale = engine
+        .answer_card(&card0.id, &card0.binding, "drop", Surface::Web)
+        .await
+        .unwrap();
+    assert!(
+        matches!(stale, crate::CardAnswered::NotPending(_)),
+        "{stale:?}"
+    );
+    let still = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(still.id, card1.id);
+    assert_eq!(still.subject, card1.subject);
+    assert_eq!(super::ask::step_cards(&engine), 2);
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let still = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(still.id, card1.id);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "waiting");
+
+    engine
+        .answer_card(&card1.id, &card1.binding, "drop", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    engine
+        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
+    assert_eq!(step_task(&engine, &run.run_id, "dropped", 1).title, "two");
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 2).title, "three");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
+}
+
+// Given a run waiting on iteration 1's card of a loop over three items
+// When iteration 1's card is refused
+// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop() {
+    let (_dir, _clock, engine) = fresh();
+    let id = super::ask::approved(
+        &engine,
+        &ask_loop_workflow("loop-ask", json!([loop_ask_step()])),
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    engine
+        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    let refused = engine
+        .answer_card(&card1.id, &card1.binding, "refuse", Surface::Web)
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, crate::CardAnswered::Answered(_)),
+        "{refused:?}"
+    );
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(
+        card2.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 2,
+        }
+    );
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
+    assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
+    engine
+        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 2).title, "three");
+}
+
+// Given a run waiting on iteration 1's card of a loop over three items
+// When iteration 1's card expires on the controlled clock and the engine drains
+// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop() {
+    let (_dir, clock, engine) = fresh();
+    let id = super::ask::approved(
+        &engine,
+        &ask_loop_workflow("loop-ask", json!([loop_ask_step()])),
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    engine
+        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    clock.advance(Duration::from_secs(3601));
+    assert_eq!(engine.drain_runs().await.unwrap(), 0);
+    assert_eq!(engine.card(&card1.id).unwrap().unwrap().state, "expired");
+    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_ne!(card2.id, card1.id);
+    assert_eq!(
+        card2.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 2,
+        }
+    );
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
+    assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
+    engine
+        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 2).title, "three");
+}
+
+// Given a loop body whose `ask` sits in an `if` branch reached only when the item says `ask`
+// When a run sends mixed items and another run sends none matching
+// Then only the matching item's iteration asks (one card for iteration 1) and creates its task,
+//   and the second run finishes without asking
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_items() {
+    let (_dir, _clock, engine) = fresh();
+    let body = json!([{
+        "id": "gate", "if": "item == 'ask'",
+        "then": [loop_ask_step()], "else": []
+    }]);
+    let id = super::ask::approved(&engine, &ask_loop_workflow("loop-ask-if", body)).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r1",
+                "note",
+                Some(vec!["no-one".into(), "ask".into(), "no-two".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("waiting"));
+    let card = super::ask::pending_card(&engine, &run.run_id).await;
+    assert_eq!(card.request["context"], "ask");
+    assert_eq!(
+        card.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: run.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 1,
+        }
+    );
+    assert_eq!(super::ask::step_cards(&engine), 1);
+    engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(super::ask::run_state(&engine, &run.run_id), "succeeded");
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+    assert_eq!(step_task(&engine, &run.run_id, "kept", 1).title, "ask");
+
+    let quiet = started(
+        engine
+            .run_owner_note(
+                &id,
+                "r2",
+                "note",
+                Some(vec!["a".into(), "b".into(), "c".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(quiet.state.as_deref(), Some("succeeded"));
+    assert_eq!(super::ask::step_cards(&engine), 1);
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+}

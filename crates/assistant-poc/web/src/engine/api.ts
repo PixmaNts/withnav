@@ -569,6 +569,40 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
   return { persona: str(parsed.persona), asks }
 }
 
+export type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
+export type TaskWaitFind = { step: string; find: Record<string, unknown>; findTasks: boolean }
+export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[] }
+
+const TASK_FIND_CRITERIA = ["category", "assignee", "state", "waiting_for"] as const
+const hasFindCriteria = (find: Record<string, unknown>) => TASK_FIND_CRITERIA.some((key) => key in find)
+
+/**
+ * The waiting task creations and task searches of a definition, branches included: a `task.create` carrying
+ * `waiting_for`, and a `task.find` or `find_tasks` carrying criteria, each with its step id. Null when the text is not
+ * a definition object with a steps list.
+ */
+export function taskWaits(definition: string): TaskWaits | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+  const creations: TaskWaitCreation[] = []
+  const finds: TaskWaitFind[] = []
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step) || typeof step.id !== "string" || !step.id) continue
+    const task = isObject(step.task) ? step.task : undefined
+    const creation = isObject(task?.create) ? task.create : undefined
+    if (creation && isObject(creation.waiting_for) && Object.keys(creation.waiting_for).length > 0
+      && Object.values(creation.waiting_for).every((expression) => typeof expression === "string")) {
+      creations.push({ step: step.id, creation })
+    }
+    const find = task && isObject(task.find) && hasFindCriteria(task.find) ? task.find : undefined
+    if (find) finds.push({ step: step.id, find, findTasks: false })
+    const findTasks = isObject(step.find_tasks) && hasFindCriteria(step.find_tasks) ? step.find_tasks : undefined
+    if (findTasks) finds.push({ step: step.id, find: findTasks, findTasks: true })
+  }
+  return { creations, finds }
+}
+
 const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"
 const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
 
@@ -666,7 +700,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && taskWaits(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -964,7 +998,8 @@ export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", 
 
 /**
  * Changes exactly the fields of `patch` on `task`, at the revision the page shows. 412 `task_changed` when it moved
- * since, 409 `transition_refused` for a running or automatically waiting task, a suggestion or an incident, 422 `invalid`.
+ * since, 409 `transition_refused` for a running task, a suggestion, an incident or an edit of a waiting task outside
+ * its allowed moves, 422 `invalid`.
  */
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
   taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)

@@ -14,6 +14,7 @@ import {
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts } from "./cards"
+import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
@@ -534,39 +535,6 @@ const EFFECT_STATE: Record<string, string> = {
 const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) =>
   kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
 
-const FIND_TASKS_ROUTES = "Continue par « aucune » si rien ne correspond, « une seule » si une seule tâche correspond, « plusieurs » sinon ; entre plusieurs tâches, il ne choisit jamais à votre place."
-
-/** The criteria of a task lookup (`task.find` or `find_tasks`): literal fields and waiting keys, as code. */
-function FindFacts({ find }: { find: ObjectValue }) {
-  const rows: [string, ReactNode][] = []
-  for (const [key, label] of [["category", "Catégorie"], ["assignee", "Destinataire"], ["state", "État"]] as const) {
-    const expression = find[key]
-    if (typeof expression === "string") rows.push([label, <code className="font-mono">{expression}</code>])
-  }
-  const waiting = Object.entries(objectValue(find.waiting_for) ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")
-  if (waiting.length > 0) {
-    rows.push(["Attente", "En attente de"])
-    for (const [key, expression] of waiting) rows.push([key, <code className="font-mono">{expression}</code>])
-  }
-  return <Facts rows={rows} />
-}
-
-function CreationFacts({ creation }: { creation: ObjectValue }) {
-  const waiting = Object.entries(objectValue(creation.waiting_for) ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")
-  return <>
-    <Facts rows={[
-      ["Destinataire", creation.assignee === "owner" ? "Vous" : String(creation.assignee ?? "—")],
-      ["Catégorie", String(creation.category ?? "—")],
-      ["Titre", <code className="font-mono">{String(creation.title ?? "—")}</code>],
-      ...(waiting.length > 0
-        ? [["Attente", "La tâche est créée en attente"] as [string, ReactNode],
-          ...waiting.map(([key, expression]) => [key, <code key={key} className="font-mono">{expression}</code>] as [string, ReactNode])]
-        : []),
-    ]} />
-    {Object.keys(objectValue(creation.data) ?? {}).length > 0 && <><p className="m-0 text-muted-foreground">Données de la tâche</p><SettingJson value={creation.data} /></>}
-  </>
-}
-
 function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun, onShowRun }: {
   workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
   onSelect: (id: string, toggle?: boolean) => void; clear: () => void; trace: RunTrace; run?: RunDetail; latestRun?: RunItem
@@ -699,10 +667,6 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
       </div>
     </>
   )
-}
-
-function SettingJson({ value }: { value: unknown }) {
-  return <pre className="m-0 whitespace-pre-wrap rounded-md border bg-card p-2 font-mono text-meta leading-relaxed [overflow-wrap:anywhere]">{JSON.stringify(value, null, 2)}</pre>
 }
 
 function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; decision?: ObjectValue; branches?: ObjectValue; run?: RunDetail }) {

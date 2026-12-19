@@ -3,9 +3,10 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
+import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -348,6 +349,35 @@ function AgentRequest({ card }: { card: EngineCard }) {
   )
 }
 
+/** What waits and task searches a change card would activate, or why the page cannot show them. */
+function WaitsRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const read = taskWaits(card.change.definition)
+  if (!read) return <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette carte ne peut pas être activée.</p>
+  if (!read.creations.length && !read.finds.length) return null
+  return (
+    <section data-section="card-waits" aria-label="Attentes et recherches de tâches" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Attentes et recherches de tâches</p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {read.creations.map(({ step, creation }) => (
+          <li key={`create-${step}`} data-wait-step={step} data-wait-kind="create" className="border-t pt-2 first:border-t-0 first:pt-0">
+            <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
+            <CreationFacts creation={creation} />
+          </li>
+        ))}
+        {read.finds.map(({ step, find, findTasks }) => (
+          <li key={`${findTasks ? "find-tasks" : "find"}-${step}`} data-wait-step={step} data-wait-kind={findTasks ? "find_tasks" : "task.find"} className="border-t pt-2 first:border-t-0 first:pt-0">
+            <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
+            <FindFacts find={find} />
+            {findTasks && <p className="m-0 text-meta text-muted-foreground">{FIND_TASKS_ROUTES}</p>}
+          </li>
+        ))}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.</p>
+    </section>
+  )
+}
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
   if (!card.change?.rights_delta) return null
@@ -404,6 +434,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
            <ToolRequest card={card} />
            <AgentRequest card={card} />
            <TransformRequest card={card} />
+          <WaitsRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

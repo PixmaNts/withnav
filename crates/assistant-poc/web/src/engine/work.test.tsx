@@ -575,6 +575,53 @@ describe("Manual task waits", () => {
   })
 })
 
+describe("Workflow task waits", () => {
+  const sent = () => writes().map((c) => [c.headers["if-match"], JSON.parse(c.body!)])
+  const workflowWait = (id: string) => t(id, { title: "Facture EDF", state: "waiting", creator: { kind: "workflow", id: "budget" }, provenance: "workflow",
+    waiting_pairs: { reference: "F-2026-118", supplier: "EDF" } })
+
+  it("offers the owner's three moves on the board and sends the done request", async () => {
+    host().push(workflowWait("t-pairs"))
+    await open("taches")
+    const waitCard = card("t-pairs")
+    expect(waitCard.querySelector('[data-section="waiting-pairs"]')?.textContent)
+      .toContain("En attente de : reference = F-2026-118, supplier = EDF")
+    expect(within(waitCard).queryByText(/Attente automatique/)).toBeNull()
+    expect(dragHandle("t-pairs")).toBeTruthy()
+    openMoves("t-pairs")
+    const moves = [...waitCard.querySelectorAll<HTMLButtonElement>("[data-move]")].map((b) => [b.dataset.move, b.textContent])
+    expect(moves).toEqual([
+      ["done", "Fait : terminer"],
+      ["todo", "À faire : remettre à faire"],
+      ["cancelled", "Fait : annuler la tâche"],
+    ])
+    fireEvent.click(within(waitCard).getByRole("button", { name: "Fait : terminer" }))
+    await settle()
+    expect(sent()).toEqual([['"0"', { state: "done" }]])
+    expect(columnCards("closed")).toContain("t-pairs")
+    expect(within(card("t-pairs")).queryByText(/reference = F-2026-118/)).toBeNull()
+  })
+
+  it("shows the three actions and the owner note in detail, and keeps the locked sentence for a plain automatic wait", async () => {
+    host().push(workflowWait("t-pairs"))
+    await open("taches/t-pairs")
+    expect(await screen.findByText("En attente de")).toBeTruthy()
+    expect(screen.getByText("Un workflow peut clore cette tâche quand ce qu’elle attend arrive. Vous pouvez aussi la terminer ou l’annuler vous-même.")).toBeTruthy()
+    for (const name of ["Terminer", "Remettre à faire", "Annuler la tâche"]) expect(screen.getByRole("button", { name })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Mettre en attente|Modifier le motif|^Modifier$/ })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Terminer" }))
+    await settle()
+    expect(sent()).toEqual([['"0"', { state: "done" }]])
+
+    await go("taches/t-waiting")
+    expect(await screen.findByText(/appartient à sa conversation ou à l’événement qu’elle attend/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Terminer|Remettre à faire|Annuler la tâche|Modifier/ })).toBeNull()
+    await go("taches")
+    expect(within(card("t-waiting")).getByText("Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend.")).toBeTruthy()
+    expect(within(card("t-waiting")).queryByRole("button", { name: /^Déplacer…/ })).toBeNull()
+  })
+})
+
 describe("Explicit task launch", () => {
   const assigned = { kind: "persona", id: "budget" }
   const startCalls = () => writes().filter((c) => c.path.endsWith("/start"))

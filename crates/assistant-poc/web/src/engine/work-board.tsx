@@ -10,7 +10,8 @@ import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, i
 /**
  * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
  * states, a tag for who moves next, filters by person, drag and drop, and a « Déplacer… » menu for keyboard and touch.
- * All moves use a revision-checked task edit. Putting a task on hold requires a reason; automatic waits and running work stay locked.
+ * All moves use a revision-checked task edit. Putting a task on hold requires a reason; running work and automatic waits
+ * without structured pairs stay locked, while a workflow's structured wait may be closed or sent back to to-do.
  */
 
 type ColumnId = "todo" | "running" | "waiting" | "closed"
@@ -67,10 +68,11 @@ function tagStyle(key: string): CSSProperties {
 type Move = { to: ColumnId; state: NonNullable<TaskPatch["state"]>; label: string }
 
 function movesFor(t: EngineTask): Move[] {
-  if (!editable(t) && !manualWait(t)) return []
+  const workflowWait = !!waitingPairs(t)
+  if (!editable(t) && !manualWait(t) && !workflowWait) return []
   const moves: Move[] = []
   if (canStartWait(t)) moves.push({ to: "waiting", state: "waiting", label: "En attente : saisir un motif" })
-  if (t.state === "todo" || t.state === "blocked" || manualWait(t)) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
+  if (t.state === "todo" || t.state === "blocked" || manualWait(t) || workflowWait) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
   if (t.state !== "todo") moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
   if (t.state !== "cancelled" && t.state !== "done") moves.push({ to: "closed", state: "cancelled", label: "Fait : annuler la tâche" })
   return moves
@@ -79,7 +81,7 @@ function movesFor(t: EngineTask): Move[] {
 function lockedReason(t: EngineTask): string | null {
   if (t.kind !== "task") return "Seules les tâches ordinaires se déplacent ici."
   if (t.state === "running") return "Cette tâche est liée à une conversation en cours."
-  if (t.state === "waiting" && !manualWait(t)) return "Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
+  if (t.state === "waiting" && !manualWait(t) && !waitingPairs(t)) return "Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
   return null
 }
 

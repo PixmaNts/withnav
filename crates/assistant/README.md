@@ -688,7 +688,8 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
     "chat_id": -1001234567890,
     "topics": {"3": "budget", "5": "ops", "7": "shopper"}
   },
-  "notify": {"enabled": true, "max_per_hour": 6}
+  "notify": {"enabled": true, "max_per_hour": 6, "results": false},
+  "web_url": "https://assistant.example"
 }
 ```
 
@@ -702,11 +703,18 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   talks to: a built-in one or one the owner added. A persona this host does not run (or mail
   extraction) is refused at start, naming the topic and the personas that run. The General topic
   has no id of its own and is always the Coordinator's; it need not be listed.
-- `notify`: failure notifications to the owner's private chat, off unless `"enabled": true`.
-  `max_per_hour` (1 to 60, default 6) bounds the messages per hour.
+- `notify`: notifications to the owner's private chat, off unless `"enabled": true`.
+  `max_per_hour` (1 to 60, default 6) bounds the messages per hour. `results` (default `false`)
+  also sends the answer of a task the board started and that ended `done` (see below): its text
+  then goes through Telegram's servers.
+- `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
+  characters), optional; when set,
+  a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
 
 Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
-token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. While `serve` runs, it
+token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. For a test's local fake Bot API,
+`ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
+(`http://127.0.0.1:<port>` or `http://[::1]:<port>`) is accepted, anything else refuses to start. While `serve` runs, it
 long-polls the Bot API and answers only the owner: a message counts when it comes from that
 user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
 through a bot). Anything else (another user, another chat, a topic the file does not declare) is
@@ -734,7 +742,12 @@ With `notify` on, the owner's private chat is told, in one line per event, when 
 failed or timed out (`Run failed: <workflow id> (cause: <cause>).`) when an effect's outcome is
 unknown, an incident to resolve in the web app, and when a task the board started ends
 (`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
-characters, never its result or data). An attempt started by the board is recorded in the task's
+characters, never its result or data; with `web_url`, the line ends with the task's link instead).
+With `results` on, a board-started task that ended `done` with a text answer sends instead a
+message of its own: `<persona> — <title>`, the answer (control characters removed except line
+breaks, clipped to 1 500 characters, then « … (suite dans l'application) »), and the task's link
+or « voir la fiche dans l'application (<task id>) »; each such message counts against
+`max_per_hour`, and results wait their turn when the hour's budget is spent. An attempt started by the board is recorded in the task's
 evidence as `start:board:<lock generation>`, so a later manual start of the same task is never
 announced; these lines are found among the last 50 ended board-started tasks, by creation. A
 failure or incident line holds an id and a cause, never message text, note text or any data; a

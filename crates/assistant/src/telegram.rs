@@ -43,6 +43,7 @@
 //! switched on is never announced.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
@@ -50,6 +51,7 @@ use std::time::{Duration, SystemTime};
 use assistant_api::web::{CardItem, CardQuery, CardSubject, RunQuery, TaskQuery};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -63,10 +65,67 @@ use crate::personas::Persona;
 pub const CONFIG_FILE: &str = "telegram.json";
 /// The environment variable `serve` reads the bot token from.
 pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
+/// The environment variable that overrides the Bot API address, for a test's local fake: only a
+/// loopback `http` address is accepted.
+pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
+/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
+/// keeps the same form the app's own router produces.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
 /// The channel's state, in the assistant's data directory.
 const STATE_FILE: &str = "telegram-state.json";
 /// The Bot API.
 const API: &str = "https://api.telegram.org";
+
+/// The Bot API address: [`API`], or the override from [`API_ENV`] when set. The override exists
+/// for a test's local fake, so it is accepted only as a loopback `http` address without path,
+/// query, fragment or user info; anything else refuses the channel rather than send the token
+/// elsewhere. An explicit default port is normalized away by the URL parser, so the scheme's
+/// known default counts as the port.
+fn bot_api(api: Option<String>) -> Result<String, String> {
+    let Some(api) = api else {
+        return Ok(API.to_owned());
+    };
+    let url = reqwest::Url::parse(&api).map_err(|_| refused_api())?;
+    let ok = url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port_or_known_default().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !ok {
+        return Err(refused_api());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// A refused value for [`API_ENV`]: only a loopback `http` address is accepted.
+fn refused_api() -> String {
+    format!(
+        "{API_ENV} accepts only a loopback http address \
+         (http://127.0.0.1:<port> or http://[::1]:<port>)"
+    )
+}
+
+/// The [`API_ENV`] value as read from the environment: unset is `None`; a value that is not
+/// valid Unicode is refused like a bad address, naming the variable, never treated as absent.
+fn api_override(value: Option<OsString>) -> Result<Option<String>, String> {
+    value
+        .map(|value| value.into_string().map_err(|_| refused_api()))
+        .transpose()
+}
+
 /// How long one `getUpdates` waits for a message.
 const POLL: Duration = Duration::from_secs(25);
 /// How long the owner's message may take to be answered before the reply says so.
@@ -91,6 +150,12 @@ const NOTIFY_PER_HOUR: u32 = 6;
 const NOTIFY_MAX_PER_HOUR: u32 = 60;
 /// The most event lines in one notification; the rest is counted in a last line.
 const NOTIFY_LINES: usize = 10;
+/// The most characters of a task's answer in its own result message.
+const RESULT_CHARS: usize = 1500;
+/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
+const RESULT_SUFFIX: &str = "… (suite dans l'application)";
+/// The longest `web_url` the opt-in file may name, in characters.
+const WEB_URL_MAX: usize = 200;
 /// How many announced events the state remembers, newest last.
 const NOTIFIED_KEPT: usize = 500;
 /// How many of each kind of event one scan reads, newest first.
@@ -109,8 +174,9 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}}; chat_id, forum and \
-    notify are optional";
+    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>, \
+    \"results\": <true|false>}, \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and \
+    web_url are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -123,6 +189,8 @@ struct RawConfig {
     forum: Option<RawForum>,
     #[serde(default)]
     notify: Option<RawNotify>,
+    #[serde(default)]
+    web_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +208,8 @@ struct RawNotify {
     enabled: bool,
     #[serde(default = "default_per_hour")]
     max_per_hour: u32,
+    #[serde(default)]
+    results: bool,
 }
 
 fn default_per_hour() -> u32 {
@@ -156,6 +226,8 @@ pub struct TelegramConfig {
     /// The forum supergroup, when the owner uses one.
     pub forum: Option<ForumConfig>,
     pub notify: NotifyConfig,
+    /// The web app's address, for task links in notifications; absent keeps the generic hint.
+    pub web_url: Option<String>,
 }
 
 /// The owner's forum supergroup and the persona each of its topics talks to.
@@ -167,12 +239,16 @@ pub struct ForumConfig {
     pub topics: BTreeMap<i64, String>,
 }
 
-/// Whether, and how often, the channel tells the owner's private chat about failures.
+/// Whether, and how often, the channel tells the owner's private chat about failures, and
+/// whether a board-started task's result is sent there too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotifyConfig {
     pub enabled: bool,
     /// The most notification messages per hour.
     pub max_per_hour: u32,
+    /// Whether a board-started task ending done with a text answer sends that answer as its own
+    /// message; off by default, and only meaningful with `enabled`.
+    pub results: bool,
 }
 
 impl Default for NotifyConfig {
@@ -180,6 +256,7 @@ impl Default for NotifyConfig {
         Self {
             enabled: false,
             max_per_hour: NOTIFY_PER_HOUR,
+            results: false,
         }
     }
 }
@@ -190,8 +267,9 @@ impl Default for NotifyConfig {
 /// An unreadable or malformed file, a non-positive owner id, a private chat that is not the
 /// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
 /// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a
-/// notification bound outside 1 to 60. A topic's persona is checked against the host's own
-/// personas when the channel is built ([`PersonaHost::telegram`]).
+/// notification bound outside 1 to 60, or a `web_url` that is not an absolute `http` or `https`
+/// URL with a host, no query or fragment, of at most 200 characters. A topic's persona is
+/// checked against the host's own personas when the channel is built ([`PersonaHost::telegram`]).
 pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     let path = config_dir.join(CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
@@ -263,6 +341,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Some(notify) if (1..=NOTIFY_MAX_PER_HOUR).contains(&notify.max_per_hour) => NotifyConfig {
             enabled: notify.enabled,
             max_per_hour: notify.max_per_hour,
+            results: notify.results,
         },
         Some(_) => {
             return Err(format!(
@@ -270,12 +349,45 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
             ));
         }
     };
+    let web_url = raw
+        .web_url
+        .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
+        .transpose()?;
     Ok(Some(TelegramConfig {
         owner_user_id: raw.owner_user_id,
         private_chat: raw.chat_id,
         forum,
         notify,
+        web_url,
     }))
+}
+
+/// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
+/// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
+/// appended directly.
+fn web_app_url(value: &str) -> Result<String, String> {
+    let refused = || {
+        format!(
+            "web_url is an absolute http or https URL with a host, without query or fragment, \
+             at most {WEB_URL_MAX} characters"
+        )
+    };
+    if value.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused());
+    }
+    let normalized = url.as_str().trim_end_matches('/');
+    if normalized.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    Ok(normalized.to_owned())
 }
 
 /// The conversation Telegram continues in one place: which persona's, and which session.
@@ -358,6 +470,45 @@ struct Alert {
     line: String,
 }
 
+/// One scan's findings: the lines that share one notification message, and the task results
+/// each sent in a message of their own, both oldest first.
+#[derive(Debug, Default)]
+struct Alerts {
+    lines: Vec<Alert>,
+    results: Vec<Alert>,
+}
+
+/// The other key a board-started task attempt can be announced under: its finished line
+/// (`task-end:…`) or its result (`task-result:…`). Once either is announced the attempt is
+/// told, and switching `notify.results` must not tell it again under the other key.
+fn sibling_attempt_key(key: &str) -> Option<String> {
+    if let Some(rest) = key.strip_prefix("task-end:") {
+        Some(format!("task-result:{rest}"))
+    } else {
+        key.strip_prefix("task-result:")
+            .map(|rest| format!("task-end:{rest}"))
+    }
+}
+
+/// Whether `key`, or the other key of the same task attempt, is already in `seen`.
+fn attempt_seen(seen: &[String], key: &str) -> bool {
+    seen.iter().any(|known| known == key)
+        || sibling_attempt_key(key).is_some_and(|sibling| seen.contains(&sibling))
+}
+
+/// Records `key` and, for a task attempt, its other key in `seen`.
+fn mark_seen(seen: &mut Vec<String>, key: &str) {
+    let mut keys = vec![key.to_owned()];
+    if let Some(sibling) = sibling_attempt_key(key) {
+        keys.push(sibling);
+    }
+    for key in keys {
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+    }
+}
+
 struct Inner {
     config: TelegramConfig,
     /// The forum's topics, each with the persona it talks to.
@@ -393,13 +544,22 @@ impl std::fmt::Debug for TelegramChannel {
 impl PersonaHost {
     /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
     /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
-    /// from Telegram.
+    /// from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
     ///
     /// # Errors
-    /// A malformed opt-in file, a topic naming a persona this host does not run, or the file
-    /// without a token.
-    pub fn telegram(&self, token: Option<String>) -> Result<Option<TelegramChannel>, String> {
-        self.telegram_at(token, API, POLL)
+    /// A malformed opt-in file, a topic naming a persona this host does not run, a refused or
+    /// non-Unicode `api` override, or the file without a token.
+    pub fn telegram(
+        &self,
+        token: Option<String>,
+        api: Option<OsString>,
+    ) -> Result<Option<TelegramChannel>, String> {
+        let core = self.core();
+        if config(&core.dirs.config_dir)?.is_none() {
+            return Ok(None);
+        }
+        let api = bot_api(api_override(api)?)?;
+        self.telegram_at(token, &api, POLL)
     }
 
     /// [`PersonaHost::telegram`] against another Bot API address and poll wait: a test's local
@@ -435,6 +595,7 @@ impl PersonaHost {
         };
         let client = reqwest::Client::builder()
             .timeout(poll + Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.without_url().to_string())?;
         Ok(Some(TelegramChannel {
@@ -799,38 +960,85 @@ impl Inner {
         let Some(engine) = self.engine.get().filter(|_| notify.enabled).cloned() else {
             return Ok(());
         };
-        let found = tokio::task::spawn_blocking(move || alerts(&engine))
-            .await
-            .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
+        let web_url = self.config.web_url.clone();
+        let results = notify.results;
+        let found =
+            tokio::task::spawn_blocking(move || alerts(&engine, web_url.as_deref(), results))
+                .await
+                .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
         let now = unix_now();
-        let announce = self.update_state(|state| {
+        let outgoing = self.update_state(|state| {
             let Some(seen) = &mut state.notified else {
-                // First time on: what already failed is the owner's to find in the web app, not
-                // a burst of old news.
-                state.notified = Some(found.iter().map(|alert| alert.key.clone()).collect());
-                return None;
+                // First time on: what already exists is the owner's to find in the web app, not
+                // a burst of old news. Both keys of a task attempt are seeded so switching
+                // results later neither exports an old answer nor repeats its line.
+                let mut seeded = Vec::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    mark_seen(&mut seeded, &alert.key);
+                }
+                state.notified = Some(seeded);
+                return Vec::new();
             };
-            let fresh: Vec<&Alert> = found
-                .iter()
-                .filter(|alert| !seen.contains(&alert.key))
-                .collect();
             state
                 .notices
                 .retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
-            if fresh.is_empty()
-                || state.notices.len() >= usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX)
-            {
+            let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
+            let mut outgoing = Vec::new();
+            let mut marked = false;
+            // Each result is a send of its own, oldest first, one budget slot each; the rest
+            // wait for a later allowed poll.
+            for alert in &found.results {
+                if attempt_seen(seen, &alert.key) {
+                    continue;
+                }
+                if state.notices.len() >= max {
+                    break;
+                }
+                // Marked before it is sent: an announcement is made at most once.
+                mark_seen(seen, &alert.key);
+                state.notices.push(now);
+                marked = true;
+                outgoing.push(alert.line.clone());
+            }
+            let fresh: Vec<&Alert> = found
+                .lines
+                .iter()
+                .filter(|alert| !attempt_seen(seen, &alert.key))
+                .collect();
+            let lines_message = if !fresh.is_empty() && state.notices.len() < max {
+                for alert in &fresh {
+                    mark_seen(seen, &alert.key);
+                }
+                state.notices.push(now);
+                marked = true;
+                let mut lines: Vec<String> = fresh
+                    .iter()
+                    .take(NOTIFY_LINES)
+                    .map(|alert| alert.line.clone())
+                    .collect();
+                if fresh.len() > NOTIFY_LINES {
+                    lines.push(format!(
+                        "and {} more: see the web app.",
+                        fresh.len() - NOTIFY_LINES
+                    ));
+                }
+                Some(lines.join("\n"))
+            } else {
                 // Over the hour's budget the events stay unannounced; the next message that may
                 // go out carries them all.
-                return None;
-            }
-            // Marked before it is sent: an announcement is made at most once.
-            seen.extend(fresh.iter().map(|alert| alert.key.clone()));
+                None
+            };
             // Trim the announced keys but keep every one the current scan still shows: dropping
             // one would let a still-visible event be announced again on the next scan. The scan
             // holds at most a few hundred keys, so the trimmed list stays bounded.
-            if seen.len() > NOTIFIED_KEPT {
-                let visible: HashSet<&str> = found.iter().map(|alert| alert.key.as_str()).collect();
+            if marked && seen.len() > NOTIFIED_KEPT {
+                let mut visible: HashSet<String> = HashSet::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    visible.insert(alert.key.clone());
+                    if let Some(sibling) = sibling_attempt_key(&alert.key) {
+                        visible.insert(sibling);
+                    }
+                }
                 let mut excess = seen.len() - NOTIFIED_KEPT;
                 seen.retain(|key| {
                     if excess > 0 && !visible.contains(key.as_str()) {
@@ -841,21 +1049,12 @@ impl Inner {
                     }
                 });
             }
-            state.notices.push(now);
-            let mut lines: Vec<String> = fresh
-                .iter()
-                .take(NOTIFY_LINES)
-                .map(|alert| alert.line.clone())
-                .collect();
-            if fresh.len() > NOTIFY_LINES {
-                lines.push(format!(
-                    "and {} more: see the web app.",
-                    fresh.len() - NOTIFY_LINES
-                ));
+            if let Some(message) = lines_message {
+                outgoing.push(message);
             }
-            Some(lines.join("\n"))
+            outgoing
         })?;
-        if let Some(text) = announce {
+        for text in outgoing {
             let target = Target {
                 chat_id: self.config.owner_user_id,
                 topic: None,
@@ -1236,10 +1435,12 @@ impl Drop for Claim {
 /// The failures and endings the owner is told about, oldest first: runs that failed or timed
 /// out, the incidents of effects whose outcome is unknown, and the terminal tasks whose last
 /// attempt the board started. Each line holds ids, a cause or state and, for a task, its title,
-/// never a run's handled data, a result, a description or a block reason.
-fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
+/// never a run's handled data, a result, a description or a block reason. With `web_url` set, a
+/// task's line ends at its page in the web app. With `results` on, a board-started task ended
+/// done with a text answer becomes a result of its own instead of a line.
+fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
-    let mut found = Vec::new();
+    let mut found = Alerts::default();
     for (state, shown) in [("failed", "failed"), ("timed_out", "timed out")] {
         let page = engine
             .runs(&RunQuery {
@@ -1250,7 +1451,7 @@ fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
             .map_err(failed)?;
         for run in page.items.into_iter().rev() {
             let cause = run.failure_cause.as_deref().unwrap_or(state);
-            found.push(Alert {
+            found.lines.push(Alert {
                 key: format!("run:{}", run.id),
                 line: format!(
                     "Run {shown}: {} (cause: {}).",
@@ -1273,7 +1474,7 @@ fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
         .rev()
         .filter(|t| t.kind == "incident")
     {
-        found.push(Alert {
+        found.lines.push(Alert {
             key: format!("incident:{}", task.id),
             line: format!(
                 "Incident: an effect's outcome is unknown ({}); resolve it in the web app.",
@@ -1289,17 +1490,90 @@ fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
                 .id
                 .as_deref()
                 .unwrap_or(task.assignee.kind.as_str());
-            found.push(Alert {
+            if results && task.state == "done" {
+                let answer = engine
+                    .task(&task.id)
+                    .map_err(failed)?
+                    .and_then(|detail| detail.result)
+                    .and_then(|result| {
+                        result
+                            .get("answer")
+                            .and_then(|answer| answer.as_str().map(str::to_owned))
+                    })
+                    .filter(|answer| !answer.trim().is_empty());
+                if let Some(answer) = answer {
+                    found.results.push(Alert {
+                        key: format!("task-result:{}:{}", task.id, generation),
+                        line: result_message(persona, &task.title, &answer, &task.id, web_url),
+                    });
+                    continue;
+                }
+            }
+            found.lines.push(Alert {
                 key: format!("task-end:{}:{}", task.id, generation),
-                line: format!(
-                    "{persona} finished: {} ({}); see the task in the web app.",
-                    clip(&task.title, 80),
-                    task.state
-                ),
+                line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
             });
         }
     }
     Ok(found)
+}
+
+/// The web app's address for task `id`, its id percent-encoded as the app's own links do.
+fn task_link(base: &str, id: &str) -> String {
+    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
+}
+
+/// The line announcing a board-started task that ended: the persona, the title and the state,
+/// then where to open it — its page in the web app when `web_url` is set, the generic hint
+/// otherwise.
+fn task_end_line(
+    persona: &str,
+    title: &str,
+    state: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let head = format!("{persona} finished: {} ({state})", clip(title, 80));
+    match web_url {
+        Some(base) => format!("{head}; {}", task_link(base, id)),
+        None => format!("{head}; see the task in the web app."),
+    }
+}
+
+/// A task's answer as its result message shows it: control characters except line breaks
+/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
+fn result_answer(answer: &str) -> String {
+    let cleaned: String = answer
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}{RESULT_SUFFIX}")
+    } else {
+        head
+    }
+}
+
+/// The message carrying a board-started task's result: who finished what, its answer, then the
+/// reference to its page in the web app.
+fn result_message(
+    persona: &str,
+    title: &str,
+    answer: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la fiche dans l'application ({id})"),
+    };
+    format!(
+        "{persona} — {}\n\n{}\n\n{reference}",
+        clip(title, 80),
+        result_answer(answer)
+    )
 }
 
 /// `text` without control characters, cut to `max` characters.
@@ -1500,8 +1774,79 @@ mod tests {
             config.notify,
             NotifyConfig {
                 enabled: false,
-                max_per_hour: 2
+                max_per_hour: 2,
+                results: false,
             }
+        );
+    }
+
+    #[test]
+    fn results_are_off_unless_the_file_asks_for_them() {
+        let default = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert!(!default.notify.results);
+        let asking = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": true}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(asking.notify.enabled);
+        assert!(asking.notify.results);
+    }
+
+    #[test]
+    fn a_web_url_is_an_http_or_https_address_without_query_or_fragment() {
+        for (given, expected) in [
+            ("https://assistant.example/", "https://assistant.example"),
+            ("https://assistant.example", "https://assistant.example"),
+            (
+                "http://127.0.0.1:8711/assistant/",
+                "http://127.0.0.1:8711/assistant",
+            ),
+        ] {
+            let config = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{given}"}}"#
+            ))
+            .unwrap()
+            .unwrap();
+            assert_eq!(config.web_url.as_deref(), Some(expected), "{given}");
+        }
+        for bad in ["ftp://x", "https://x/?a=1", "https://x/#f", "not a url", ""] {
+            let error = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{bad}"}}"#
+            ))
+            .unwrap_err();
+            assert!(error.contains("web_url"), "{bad}: {error}");
+        }
+        let absent = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(absent.web_url, None);
+    }
+
+    #[test]
+    fn a_finished_task_line_ends_at_the_web_task_page_when_configured() {
+        let id = "tâche/1 a-_.!~*'()";
+        let line = task_end_line(
+            "budget",
+            "Pay the invoice",
+            "done",
+            id,
+            Some("https://assistant.example"),
+        );
+        assert!(
+            line.ends_with("https://assistant.example/#taches/t%C3%A2che%2F1%20a-_.!~*'()"),
+            "{line}"
+        );
+        assert!(
+            line.starts_with("budget finished: Pay the invoice (done); "),
+            "{line}"
+        );
+        let unchanged = task_end_line("budget", "Pay the invoice", "done", "task-1", None);
+        assert_eq!(
+            unchanged,
+            "budget finished: Pay the invoice (done); see the task in the web app."
         );
     }
 
@@ -1535,6 +1880,7 @@ mod tests {
                 private_chat: Some(7),
                 forum: None,
                 notify: NotifyConfig::default(),
+                web_url: None,
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -1652,6 +1998,7 @@ mod tests {
                 private_chat: Some(7),
                 forum: None,
                 notify: NotifyConfig::default(),
+                web_url: None,
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -1670,5 +2017,95 @@ mod tests {
         assert!(!inner.callback_is_owners(&callback(7, 8, false)));
         assert!(!inner.callback_is_owners(&callback(7, 7, true)));
         assert!(!inner.callback_is_owners(&json!({"from": {"id": 7}})));
+    }
+
+    #[test]
+    fn the_bot_api_override_takes_only_a_loopback_http_address() {
+        assert_eq!(bot_api(None).unwrap(), API);
+        for (given, expected) in [
+            ("http://127.0.0.1:9", "http://127.0.0.1:9"),
+            ("http://[::1]:9/", "http://[::1]:9"),
+        ] {
+            assert_eq!(bot_api(Some(given.to_owned())).unwrap(), expected);
+        }
+        for bad in [
+            "https://api.telegram.org",
+            "http://example.com:9",
+            "http://127.0.0.1.example.com:9",
+            "http://user@127.0.0.1:9",
+            "http://127.0.0.1:9/x",
+            "http://127.0.0.1:9?a=b",
+            "ftp://127.0.0.1:9",
+            "",
+        ] {
+            let error = bot_api(Some(bad.to_owned())).unwrap_err();
+            assert!(error.contains(API_ENV), "{bad}: {error}");
+            assert!(error.contains("loopback http address"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn telegram_reference_and_answer_boundaries() {
+        let base = web_app_url("https://example.org/a/b/").unwrap();
+        assert_eq!(
+            task_link(&base, "a /?#é"),
+            "https://example.org/a/b/#taches/a%20%2F%3F%23%C3%A9"
+        );
+        let text = "é".repeat(1500);
+        assert_eq!(result_answer(&format!("\r\t{text}")), text);
+        assert_eq!(
+            result_answer(&format!("{text}x")),
+            format!("{text}… (suite dans l'application)")
+        );
+        assert_eq!(result_answer("a\nb\u{7f}"), "a\nb");
+        for url in ["https://x/?", "http://x/#", "file:///x", ""] {
+            assert!(web_app_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn telegram_override_never_selects_an_external_origin() {
+        for host in [
+            "localhost",
+            "[::ffff:127.0.0.1]",
+            "127.0.0.1@evil.example",
+            "127.0.0.1.example",
+            "%65vil.example",
+        ] {
+            let url = format!("http://{host}:8123");
+            assert!(bot_api(Some(url.clone())).is_err(), "{url}");
+        }
+        for host in ["127.0.0.1", "[::1]"] {
+            let url = format!("http://{host}:80");
+            assert!(bot_api(Some(url.clone())).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_web_url_is_at_most_200_characters() {
+        let prefix = "https://example.org/";
+        let allowed = format!("{prefix}{}", "a".repeat(200 - prefix.len()));
+        assert_eq!(allowed.chars().count(), 200);
+        assert_eq!(web_app_url(&allowed).unwrap(), allowed);
+        let too_long = format!("{allowed}a");
+        let error = web_app_url(&too_long).unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+        let error = written(&format!(
+            r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{too_long}"}}"#
+        ))
+        .unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+    }
+
+    #[test]
+    fn a_bot_api_override_must_be_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_vec(vec![0xff]);
+        let error = api_override(Some(bad)).unwrap_err();
+        assert!(error.contains(API_ENV), "{error}");
+        assert!(error.contains("loopback http address"), "{error}");
+        assert_eq!(api_override(None).unwrap(), None);
+        let value = api_override(Some("http://127.0.0.1:9".into())).unwrap();
+        assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
     }
 }

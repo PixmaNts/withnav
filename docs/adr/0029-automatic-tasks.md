@@ -90,3 +90,14 @@ which blocks the task; host tests pin it. A call the flow judges read-only still
 rule, and its arguments leave the machine (a search query can carry text from the task): the
 flow's judgement, not a deterministic check, is the limit there, as everywhere since ADR 0015. With Telegram's `notify` on, the owner is told when such a task (or any task the
 board started) ends; the line carries its title and state, never its result.
+
+## Amendment (2026-12-19): the owner may receive results on Telegram
+
+The notice that an automatic task ended carried only its title and state, so that nothing a task
+handled left the machine through Telegram. The campaign's reference scenario needs the persona's
+answer to reach the owner where they are. `notify.results` in `config/telegram.json` now sends the
+answer of a task the board started and that ended `done`, clipped to 1 500 characters, with a
+link to the task when `web_url` is set. It is off by default because the answer then goes through
+Telegram's servers; switching it on is the owner's choice, made once for every automatic task.
+Other endings of a board-started task keep the one-line notice; tasks started by hand send nothing.
+Switching results on later never sends the answers of tasks that already ended.

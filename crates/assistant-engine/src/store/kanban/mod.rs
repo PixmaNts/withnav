@@ -292,7 +292,9 @@ impl Store {
                 {
                     return Ok(UpdateResult::Refused);
                 }
-                let applied = apply_state_update_inner(
+                // No workflow is woken here: the owner-done wake is owed only for a task that
+                // goes from to do to done, and this one leaves a wait.
+                return apply_state_update_inner(
                     tx,
                     StateUpdate {
                         task_id: edit.id.clone(),
@@ -302,21 +304,7 @@ impl Store {
                     },
                     None,
                     None,
-                )?;
-                if let UpdateResult::Applied { revision } = applied {
-                    wake_on_owner_done(
-                        tx,
-                        &wake,
-                        &edit.id,
-                        &kind,
-                        &state,
-                        edit.state,
-                        current,
-                        revision,
-                    )?;
-                    return Ok(UpdateResult::Applied { revision });
-                }
-                return Ok(applied);
+                );
             }
             let entering_or_editing_wait = edit.state == TaskState::Waiting;
             if (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))

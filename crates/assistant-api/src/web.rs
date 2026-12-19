@@ -743,6 +743,14 @@ pub struct Graph {
     pub edges: Vec<GraphEdge>,
 }
 
+/// One set of a workflow's cross-run memory: how many keys it holds and the last key added.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SeenSet {
+    pub set: String,
+    pub count: u64,
+    pub last_key: String,
+}
+
 /// One workflow with its active version's graph and declared outputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowDetail {
@@ -754,6 +762,9 @@ pub struct WorkflowDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<Graph>,
     pub outputs: Vec<OutputDeclaration>,
+    /// Each set of the workflow's cross-run memory, ordered by set name; empty when none.
+    #[serde(default)]
+    pub seen: Vec<SeenSet>,
 }
 
 /// A run as its list shows it.

@@ -635,6 +635,35 @@ export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
 }
 
 /** One workflow `ask` step: the context expression shown to the owner and the options the card offers. */
+/** One `seen` step: its workflow set, whether it checks or adds the key, and the key expression. */
+export type SeenStepSpec = { step: string; set: string; mode: "check" | "add"; key: string }
+const SEEN_SET = /^[a-z0-9_]{1,32}$/
+
+/** A `seen` step as the engine validates it, or null when the step does not carry that shape. */
+export function seenStep(step: unknown): SeenStepSpec | null {
+  if (!isObject(step) || typeof step.id !== "string" || !step.id || !("seen" in step)) return null
+  const seen = objectValue(step.seen)
+  if (!seen || Object.keys(seen).some((key) => !["set", "key", "mode"].includes(key))) return null
+  if (typeof seen.set !== "string" || !SEEN_SET.test(seen.set) || typeof seen.key !== "string" || !seen.key.trim()
+    || (seen.mode !== "check" && seen.mode !== "add")) return null
+  return { step: step.id, set: seen.set, mode: seen.mode, key: seen.key }
+}
+
+/** Every `seen` step of a definition at any depth; null when the text is not a definition or a seen step is malformed. */
+export function seenSteps(definition: string): { steps: SeenStepSpec[] } | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+  const steps: SeenStepSpec[] = []
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step) || !("seen" in step)) continue
+    const spec = seenStep(step)
+    if (!spec) return null
+    steps.push(spec)
+  }
+  return { steps }
+}
+
 export type AskStepSpec = { step: string; context: string; options: string[]; urgent: boolean }
 
 /**
@@ -817,7 +846,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -881,10 +910,13 @@ export type CronWake = {
 export const CRON_KIND = "clock.cron@1"
 export type GraphNode = { id: string; kind: string; label: string }
 export type GraphEdge = { from: string; to: string; label?: string }
+/** One set of a workflow's cross-run memory: its key count and last key added. */
+export type SeenSet = { set: string; count: number; last_key: string }
 export type WorkflowDetail = WorkflowItem & {
   definition_hash?: string
   graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
   outputs: { name: string; type: string }[]
+  seen?: SeenSet[]
 }
 export type WorkflowDefinition = { definition: Record<string, unknown>; persona: string; version: number }
 export type RunItem = {
@@ -944,7 +976,8 @@ function workflowDetail(v: Record<string, unknown>): WorkflowDetail | null {
     nodes: objects(v.graph.nodes).map((n) => ({ id: str(n.id) ?? "", kind: str(n.kind) ?? "", label: str(n.label) ?? "" })),
     edges: objects(v.graph.edges).map((e) => ({ from: str(e.from) ?? "", to: str(e.to) ?? "", label: str(e.label) })),
   } : undefined
-  return { ...item, definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })) }
+  return { ...item, definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
+    seen: objects(v.seen).map((s) => ({ set: str(s.set) ?? "", count: num(s.count) ?? 0, last_key: str(s.last_key) ?? "" })) }
 }
 
 function runItem(v: unknown): RunItem | null {

@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, stepFailureWords,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords,
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
@@ -302,6 +302,12 @@ const INITIAL_ZOOM = 0.85
 const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
+/** A workflow's last seen key as its page shows it: at most 80 characters, then an ellipsis. */
+export function clipSeenKey(key: string): string {
+  const characters = Array.from(key)
+  return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
+}
+
 function WorkflowPage({ id, wide, onSignedOut, sourceKey }: { id: string; wide: boolean; onSignedOut: () => void; sourceKey?: string }) {
   const loadOne = useCallback(() => getWorkflow(id), [id])
   const [load, read] = useRead(loadOne, onSignedOut)
@@ -561,6 +567,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const decisionBranches = objectValue(decision?.answers)
   const ask = node?.kind === "agent" ? agentAsk(step) : null
   const transform = node?.kind === "transform" ? transformAsk(step) : null
+  const seen = node?.kind === "seen" ? seenStep(step) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
@@ -596,6 +603,14 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                  <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
                </div>
                : transform ? <div data-section="transform-settings" className="flex flex-col gap-2"><TransformAskFacts ask={transform} /><p className="m-0 text-muted-foreground">{TRANSFORM_LIMITS}</p></div>
+               : seen ? <div data-section="seen-settings" className="flex flex-col gap-2">
+                <Facts rows={[
+                  ["Étape", <code className="font-mono">{seen.step}</code>],
+                  ["Ensemble", <code className="font-mono">{seen.set}</code>],
+                  ["Mode", seen.mode === "check" ? "vérifie si la clé est connue" : "ajoute la clé"],
+                  ["Clé", <code className="font-mono">{seen.key}</code>],
+                ]} />
+              </div>
               : node.kind === "decide" ? <DecisionFacts step={step} decision={decision} branches={decisionBranches} run={run} />
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
@@ -656,6 +671,15 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           ]} />
           {w.outputs.length > 0 && <Part title="Sorties déclarées">
             <Facts rows={w.outputs.map((output) => [output.name, output.type])} />
+          </Part>}
+          {(w.seen?.length ?? 0) > 0 && <Part title="Mémoire entre exécutions">
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {w.seen!.map((entry) => (
+                <li key={entry.set} data-seen-summary={entry.set} className="m-0 [overflow-wrap:anywhere]">
+                  <code className="font-mono">{entry.set}</code> : {entry.count} {entry.count === 1 ? "clé" : "clés"}, dernière : <code className="font-mono">{clipSeenKey(entry.last_key)}</code>
+                </li>
+              ))}
+            </ul>
           </Part>}
         </>}
         <Part title="Droits déclarés par le workflow">

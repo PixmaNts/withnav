@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
@@ -137,6 +137,33 @@ export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
     <dt className="text-muted-foreground">Sortie attendue</dt><dd data-transform-result className="m-0">{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.{name}</code> ({type})</span>)}</dd>
     <dt className="text-muted-foreground">Plafonds</dt><dd data-transform-limits className="m-0">{transformLimits(ask.limits)}</dd>
   </dl>
+}
+
+/** The cross-run sets a change card's workflow reads or adds keys to, or why the page cannot show them. */
+function SeenRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const read = seenSteps(card.change.definition)
+  if (!read) return <p role="alert" data-seen-check="unreadable" className="m-0 text-meta text-destructive">Mémoire entre exécutions illisible : cette page ne peut pas montrer les ensembles de clés du workflow.</p>
+  if (!read.steps.length) return null
+  const sets = new Map<string, { reads: boolean; adds: boolean }>()
+  for (const spec of read.steps) {
+    const entry = sets.get(spec.set) ?? { reads: false, adds: false }
+    if (spec.mode === "check") entry.reads = true
+    else entry.adds = true
+    sets.set(spec.set, entry)
+  }
+  return (
+    <section data-section="card-seen" aria-label="Mémoire entre exécutions" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Mémoire entre exécutions</p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {[...sets].map(([set, { reads, adds }]) => (
+          <li key={set} data-seen-set={set} className="border-t pt-2 first:border-t-0 first:pt-0">
+            <p className="m-0">{reads && adds ? `Lit et ajoute des clés dans « ${set} »` : reads ? `Lit des clés dans « ${set} »` : `Ajoute des clés dans « ${set} »`}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }
 
 function TransformRequest({ card }: { card: EngineCard }) {
@@ -518,6 +545,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
            <ToolRequest card={card} />
            <AgentRequest card={card} />
            <TransformRequest card={card} />
+           <SeenRequest card={card} />
           <WaitsRequest card={card} />
           <AskStepsRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>

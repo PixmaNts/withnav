@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
@@ -17,6 +17,7 @@ const KINDS = new Map([
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
   ["ask", { label: "Vous demander", icon: QuestionIcon, tone: "text-warn", idle: "Attend votre réponse" }],
   ["find_tasks", { label: "Chercher", icon: MagnifyingGlassIcon, tone: "text-sub", idle: "Cherche des tâches" }],
+  ["seen", { label: "Mémoire", icon: CheckSquareIcon, tone: "text-sub", idle: "Retient ou vérifie une clé" }],
   ["wait", { label: "Attendre", icon: ClockIcon, tone: "text-muted-foreground", idle: "Attend" }],
   ["schedule", { label: "Planifier", icon: BellIcon, tone: "text-sub", idle: "Planifie un rappel" }],
 ])
@@ -50,6 +51,11 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
     if (args) return `N1 : ${Object.keys(args).length ? Object.keys(args).join(", ") : "aucune donnée"}`
     const program = transform?.program
     return typeof program === "string" && program.split("\n")[0].length <= 80 ? program.split("\n")[0] : "Transformation N1"
+  }
+  if (node.kind === "seen") {
+    const seen = objectValue(step?.seen)
+    const set = typeof seen?.set === "string" ? seen.set : "?"
+    return seen?.mode === "add" ? `Ajoute une clé dans « ${set} »` : `Vérifie une clé dans « ${set} »`
   }
   const question = objectValue(step?.[node.kind])?.question
   return typeof question === "string" ? question : node.label

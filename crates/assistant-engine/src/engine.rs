@@ -14,8 +14,8 @@ use time::OffsetDateTime;
 
 use assistant_api::web::{
     CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT,
-    OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery,
-    WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+    OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, TaskDetail, TaskItem,
+    TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -445,13 +445,28 @@ impl Engine {
         })
     }
 
-    /// One workflow with the graph and declared outputs of its active version.
+    /// One workflow with the graph and declared outputs of its active version and its cross-run
+    /// memory summary.
     pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
         let now_ms = self.now_ms();
-        Ok(self
+        let Some(mut detail) = self
             .store
             .workflow_detail(id.to_owned())?
-            .map(|row| workflow(row, now_ms)))
+            .map(|row| workflow(row, now_ms))
+        else {
+            return Ok(None);
+        };
+        detail.seen = self
+            .store
+            .seen_summary(id.to_owned())?
+            .into_iter()
+            .map(|entry| SeenSet {
+                set: entry.set,
+                count: entry.count,
+                last_key: entry.last_key,
+            })
+            .collect();
+        Ok(Some(detail))
     }
 
     /// One workflow's active version as stored, with its persona: `None` when the workflow is
@@ -621,6 +636,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             .as_ref()
             .map(|(_, definition)| workflows::outputs(definition))
             .unwrap_or_default(),
+        seen: Vec::new(),
     }
 }
 

@@ -865,6 +865,61 @@ async fn the_owner_reads_a_workflows_stored_definition() {
     .await;
 }
 
+// Given an approved workflow that adds each sample invoice's reference to its `offers` set
+// When a sample invoice runs, and before it ran
+// Then the workflow detail's `seen` carries no set before, and after the run the set's count and
+//   last key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "memoire-factures", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "retiens", "seen": {
+            "set": "offers", "key": "event.payload.reference", "mode": "add"
+        }}]
+    });
+    let card = match host
+        .engine
+        .propose_workflow(serde_json::to_vec(&definition).unwrap())
+        .await
+        .unwrap()
+    {
+        assistant_engine::Proposal::Proposed { card, .. } => card,
+        other => panic!("refused: {other:?}"),
+    };
+    let approve = json!({"option": "approve", "binding": card.binding}).to_string();
+    let path = format!("/api/v1/cards/{}/answer", card.id);
+    assert_eq!(
+        host.send("POST", &path, &approve, &owner).await.status(),
+        StatusCode::OK
+    );
+    let with = [("cookie", cookie.as_str())];
+    let before = json_body(host.get("/api/v1/workflows/memoire-factures", &with).await).await;
+    assert_eq!(before["seen"], json!([]));
+    let invoice = json!({
+        "reference": "F-MEM-1", "supplier": "EDF", "amount_cents": 8200, "issued_on": "2026-12-01"
+    })
+    .to_string();
+    let response = host
+        .send("POST", "/api/v1/demo/invoices", &invoice, &owner)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(json_body(response).await["runs_finished"], json!(1));
+    let after = json_body(host.get("/api/v1/workflows/memoire-factures", &with).await).await;
+    assert_eq!(
+        after["seen"],
+        json!([{"set": "offers", "count": 1, "last_key": "F-MEM-1"}])
+    );
+}
+
 // Given a workflow approved at version 1 and modified to version 2
 // When the history is read with the cookie, the bearer and no credential
 // Then the owner and the bearer get the versions newest first with the active one, hash, base and

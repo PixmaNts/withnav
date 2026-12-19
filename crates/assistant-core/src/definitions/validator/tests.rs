@@ -94,19 +94,6 @@ fn unresolved_execution_and_scope_are_refused() {
     );
 }
 
-#[test]
-fn unsupported_steps_cannot_be_enabled_by_caller() {
-    let mut ctx = context();
-    ctx.supported_kinds = &["find_tasks", "decide", "output"];
-    let find = r#"[{"id":"a","find_tasks":{"where":"True","none":[],"one":[],"several":[]}}]"#;
-    let errors = validate(&document(find, "{}", "[]"), &ctx);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/find_tasks")
-    );
-}
-
 /// A context that runs `ask` and `output` steps over the approved invoice kind.
 fn ask_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
     let mut ctx = task_context(schemas);
@@ -1393,6 +1380,202 @@ fn a_task_step_find_waiting_for_outside_its_rules_is_refused_at_its_path() {
             "{fields}: {code} {path}: {errors:?}"
         );
     }
+}
+
+fn find_tasks_context() -> Context<'static> {
+    let mut ctx = task_context(&[]);
+    ctx.supported_kinds = &["output", "task", "find_tasks"];
+    ctx
+}
+
+// Given an engine that runs `find_tasks`, `task` and `output` steps
+// When a routed find names criteria and exposes its result to the update inside `one` only
+// Then it validates
+#[test]
+fn a_find_tasks_step_routes_and_exposes_its_result_only_inside_one() {
+    let ctx = find_tasks_context();
+    let steps = serde_json::json!([
+        {"id": "match", "find_tasks": {
+            "category": "'factures'",
+            "waiting_for": {"reference": "'F-1'"},
+            "none": [{"id": "no_match", "output": {"found": "False"}}],
+            "one": [
+                {"id": "close", "task": {
+                    "update": "match.task_id", "state": "'done'", "revision": "match.revision"}},
+                {"id": "one_match", "output": {"found": "True"}}
+            ],
+            "several": [{"id": "many", "output": {"found": "False"}}]
+        }}
+    ]);
+    assert_eq!(
+        validate(
+            &document(&steps.to_string(), r#"{"found":{"type":"boolean"}}"#, "[]"),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given the same engine
+// When `find_tasks` exposes its result inside `none`, inside `several` or after the step, names
+//   no criterion, names a bad waiting key or a state conflicting with waiting_for, keeps the
+//   reserved where condition, or lacks a block
+// Then each is refused at its path
+#[test]
+fn a_find_tasks_step_outside_its_rules_is_refused_at_its_path() {
+    let ctx = find_tasks_context();
+    let cases: Vec<(Value, &str, &str)> = vec![
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "category": "'c'",
+                "none": [{"id": "bad", "output": {"found": "match.task_id"}}],
+                "one": [], "several": []}}]),
+            "n0.unknown_name",
+            "/steps/0/find_tasks/none/0/output/found",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "category": "'c'",
+                "none": [], "one": [],
+                "several": [{"id": "bad", "output": {"found": "match.revision"}}]}}]),
+            "n0.unknown_name",
+            "/steps/0/find_tasks/several/0/output/found",
+        ),
+        (
+            serde_json::json!([
+                {"id": "match", "find_tasks": {
+                    "category": "'c'", "none": [], "one": [], "several": []}},
+                {"id": "after", "output": {"found": "match.task_id"}}
+            ]),
+            "n0.unknown_name",
+            "/steps/1/output/found",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "none": [], "one": [], "several": []}}]),
+            "task_find_criteria",
+            "/steps/0/find_tasks",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "category": "'c'", "waiting_for": {"Bad-Name": "'x'"},
+                "none": [], "one": [], "several": []}}]),
+            "invalid_task_waiting_for_name",
+            "/steps/0/find_tasks/waiting_for/Bad-Name",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "waiting_for": {"reference": "'F-1'"}, "state": "'todo'",
+                "none": [], "one": [], "several": []}}]),
+            "task_find_state_waiting",
+            "/steps/0/find_tasks/state",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "where": "True", "category": "'c'",
+                "none": [], "one": [], "several": []}}]),
+            "schema",
+            "/steps/0",
+        ),
+        (
+            serde_json::json!([{"id": "match", "find_tasks": {
+                "category": "'c'", "none": [], "one": []}}]),
+            "schema",
+            "/steps/0",
+        ),
+    ];
+    for (steps, code, path) in cases {
+        let errors = validate(
+            &document(&steps.to_string(), r#"{"found":{"type":"string"}}"#, "[]"),
+            &ctx,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == code && e.path.starts_with(path)),
+            "{code} {path}: {errors:?}"
+        );
+    }
+}
+
+// Given a context that does not run `find_tasks`
+// When a definition carries a valid routed find
+// Then it is refused as an unregistered executor at the step
+#[test]
+fn a_find_tasks_step_is_refused_without_a_context_that_runs_it() {
+    let ctx = task_context(&[]);
+    let steps = serde_json::json!([{"id": "match", "find_tasks": {
+        "category": "'c'", "none": [], "one": [], "several": []}}]);
+    let errors = validate(&document(&steps.to_string(), "{}", "[]"), &ctx);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/find_tasks"),
+        "{errors:?}"
+    );
+}
+
+// Given an engine that runs `find_tasks`
+// When an output is written in all three blocks, and when it is written in only one block
+// Then the three-arm join counts it on every route only in the first case
+#[test]
+fn find_tasks_output_coverage_joins_its_three_arms() {
+    let ctx = find_tasks_context();
+    let every = serde_json::json!([{"id": "match", "find_tasks": {
+        "category": "'c'",
+        "none": [{"id": "n", "output": {"found": "False"}}],
+        "one": [{"id": "o", "output": {"found": "True"}}],
+        "several": [{"id": "s", "output": {"found": "False"}}]
+    }}]);
+    assert_eq!(
+        validate(
+            &document(&every.to_string(), r#"{"found":{"type":"boolean"}}"#, "[]"),
+            &ctx
+        ),
+        vec![]
+    );
+    let partial = serde_json::json!([{"id": "match", "find_tasks": {
+        "category": "'c'",
+        "none": [{"id": "n", "output": {"found": "False"}}],
+        "one": [], "several": []
+    }}]);
+    let errors = validate(
+        &document(
+            &partial.to_string(),
+            r#"{"found":{"type":"boolean"}}"#,
+            "[]",
+        ),
+        &ctx,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "output_not_on_every_route" && e.path == "/outputs/found"),
+        "{errors:?}"
+    );
+}
+
+// Given an engine that runs `task` and `output` steps
+// When a plain task.find is followed by a step reading its task id
+// Then the definition still validates and the result is still readable
+#[test]
+fn a_task_find_result_is_still_readable_by_the_next_step() {
+    let ctx = task_context(&[]);
+    let steps = serde_json::json!([
+        {"id": "found", "task": {"find": {"category": "'c'"}}},
+        {"id": "record", "output": {"found_id": "found.task_id"}}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"found_id":{"type":"string"}}"#,
+                "[]"
+            ),
+            &ctx
+        ),
+        vec![]
+    );
 }
 
 // Given the engine's approved demonstration invoice kind

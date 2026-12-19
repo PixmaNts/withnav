@@ -230,9 +230,12 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "find_tasks": {
-          "type": "object", "additionalProperties": false, "required": ["where", "none", "one", "several"],
+          "type": "object", "additionalProperties": false, "required": ["none", "one", "several"],
           "properties": {
-            "where": { "type": "string" },
+            "state": { "type": "string", "minLength": 1 },
+            "assignee": { "type": "string", "minLength": 1 },
+            "category": { "type": "string", "minLength": 1 },
+            "waiting_for": { "type": "object", "additionalProperties": { "type": "string" } },
             "none": { "$ref": "#/$defs/block" },
             "one": { "$ref": "#/$defs/block" },
             "several": { "$ref": "#/$defs/block" }

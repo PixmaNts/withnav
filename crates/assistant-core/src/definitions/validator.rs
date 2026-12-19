@@ -34,7 +34,7 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 9] = [
+const CHECKED_EXECUTORS: [&str; 10] = [
     "output",
     "task",
     "if",
@@ -44,6 +44,7 @@ const CHECKED_EXECUTORS: [&str; 9] = [
     "decide",
     "transform",
     "ask",
+    "find_tasks",
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
@@ -678,16 +679,12 @@ fn walk(
                 }
             }
             if key == "find_tasks" {
-                let expression_path = ptr(&node_path, "where");
-                let expr = scope::Expression {
-                    text: node["where"].as_str().unwrap_or_default(),
-                    path: &expression_path,
-                    step_id: id,
-                    kind: scope::ExpressionKind::Condition,
-                };
-                if let Err(d) = checked(walker, &expr) {
-                    errors.push(d);
-                }
+                let criteria: serde_json::Map<String, Value> = node
+                    .iter()
+                    .filter(|(name, _)| !["none", "one", "several"].contains(&name.as_str()))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                task_find_criteria(walker, &criteria, &node_path, id, errors);
             }
             let branches: Vec<(&str, &Value)> = match key {
                 "decide" => node["answers"]
@@ -777,13 +774,17 @@ fn walk(
             if key == "decide" {
                 expose(&mut inside, step, output_schemas);
             }
-            let branch_walker = Walker {
-                context,
-                checker: outer.checker,
-                scope: &inside,
-            };
             let mut arm_writes = Vec::new();
             for (name, branch) in branches {
+                let mut branch_scope = inside.clone();
+                if key == "find_tasks" && name == "one" {
+                    expose(&mut branch_scope, step, output_schemas);
+                }
+                let branch_walker = Walker {
+                    context,
+                    checker: outer.checker,
+                    scope: &branch_scope,
+                };
                 let base = if key == "decide" {
                     ptr(&node_path, "answers")
                 } else if key == "ask" && name != "on_refused" {
@@ -850,6 +851,9 @@ fn walk(
         }
         if let Some(body) = step.pointer("/loop/do").and_then(Value::as_array) {
             for body_step in body {
+                if body_step.get("find_tasks").is_some() {
+                    continue;
+                }
                 if let Some(ty) = blocks::result_type(body_step, output_schemas)
                     && let Some(name) = body_step["id"].as_str()
                 {
@@ -860,7 +864,9 @@ fn walk(
                 }
             }
         }
-        expose(&mut visible, step, output_schemas);
+        if step.get("find_tasks").is_none() {
+            expose(&mut visible, step, output_schemas);
+        }
     }
 }
 
@@ -1043,11 +1049,7 @@ fn task_waiting_for(
     }
 }
 
-/// Check a `task` step that looks one task up: each field it names is a text expression, so the
-/// driver never has to guess what a non-text value meant, and a structured wait follows the same
-/// rules as on creation. A `waiting_for` find already selects waiting tasks, so `state` together
-/// with it may only be the literal `'waiting'`. The schema already refuses a find that names no
-/// field at all, because that would select the whole board.
+/// Check a `task` step that looks one task up: its criteria follow [`task_find_criteria`].
 fn task_find(
     walker: &Walker<'_>,
     find: &serde_json::Map<String, Value>,
@@ -1055,9 +1057,32 @@ fn task_find(
     id: &str,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
-    if let Some(waiting_for) = find.get("waiting_for") {
+    task_find_criteria(walker, find, path, id, errors);
+}
+
+/// Check a task lookup's criteria, shared by `task.find` and `find_tasks`: at least one
+/// criterion, each field it names is a text expression, so the driver never has to guess what a
+/// non-text value meant, and a structured wait follows the same rules as on creation. A
+/// `waiting_for` find already selects waiting tasks, so `state` together with it may only be the
+/// literal `'waiting'`.
+fn task_find_criteria(
+    walker: &Walker<'_>,
+    criteria: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    if criteria.is_empty() {
+        errors.push(diag(
+            "task_find_criteria",
+            path,
+            Some(id),
+            "a find step names at least one criterion: state, assignee, category or waiting_for",
+        ));
+    }
+    if let Some(waiting_for) = criteria.get("waiting_for") {
         task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
-        if let Some(state) = find.get("state")
+        if let Some(state) = criteria.get("state")
             && state.as_str().map(str::trim) != Some("'waiting'")
         {
             errors.push(diag(
@@ -1068,7 +1093,7 @@ fn task_find(
             ));
         }
     }
-    for (name, expression) in find {
+    for (name, expression) in criteria {
         if name == "waiting_for" {
             continue;
         }

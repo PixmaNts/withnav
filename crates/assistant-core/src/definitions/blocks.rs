@@ -40,6 +40,11 @@ pub fn arms(step: &Value) -> Vec<(&str, &Value)> {
             arms.push(("on_refused", refused));
         }
         arms
+    } else if step.get("find_tasks").is_some() {
+        ["none", "one", "several"]
+            .iter()
+            .map(|name| (*name, &step["find_tasks"][*name]))
+            .collect()
     } else {
         vec![]
     }
@@ -75,6 +80,8 @@ pub fn readable(id: &str) -> bool {
 /// when it has none to read. Only fields the engine itself writes are exposed:
 /// - a `task` step that creates or finds: `task_id`, the id of the task it created or named, and
 ///   `revision`, the revision the task is at when the step commits (0 for a just-created task);
+/// - a `find_tasks` step: `task_id` and `revision` of the task its `one` route found. The result
+///   exists only on that route, and the validator exposes it inside `one` only;
 /// - a `task` step that updates: `task_id` and `state`, the id it moved and the state it asked
 ///   for, so a later step can name the same task again;
 /// - an `if` step: `condition`, the value it took;
@@ -91,7 +98,10 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
             ("task_id".to_owned(), schema::Type::Str),
             ("state".to_owned(), schema::Type::Str),
         ])
-    } else if step.pointer("/task/find").is_some() || step.pointer("/task/create").is_some() {
+    } else if step.pointer("/task/find").is_some()
+        || step.pointer("/task/create").is_some()
+        || step.get("find_tasks").is_some()
+    {
         BTreeMap::from([
             ("task_id".to_owned(), schema::Type::Str),
             ("revision".to_owned(), schema::Type::Int),
@@ -217,6 +227,43 @@ mod tests {
             assert_eq!(fields["task_id"], schema::Type::Str);
             assert_eq!(fields["revision"], schema::Type::Int);
         }
+    }
+
+    #[test]
+    fn a_find_tasks_step_arms_are_none_one_several_and_rejoin_the_next_step() {
+        let steps = json!([
+            {"id": "match", "find_tasks": {
+                "category": "'c'",
+                "none": [{"id": "n", "output": {}}],
+                "one": [{"id": "o1", "output": {}}, {"id": "o2", "output": {}}],
+                "several": [{"id": "s", "output": {}}]
+            }},
+            {"id": "after", "output": {}}
+        ]);
+        let arms: Vec<_> = arms(&steps[0]).iter().map(|(name, _)| *name).collect();
+        assert_eq!(arms, ["none", "one", "several"]);
+        let ids: Vec<_> = all(&steps).iter().map(|step| step["id"].clone()).collect();
+        assert_eq!(ids, ["match", "n", "o1", "o2", "s", "after"]);
+        let next = |id: &str| locate(&steps, id).map(|located| located.then);
+        assert_eq!(next("match"), Some(Some("after")));
+        assert_eq!(next("n"), Some(Some("after")));
+        assert_eq!(next("o1"), Some(Some("o2")));
+        assert_eq!(next("o2"), Some(Some("after")));
+        assert_eq!(next("s"), Some(Some("after")));
+        assert_eq!(next("after"), Some(None));
+    }
+
+    #[test]
+    fn a_find_tasks_step_result_exposes_its_task_id_and_revision() {
+        let step = json!({"id": "match", "find_tasks": {
+            "category": "'c'", "none": [], "one": [], "several": []}});
+        let schema::Type::Object(fields) =
+            result_type(&step, &serde_json::Map::new()).expect("find_tasks result is an object")
+        else {
+            panic!("find_tasks result is typed as an object");
+        };
+        assert_eq!(fields["task_id"], schema::Type::Str);
+        assert_eq!(fields["revision"], schema::Type::Int);
     }
 
     #[test]

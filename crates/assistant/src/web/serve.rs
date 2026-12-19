@@ -66,7 +66,7 @@ pub async fn serve(
     let telegram = personas
         .telegram(
             std::env::var(crate::telegram::TOKEN_ENV).ok(),
-            std::env::var(crate::telegram::API_ENV).ok(),
+            std::env::var_os(crate::telegram::API_ENV),
         )
         .map_err(anyhow::Error::msg)?
         .map(|channel| channel.with_engine(engine.clone()));

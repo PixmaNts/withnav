@@ -43,6 +43,7 @@
 //! switched on is never announced.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
@@ -88,30 +89,41 @@ const API: &str = "https://api.telegram.org";
 /// The Bot API address: [`API`], or the override from [`API_ENV`] when set. The override exists
 /// for a test's local fake, so it is accepted only as a loopback `http` address without path,
 /// query, fragment or user info; anything else refuses the channel rather than send the token
-/// elsewhere.
+/// elsewhere. An explicit default port is normalized away by the URL parser, so the scheme's
+/// known default counts as the port.
 fn bot_api(api: Option<String>) -> Result<String, String> {
     let Some(api) = api else {
         return Ok(API.to_owned());
     };
-    let refused = || {
-        format!(
-            "{API_ENV} accepts only a loopback http address \
-             (http://127.0.0.1:<port> or http://[::1]:<port>)"
-        )
-    };
-    let url = reqwest::Url::parse(&api).map_err(|_| refused())?;
+    let url = reqwest::Url::parse(&api).map_err(|_| refused_api())?;
     let ok = url.scheme() == "http"
         && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
-        && url.port().is_some()
+        && url.port_or_known_default().is_some()
         && url.username().is_empty()
         && url.password().is_none()
         && matches!(url.path(), "" | "/")
         && url.query().is_none()
         && url.fragment().is_none();
     if !ok {
-        return Err(refused());
+        return Err(refused_api());
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// A refused value for [`API_ENV`]: only a loopback `http` address is accepted.
+fn refused_api() -> String {
+    format!(
+        "{API_ENV} accepts only a loopback http address \
+         (http://127.0.0.1:<port> or http://[::1]:<port>)"
+    )
+}
+
+/// The [`API_ENV`] value as read from the environment: unset is `None`; a value that is not
+/// valid Unicode is refused like a bad address, naming the variable, never treated as absent.
+fn api_override(value: Option<OsString>) -> Result<Option<String>, String> {
+    value
+        .map(|value| value.into_string().map_err(|_| refused_api()))
+        .transpose()
 }
 
 /// How long one `getUpdates` waits for a message.
@@ -142,6 +154,8 @@ const NOTIFY_LINES: usize = 10;
 const RESULT_CHARS: usize = 1500;
 /// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
+/// The longest `web_url` the opt-in file may name, in characters.
+const WEB_URL_MAX: usize = 200;
 /// How many announced events the state remembers, newest last.
 const NOTIFIED_KEPT: usize = 500;
 /// How many of each kind of event one scan reads, newest first.
@@ -254,8 +268,8 @@ impl Default for NotifyConfig {
 /// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
 /// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a
 /// notification bound outside 1 to 60, or a `web_url` that is not an absolute `http` or `https`
-/// URL with a host and no query or fragment. A topic's persona is checked against the host's own
-/// personas when the channel is built ([`PersonaHost::telegram`]).
+/// URL with a host, no query or fragment, of at most 200 characters. A topic's persona is
+/// checked against the host's own personas when the channel is built ([`PersonaHost::telegram`]).
 pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     let path = config_dir.join(CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
@@ -349,19 +363,31 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
 }
 
 /// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
-/// its trailing `/` dropped so a task page path can be appended directly.
+/// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
+/// appended directly.
 fn web_app_url(value: &str) -> Result<String, String> {
-    let refused =
-        || "web_url is an absolute http or https URL with a host, without query or fragment";
-    let url = reqwest::Url::parse(value).map_err(|_| refused().to_owned())?;
+    let refused = || {
+        format!(
+            "web_url is an absolute http or https URL with a host, without query or fragment, \
+             at most {WEB_URL_MAX} characters"
+        )
+    };
+    if value.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(refused().to_owned());
+        return Err(refused());
     }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    let normalized = url.as_str().trim_end_matches('/');
+    if normalized.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    Ok(normalized.to_owned())
 }
 
 /// The conversation Telegram continues in one place: which persona's, and which session.
@@ -452,6 +478,37 @@ struct Alerts {
     results: Vec<Alert>,
 }
 
+/// The other key a board-started task attempt can be announced under: its finished line
+/// (`task-end:…`) or its result (`task-result:…`). Once either is announced the attempt is
+/// told, and switching `notify.results` must not tell it again under the other key.
+fn sibling_attempt_key(key: &str) -> Option<String> {
+    if let Some(rest) = key.strip_prefix("task-end:") {
+        Some(format!("task-result:{rest}"))
+    } else {
+        key.strip_prefix("task-result:")
+            .map(|rest| format!("task-end:{rest}"))
+    }
+}
+
+/// Whether `key`, or the other key of the same task attempt, is already in `seen`.
+fn attempt_seen(seen: &[String], key: &str) -> bool {
+    seen.iter().any(|known| known == key)
+        || sibling_attempt_key(key).is_some_and(|sibling| seen.contains(&sibling))
+}
+
+/// Records `key` and, for a task attempt, its other key in `seen`.
+fn mark_seen(seen: &mut Vec<String>, key: &str) {
+    let mut keys = vec![key.to_owned()];
+    if let Some(sibling) = sibling_attempt_key(key) {
+        keys.push(sibling);
+    }
+    for key in keys {
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+    }
+}
+
 struct Inner {
     config: TelegramConfig,
     /// The forum's topics, each with the persona it talks to.
@@ -487,21 +544,21 @@ impl std::fmt::Debug for TelegramChannel {
 impl PersonaHost {
     /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
     /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
-    /// from Telegram. `api` is the Bot API override read from [`API_ENV`], when set.
+    /// from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
     ///
     /// # Errors
-    /// A malformed opt-in file, a topic naming a persona this host does not run, a refused
-    /// `api` override, or the file without a token.
+    /// A malformed opt-in file, a topic naming a persona this host does not run, a refused or
+    /// non-Unicode `api` override, or the file without a token.
     pub fn telegram(
         &self,
         token: Option<String>,
-        api: Option<String>,
+        api: Option<OsString>,
     ) -> Result<Option<TelegramChannel>, String> {
         let core = self.core();
         if config(&core.dirs.config_dir)?.is_none() {
             return Ok(None);
         }
-        let api = bot_api(api)?;
+        let api = bot_api(api_override(api)?)?;
         self.telegram_at(token, &api, POLL)
     }
 
@@ -538,6 +595,7 @@ impl PersonaHost {
         };
         let client = reqwest::Client::builder()
             .timeout(poll + Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.without_url().to_string())?;
         Ok(Some(TelegramChannel {
@@ -912,15 +970,13 @@ impl Inner {
         let outgoing = self.update_state(|state| {
             let Some(seen) = &mut state.notified else {
                 // First time on: what already exists is the owner's to find in the web app, not
-                // a burst of old news.
-                state.notified = Some(
-                    found
-                        .lines
-                        .iter()
-                        .chain(found.results.iter())
-                        .map(|alert| alert.key.clone())
-                        .collect(),
-                );
+                // a burst of old news. Both keys of a task attempt are seeded so switching
+                // results later neither exports an old answer nor repeats its line.
+                let mut seeded = Vec::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    mark_seen(&mut seeded, &alert.key);
+                }
+                state.notified = Some(seeded);
                 return Vec::new();
             };
             state
@@ -932,14 +988,14 @@ impl Inner {
             // Each result is a send of its own, oldest first, one budget slot each; the rest
             // wait for a later allowed poll.
             for alert in &found.results {
-                if seen.contains(&alert.key) {
+                if attempt_seen(seen, &alert.key) {
                     continue;
                 }
                 if state.notices.len() >= max {
                     break;
                 }
                 // Marked before it is sent: an announcement is made at most once.
-                seen.push(alert.key.clone());
+                mark_seen(seen, &alert.key);
                 state.notices.push(now);
                 marked = true;
                 outgoing.push(alert.line.clone());
@@ -947,10 +1003,12 @@ impl Inner {
             let fresh: Vec<&Alert> = found
                 .lines
                 .iter()
-                .filter(|alert| !seen.contains(&alert.key))
+                .filter(|alert| !attempt_seen(seen, &alert.key))
                 .collect();
             let lines_message = if !fresh.is_empty() && state.notices.len() < max {
-                seen.extend(fresh.iter().map(|alert| alert.key.clone()));
+                for alert in &fresh {
+                    mark_seen(seen, &alert.key);
+                }
                 state.notices.push(now);
                 marked = true;
                 let mut lines: Vec<String> = fresh
@@ -974,12 +1032,13 @@ impl Inner {
             // one would let a still-visible event be announced again on the next scan. The scan
             // holds at most a few hundred keys, so the trimmed list stays bounded.
             if marked && seen.len() > NOTIFIED_KEPT {
-                let visible: HashSet<&str> = found
-                    .lines
-                    .iter()
-                    .chain(found.results.iter())
-                    .map(|alert| alert.key.as_str())
-                    .collect();
+                let mut visible: HashSet<String> = HashSet::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    visible.insert(alert.key.clone());
+                    if let Some(sibling) = sibling_attempt_key(&alert.key) {
+                        visible.insert(sibling);
+                    }
+                }
                 let mut excess = seen.len() - NOTIFIED_KEPT;
                 seen.retain(|key| {
                     if excess > 0 && !visible.contains(key.as_str()) {
@@ -1983,5 +2042,70 @@ mod tests {
             assert!(error.contains(API_ENV), "{bad}: {error}");
             assert!(error.contains("loopback http address"), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn telegram_reference_and_answer_boundaries() {
+        let base = web_app_url("https://example.org/a/b/").unwrap();
+        assert_eq!(
+            task_link(&base, "a /?#é"),
+            "https://example.org/a/b/#taches/a%20%2F%3F%23%C3%A9"
+        );
+        let text = "é".repeat(1500);
+        assert_eq!(result_answer(&format!("\r\t{text}")), text);
+        assert_eq!(
+            result_answer(&format!("{text}x")),
+            format!("{text}… (suite dans l'application)")
+        );
+        assert_eq!(result_answer("a\nb\u{7f}"), "a\nb");
+        for url in ["https://x/?", "http://x/#", "file:///x", ""] {
+            assert!(web_app_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn telegram_override_never_selects_an_external_origin() {
+        for host in [
+            "localhost",
+            "[::ffff:127.0.0.1]",
+            "127.0.0.1@evil.example",
+            "127.0.0.1.example",
+            "%65vil.example",
+        ] {
+            let url = format!("http://{host}:8123");
+            assert!(bot_api(Some(url.clone())).is_err(), "{url}");
+        }
+        for host in ["127.0.0.1", "[::1]"] {
+            let url = format!("http://{host}:80");
+            assert!(bot_api(Some(url.clone())).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_web_url_is_at_most_200_characters() {
+        let prefix = "https://example.org/";
+        let allowed = format!("{prefix}{}", "a".repeat(200 - prefix.len()));
+        assert_eq!(allowed.chars().count(), 200);
+        assert_eq!(web_app_url(&allowed).unwrap(), allowed);
+        let too_long = format!("{allowed}a");
+        let error = web_app_url(&too_long).unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+        let error = written(&format!(
+            r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{too_long}"}}"#
+        ))
+        .unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+    }
+
+    #[test]
+    fn a_bot_api_override_must_be_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_vec(vec![0xff]);
+        let error = api_override(Some(bad)).unwrap_err();
+        assert!(error.contains(API_ENV), "{error}");
+        assert!(error.contains("loopback http address"), "{error}");
+        assert_eq!(api_override(None).unwrap(), None);
+        let value = api_override(Some("http://127.0.0.1:9".into())).unwrap();
+        assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
     }
 }

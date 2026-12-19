@@ -4109,7 +4109,7 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
     ] {
         let refused = host
             .personas
-            .telegram(Some(BOT_TOKEN.into()), Some(bad.to_owned()))
+            .telegram(Some(BOT_TOKEN.into()), Some(bad.into()))
             .unwrap_err();
         assert!(
             refused.contains("ASSISTANT_TELEGRAM_API"),
@@ -4121,9 +4121,22 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
         );
         assert!(!refused.contains(BOT_TOKEN), "{bad}: {refused}");
     }
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let refused = host
+            .personas
+            .telegram(
+                Some(BOT_TOKEN.into()),
+                Some(std::ffi::OsString::from_vec(vec![0xff])),
+            )
+            .unwrap_err();
+        assert!(refused.contains("ASSISTANT_TELEGRAM_API"), "{refused}");
+        assert!(refused.contains("loopback http address"), "{refused}");
+        assert!(!refused.contains(BOT_TOKEN), "{refused}");
+    }
     assert!(
         host.personas
-            .telegram(Some(BOT_TOKEN.into()), Some(bot.server.uri()))
+            .telegram(Some(BOT_TOKEN.into()), Some(bot.server.uri().into()))
             .unwrap()
             .is_some()
     );
@@ -5085,6 +5098,86 @@ async fn a_result_ended_before_notifications_were_first_on_is_not_sent() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.personas.close().await;
+}
+
+// Given notify on with results off and a board-started task ended done with a secret answer
+//   when the channel first polls, so its ending is seeded as already seen
+// When results are switched on and the channel polls
+// Then nothing is sent: enabling results never exports old answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enabling_results_does_not_export_previously_seen_answers() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let configure = |results: bool| {
+        host.telegram_file(&json!({
+            "owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+            "notify": {"enabled": true, "results": results}
+        }));
+    };
+    configure(false);
+    let (id, lock, generation) = host.board_started_task("Old").await;
+    host.finish_board_task(&id, &lock, generation, "PRIVATE")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    configure(true);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
+// Given notify on with results on, a board-started task ended done whose result was sent
+// When results are switched off and the channel polls
+// Then no finished line is sent for that attempt
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_results_does_not_announce_a_sent_result_line() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let configure = |results: bool| {
+        host.telegram_file(&json!({
+            "owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+            "notify": {"enabled": true, "results": results}
+        }));
+    };
+    configure(true);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (id, lock, generation) = host.board_started_task("Answered").await;
+    host.finish_board_task(&id, &lock, generation, "the answer")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1);
+    configure(false);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!sent.iter().any(|m| m.contains("finished")), "{sent:?}");
+    host.personas.close().await;
+}
+
+// Given a Bot API fake answering every request with a redirect to another local server
+// When the channel polls
+// Then the client does not follow the redirect and the other server receives nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bot_api_client_never_follows_a_redirect() {
+    let elsewhere = MockServer::start().await;
+    let redirector = MockServer::start().await;
+    let location = format!("{}/bot{}/getUpdates", elsewhere.uri(), BOT_TOKEN);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", location.as_str()))
+        .mount(&redirector)
+        .await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    let channel = host
+        .personas
+        .telegram_at(Some(BOT_TOKEN.into()), &redirector.uri(), Duration::ZERO)
+        .unwrap()
+        .expect("telegram.json opts in");
+    let _ = channel.poll_once().await;
+    assert!(
+        elsewhere.received_requests().await.unwrap().is_empty(),
+        "the token was sent to the redirect target"
+    );
     host.personas.close().await;
 }
 

@@ -25,8 +25,8 @@ import { TaskWaitDialog } from "./task-wait"
 import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
-  KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canStartWait, manualWait, ownerPersonaTask, stateFr, taskHref, todayDay, waitingPairs,
+  KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
+  canLaunch, canStartWait, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -459,7 +459,9 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const showRawResult = task.result !== undefined && answer === null && (failed === null || (cancellation !== null && cancellation !== failed))
   const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
-  const following = task.state === "running" && ((ownerPersonaTask(task) && !mission) || canStopTask(task) || currentStop !== null)
+  const following = task.state === "running" && ((personaTask(task) && !mission) || canStopTask(task) || currentStop !== null)
+  const startedBy = startedByWords(task)
+  const holdWords = autoHoldWords(task)
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -479,6 +481,14 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           {task.source_label && <span>· {task.source_label}</span>}
           {task.due_at && <span className={cn(!isClosed(task) && dueSoon(task.due_at) && "font-medium text-warn")}>· pour le {dateFr(task.due_at)}</span>}
         </p>
+        {startedBy && <p data-section="started-by" className="m-0 text-meta text-muted-foreground">{startedBy}</p>}
+        {holdWords && (
+          <p data-section="auto-hold" className="m-0 text-meta text-muted-foreground">
+            Lancement automatique : {task.auto_hold === "switched_off" && task.assignee.id
+              ? <a href={`#personas/${encodeURIComponent(task.assignee.id)}`} className="text-info no-underline hover:underline">{holdWords}</a>
+              : holdWords}
+          </p>
+        )}
       </header>
 
       {notice && (

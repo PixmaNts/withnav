@@ -5,7 +5,7 @@ import { EngineError, editTask, editable, getTask, type EngineTask, type EngineT
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, ownerPersonaTask, partyFr, partyInline, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
+import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, startedByWords, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
  * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
@@ -309,7 +309,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
         reread()
       }} />}
       {shown.flatMap((t) => {
-        if (t.state !== "running" || (!following.has(t.id) && (!ownerPersonaTask(t) || !visible.includes(t)))) return []
+        if (t.state !== "running" || (!following.has(t.id) && (!personaTask(t) || !visible.includes(t)))) return []
         return [<TaskTurnWatch key={t.id} task={t} onSignedOut={onSignedOut} onRead={(fresh) => {
           setSaved((s) => new Map(s).set(t.id, fresh))
           if (fresh?.state !== "running") {
@@ -359,6 +359,7 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
   const pairs = waitingPairs(task)
   const flagged = task.state === "blocked" || task.state === "failure" || task.state === "cancelled"
   const locked = lockedReason(task)
+  const startedBy = startedByWords(task)
   const canDrag = !unavailable && !needsRead && COLUMNS.some(({ id }) => dropMove(task, id))
   return (
     <article data-task-id={task.id} data-state={task.state} data-drag={dragging || undefined} aria-busy={busy || undefined}
@@ -382,6 +383,7 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
         {canDrag && <span aria-hidden draggable data-action="board-drag" title="Glisser la carte" onDragStart={onDragStart} onDragEnd={onDragEnd}
           className="hidden size-6 shrink-0 cursor-grab place-items-center rounded border text-muted-foreground select-none hover:text-foreground active:cursor-grabbing [@media(pointer:fine)]:grid"><ArrowsLeftRightIcon className="size-3.5" /></span>}
       </div>
+      {startedBy && <p data-section="started-by" className="m-0 text-[11px] leading-snug text-muted-foreground">{startedBy}</p>}
       {!closed && flagged && !locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{nextMove(task).who}</p>}
       {manualWait(task) && <div className="rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground">
         <p data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">Attente manuelle :</span> {task.wait_reason}</p>

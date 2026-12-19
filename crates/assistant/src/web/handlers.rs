@@ -9,7 +9,9 @@ use assistant_api::web::{
 };
 use assistant_engine::cards::Surface;
 use assistant_engine::demo::invoices::DemoInvoice;
-use assistant_engine::{CardAnswered, Edit, Engine, EngineError, Finish, InvoiceSubmitted};
+use assistant_engine::{
+    AutoTaskCounts, CardAnswered, Edit, Engine, EngineError, Finish, InvoiceSubmitted,
+};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -22,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
+use crate::persona_host::HostCore;
 
 pub(crate) fn now_ms() -> i64 {
     let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
@@ -107,7 +110,13 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
 /// A failed engine read, as its problem response.
 pub(super) struct ReadFailure(Response);
 
-pub(super) async fn engine_read<T: Serialize + Send + 'static>(
+impl ReadFailure {
+    pub(super) fn into_response(self) -> Response {
+        self.0
+    }
+}
+
+pub(super) async fn engine_read<T: Send + 'static>(
     engine: Engine,
     read: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, Box<ReadFailure>> {
@@ -153,11 +162,78 @@ pub(super) async fn task(
     let Ok(Path(id)) = id else {
         return problem::not_found();
     };
-    match engine_read(state.engine, move |engine| engine.task(&id)).await {
-        Ok(Some(task)) => task_with_stop(StatusCode::OK, &task, &state.owner_turns),
-        Ok(None) => problem::not_found(),
-        Err(failure) => failure.0,
+    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&id)).await {
+        Ok(Some(task)) => task,
+        Ok(None) => return problem::not_found(),
+        Err(failure) => return failure.into_response(),
+    };
+    let hold = if task.item.kind == "task"
+        && task.item.state == "todo"
+        && task.item.assignee.kind == "persona"
+    {
+        match engine_read(state.engine.clone(), |engine| engine.auto_task_counts()).await {
+            Ok(counts) => auto_hold(
+                &task,
+                state
+                    .conversations
+                    .as_ref()
+                    .map(|conversations| conversations.host.as_ref()),
+                &counts,
+            ),
+            Err(failure) => return failure.into_response(),
+        }
+    } else {
+        None
+    };
+    task_with_stop(StatusCode::OK, &task, &state.owner_turns, hold)
+}
+
+/// Why an ordinary `todo` task assigned to a persona waits, or `Some("queued")` when eligible;
+/// `None` for every other task. The first reason that applies wins.
+fn auto_hold(
+    task: &assistant_api::web::TaskDetail,
+    host: Option<&HostCore>,
+    counts: &AutoTaskCounts,
+) -> Option<&'static str> {
+    let item = &task.item;
+    if item.kind != "task" || item.state != "todo" || item.assignee.kind != "persona" {
+        return None;
     }
+    let persona = item.assignee.id.as_deref()?;
+    if item.creator.kind == "workflow" {
+        return Some("workflow_task");
+    }
+    if !task.required_rights.is_empty() {
+        return Some("required_rights");
+    }
+    let Some(host) = host.filter(|host| host.serves(persona)) else {
+        return Some("not_served");
+    };
+    let roster = host.live.current();
+    let on = roster
+        .persona(persona)
+        .and_then(|persona| roster.definition(persona))
+        .is_some_and(|definition| definition.auto_tasks);
+    if !on {
+        return Some("switched_off");
+    }
+    let persona_counts = counts.personas.get(persona);
+    if persona_counts.is_some_and(|counts| counts.paused) {
+        return Some("paused");
+    }
+    let bounds = host.dirs.auto_tasks;
+    if counts.total_running >= bounds.total {
+        return Some("total_bound");
+    }
+    let running = persona_counts.map_or(0, |counts| counts.running);
+    if running >= bounds.per_persona {
+        return Some("persona_busy");
+    }
+    let started_this_hour = persona_counts.map_or(0, |counts| counts.started_this_hour);
+    if started_this_hour >= bounds.per_hour {
+        return Some("hourly_bound");
+    }
+    Some("queued")
 }
 
 type TurnKey = (String, u64);
@@ -210,24 +286,30 @@ fn task_with_stop(
     status: StatusCode,
     task: &assistant_api::web::TaskDetail,
     turns: &OwnerTurns,
+    auto_hold: Option<&'static str>,
 ) -> Response {
-    if !turns.token(task).is_some_and(|token| !token.is_cancelled()) {
+    let stoppable = turns.token(task).is_some_and(|token| !token.is_cancelled());
+    if !stoppable && auto_hold.is_none() {
         return with_etag(status, task);
     }
     #[derive(Serialize)]
-    struct Stoppable<'a> {
+    struct View<'a> {
         #[serde(flatten)]
         task: &'a assistant_api::web::TaskDetail,
-        stoppable: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stoppable: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        auto_hold: Option<&'a str>,
     }
     let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
         .expect("a revision is digits");
     (
         status,
         [(header::ETAG, etag)],
-        Json(Stoppable {
+        Json(View {
             task,
-            stoppable: true,
+            stoppable: stoppable.then_some(true),
+            auto_hold,
         }),
     )
         .into_response()
@@ -505,7 +587,12 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
         }
     };
     let handle = state.owner_turns.register(&started.task);
-    let response = task_with_stop(StatusCode::ACCEPTED, &started.task, &state.owner_turns);
+    let response = task_with_stop(
+        StatusCode::ACCEPTED,
+        &started.task,
+        &state.owner_turns,
+        None,
+    );
     tokio::spawn(async move {
         crate::delegation::run_owner_task(
             host,

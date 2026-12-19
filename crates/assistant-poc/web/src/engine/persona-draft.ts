@@ -23,6 +23,7 @@ export type Draft = {
   groups: Record<string, GroupDraft>
   mcp: Record<string, ServerDraft>
   memory: boolean
+  autoTasks: boolean
 }
 
 const available = (g: DefinitionGroup) => g.tools.filter((t) => t.available).map((t) => t.name)
@@ -35,7 +36,7 @@ export function draftOf(view: DefinitionView): Draft {
   }
   const mcp: Record<string, ServerDraft> = {}
   for (const s of view.mcp.servers) mcp[s.id] = s.whole ? { whole: true, tools: [] } : { whole: false, tools: [...s.granted] }
-  return { description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp, memory: view.memory === true }
+  return { description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp, memory: view.memory === true, autoTasks: view.auto_tasks === true }
 }
 
 export type GroupState = "all" | "some" | "none"
@@ -142,6 +143,7 @@ export function changed(base: Draft, d: Draft): DefinitionField[] {
   if (Object.keys({ ...base.mcp, ...d.mcp }).some((id) => serverChanged(base.mcp[id], d.mcp[id]))) out.push("mcp")
   if ((d.root ?? null) !== (base.root ?? null)) out.push("root")
   if (d.memory !== base.memory) out.push("memory")
+  if (d.autoTasks !== base.autoTasks) out.push("auto_tasks")
   return out
 }
 
@@ -177,11 +179,13 @@ export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
     }),
     // Sent only when the owner turned it: an edit of anything else never touches the memory switch.
     ...(d.memory !== (view.memory === true) ? { memory: d.memory } : {}),
+    // The same rule for automatic tasks.
+    ...(d.autoTasks !== (view.auto_tasks === true) ? { auto_tasks: d.autoTasks } : {}),
   }
 }
 
 /** The field names as the owner reads them. */
 export const FIELD_FR: Record<DefinitionField, string> = {
-  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire",
+  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire", auto_tasks: "tâches automatiques",
 }
 export const fieldsFr = (fields: DefinitionField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")

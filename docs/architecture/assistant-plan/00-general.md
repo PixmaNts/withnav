@@ -628,7 +628,7 @@ limit: every lane ends in the same review queue.
 | M1 | store | `feat/assistant-store` | `crates/assistant-engine/src/store/` |
 | M1 | runtime (after the three above) | `feat/assistant-runtime` | the rest of `crates/assistant-engine/src/` |
 | M2 | seam | `feat/harness-tool-gate` | `crates/withnav-harness/` |
-| M2 | kanban | `feat/assistant-kanban` | engine `kanban/`, `dispatcher/` |
+| M2 | kanban | `feat/assistant-kanban` | engine `kanban/` |
 | M2 | personas (after seam and kanban) | `feat/assistant-personas` | host `personas/`, `models.rs` |
 | M3 | web API | `feat/assistant-web-api` | host `web/`, `crates/assistant-api/src/web/` |
 | M3 | mail | `feat/assistant-mail` | host `mail/` |

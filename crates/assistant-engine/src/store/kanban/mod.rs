@@ -34,7 +34,8 @@ pub(super) use records::{check_task, insert_task};
 mod delegation;
 pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{
-    AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, OWNER_TASK_LOCK,
+    AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, MISSION_LOCK, OWNER_TASK_LOCK,
+    auto_task_usage_bucket, started_by,
 };
 
 fn index_waiting(

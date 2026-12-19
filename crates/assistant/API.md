@@ -19,8 +19,9 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
 | `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of coordinator, budget, ops or shopper; `due_at` a date `YYYY-MM-DD` (due by its end, Paris) or an RFC 3339 instant, not in the past. `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
-| `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran |
-| `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running task, a suggestion, an incident, an unsupported move, or any edit of a workflow's wait other than `state` alone to `done`, `cancelled` or `todo`, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. Only the dispatcher can start a task |
+| `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran. A running task also carries `started_by` read from its delegation lock (`board`, `owner`, `mission` or `coordinator`); an ordinary `todo` task assigned to a persona carries `auto_hold` with the first applicable wait code (below) |
+| `GET /api/v1/auto-tasks` | Read | `{"per_persona", "total", "per_hour", "total_running", "personas": [{"persona", "served", "on", "paused", "running", "started_this_hour"}]}`: the three bounds from `assistant.json`, automatic tasks running across personas now, and one entry per persona the host knows in roster order. `served` is whether its service runs now, `on` its live automatic-tasks switch, `paused` the engine's persona state, `running` automatic tasks running for it now, `started_this_hour` automatic starts recorded for the current UTC hour |
+| `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running task, a suggestion, an incident, an unsupported move, or any edit of a workflow's wait other than `state` alone to `done`, `cancelled` or `todo`, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. `PATCH` never sets `running`: the owner starts a task through `POST /api/v1/tasks/{id}/start`, and the automatic-task loop starts eligible tasks. |
 | `POST /api/v1/tasks/{id}/start` | Owner | Empty body and `If-Match: "<revision>"`. Claims one existing ordinary `todo` task, whoever created it, already assigned to a served, unpaused conversational persona, with no declared required rights. `202` with the same task's `running` snapshot and new `ETag`. Assignment alone never starts a task. |
 | `POST /api/v1/tasks/{id}/stop` | Owner | Empty body and `If-Match: "<running revision>"`. Requests a stop of this host's live `/start` attempt only. `202` with the task snapshot and its `ETag`; not confirmation of cancellation. `412 task_changed` for a stale revision, `409 transition_refused` when no matching live attempt is stoppable (including finished tasks and other kinds of work), `404 not_found`, `428 precondition_required`, `400 malformed`. |
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked`, manually waiting or a workflow's structured wait, `404 not_found` |
@@ -124,6 +125,21 @@ retains its outcome. A stopped turn records `cancelled` and keeps its available 
 does not undo tool effects, stop other conversations or missions, or relaunch the task. No stop
 handle survives a host restart; the existing interruption recovery still applies.
 
+**Automatic tasks.** While a task is `running` under a delegation lock, its list item and detail
+carry `started_by`: `board` for an automatic start, `owner` for a manual start, `mission` for a
+mission firing, or `coordinator` for a Coordinator delegation; absent otherwise, including after
+the task closes. The detail of an ordinary `todo` task assigned to a persona carries `auto_hold`
+with the first wait code that applies:
+- `workflow_task` — created by a workflow; only a manual start runs it.
+- `required_rights` — the task declares required rights.
+- `not_served` — the host does not serve its persona now.
+- `switched_off` — automatic tasks are off for its persona.
+- `paused` — its persona is paused.
+- `total_bound` — automatic tasks running across personas reached the total bound.
+- `persona_busy` — its persona already runs its bound of automatic tasks.
+- `hourly_bound` — its persona reached its automatic-start bound for this UTC hour.
+- `queued` — eligible; the automatic-task loop starts it at its next pass.
+
 **Failed persona turns.** Task starts, mission firings and delegated turns use fixed messages
 for turn failures, not provider response text. The task's `result.error` (or `block_reason`
 when retaining a previous result) distinguishes `The model provider's quota is exhausted.`,
@@ -157,6 +173,9 @@ equality: task `state` (`todo`, `running`, `waiting`, `blocked`, `done`, `failur
   "due_at": "2026-12-12T09:00:00Z", "source_label": "démo", "provenance": "workflow",
   "revision": 0}], "next_cursor": "1", "watermark": 0}
 ```
+
+Each item also carries `started_by` (`board`, `owner`, `mission` or `coordinator`) only while a
+running task holds a delegation lock. So `GET /api/v1/tasks` exposes `started_by` when a task runs automatically; `GET /api/v1/tasks/{id}` also exposes `auto_hold` for a held `todo` task assigned to a persona.
 
 A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"kind": "step",
 "run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`, `urgent`,

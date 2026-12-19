@@ -166,6 +166,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/tasks", Class::Read),
         ("POST", "/api/v1/tasks", Class::Owner),
         ("GET", "/api/v1/tasks/{id}", Class::Read),
+        ("GET", "/api/v1/auto-tasks", Class::Read),
         ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
@@ -1439,12 +1440,17 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         assert!(detail.get("wait_reason").is_none() && detail.get("waiting_for").is_none());
     }
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
-    let effects: (i64, i64, i64) = db.query_row(
-        "SELECT last_lock_generation, (SELECT count(*) FROM dispatcher_reservation WHERE task_id=?1),
-                (SELECT count(*) FROM waiting_task_key WHERE task_id=?1) FROM task WHERE id=?1",
-        [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).unwrap();
-    assert_eq!(effects, (0, 0, 0));
+    // The earlier reservation table is not written by any code now, so its count would always
+    // be zero; only the lock generation and the waiting-index cleanup remain to check.
+    let effects: (i64, i64) = db
+        .query_row(
+            "SELECT last_lock_generation, (SELECT count(*) FROM waiting_task_key WHERE task_id=?1)
+             FROM task WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(effects, (0, 0));
 }
 
 // Given a waiting task created by a workflow, with its structured pairs in the stored wait

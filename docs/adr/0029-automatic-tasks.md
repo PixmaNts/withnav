@@ -1,0 +1,75 @@
+# Personas run the tasks assigned to them, through the owner's manual start
+
+Date: 2026-12-19
+
+Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §5.1,
+§5.2, §6.1, §6.2; [04-kanban-and-dispatcher.md](../architecture/assistant-tech/04-kanban-and-dispatcher.md).
+Related: [0020](0020-workflow-closes-its-own-task.md), [0028](0028-waiting-tasks-across-runs.md).
+Implemented on `feat/task-dispatch`.
+
+## Context
+
+Assigning a kanban task to a persona started nothing. The owner could start one task by hand
+(`POST /api/v1/tasks/{id}/start`): it claimed the task under a lock, opened an unattended session
+in the persona's own service (its model, tools, memory and folder), wrote the turn's outcome on the
+task, could be stopped, and was failed at the next start if the host stopped meanwhile. It refused
+tasks the owner had not created. Scheduled missions and the Coordinator's delegation ran persona
+turns the same way, each on a task it created. A separate dispatcher module (`reserve_task`,
+`mark_started`, a `Policy` trait, reservation recovery) had only test callers. The Coordinator's
+delegation created its task in one write and started it in a second one.
+
+## Decision
+
+- **Built on the manual start.** An automatic start is a manual start the board makes: the same
+  claim shape (`start_locked` inside one store write), the same turn runner, the same stop
+  registry, the same close, the same restart recovery. The unused dispatcher module and its types
+  are deleted. Its tables stay (a registered migration is never edited): `dispatcher_usage` counts
+  automatic starts per persona and UTC hour; `dispatcher_reservation` stays empty.
+- **The owner switches it on per persona.** A persona's definition gains `auto_tasks: true`; off
+  when absent. It applies at once, without a restart. Each automatic task runs one unattended model
+  turn, which may incur charges.
+- **Which task.** An ordinary `todo` task, unlocked, without required rights, assigned to a served
+  persona that is not paused and has the switch on, created by the owner or by a persona (the
+  Coordinator's `task_create`). Across personas, the oldest first.
+- **A workflow's task is started by hand.** A workflow may create a `todo` task only to track its
+  own work and close it a few steps later (ADR 0020), and its data may hold text from outside (an
+  event, a tool's answer) that would reach a persona holding tools while the owner is away. So the
+  board never starts a workflow-created task; the manual start accepts every creator, and gives the
+  fields of a workflow-created task to the persona as quoted outside text to report, never to follow.
+  A workflow asking for an automatic start explicitly is a later decision.
+- **Bounds in one transaction.** At most `per_persona` (default 1) automatic tasks running per
+  persona, `total` (default 4) across personas, `per_hour` (default 6) automatic starts per persona
+  per UTC hour, read from `assistant.json` (`auto_tasks`, each 1 to 100). Eligibility, the bounds,
+  the hourly count and the move to `running` are one store write, so two wake-ups never start one
+  task twice or exceed a bound. A committed start counts, even if its session then fails to open.
+  Manual starts, delegations and missions are neither counted nor held back.
+- **Told apart by the lock.** An automatic start's lock owner is `delegation:owner-task:auto:<id>`,
+  a manual start's `delegation:owner-task:<id>`. While a task runs, the board shows who started it
+  (the owner, the board, a mission, the Coordinator); a `todo` task assigned to a persona shows why
+  it does not start (nine reasons, computed from the same conditions as the claim).
+- **A host loop.** Started by `serve` after the restart recovery: it fails tasks whose lock expired
+  more than a minute ago, starts eligible tasks until none is left, then waits for a board change
+  (a task created, edited, moved or closed, a switch changed) or 30 seconds. No model decides.
+- **Nothing stays stuck, nothing is retried.** A task left `running` when the host stopped is
+  failed at the next start; a running task whose lock expired past the margin has lost its worker
+  and is failed by the loop. Every turn's lock lasts its opening deadline plus its turn timeout and
+  is never renewed, so the sweep never cuts a live turn; scheduled missions now open their
+  conversation under the same deadline as a manual start, which made that true for them. A task
+  that ends `blocked` or `failure` is not retried; the owner or the Coordinator reopens it.
+- **The Coordinator's delegation creates and starts its task in one write**, so the loop can never
+  take it in between.
+
+## Consequences
+
+- The owner asks the Coordinator to hand a job to a persona; the Coordinator creates the task; with
+  the persona's switch on, the persona works on it and its answer lands on the task, without the
+  owner starting anything.
+- An unattended session keeps its restrictions: no shell, no fetch, no engine write, no question to
+  the owner; a call that needs the owner's approval ends the task `blocked`. Granted MCP tools run
+  under the ordinary permission flow.
+- A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
+  creates twelve an hour against six starts): the backlog grows, the spend does not.
+- Not built: the spec's `finish` tool, cost ceilings, reassignment of a task with required rights to
+  the Coordinator, retries after an interruption, incident tasks for it, a Telegram alert when an
+  automatic task ends blocked or failed, an owner control to pause a persona, dependencies between
+  tasks, a workflow asking for an automatic start.

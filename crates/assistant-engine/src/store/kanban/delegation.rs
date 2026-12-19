@@ -6,6 +6,7 @@ use super::*;
 use crate::kanban::{CreateResult, CreateTask};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
@@ -14,9 +15,36 @@ pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
 pub(crate) const AUTO_TASK_LOCK: &str = "owner-task:auto:";
 
 /// What a delegated task's lock owner starts with, before its session's id: it tells a
-/// delegation's lock from a dispatcher reservation's (a bare session id) in the task row
-/// itself, so recovery never needs another table to recognise one.
-const LOCK_PREFIX: &str = "delegation:";
+/// delegation's lock from any other lock owner in the task row itself, so recovery never
+/// needs another table to recognise one.
+pub(crate) const LOCK_PREFIX: &str = "delegation:";
+
+/// The lock prefix of a mission firing's task, before its task id, after [`LOCK_PREFIX`].
+pub(crate) const MISSION_LOCK: &str = "mission:";
+
+/// The UTC-hour bucket a start is counted under, measured in Unix milliseconds. The table it
+/// names, `dispatcher_usage`, comes from an earlier design; it counts automatic starts.
+pub(crate) fn auto_task_usage_bucket(now_ms: i64) -> String {
+    format!("hour:{}", now_ms / 3_600_000)
+}
+
+/// Who started the running turn under `lock_owner`, read from the lock alone: `board` for an
+/// automatic start, `owner` for a manual one, `mission` for a mission firing, and `coordinator`
+/// for the Coordinator's delegation, whose lock uses the conversation id after the prefix.
+pub(crate) fn started_by(lock_owner: &str) -> Option<&'static str> {
+    let owner = lock_owner.strip_prefix(LOCK_PREFIX)?;
+    if owner.starts_with(AUTO_TASK_LOCK) {
+        Some("board")
+    } else if owner.starts_with(OWNER_TASK_LOCK) {
+        Some("owner")
+    } else if owner.starts_with(MISSION_LOCK) {
+        Some("mission")
+    } else if owner.is_empty() {
+        None
+    } else {
+        Some("coordinator")
+    }
+}
 
 /// A task an automatic claim started: its id, the lock it holds, that generation and the
 /// persona assigned to it.
@@ -26,6 +54,16 @@ pub(crate) struct AutoTaskClaim {
     pub lock: String,
     pub generation: u64,
     pub persona: String,
+}
+
+/// The automatic-task counts read in one transaction: across personas and per persona, the
+/// starts counted in `dispatcher_usage` for the current UTC hour and the paused personas.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AutoTaskCountsRow {
+    pub(crate) total_running: usize,
+    pub(crate) running: BTreeMap<String, usize>,
+    pub(crate) started_this_hour: BTreeMap<String, usize>,
+    pub(crate) paused: BTreeSet<String>,
 }
 
 /// The bounds of an automatic start: running automatic tasks per persona and across
@@ -141,6 +179,70 @@ pub(in crate::store) fn start_locked(
 }
 
 impl Store {
+    /// Reads the automatic-task counts in one transaction: tasks running under automatic locks
+    /// in total and per persona, counted starts in `dispatcher_usage` for `bucket`, and the
+    /// paused personas.
+    pub(crate) fn auto_task_counts(&self, bucket: String) -> Result<AutoTaskCountsRow, StoreError> {
+        self.read(move |tx| {
+            let auto_prefix = format!("{LOCK_PREFIX}{AUTO_TASK_LOCK}");
+            let to_usize = |value: i64| {
+                usize::try_from(value)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, value))
+            };
+            let total: i64 = tx.query_row(
+                "SELECT count(*) FROM task
+                 WHERE state='running' AND lock_owner IS NOT NULL
+                   AND substr(lock_owner,1,length(?1))=?1",
+                [&auto_prefix],
+                |row| row.get(0),
+            )?;
+            let mut running = BTreeMap::new();
+            let mut statement = tx.prepare(
+                "SELECT assignee_id, count(*) FROM task
+                 WHERE state='running' AND assignee_kind='persona' AND assignee_id IS NOT NULL
+                   AND lock_owner IS NOT NULL
+                   AND substr(lock_owner,1,length(?1))=?1
+                 GROUP BY assignee_id",
+            )?;
+            let rows = statement.query_map([&auto_prefix], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (persona, count) = row?;
+                running.insert(persona, count);
+            }
+            let mut started_this_hour = BTreeMap::new();
+            let mut statement =
+                tx.prepare("SELECT persona_id, deliveries FROM dispatcher_usage WHERE bucket=?1")?;
+            let rows = statement.query_map([&bucket], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (persona, deliveries) = row?;
+                started_this_hour.insert(persona, deliveries);
+            }
+            let paused = tx
+                .prepare("SELECT id FROM persona WHERE state='paused'")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            let running = running
+                .into_iter()
+                .map(|(persona, count)| Ok((persona, to_usize(count)?)))
+                .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+            let started_this_hour = started_this_hour
+                .into_iter()
+                .map(|(persona, deliveries)| Ok((persona, to_usize(deliveries)?)))
+                .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+            Ok(AutoTaskCountsRow {
+                total_running: usize::try_from(total)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, total))?,
+                running,
+                started_this_hour,
+                paused,
+            })
+        })
+    }
+
     /// Starts at most one ordinary task for the personas in `personas` in one transaction,
     /// within `per_persona` and `total` automatic starts running at once and `per_hour`
     /// starts per persona in `clock`'s current UTC hour. Takes the oldest eligible task
@@ -159,7 +261,7 @@ impl Store {
                 return Ok(None);
             }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let bucket = format!("hour:{}", now / 3_600_000);
+            let bucket = auto_task_usage_bucket(now);
             let auto_prefix = format!("{LOCK_PREFIX}{AUTO_TASK_LOCK}");
             let per_persona_limit =
                 i64::try_from(bounds.per_persona).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -376,8 +478,8 @@ impl Store {
     /// Fails, as the system, every delegated task still running: called by the engine's
     /// exclusive owner before any delegation of its own can start, it finds only delegations a
     /// stopped host left running, whatever their lease. Only a delegation's lock
-    /// ([`LOCK_PREFIX`]) is matched: a dispatcher's running task and every other task are left
-    /// as they are. Returns how many were failed.
+    /// ([`LOCK_PREFIX`]) is matched: a task running under any other lock owner, and every
+    /// other task, is left as it is. Returns how many were failed.
     pub(crate) async fn fail_interrupted_delegations(
         &self,
         reason: String,
@@ -413,10 +515,10 @@ impl Store {
         .await
     }
 
-    /// Sets task `task_id` running under `session_id`'s lock, already expired, as a dispatcher
-    /// reservation leaves it: a running task recovery of delegations must leave alone.
+    /// Sets task `task_id` running under a bare `session_id` lock, already expired, as an
+    /// earlier worker design left it: a running task recovery of delegations must leave alone.
     #[cfg(test)]
-    pub(crate) async fn run_as_dispatched(
+    pub(crate) async fn run_under_bare_session_lock(
         &self,
         task_id: String,
         session_id: String,

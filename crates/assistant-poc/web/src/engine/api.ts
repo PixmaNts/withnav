@@ -19,6 +19,8 @@ export type EngineTask = {
   parent_id?: string
   source_label?: string
   provenance: Provenance | string
+  /** Who started the running turn (`board`, `owner`, `mission`, `coordinator`), present while it runs. */
+  started_by?: string
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
@@ -26,11 +28,29 @@ export type EngineTaskDetail = EngineTask & {
   required_rights: string[]
   evidence: string[]
   stoppable?: true
+  /** Why an ordinary todo task assigned to a persona waits, or `queued` when eligible. */
+  auto_hold?: string
   data?: unknown
   result?: unknown
   waiting_for?: unknown
   block_reason?: string
   wake_reason?: string
+}
+
+/** `GET /api/v1/auto-tasks`: automatic-start bounds and per-persona live counts. */
+export type AutoTasksStatus = {
+  per_persona: number
+  total: number
+  per_hour: number
+  total_running: number
+  personas: {
+    persona: string
+    served: boolean
+    on: boolean
+    paused: boolean
+    running: number
+    started_this_hour: number
+  }[]
 }
 /** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
 export type CardChange = {
@@ -231,7 +251,7 @@ function task(v: unknown): EngineTask | null {
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
+    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
 
@@ -967,9 +987,24 @@ function taskDetail(v: unknown, readStop = false): EngineTaskDetail | null {
   if (!t || !isObject(v)) return null
   return {
     ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
-    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason),
+    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason), auto_hold: str(v.auto_hold),
     ...(readStop && v.stoppable === true && Number.isSafeInteger(v.revision) && t.revision >= 0 ? { stoppable: true } : {}),
   }
+}
+
+/** `GET /api/v1/auto-tasks`, the host's automatic-start bounds and per-persona live counts. */
+export async function getAutoTasks(signal?: AbortSignal): Promise<AutoTasksStatus> {
+  const body = await getOne("/api/v1/auto-tasks", signal)
+  if (!body) throw new EngineError(404, "not_found")
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+  if (!count(body.per_persona) || !count(body.total) || !count(body.per_hour) || !count(body.total_running)
+    || !Array.isArray(body.personas)) throw new EngineError(200, "réponse illisible")
+  const personas = body.personas.map((raw) => {
+    if (!isObject(raw) || typeof raw.persona !== "string" || typeof raw.served !== "boolean" || typeof raw.on !== "boolean"
+      || typeof raw.paused !== "boolean" || !count(raw.running) || !count(raw.started_this_hour)) throw new EngineError(200, "réponse illisible")
+    return { persona: raw.persona, served: raw.served, on: raw.on, paused: raw.paused, running: raw.running, started_this_hour: raw.started_this_hour }
+  })
+  return { per_persona: body.per_persona, total: body.total, per_hour: body.per_hour, total_running: body.total_running, personas }
 }
 
 /** Task `id` with its detail, or null for 404. Its `revision` is the one an edit names (the ETag says the same). */

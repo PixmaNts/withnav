@@ -5,7 +5,6 @@ use crate::store::{
     checkpoint::{Checkpoint, CheckpointOutcome},
     open_reader, open_writer,
 };
-use crate::workers::claim::claim_loop;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -174,51 +173,6 @@ async fn claim_generation_fences_superseded_worker() {
             .unwrap(),
         1
     );
-}
-
-#[tokio::test]
-async fn worker_loop_obeys_queued_turn_and_stops_when_none_eligible() {
-    let (_dir, store) = fixture();
-    store
-        .write(|tx| {
-            tx.execute("UPDATE workflow SET mode='queued' WHERE id='wf'", [])?;
-            tx.execute("UPDATE run SET state='waiting' WHERE id='r1'", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let clock = Arc::new(Time(AtomicI64::new(1)));
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let out = seen.clone();
-    claim_loop(
-        &store,
-        "worker",
-        10,
-        clock.clone(),
-        Arc::new(Limit),
-        move |claim| {
-            out.lock().unwrap().push(claim.token.run_id().to_owned());
-            async {}
-        },
-    )
-    .await
-    .unwrap();
-    assert!(seen.lock().unwrap().is_empty());
-    store
-        .write(|tx| {
-            tx.execute("UPDATE run SET state='succeeded' WHERE id='r1'", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let out = seen.clone();
-    claim_loop(&store, "worker", 10, clock, Arc::new(Limit), move |claim| {
-        out.lock().unwrap().push(claim.token.run_id().to_owned());
-        async {}
-    })
-    .await
-    .unwrap();
-    assert_eq!(&*seen.lock().unwrap(), &["r2"]);
 }
 
 #[tokio::test]

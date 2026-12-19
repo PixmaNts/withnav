@@ -71,8 +71,40 @@ pub struct TaskItem {
     pub waiting_pairs: Option<BTreeMap<String, String>>,
     /// Provenance of `title` and `description`.
     pub provenance: Provenance,
+    /// Who started the running turn, read from its live delegation lock: `board` for an
+    /// automatic start, `owner` for the owner's manual start, `mission` for a mission firing
+    /// and `coordinator` for a Coordinator delegation. Absent unless the task is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
+}
+
+/// `GET /api/v1/auto-tasks`: the configured automatic-start bounds, the live count running
+/// across personas, and one entry per persona the host knows.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AutoTasksStatus {
+    pub per_persona: usize,
+    pub total: usize,
+    pub per_hour: usize,
+    pub total_running: usize,
+    pub personas: Vec<PersonaAutoTasksStatus>,
+}
+
+/// One persona's automatic-task state as `GET /api/v1/auto-tasks` reports it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PersonaAutoTasksStatus {
+    pub persona: String,
+    /// The host runs this persona's service now.
+    pub served: bool,
+    /// Its live definition switches automatic tasks on.
+    pub on: bool,
+    /// Its engine state is paused.
+    pub paused: bool,
+    /// Automatic tasks running for it now.
+    pub running: usize,
+    /// Automatic starts recorded for it in the current UTC hour.
+    pub started_this_hour: usize,
 }
 
 /// A passive reminder: it fires once or every `every_minutes`, and each firing leaves a
@@ -896,6 +928,7 @@ mod tests {
                 expires_at: None,
                 source_label: None,
                 provenance: Provenance::Persona,
+                started_by: None,
                 revision: 3,
             },
             required_rights: vec![],

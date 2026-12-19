@@ -4,6 +4,7 @@
 //! kanban's own transitions: the assigned persona finishes or blocks it, the system fails it,
 //! its creator cancels it.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::TaskDetail;
@@ -23,6 +24,26 @@ pub struct DelegatedTask {
     pub task: TaskDetail,
     /// The generation of the lock the task is running under; closing it names it again.
     pub generation: u64,
+}
+
+/// Automatic-task counts read in one transaction, for the host's status and hold reasons.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AutoTaskCounts {
+    /// Tasks running under an automatic lock across every persona.
+    pub total_running: usize,
+    /// Counts by persona id; a persona with none is absent.
+    pub personas: BTreeMap<String, PersonaAutoTaskCounts>,
+}
+
+/// One persona's automatic-task counts and engine pause state.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PersonaAutoTaskCounts {
+    /// Automatic tasks running for this persona now.
+    pub running: usize,
+    /// Automatic starts recorded for this persona in the current UTC hour.
+    pub started_this_hour: usize,
+    /// The engine's persona row is paused.
+    pub paused: bool,
 }
 
 /// How a delegated turn ended. `evidence` lists what the turn did (its conversation, the
@@ -90,6 +111,29 @@ impl Engine {
             .task(id)?
             .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
         Ok(Some((lock, DelegatedTask { task, generation })))
+    }
+
+    /// Reads the automatic-task counts and pause states the host shows: tasks running under an
+    /// automatic lock in total and per persona, and per persona the automatic starts recorded
+    /// in `dispatcher_usage` for the current UTC hour, all in one read transaction.
+    pub fn auto_task_counts(&self) -> Result<AutoTaskCounts, EngineError> {
+        let now = self.clock_now_ms()?;
+        let bucket = crate::store::kanban::auto_task_usage_bucket(now);
+        let read = self.store.auto_task_counts(bucket)?;
+        let mut personas: BTreeMap<String, PersonaAutoTaskCounts> = BTreeMap::new();
+        for (persona, running) in read.running {
+            personas.entry(persona).or_default().running = running;
+        }
+        for (persona, started) in read.started_this_hour {
+            personas.entry(persona).or_default().started_this_hour = started;
+        }
+        for persona in read.paused {
+            personas.entry(persona).or_default().paused = true;
+        }
+        Ok(AutoTaskCounts {
+            total_running: read.total_running,
+            personas,
+        })
     }
 
     /// Starts at most one automatic task among `personas` within the bounds `per_persona`,
@@ -532,11 +576,10 @@ mod tests {
     }
 
     // Given a host that stopped with one delegation within its lease and one past it still
-    //   running, an owner's todo task and a task a dispatcher left running under a bare
-    //   session id
+    //   running, an owner's todo task and a task left running under a bare session id
     // When the engine is reopened and the interrupted delegations are failed, twice
     // Then both delegations fail, as the system, with the reason; the late close of the first
-    //   is refused; the second pass changes nothing; the owner's and the dispatcher's tasks are
+    //   is refused; the second pass changes nothing; the owner's and the bare-lock tasks are
     //   untouched; a delegation started afterwards runs and closes as usual
     #[tokio::test]
     async fn a_restart_fails_the_delegations_it_interrupted_only() {
@@ -563,7 +606,7 @@ mod tests {
         let lapsed = start("s-lapsed", Duration::from_millis(1)).await;
         engine
             .store
-            .run_as_dispatched(dispatched.item.id.clone(), "01JDISPATCHED".into())
+            .run_under_bare_session_lock(dispatched.item.id.clone(), "01JDISPATCHED".into())
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1230,7 +1273,7 @@ mod tests {
     }
 
     // Given one task whose lock expired past the margin, one expired within the margin, one
-    //   still live, one to do, and one running under a dispatcher's bare lock
+    //   still live, one to do, and one running under a bare session-id lock
     // When the sweep runs with LEASE_MARGIN
     // Then only the past-margin task fails with the unrecorded-outcome error, at the next
     //   revision, its lock cleared; every other row is unchanged
@@ -1260,7 +1303,7 @@ mod tests {
             .unwrap();
         engine
             .store
-            .run_as_dispatched(dispatched.clone(), "01JDISPATCHED".into())
+            .run_under_bare_session_lock(dispatched.clone(), "01JDISPATCHED".into())
             .await
             .unwrap();
         assert_eq!(
@@ -1311,6 +1354,209 @@ mod tests {
         );
     }
 
+    // Given Shopper tasks, one started automatically, one manually, one left to do, and a
+    //   Coordinator delegation, and a mission firing
+    // When the tasks are read as details and as a list
+    // Then started_by is board, owner, coordinator and mission while running, and absent for
+    //   the todo task and the closed automatic task
+    #[tokio::test]
+    async fn the_task_view_names_who_started_a_running_turn() {
+        let (_dir, clock, engine) = auto_engine();
+        let auto_id = owner_todo(&engine, "shopper", "Automatic view task").await;
+        let manual_id = owner_todo(&engine, "shopper", "Manual view task").await;
+        let todo_id = owner_todo(&engine, "shopper", "Waiting view task").await;
+        assert_eq!(
+            engine.task(&todo_id).unwrap().unwrap().item.started_by,
+            None
+        );
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "view-auto")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, auto_id);
+        let detail = engine.task(&auto_id).unwrap().unwrap();
+        assert_eq!(detail.item.started_by.as_deref(), Some("board"));
+        let listed = engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap();
+        assert_eq!(
+            listed
+                .items
+                .iter()
+                .find(|item| item.id == auto_id)
+                .unwrap()
+                .started_by
+                .as_deref(),
+            Some("board")
+        );
+        let (_manual_lock, manual) = engine
+            .claim_owner_task(
+                &manual_id,
+                0,
+                "shopper",
+                "view-manual",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual.task.item.id, manual_id);
+        assert_eq!(
+            engine
+                .task(&manual_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .started_by
+                .as_deref(),
+            Some("owner")
+        );
+        let closed = engine
+            .close_delegated_task(
+                &auto_id,
+                &lock,
+                started.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.started_by, None);
+        assert_eq!(
+            engine.task(&todo_id).unwrap().unwrap().item.started_by,
+            None
+        );
+        let delegated = engine
+            .start_delegated_task(
+                "coordinator",
+                goal(),
+                "conversation-1",
+                Duration::from_secs(60),
+                SystemTime::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            engine
+                .task(&delegated.task.item.id)
+                .unwrap()
+                .unwrap()
+                .item
+                .started_by
+                .as_deref(),
+            Some("coordinator")
+        );
+        engine
+            .create_mission(crate::NewMission {
+                persona: "shopper".into(),
+                title: None,
+                goal: "Check the board".into(),
+                in_minutes: Some(1),
+                at: None,
+                every_minutes: None,
+            })
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(61));
+        let claimed = engine
+            .claim_due_mission(Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            engine
+                .task(&claimed.task_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .started_by
+                .as_deref(),
+            Some("mission")
+        );
+    }
+
+    // Given two automatic claims for Shopper and Budget, one manual claim for Shopper, and a
+    //   paused Ops persona
+    // When the engine reads the automatic-task counts
+    // Then the automatic running tasks and their hourly starts are counted per persona and in
+    //   total, the manual claim is not counted, and the paused persona is reported
+    #[tokio::test]
+    async fn automatic_task_counts_report_running_and_hourly_usage_by_persona() {
+        let (_dir, _clock, engine) = auto_engine();
+        let shopper_task = owner_todo(&engine, "shopper", "Shopper automatic").await;
+        let budget_task = owner_todo(&engine, "budget", "Budget automatic").await;
+        let manual_task = owner_todo(&engine, "shopper", "Shopper manual").await;
+        let (shopper_lock, shopper_started) =
+            auto_claim(&engine, &["shopper"], 1, 4, 6, "count-shopper")
+                .await
+                .unwrap();
+        assert_eq!(shopper_started.task.item.id, shopper_task);
+        let (_, budget_started) = auto_claim(&engine, &["budget"], 1, 4, 6, "count-budget")
+            .await
+            .unwrap();
+        assert_eq!(budget_started.task.item.id, budget_task);
+        let (_, manual_started) = engine
+            .claim_owner_task(
+                &manual_task,
+                0,
+                "shopper",
+                "count-manual",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual_started.task.item.id, manual_task);
+        engine
+            .store
+            .execute_batch_for_test("INSERT INTO persona(id,state) VALUES ('ops','paused')".into())
+            .await;
+        let counts = engine.auto_task_counts().unwrap();
+        assert_eq!(counts.total_running, 2);
+        let shopper = counts.personas.get("shopper").unwrap();
+        assert_eq!(
+            (shopper.running, shopper.started_this_hour, shopper.paused),
+            (1, 1, false)
+        );
+        let budget = counts.personas.get("budget").unwrap();
+        assert_eq!(
+            (budget.running, budget.started_this_hour, budget.paused),
+            (1, 1, false)
+        );
+        assert_eq!(
+            usage(&engine, "shopper", TEST_HOUR),
+            Some(i64::try_from(shopper.started_this_hour).unwrap())
+        );
+        assert_eq!(
+            usage(&engine, "budget", TEST_HOUR),
+            Some(i64::try_from(budget.started_this_hour).unwrap())
+        );
+        let ops = counts.personas.get("ops").unwrap();
+        assert_eq!(
+            (ops.running, ops.started_this_hour, ops.paused),
+            (0, 0, true)
+        );
+        assert!(!counts.personas.contains_key("coordinator"));
+        engine
+            .close_delegated_task(
+                &shopper_task,
+                &shopper_lock,
+                shopper_started.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        let counts = engine.auto_task_counts().unwrap();
+        assert_eq!(counts.total_running, 1);
+        let shopper = counts.personas.get("shopper").unwrap();
+        assert_eq!((shopper.running, shopper.started_this_hour), (0, 1));
+    }
+
     // Given one eligible task for Shopper
     // When an automatic claim is made with an empty persona list
     // Then nothing starts and no usage row exists
@@ -1325,5 +1571,61 @@ mod tests {
         );
         assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
         assert_eq!(usage_rows(&engine, "shopper"), "");
+    }
+
+    // Given two owner tasks for one persona, a per-persona bound of 2 and an hourly bound of 1
+    // When two automatic claims race, the claimed turn's lock then expires past the margin, and an
+    //   hour passes
+    // Then exactly one claim wins, the sweep fails the expired task, a late close of it is
+    //   refused, the committed start still counts for the hour (no second start that hour), the
+    //   next hour starts the other task, and the restart recovery fails it
+    #[tokio::test]
+    async fn a_committed_automatic_start_counts_for_its_hour_even_after_its_lock_expired() {
+        let (_dir, clock, engine) = auto_engine();
+        let first = owner_todo(&engine, "ops", "A").await;
+        let second = owner_todo(&engine, "ops", "B").await;
+        let personas = ["ops", "ops"];
+        let (x, y) = tokio::join!(
+            auto_claim(&engine, &personas, 2, 2, 1, "x"),
+            auto_claim(&engine, &personas, 2, 2, 1, "y")
+        );
+        assert_ne!(x.is_some(), y.is_some());
+        let (lock, started) = x.or(y).unwrap();
+        assert_eq!(started.task.item.id, first);
+        clock.advance(Duration::from_secs(121));
+        engine
+            .fail_expired_delegations(Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(task_row(&engine, &first).0, "failure");
+        assert!(
+            engine
+                .close_delegated_task(
+                    &first,
+                    &lock,
+                    started.generation,
+                    DelegationEnd::Cancelled {
+                        reason: "late".into(),
+                        evidence: vec![],
+                    },
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(auto_claim(&engine, &personas, 2, 2, 1, "z").await.is_none());
+        clock.advance(Duration::from_secs(3600));
+        assert_eq!(
+            auto_claim(&engine, &personas, 2, 2, 1, "next")
+                .await
+                .unwrap()
+                .1
+                .task
+                .item
+                .id,
+            second
+        );
+        engine.fail_interrupted_delegations().await.unwrap();
+        assert_eq!(task_row(&engine, &second).0, "failure");
     }
 }

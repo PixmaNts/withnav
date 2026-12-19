@@ -54,7 +54,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     const o = await override?.(c, tasks)
     if (o) return json(o)
     if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, ...item }) => item), watermark: 0 } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, ...item }) => item), watermark: 0 } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     if (c.path === "/api/v1/tasks" && c.method === "POST") {
@@ -622,6 +622,81 @@ describe("Workflow task waits", () => {
   })
 })
 
+describe("Automatic task reporting", () => {
+  it("offers launch on a workflow-created todo task and a reopened mission task, never for required rights", async () => {
+    const tasks = host()
+    tasks.push(t("wf-start", { title: "Tâche de workflow", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "budget" } }),
+      t("detail-rights", { title: "Tâche avec droits", assignee: { kind: "persona", id: "budget" }, required_rights: ["send_mail"] }),
+      t("detail-mission", { title: "Tâche de mission", assignee: { kind: "persona", id: "budget" }, data: { mission_id: "m-1" } }))
+    await open("taches")
+    expect(within(card("wf-start")).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
+    await go("taches/wf-start")
+    expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
+    await go("taches/detail-rights")
+    expect(await screen.findByText("send_mail")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
+    await go("taches/detail-mission")
+    expect(await screen.findByRole("heading", { level: 1, name: "Tâche de mission" })).toBeTruthy()
+    expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
+  })
+
+  it("allows manual reruns and treats workflow mission_id as data", async () => {
+    const tasks = host()
+    for (const kind of ["owner", "workflow"] as const) {
+      tasks.push(t(`rerun-${kind}`, {
+        title: `Rerun ${kind}`,
+        category: kind === "owner" ? "mission" : "test",
+        creator: { kind, id: kind === "owner" ? null : "budget" },
+        assignee: { kind: "persona", id: "budget" },
+        data: { mission_id: "rent" },
+      }))
+    }
+    await open("taches")
+    for (const kind of ["owner", "workflow"]) {
+      await go(`taches/rerun-${kind}`)
+      expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
+    }
+  })
+
+  it.each([
+    ["board", "Lancée automatiquement"],
+    ["owner", "Lancée par vous"],
+    ["mission", "Lancée par une mission"],
+    ["coordinator", "Confiée par le Coordinateur"],
+  ] as const)("says who started a running task (%s) on the board card and in its detail", async (startedBy, words) => {
+    const tasks = host()
+    const task = t(`run-${startedBy}`, { title: `Tâche ${startedBy}`, state: "running", assignee: { kind: "persona", id: "budget" }, started_by: startedBy })
+    tasks.push(task)
+    await open("taches")
+    expect(card(task.id).querySelector('[data-section="started-by"]')?.textContent).toBe(words)
+    await go(`taches/${task.id}`)
+    await screen.findByRole("heading", { level: 1, name: task.title })
+    const detail = document.querySelector("article")!
+    expect(detail.querySelector('[data-section="started-by"]')?.textContent).toBe(words)
+  })
+
+  it.each([
+    ["workflow_task", "créée par un workflow : à lancer à la main"],
+    ["required_rights", "demande des droits : à lancer à la main"],
+    ["not_served", "persona non servi par cette instance"],
+    ["switched_off", "désactivé pour ce persona"],
+    ["paused", "persona en pause"],
+    ["total_bound", "nombre maximal de tâches automatiques en cours atteint"],
+    ["persona_busy", "ce persona a déjà une tâche automatique en cours"],
+    ["hourly_bound", "limite horaire atteinte pour ce persona"],
+    ["queued", "en file : démarre au prochain passage"],
+  ] as const)("says why an automatic task waits (%s) on its detail", async (code, words) => {
+    const tasks = host()
+    const task = t(`hold-${code}`, { title: `Attente ${code}`, state: "todo", assignee: { kind: "persona", id: "budget" }, auto_hold: code })
+    tasks.push(task)
+    await open(`taches/${task.id}`)
+    await screen.findByRole("heading", { level: 1, name: task.title })
+    const line = document.querySelector<HTMLElement>('[data-section="auto-hold"]')!
+    expect(line.textContent).toBe(`Lancement automatique : ${words}`)
+    if (code === "switched_off") expect(within(line).getByRole("link", { name: words }).getAttribute("href")).toBe("#personas/budget")
+  })
+})
+
 describe("Explicit task launch", () => {
   const assigned = { kind: "persona", id: "budget" }
   const startCalls = () => writes().filter((c) => c.path.endsWith("/start"))
@@ -629,14 +704,17 @@ describe("Explicit task launch", () => {
   const confirm = () => launchBox().getByRole<HTMLButtonElement>("button", { name: "Lancer" })
   const detailStart = () => screen.findByRole("button", { name: "Lancer" })
 
-  it("offers launch only for owner-authored assigned work, checks detail rights on board, and cancels without writing", async () => {
+  it("offers launch for assigned work whatever its creator, checks detail rights on board, and cancels without writing", async () => {
     const tasks = host()
     tasks.push(t("startable", { title: "Expliquer le devis", description: "Relire les frais récurrents", assignee: assigned }),
       t("rights", { assignee: assigned, required_rights: ["send_mail"] }), t("unserved", { assignee: { kind: "persona", id: "away" } }),
       t("automatic", { assignee: assigned, creator: { kind: "workflow" } }), t("incident", { assignee: assigned, kind: "incident" }))
     await open("taches")
-    for (const id of ["t-mine", "t-team", "t-sugg", "t-running", "t-waiting", "unserved", "automatic", "incident"]) {
+    for (const id of ["t-mine", "t-sugg", "t-running", "t-waiting", "unserved", "incident"]) {
       expect(within(card(id)).queryByRole("button", { name: /^Lancer/ })).toBeNull()
+    }
+    for (const id of ["t-team", "automatic"]) {
+      expect(within(card(id)).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
     }
     fireEvent.click(within(card("rights")).getByRole("button", { name: /^Lancer/ }))
     expect(await launchBox().findByRole("alert")).toHaveProperty("textContent", "Cette tâche exige des droits et ne peut pas être lancée en arrière-plan.")

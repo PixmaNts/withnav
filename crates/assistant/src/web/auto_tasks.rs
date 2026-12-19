@@ -4,10 +4,61 @@
 
 use std::sync::Arc;
 
+use assistant_api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
 use assistant_engine::DelegationEnd;
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 
-use super::HostState;
+use super::{HostState, problem};
 use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
+
+/// `GET /api/v1/auto-tasks`: the automatic-start bounds, the total running and one entry per
+/// persona the host knows, from one engine read and the live definitions.
+pub(super) async fn status(State(state): State<HostState>) -> Response {
+    let Some(conversations) = &state.conversations else {
+        return problem::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "conversations_unavailable",
+            vec![],
+        );
+    };
+    let counts = match super::handlers::engine_read(state.engine.clone(), |engine| {
+        engine.auto_task_counts()
+    })
+    .await
+    {
+        Ok(counts) => counts,
+        Err(failure) => return failure.into_response(),
+    };
+    let host = &conversations.host;
+    let roster = host.live.current();
+    let personas = roster
+        .personas()
+        .map(|persona| {
+            let id = persona.id();
+            let counts = counts.personas.get(id);
+            PersonaAutoTasksStatus {
+                persona: id.to_owned(),
+                served: host.serves(id),
+                on: roster.definition(persona).is_some_and(|d| d.auto_tasks),
+                paused: counts.is_some_and(|counts| counts.paused),
+                running: counts.map_or(0, |counts| counts.running),
+                started_this_hour: counts.map_or(0, |counts| counts.started_this_hour),
+            }
+        })
+        .collect();
+    let bounds = host.dirs.auto_tasks;
+    Json(AutoTasksStatus {
+        per_persona: bounds.per_persona,
+        total: bounds.total,
+        per_hour: bounds.per_hour,
+        total_running: counts.total_running,
+        personas,
+    })
+    .into_response()
+}
 
 impl HostState {
     /// Runs the automatic-task loop for as long as the host serves: fail task locks that expired

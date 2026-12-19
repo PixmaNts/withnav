@@ -57,8 +57,10 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
         // Granted by name, not declared, unreachable.
         { id: "thunderbird", declared: false, state: null, granted: ["list_mail"], whole: false, offered: null },
       ] },
-    // Shopper's memory is on, the Coordinator's off.
+    // Shopper's memory is on, the Coordinator's off; automatic tasks start off.
     memory: persona === "shopper",
+    auto_tasks: false,
+    auto_tasks_note: "SERVER AUTO-TASKS NOTE IN ENGLISH",
     pending_restart: [],
     ...over,
   }
@@ -92,6 +94,16 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
     if (c.path.startsWith("/api/v1/tasks?") || c.path.startsWith("/api/v1/cards?")) return json(200, { items: [], watermark: 0 })
     if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
+    if (c.path === "/api/v1/auto-tasks") {
+      const shopper = (saved.shopper ?? viewOf("shopper", revs.shopper)) as { auto_tasks?: boolean }
+      return json(200, {
+        per_persona: 2, total: 4, per_hour: 6, total_running: 1,
+        personas: [
+          { persona: "shopper", served: true, on: shopper.auto_tasks === true, paused: false, running: 1, started_this_hour: 2 },
+          { persona: "coordinator", served: false, on: false, paused: true, running: 0, started_this_hour: 0 },
+        ],
+      })
+    }
     const mem = c.path.match(/^\/api\/v1\/personas\/(\w+)\/memory(?:\/([^/?]+))?(?:\?q=(.*))?$/)
     if (mem) {
       const [, persona, id, q] = mem
@@ -131,10 +143,11 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
         return { ...s, whole: !!e?.whole, granted: e && !e.whole ? e.tools : [] }
       }) },
       memory: edit.memory ?? previous.memory,
+      auto_tasks: edit.auto_tasks ?? previous.auto_tasks,
       pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
     saved[persona] = view
     const mcpChanged = grants(previous) !== grants(view as ReturnType<typeof viewOf>)
-    return json(200, { ...view, applied: { new_conversations: edit.memory !== undefined ? ["memory"] : ["role"], restart: mcpChanged ? ["mcp"] : [] } })
+    return json(200, { ...view, applied: { new_conversations: edit.auto_tasks !== undefined ? ["auto_tasks"] : edit.memory !== undefined ? ["memory"] : ["role"], restart: mcpChanged ? ["mcp"] : [] } })
   }))
   return { revs, facts }
 }
@@ -203,6 +216,28 @@ describe("Personas", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
     const get = calls.find((c) => c.path === "/api/v1/personas/shopper/definition")!
     expect("authorization" in get.headers).toBe(false)
+  })
+
+  it("shows automatic tasks with the French text and status, and saves the switch in the definition", async () => {
+    host()
+    await open("personas/shopper")
+    const sw = await screen.findByRole("switch", { name: "Tâches automatiques activées" })
+    expect(sw.getAttribute("aria-checked")).toBe("false")
+    expect(screen.getByText("Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow se lance toujours à la main.")).toBeTruthy()
+    expect(screen.queryByText(/SERVER AUTO-TASKS NOTE/)).toBeNull()
+    const status = () => document.querySelector<HTMLElement>('[data-section="auto-tasks-status"]')
+    await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6"))
+    const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/v1/auto-tasks").length
+    const before = reads()
+    fireEvent.click(sw)
+    expect(within(screen.getByRole("region", { name: "Modifications non enregistrées" })).getByText("· Tâches automatiques")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().auto_tasks).toBe(true)
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6")
+    await goTo("personas/coordinator")
+    await waitFor(() => expect(status()?.textContent).toBe("En cours : 0 sur 2 · lancées cette heure : 0 sur 6 · en pause · non servi par cette instance"))
   })
 
   it("edits the role with a preview, keeps the draft across personas, and saves it whole on its revision", async () => {

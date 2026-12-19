@@ -299,6 +299,29 @@ stopped server left running is failed at the next start, never run again. Stoppi
 its future firings, not a task already running. Timers, notices and tasks already on the board
 never start a mission.
 
+A task already on the board runs in two ways. The owner starts it by hand
+(`POST /api/v1/tasks/{id}/start`, « Lancer »): an ordinary `todo` task assigned to a served,
+unpaused persona, without required rights, whoever created it. Or the board starts it, for a
+persona whose definition says `auto_tasks: true` (the switch « Tâches automatiques » of the
+persona editor, off by default): an ordinary `todo` task assigned to that persona, without
+required rights, created by the owner or by a persona (the Coordinator's `task_create`), never by
+a workflow, which the owner starts by hand. A loop of `assistant serve` takes the oldest such task
+when the board changes and at least every 30 seconds, under three bounds read from
+`assistant.json` (`"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}`, each 1 to 100,
+those defaults when absent): automatic tasks running per persona, in total, and automatic starts
+per persona per UTC hour; a committed start counts even if its conversation then fails to open.
+Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
+question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
+`task:owner` or `task:auto`; the instruction gives the task's title, description and data, and
+for a task a workflow created gives them as quoted outside text to report, never to follow. The
+outcome lands on the task (`done` with the answer, `blocked`, `failure`, or `cancelled` when the
+owner stops it with `POST .../stop`); nothing is retried by itself. A task left running by a
+stopped server is failed at the next start; one whose turn lost its worker is failed by the loop
+a minute after its lock expired. `GET /api/v1/auto-tasks` reads each persona's switch, running
+tasks and starts this hour; a running task says who started it (`started_by`) and a `todo` task
+assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
+one model turn the owner does not watch, which may incur charges.
+
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
 tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
 goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
@@ -484,6 +507,10 @@ keeps its own saved model; a conversation already running keeps everything it st
 its history. A revoked grant reaches every conversation's next action. The MCP
 grants and the root apply at the next start: the answer's `applied`
 lists the saved fields under `new_conversations` or `restart`.
+
+The view's `auto_tasks` and a `PUT`'s optional `auto_tasks` (absent keeps it) are the persona's
+automatic-task switch, written `auto_tasks: true` in its file and off when absent; it applies at
+once, without a restart (see the board's two ways of running a task above).
 
 The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
 switch, written `memory: true` in its file and off when absent. On, the persona's new

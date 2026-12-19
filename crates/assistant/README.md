@@ -181,16 +181,29 @@ named `created`, a string output can record `created.task_id`. The engine restor
 resume without creating another task. A condition exposes its boolean `condition` and an output
 step exposes the fields it wrote. Steps inside a branch are visible only within that branch.
 
-A task step also looks a task up and moves one. `find` names `state`, `assignee` and `category` as
-literal text and exposes the id of the one task it matches: no match stops the run as
+A task step also creates a wait, looks a task up and moves one. `create` may name a structured
+`waiting_for` object: 1 to 8 keys (`^[a-z][a-z0-9_]{0,39}$`, never `kind`) mapped to N0 text
+expressions; the task is then created in state `waiting` with its evaluated pairs indexed in the
+same transaction, so another run can find it by what it waits for. A value empty after trimming or
+longer than 200 characters stops the run as `task_waiting_for_invalid` and creates nothing.
+`find` names `state`, `assignee`, `category` and optionally `waiting_for` as literal text and
+exposes the id of the one task it matches: `waiting_for` selects ordinary waiting tasks whose
+indexed pairs hold every named pair exactly, combined with `category` and `assignee` (a task with
+more keys still matches; `state` may only be `'waiting'` with it). No match stops the run as
 `task_not_found`, and two or more stop it as `task_ambiguous` with the candidates listed, because
-a read never picks a task. `update` names its task and target state, and exposes `task_id` and
+a read never picks a task. `find_tasks` takes the same criteria and routes instead of failing:
+zero tasks runs its `none` block, exactly one its `one` block (the only place the step's
+`task_id` and `revision` are readable), and several its `several` block; all three blocks are
+required and may be empty, an empty block goes to the step after, and the step never chooses
+between several tasks (put an `ask` step there for the owner). `task.find` stays the short form
+for "exactly one or fail". `update` names its task and target state, and exposes `task_id` and
 `state` to later steps; the board's own transition rules apply, so a workflow may close a
 `waiting` task or send it back to `todo`, close a `todo` task it created itself for its own
 persona, and any other move stops the run as `task_transition_refused` with the task unchanged.
 A task the owner or another workflow created stays out of reach. A refused lookup or transition
-writes nothing.
-See the [task-step example](assets/skills/workflow-authoring/SKILL.md#close-the-task-a-receipt-answers).
+writes nothing. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.
+See the [task-step example](assets/skills/workflow-authoring/SKILL.md#close-the-task-a-receipt-answers)
+and the [wait example](assets/skills/workflow-authoring/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 
 An MCP `tool` step calls an exact server and tool through the workflow persona's running service,
 without a model turn. The activation card lists the requested calls. At execution, the workflow
@@ -373,8 +386,9 @@ event starts one run of it; the same event again is the same admission and start
 other content under an id already admitted is a conflict, recorded. The event holds an id, the time
 the sender says it happened and an empty payload, so a definition has no `event.payload`: a
 workflow that needs data reads it with a tool its approved version may call. A `task` step is
-refused, as on every kind that is not server-built. A `202` says the event is stored with its run,
-never that the run has finished.
+allowed with literals, `now` or earlier step results; reading `event` is refused because the
+signal carries no payload schema. A `202` says the event is stored with its run, never that the
+run has finished.
 
 `POST /api/v1/events` is served only on a loopback listener with no public origin; elsewhere it
 answers `404` like an unmounted path, whatever is provisioned. It takes the source's own bearer

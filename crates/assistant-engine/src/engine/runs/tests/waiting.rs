@@ -1137,6 +1137,73 @@ async fn a_waiting_task_lists_its_structured_pairs_and_loses_them_once_closed() 
     assert_eq!(done.wait_reason, None);
 }
 
+// The authoring skill documents these two definitions under "Open a wait in one run, close it in
+// another"; the JSON here and the two blocks in
+// crates/assistant/assets/skills/workflow-authoring/SKILL.md must be changed together.
+// When the opening note creates the wait and the closing note repeats its reference
+// Then both runs succeed and the waiting task ends done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_documented_open_and_close_wait_workflows_close_the_wait() {
+    const OPEN: &str = r#"{
+  "lang": 1, "kind": "workflow", "id": "ouvre-attente", "persona": "coordinator",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+  "steps": [{"id": "wait", "task": {"create": {
+    "assignee": "owner", "title": "event.payload.text", "category": "attentes",
+    "data": {"reference": "event.payload.reference"},
+    "waiting_for": {"reference": "event.payload.reference"}
+  }}}]
+}"#;
+    const CLOSE: &str = r#"{
+  "lang": 1, "kind": "workflow", "id": "cloture-attente", "persona": "coordinator",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+  "outputs": {"resultat": {"type": "string"}},
+  "steps": [{"id": "match", "find_tasks": {
+    "category": "'attentes'", "waiting_for": {"reference": "event.payload.reference"},
+    "none": [{"id": "none_out", "output": {"resultat": "'aucune tâche en attente'"}}],
+    "one": [
+      {"id": "close", "task": {"update": "match.task_id", "state": "'done'", "revision": "match.revision", "result": "'réglée'"}},
+      {"id": "one_out", "output": {"resultat": "'tâche close'"}}
+    ],
+    "several": [{"id": "choose", "ask": {
+      "context": "event.payload.reference", "options": ["attendre", "ignorer"],
+      "on_answer": {
+        "attendre": [{"id": "kept", "output": {"resultat": "'plusieurs tâches : attente conservée'"}}],
+        "ignorer": [{"id": "ignored", "output": {"resultat": "'plusieurs tâches : ignoré'"}}]
+      },
+      "on_refused": [{"id": "refused", "output": {"resultat": "'plusieurs tâches : refusé'"}}]
+    }}]
+  }}]
+}"#;
+    let (_dir, _clock, engine) = fresh();
+    for definition in [OPEN, CLOSE] {
+        let value: Value = serde_json::from_str(definition).unwrap();
+        propose(&engine, &value, true).await;
+    }
+    let opened = started(
+        engine
+            .run_owner_note("ouvre-attente", "F-2026-118", "Facture EDF", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(opened.state.as_deref(), Some("succeeded"));
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let waiting = engine.task(&id).unwrap().unwrap();
+    assert_eq!(waiting.item.state, "waiting");
+    let closed = started(
+        engine
+            .run_owner_note("cloture-attente", "F-2026-118", "Reçu reçu", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(closed.state.as_deref(), Some("succeeded"));
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+}
+
 // Given a workflow creating a task with no waiting_for
 // When the workflow runs
 // Then the task stays in todo, stores no waiting_for, has no index row, and the step result is

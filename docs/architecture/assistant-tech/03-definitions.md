@@ -87,6 +87,10 @@ can fail have explicit syntax:
 by zoom 5.) The decision sees only admitted fields. A choice is bound to an invoice and its
 revision from the offered matches; `matched` is true only after a successful update.
 
+> Implemented today: `find_tasks` takes the exact criteria `state`, `assignee`, `category` and
+> `waiting_for` (named text pairs, no N0 `where` condition) and routes on `none`, `one` and
+> `several`; see [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md).
+
 ## 3. Validation before any card
 
 | Check | Example of a refusal |

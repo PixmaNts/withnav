@@ -42,7 +42,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | (owner notes) | — | no route: `owner.note@1` events come only from the Coordinator's `workflow_run_note` (README, Persona tools). An optional `items` argument carries 0–20 strings of 1–200 characters each; omission remains distinct from an empty list. Their runs and tasks appear in `GET /api/v1/runs` (`event_kind: "owner.note@1"`, run id `event:<admission>:<workflow>`) and `GET /api/v1/tasks` (`source_label: "note du propriétaire"`, task id `run:<run_id>:<step>:<iteration>`) |
 | `POST /api/v1/demo/invoices` | Owner | demo home only: `{"reference", "supplier", "amount_cents", "issued_on"}` exactly (reference 1-40 characters, supplier 1-80, amount 1 to 100000000 cents, date `YYYY-MM-DD`). The server admits it as a `demo.invoice@1` event from the demonstration source (id `demo-invoice:<reference>`, marked synthetic, with a server-built one-line `subject` a task title can use since N0 cannot join text; a demonstration device, not a field real kinds carry) and runs the workflows subscribed to it. `201 {"outcome": "admitted", "admission_id", "runs_finished"}`; `200 {"outcome": "duplicate", "admission_id", "runs_finished"}` for the same invoice again (no new event; a run a stopped server left queued is driven). A drain error after admission is logged and still answers 201 with `runs_finished: 0`: the event is stored and its run stays queued for the next drain; `409 event_conflict` for its reference with other fields; `422 invalid` with one error per field out of bounds; `400 malformed` for any other body (unknown or duplicate field, over 1 KiB); `404 not_found` outside a demo home |
 | `GET /api/v1/workflows?cursor=&limit=` | Read | a page of workflows, each with the sentence of its active version and `persona` (the persona it runs as; absent when none is recorded) |
-| `GET /api/v1/workflows/{id}` | Read | one workflow (same fields, `persona` included) with its active version's hash, graph and declared outputs; never the definition itself. An `if` node labels its outgoing edges `then` and `else`. An empty branch goes directly to the next step, if any. |
+| `GET /api/v1/workflows/{id}` | Read | one workflow (same fields, `persona` included) with its active version's hash, graph and declared outputs; never the definition itself. An `if` node labels its outgoing edges `then` and `else`, and a `find_tasks` node labels its outgoing edges `none`, `one` and `several`. An empty branch goes directly to the next step, if any. |
 | `GET /api/v1/workflows/{id}/definition` | Owner | the active version as stored: `{"definition": <the stored canonical JSON object>, "persona": "<persona>", "version": <n ≥ 1>}`. `404 not_found` for an unknown workflow, one without an active version, or a stored record that does not read back as the canonical JSON object its hash names (no partial definition). Read-only; the bearer gets `403 owner_only` |
 | `GET /api/v1/workflows/{id}/versions` | Read | the workflow's stored versions, newest first: `{"items": [{"version", "hash", "base_version"?, "active", "sentence"?, "state"?, "card_id"?, "created_at"?}], "active_version"?}`. `hash` is the SHA-256 of the version's canonical definition; `base_version` the active version it was proposed on (absent for a first version); `state` and `card_id` those of the change card that proposed it (`pending`, `approved`, `refused`, `expired` or `withdrawn`; a pending card past its deadline reads `expired`), `created_at` the card's creation; `sentence` the version in one sentence (absent when the stored record does not read as a definition). Refused and expired proposals are listed: every proposal takes the next number. Metadata only, never a definition, so Read like `GET /api/v1/workflows/{id}` (the cards, also Read, already carry each proposed definition). `404 not_found` for an unknown workflow, including one only proposed and not yet approved |
 | `POST /api/v1/workflows/{id}/rollback` | Owner | body exactly `{"version": <integer ≥ 1>}`: proposes the stored content of that version again as the next version, based on the active one, through the same validation, rights delta and change card as any modification. `200` with the pending change card (its `change.definition` is the old content, `change.base_definition` the active version, `change.version` the new number); nothing is active until the owner answers the card, and the card is withdrawn as `stale_base` if another version activates first. The same rollback asked again while its card is pending returns that card. `404 not_found` (workflow) or `404 unknown_version`; `409 already_active` when the version is the active one or has exactly its content; `422 invalid` with the diagnostics when the stored definition no longer validates (a persona, tool or model the host dropped since); `400 malformed` for any other body (unknown or duplicate field, version 0, negative, fractional or non-integer). Nothing is stored for a refusal. Needs the cookie, `X-Assistant-Request: 1` and an allowed `Origin`; the bearer gets `403 owner_only` |
@@ -204,12 +204,24 @@ executor, and edges labelled with the branch they follow.
 
 A `task` step carries exactly one of `create`, `find` or `update`, and works on every trigger: a
 payload-less trigger simply cannot read `event`. `create` names a literal `assignee` (`owner`, or
-`persona:<id>` for a persona the host serves), an N0 title, a literal category and projected data;
-it creates a `todo` task whose creator is the workflow's own persona, and exposes `task_id` and
-`revision` (0) under the step's id. `find` names `state`, `assignee` and `category` as literal N0
-text and matches ordinary tasks exactly; one match exposes `task_id` and the current `revision`,
-no match fails the run as `task_not_found`, and several fail it as `task_ambiguous` with the
-candidate ids in the run's last node result. `update` names its task, target state and the
+`persona:<id>` for a persona the host serves), an N0 title, a literal category, projected data and
+optionally `waiting_for` (1 to 8 named N0 text expressions; keys follow `^[a-z][a-z0-9_]{0,39}$`
+and may not be `kind`); with `waiting_for` the task is created in state `waiting` with the
+evaluated pairs indexed in the same transaction, and a value empty after trimming or longer than
+200 characters fails the run as `task_waiting_for_invalid` without creating anything. Without it
+the task is `todo`. Its creator is the workflow's own persona, and the step exposes `task_id` and
+`revision` (0) under the step's id. `find` names `state`, `assignee`, `category` and optionally
+`waiting_for` as literal N0 text and matches ordinary tasks exactly; `waiting_for` selects waiting
+tasks whose indexed pairs hold every named pair exactly, combined with `category` and `assignee`
+(a task waiting on more keys still matches; `state` with `waiting_for` may only be `'waiting'`).
+One match exposes `task_id` and the current `revision`, no match fails the run as
+`task_not_found`, and several fail it as `task_ambiguous` with the candidate ids in the run's last
+node result. `find_tasks` takes the same criteria and three required blocks `none`, `one` and
+`several` (each may be empty and rejoins the next sibling step when it ends): zero tasks run
+`none`, exactly one runs `one`, more run `several`; the step never fails on the count and never
+chooses between several tasks. Its node result is `{"outcome": "none"|"one"|"several"}`, with
+`task_id` and `revision` on `one`, and `<id>.task_id`/`<id>.revision` are exposed inside `one`
+only. A loop body accepts only `task` steps. `update` names its task, target state and the
 `revision` it read (required), plus optionally a `result` to record; the stored revision is read
 and the transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
@@ -284,8 +296,9 @@ workflow id, another generation or a second subscription is refused (`source_tar
 `source_generation_changed`, `source_binding_not_alone`), and a source stopped or replaced since the
 card was read withdraws it (`invalidated`). Each admitted event starts one run of that workflow, and
 the event carries no business data: a definition reads `now` and any data through a tool its
-approved version may call, never an `event.payload`. A `task` step is refused, as on every kind that
-is not server-built. Sending the same event again is the same admission and starts nothing; other
+approved version may call, never an `event.payload`. A `task` step is allowed with literals, `now`
+or earlier step results; reading `event` is refused because the signal carries no payload schema.
+Sending the same event again is the same admission and starts nothing; other
 content under an id already admitted is a conflict, recorded. A `202` means the event is stored with
 its run, not that the run finished: `serve` drives it outside the request, after each admission and
 at start. The stop ends every acknowledgement, duplicates included, and survives a restart; runs

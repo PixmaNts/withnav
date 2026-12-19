@@ -47,7 +47,10 @@ the workflow asks the owner (product spec 4.4). Updating a found task is a **com
 its revision**: if two receipt runs found the same invoice, the second update fails and that run
 asks the owner instead of closing the task twice.
 
-```mermaid
+> Implemented today: workflows find waiting tasks with `task.find` or routed `find_tasks` by exact
+> `category`, `assignee`, `state` and `waiting_for` pairs through the index; the N0 condition is
+> not offered yet, and a revision conflict stays a named failure (`task_revision_changed`) with
+> nothing written. See [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md).
 sequenceDiagram
     participant R as Workflow Receipt
     participant K as Kanban

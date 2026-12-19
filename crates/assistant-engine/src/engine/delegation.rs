@@ -576,11 +576,10 @@ mod tests {
     }
 
     // Given a host that stopped with one delegation within its lease and one past it still
-    //   running, an owner's todo task and a task a dispatcher left running under a bare
-    //   session id
+    //   running, an owner's todo task and a task left running under a bare session id
     // When the engine is reopened and the interrupted delegations are failed, twice
     // Then both delegations fail, as the system, with the reason; the late close of the first
-    //   is refused; the second pass changes nothing; the owner's and the dispatcher's tasks are
+    //   is refused; the second pass changes nothing; the owner's and the bare-lock tasks are
     //   untouched; a delegation started afterwards runs and closes as usual
     #[tokio::test]
     async fn a_restart_fails_the_delegations_it_interrupted_only() {
@@ -607,7 +606,7 @@ mod tests {
         let lapsed = start("s-lapsed", Duration::from_millis(1)).await;
         engine
             .store
-            .run_as_dispatched(dispatched.item.id.clone(), "01JDISPATCHED".into())
+            .run_under_bare_session_lock(dispatched.item.id.clone(), "01JDISPATCHED".into())
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1274,7 +1273,7 @@ mod tests {
     }
 
     // Given one task whose lock expired past the margin, one expired within the margin, one
-    //   still live, one to do, and one running under a dispatcher's bare lock
+    //   still live, one to do, and one running under a bare session-id lock
     // When the sweep runs with LEASE_MARGIN
     // Then only the past-margin task fails with the unrecorded-outcome error, at the next
     //   revision, its lock cleared; every other row is unchanged
@@ -1304,7 +1303,7 @@ mod tests {
             .unwrap();
         engine
             .store
-            .run_as_dispatched(dispatched.clone(), "01JDISPATCHED".into())
+            .run_under_bare_session_lock(dispatched.clone(), "01JDISPATCHED".into())
             .await
             .unwrap();
         assert_eq!(

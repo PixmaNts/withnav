@@ -15,14 +15,15 @@ pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
 pub(crate) const AUTO_TASK_LOCK: &str = "owner-task:auto:";
 
 /// What a delegated task's lock owner starts with, before its session's id: it tells a
-/// delegation's lock from a dispatcher reservation's (a bare session id) in the task row
-/// itself, so recovery never needs another table to recognise one.
+/// delegation's lock from any other lock owner in the task row itself, so recovery never
+/// needs another table to recognise one.
 pub(crate) const LOCK_PREFIX: &str = "delegation:";
 
 /// The lock prefix of a mission firing's task, before its task id, after [`LOCK_PREFIX`].
 pub(crate) const MISSION_LOCK: &str = "mission:";
 
-/// The UTC-hour bucket a start is counted under, measured in Unix milliseconds.
+/// The UTC-hour bucket a start is counted under, measured in Unix milliseconds. The table it
+/// names, `dispatcher_usage`, comes from an earlier design; it counts automatic starts.
 pub(crate) fn auto_task_usage_bucket(now_ms: i64) -> String {
     format!("hour:{}", now_ms / 3_600_000)
 }
@@ -477,8 +478,8 @@ impl Store {
     /// Fails, as the system, every delegated task still running: called by the engine's
     /// exclusive owner before any delegation of its own can start, it finds only delegations a
     /// stopped host left running, whatever their lease. Only a delegation's lock
-    /// ([`LOCK_PREFIX`]) is matched: a dispatcher's running task and every other task are left
-    /// as they are. Returns how many were failed.
+    /// ([`LOCK_PREFIX`]) is matched: a task running under any other lock owner, and every
+    /// other task, is left as it is. Returns how many were failed.
     pub(crate) async fn fail_interrupted_delegations(
         &self,
         reason: String,
@@ -514,10 +515,10 @@ impl Store {
         .await
     }
 
-    /// Sets task `task_id` running under `session_id`'s lock, already expired, as a dispatcher
-    /// reservation leaves it: a running task recovery of delegations must leave alone.
+    /// Sets task `task_id` running under a bare `session_id` lock, already expired, as an
+    /// earlier worker design left it: a running task recovery of delegations must leave alone.
     #[cfg(test)]
-    pub(crate) async fn run_as_dispatched(
+    pub(crate) async fn run_under_bare_session_lock(
         &self,
         task_id: String,
         session_id: String,

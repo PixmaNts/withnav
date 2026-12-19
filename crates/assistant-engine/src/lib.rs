@@ -9,7 +9,6 @@ pub mod cards;
 pub mod clock;
 pub mod cron;
 pub mod demo;
-pub mod dispatcher;
 pub mod effects;
 mod engine;
 mod guard;

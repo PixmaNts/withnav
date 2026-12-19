@@ -54,6 +54,7 @@ use crate::store::{
     demo::DEMO_SOURCE,
     drive::StepContext,
     runs::FinishOutcome,
+    seen::{SeenMode, SeenOperation},
 };
 use crate::workers::checkpoint::{self, CompletedNode};
 
@@ -428,6 +429,7 @@ struct StepDone {
     outputs: Vec<NodeOutput>,
     task: Option<NodeTask>,
     task_update: Option<TaskStepUpdate>,
+    seen: Option<SeenOperation>,
 }
 
 impl StepDone {
@@ -438,8 +440,49 @@ impl StepDone {
             outputs: Vec::new(),
             task: None,
             task_update: None,
+            seen: None,
         }
     }
+}
+
+/// The longest key a `seen` step may remember, in characters after trimming. An empty or longer
+/// key fails the run under `seen_key_invalid` before any membership is read or added.
+const MAX_SEEN_KEY: usize = 200;
+
+/// A `seen` step: evaluate its key expression to text, trim it and check its bounds. The
+/// membership result is computed by the checkpoint transaction, so only the operation travels
+/// with the step's placeholder result.
+fn seen_step(step: &Value, reading: &Reading) -> Result<Option<StepDone>, &'static str> {
+    let Some(seen) = step.get("seen").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let mode = match seen.get("mode").and_then(Value::as_str) {
+        Some("check") => SeenMode::Check,
+        Some("add") => SeenMode::Add,
+        _ => return Ok(None),
+    };
+    let Some(expression) = seen.get("key") else {
+        return Ok(None);
+    };
+    let env = reading.env();
+    let Some(Value::String(text)) = evaluate(expression, &env) else {
+        return Ok(None);
+    };
+    let key = text.trim().to_owned();
+    if !fits(&key, MAX_SEEN_KEY) {
+        return Err("seen_key_invalid");
+    }
+    Ok(Some(StepDone {
+        result: Value::Null,
+        outputs: Vec::new(),
+        task: None,
+        task_update: None,
+        seen: Some(SeenOperation {
+            set: seen["set"].as_str().unwrap_or_default().to_owned(),
+            key,
+            mode,
+        }),
+    }))
 }
 
 /// What a step did, ready for its checkpoint; `None` when the step cannot run (an unsupported
@@ -473,6 +516,7 @@ fn execute(step: &Value, reading: &Reading, origin: &Origin<'_>) -> Option<StepD
             outputs,
             task: None,
             task_update: None,
+            seen: None,
         });
     }
     if step.pointer("/task/update").is_some() {
@@ -625,6 +669,7 @@ fn build_task(
         outputs: Vec::new(),
         task: Some(task),
         task_update: None,
+        seen: None,
     })
 }
 
@@ -727,6 +772,7 @@ fn update_step(update: &Value, env: &eval::Env, acting_persona: &str) -> Option<
             result,
             acting_persona: acting_persona.to_owned(),
         }),
+        seen: None,
     })
 }
 
@@ -1556,6 +1602,28 @@ async fn drive(
                         .await;
                     }
                 }
+            } else if located.step.get("seen").is_some() {
+                match seen_step(located.step, &reading) {
+                    Ok(done) => done,
+                    Err(code) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code,
+                            "a seen step's key is empty or too long; nothing is remembered and the run fails there"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            code,
+                            json!({}),
+                        )
+                        .await;
+                    }
+                }
             } else {
                 match located.step.get("if") {
                     _ if answered.is_some() => answered
@@ -1588,6 +1656,7 @@ async fn drive(
             outputs,
             task,
             task_update,
+            seen,
         }) = done
         else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
@@ -1611,14 +1680,16 @@ async fn drive(
                 outputs,
                 task,
                 task_update,
+                seen,
             },
             started,
             clock.clone(),
         )
         .await;
         match committed {
-            Ok(()) => {
-                reading.record(&definition, &at.next_node, at.iteration, &result);
+            Ok(result) => {
+                let value = serde_json::from_str::<Value>(&result).unwrap_or(Value::Null);
+                reading.record(&definition, &at.next_node, at.iteration, &value);
                 if writes_task && let Some(changed) = &ports.board_changed {
                     changed.notify_one();
                 }

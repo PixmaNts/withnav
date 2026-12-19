@@ -9,7 +9,7 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 10] = [
+const EXECUTORS: [&str; 11] = [
     "output",
     "task",
     "if",
@@ -20,6 +20,7 @@ const EXECUTORS: [&str; 10] = [
     "ask",
     "find_tasks",
     "transform",
+    "seen",
 ];
 
 /// What a step does: the key naming its executor, never another field of the step.
@@ -59,6 +60,13 @@ fn label(step: &Value, persona: &str) -> String {
             "outil {}/{}",
             tool["server"].as_str().unwrap_or("?"),
             tool["name"].as_str().unwrap_or("?")
+        );
+    }
+    if let Some(seen) = step.get("seen") {
+        return format!(
+            "mémoire « {} » ({})",
+            seen["set"].as_str().unwrap_or("?"),
+            seen["mode"].as_str().unwrap_or("?")
         );
     }
     if let Some(transform) = step.get("transform") {
@@ -280,6 +288,11 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
             "transform" => format!(
                 "transforme les données {} (programme N1)",
                 transform_arguments(&step["transform"])
+            ),
+            "seen" => format!(
+                "mémoire « {} » ({})",
+                step["seen"]["set"].as_str().unwrap_or("?"),
+                step["seen"]["mode"].as_str().unwrap_or("?")
             ),
             "decide" => {
                 let branches = named(&step["decide"]["answers"]).into_iter().map(|(name, body)| {

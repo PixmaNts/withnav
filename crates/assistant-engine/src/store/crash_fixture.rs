@@ -234,6 +234,7 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
                     outputs: vec![],
                     task: None,
                     task_update: None,
+                    seen: None,
                 },
                 started,
                 clock.clone(),

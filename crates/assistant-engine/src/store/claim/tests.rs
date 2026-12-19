@@ -146,6 +146,7 @@ async fn claim_generation_fences_superseded_worker() {
         outputs: vec![],
         task: None,
         task_update: None,
+        seen: None,
         task_budget: None,
     };
     assert_eq!(
@@ -160,7 +161,7 @@ async fn claim_generation_fences_superseded_worker() {
             .checkpoint(checkpoint(&new.token), clock.clone())
             .await
             .unwrap(),
-        CheckpointOutcome::Committed
+        CheckpointOutcome::Committed("{}".into())
     );
     let reader = open_reader(&store.path).unwrap();
     assert_eq!(
@@ -247,11 +248,12 @@ async fn generation_limit_is_shared_by_claim_and_checkpoint() {
         outputs: vec![],
         task: None,
         task_update: None,
+        seen: None,
         task_budget: None,
     };
     assert_eq!(
         store.checkpoint(checkpoint, clock.clone()).await.unwrap(),
-        CheckpointOutcome::Committed
+        CheckpointOutcome::Committed("{}".into())
     );
     store
         .write(|tx| {

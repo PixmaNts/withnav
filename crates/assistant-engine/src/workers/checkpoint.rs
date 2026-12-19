@@ -10,6 +10,7 @@ use crate::{
     store::{
         Store,
         checkpoint::{Checkpoint, NodeOutput, NodeTask},
+        seen::SeenOperation,
     },
 };
 
@@ -25,6 +26,8 @@ pub(crate) struct CompletedNode {
     pub(crate) task: Option<NodeTask>,
     /// The task this node updates, if it is a task step that moves an existing one.
     pub(crate) task_update: Option<TaskStepUpdate>,
+    /// The seen step's membership operation, computed by the checkpoint transaction.
+    pub(crate) seen: Option<SeenOperation>,
 }
 
 /// Reconstruct the in-memory run only from a currently fenced stored position.
@@ -47,7 +50,7 @@ pub(crate) async fn checkpoint(
     completed: CompletedNode,
     started: Instant,
     clock: Arc<dyn Clock>,
-) -> Result<(), RunError> {
+) -> Result<String, RunError> {
     let current = run.take_checkpoint_position(token)?;
     if completed.node_id != current.next_node {
         return Err(RunError::InvalidTransition);
@@ -90,17 +93,19 @@ pub(crate) async fn checkpoint(
         },
         task: completed.task,
         task_update: completed.task_update,
+        seen: completed.seen,
     };
     let has_task = request.task.is_some();
-    store
+    let result = store
         .checkpoint(request, clock.clone())
         .await
         .map_err(RunError::from)?
-        .into_run_result()?;
+        .into_committed()?;
     let position = if has_task {
         store.checkpoint_position(token.clone(), clock).await?
     } else {
         position
     };
-    run.checkpoint_committed(token, position)
+    run.checkpoint_committed(token, position)?;
+    Ok(result)
 }

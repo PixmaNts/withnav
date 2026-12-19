@@ -1,0 +1,399 @@
+//! Workflows that remember keys across runs with a `seen` step, run through the owner's notes.
+
+use super::branch::{fresh, reopen, route, started};
+use super::*;
+use crate::ports::transform::TransformReply;
+use crate::test_support::ports::ScriptedTransforms;
+
+/// Admit an owner's note for `workflow` with optional items without driving its run.
+async fn admit_note(
+    engine: &Engine,
+    clock: &ControlledClock,
+    workflow: &str,
+    reference: &str,
+    text: &str,
+    items: Option<&[String]>,
+) {
+    engine.install_owner_note().await.unwrap();
+    let bytes =
+        crate::notes::event(workflow, reference, text, items, "2026-12-09T09:00:00Z").unwrap();
+    let event = ParsedEvent::parse(&bytes).unwrap();
+    engine
+        .store
+        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .await
+        .unwrap();
+}
+
+fn task_count(engine: &Engine) -> usize {
+    engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .iter()
+        .filter(|task| task.id.starts_with("run:"))
+        .count()
+}
+
+// Given an approved workflow that checks a note's text in its set, then adds it
+// When two notes carry the same text
+// Then the first run reports seen false and added true, the second seen true and added false,
+//   and the key is stored once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_then_add_reports_unseen_once_and_seen_later() {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-notes", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}, "added": {"type": "boolean"}},
+        "steps": [
+            {"id": "known", "seen": {"set": "offers", "key": "event.payload.text", "mode": "check"}},
+            {"id": "record", "seen": {"set": "offers", "key": "event.payload.text", "mode": "add"}},
+            {"id": "out", "output": {"seen": "known.seen", "added": "record.added"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let first = started(
+        engine
+            .run_owner_note("seen-notes", "R-1", "https://a", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+    let (_, mut outputs) = route(&engine, &first.run_id);
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        outputs,
+        [
+            ("added".to_owned(), json!(true)),
+            ("seen".to_owned(), json!(false))
+        ]
+    );
+    let second = started(
+        engine
+            .run_owner_note("seen-notes", "R-2", "https://a", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(second.state.as_deref(), Some("succeeded"));
+    let (_, mut outputs) = route(&engine, &second.run_id);
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        outputs,
+        [
+            ("added".to_owned(), json!(false)),
+            ("seen".to_owned(), json!(true))
+        ]
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test(
+                "SELECT count(*) || '' FROM seen_key WHERE workflow_id='seen-notes'
+                   AND set_name='offers' AND key='https://a'"
+            )
+            .as_deref(),
+        Some("1")
+    );
+}
+
+// Given an approved loop workflow that checks each item, creates a task when unseen and adds it
+// When a first note holds three items and a second holds those three and one new item
+// Then the first run creates three tasks and the second only the new one's
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_tasks_only_items_no_earlier_run_saw() {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-loop", "persona": "budget",
+        "mode": "queued", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "guard", "if": "is_set(event.payload.items)", "then": [
+            {"id": "each", "loop": {
+                "over": "event.payload.items", "max": 20, "as": "item", "do": [
+                    {"id": "known", "seen": {"set": "offers", "key": "item", "mode": "check"}},
+                    {"id": "fresh", "if": "not known.seen", "then": [
+                        {"id": "made", "task": {"create": {
+                            "assignee": "owner", "title": "item", "category": "notes", "data": {}
+                        }}}
+                    ], "else": []},
+                    {"id": "remember", "seen": {"set": "offers", "key": "item", "mode": "add"}}
+                ]
+            }}
+        ], "else": []}]
+    });
+    propose(&engine, &flow, true).await;
+    let first_items = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    let first = started(
+        engine
+            .run_owner_note("seen-loop", "L-1", "note", Some(first_items.clone()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+    assert_eq!(first.task_ids.len(), 3);
+    assert_eq!(task_count(&engine), 3);
+
+    let mut second_items = first_items;
+    second_items.push("d".into());
+    let second = started(
+        engine
+            .run_owner_note("seen-loop", "L-2", "note", Some(second_items))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(second.state.as_deref(), Some("succeeded"));
+    assert_eq!(second.task_ids.len(), 1);
+    assert_eq!(
+        engine
+            .task(&second.task_ids[0])
+            .unwrap()
+            .unwrap()
+            .item
+            .title,
+        "d"
+    );
+    assert_eq!(task_count(&engine), 4);
+}
+
+// Given an approved workflow that adds a note's text to its set and writes the `added` result
+// When the process stops after the add's checkpoint and the claim expires before the restart
+// Then the resumed run succeeds, its output reports added true from the committed result, the
+//   add step is on the path once, and the key is stored once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_reads_the_committed_added_result_and_does_not_add_again() {
+    let (dir, clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-restart", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"added": {"type": "boolean"}},
+        "steps": [
+            {"id": "add", "seen": {"set": "offers", "key": "event.payload.text", "mode": "add"}},
+            {"id": "out", "output": {"added": "add.added"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    admit_note(&engine, &clock, "seen-restart", "R-1", "https://a", None).await;
+    let stop = |_: &str, node: &str| node != "out";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let runs = engine.runs(&RunQuery::default()).unwrap().items;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, "running");
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT result FROM node_result WHERE node_id='add'")
+            .as_deref(),
+        Some(r#"{"added":true}"#)
+    );
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let detail = engine.run(&runs[0].id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded");
+    assert_eq!(
+        detail
+            .outputs
+            .iter()
+            .find(|o| o.name == "added")
+            .map(|o| o.value.clone()),
+        Some(json!(true))
+    );
+    assert_eq!(detail.path.iter().filter(|s| s.node_id == "add").count(), 1);
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT count(*) || '' FROM node_result WHERE node_id='add'")
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT count(*) || '' FROM seen_key WHERE workflow_id='seen-restart'")
+            .as_deref(),
+        Some("1")
+    );
+}
+
+// Given an approved parallel workflow with two queued runs adding the same literal key
+// When the engine drains both runs
+// Then both succeed and exactly one reports added true
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_parallel_runs_adding_the_same_key_get_added_true_once() {
+    let (_dir, clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-parallel", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"added": {"type": "boolean"}},
+        "steps": [
+            {"id": "add", "seen": {"set": "offers", "key": "'same'", "mode": "add"}},
+            {"id": "out", "output": {"added": "add.added"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    admit_note(&engine, &clock, "seen-parallel", "P-1", "first", None).await;
+    admit_note(&engine, &clock, "seen-parallel", "P-2", "second", None).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 2);
+    let mut added = Vec::new();
+    for run in engine.runs(&RunQuery::default()).unwrap().items {
+        assert_eq!(run.state, "succeeded");
+        let detail = engine.run(&run.id).unwrap().unwrap();
+        added.push(
+            detail
+                .outputs
+                .iter()
+                .find(|o| o.name == "added")
+                .unwrap()
+                .value
+                .clone(),
+        );
+    }
+    assert_eq!(
+        added.iter().filter(|value| **value == json!(true)).count(),
+        1,
+        "{added:?}"
+    );
+    assert_eq!(
+        added.iter().filter(|value| **value == json!(false)).count(),
+        1,
+        "{added:?}"
+    );
+}
+
+// Given an approved workflow whose seen key trims to nothing
+// When a note runs
+// Then the run fails at the seen step under `seen_key_invalid` and stores no key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_key_fails_with_seen_key_invalid() {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-empty", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [
+            {"id": "add", "seen": {"set": "offers", "key": "'   '", "mode": "add"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("seen-empty", "R-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("failed"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    let failed = detail
+        .path
+        .iter()
+        .find(|step| step.failure.is_some())
+        .unwrap();
+    assert_eq!(
+        (failed.node_id.as_str(), failed.failure.as_deref()),
+        ("add", Some("seen_key_invalid"))
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT count(*) || '' FROM seen_key")
+            .as_deref(),
+        Some("0")
+    );
+}
+
+// Given an approved workflow whose transform produces a 201-character key for its seen step
+// When a note runs
+// Then the run fails at the seen step under `seen_key_invalid` and stores no key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_over_200_characters_fails_with_seen_key_invalid() {
+    let (_dir, _clock, engine) = fresh();
+    let transforms = Arc::new(ScriptedTransforms::default());
+    engine.set_transform_runner(transforms.clone());
+    transforms.push_reply(TransformReply::Result(json!({"long": "x".repeat(201)})));
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-long", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [
+            {"id": "shape", "transform": {
+                "program": "{'long': 'x' * 201}",
+                "arguments": {},
+                "result": {"long": {"type": "string"}}
+            }},
+            {"id": "add", "seen": {"set": "offers", "key": "shape.long", "mode": "add"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("seen-long", "R-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("failed"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    let failed = detail
+        .path
+        .iter()
+        .find(|step| step.failure.is_some())
+        .unwrap();
+    assert_eq!(
+        (failed.node_id.as_str(), failed.failure.as_deref()),
+        ("add", Some("seen_key_invalid"))
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT count(*) || '' FROM seen_key")
+            .as_deref(),
+        Some("0")
+    );
+}
+
+// Given two approved workflows using the same set name and key text, the first adding it
+// When the first runs, then the second checks it
+// Then the second sees false: keys belong to the workflow that added them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keys_of_one_workflow_are_invisible_to_another() {
+    let (_dir, _clock, engine) = fresh();
+    let writer = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-a", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [
+            {"id": "add", "seen": {"set": "offers", "key": "'shared'", "mode": "add"}}
+        ]
+    });
+    let reader = json!({
+        "lang": 1, "kind": "workflow", "id": "seen-b", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"present": {"type": "boolean"}},
+        "steps": [
+            {"id": "known", "seen": {"set": "offers", "key": "'shared'", "mode": "check"}},
+            {"id": "out", "output": {"present": "known.seen"}}
+        ]
+    });
+    propose(&engine, &writer, true).await;
+    propose(&engine, &reader, true).await;
+    let first = started(
+        engine
+            .run_owner_note("seen-a", "A-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+    let second = started(
+        engine
+            .run_owner_note("seen-b", "B-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(second.state.as_deref(), Some("succeeded"));
+    let (_, outputs) = route(&engine, &second.run_id);
+    assert_eq!(outputs, [("present".to_owned(), json!(false))]);
+}

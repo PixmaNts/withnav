@@ -41,8 +41,16 @@ fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i
         outputs: vec![],
         task: None,
         task_update: None,
+        seen: None,
         task_budget: None,
     }
+}
+
+fn committed(outcome: CheckpointOutcome) {
+    assert!(
+        matches!(outcome, CheckpointOutcome::Committed(_)),
+        "expected a committed checkpoint, got {outcome:?}"
+    );
 }
 
 fn snapshot(conn: &Connection) -> (String, i64, i64, Vec<String>) {
@@ -113,17 +121,15 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     assert_eq!(clock.calls.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 
-    assert_eq!(
-        store
-            .checkpoint(request("worker", 1, "first", "second", 40), clock.clone())
-            .await
-            .unwrap(),
-        if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
-            CheckpointOutcome::Committed
-        } else {
-            CheckpointOutcome::StaleFence
-        }
-    );
+    let outcome = store
+        .checkpoint(request("worker", 1, "first", "second", 40), clock.clone())
+        .await
+        .unwrap();
+    if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+        committed(outcome);
+    } else {
+        assert_eq!(outcome, CheckpointOutcome::StaleFence);
+    }
     let first = snapshot(&observer);
     assert_eq!(first, ("second".into(), 0, 40, vec!["first".into()]));
 
@@ -166,17 +172,15 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     );
     assert_eq!(clock.calls.load(Ordering::SeqCst), 2);
     assert_eq!(snapshot(&observer), first);
-    assert_eq!(
-        store
-            .checkpoint(request("worker", 1, "expired", "bad", 1), clock.clone())
-            .await
-            .unwrap(),
-        if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
-            CheckpointOutcome::Committed
-        } else {
-            CheckpointOutcome::StaleFence
-        }
-    );
+    let outcome = store
+        .checkpoint(request("worker", 1, "expired", "bad", 1), clock.clone())
+        .await
+        .unwrap();
+    if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+        committed(outcome);
+    } else {
+        assert_eq!(outcome, CheckpointOutcome::StaleFence);
+    }
     assert_eq!(snapshot(&observer), first);
 
     let tx = competing
@@ -207,28 +211,24 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         generation: 2,
         expires_at: 200,
     };
-    assert_eq!(
-        store
-            .checkpoint(request("worker", 1, "stale", "bad", 1), clock.clone())
-            .await
-            .unwrap(),
-        if current_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
-            CheckpointOutcome::Committed
-        } else {
-            CheckpointOutcome::StaleFence
-        }
-    );
-    assert_eq!(
-        store
-            .checkpoint(request("other", 2, "wrong-owner", "bad", 1), clock.clone())
-            .await
-            .unwrap(),
-        if current_claim.permits("other", 2, clock.now.load(Ordering::SeqCst)) {
-            CheckpointOutcome::Committed
-        } else {
-            CheckpointOutcome::StaleFence
-        }
-    );
+    let outcome = store
+        .checkpoint(request("worker", 1, "stale", "bad", 1), clock.clone())
+        .await
+        .unwrap();
+    if current_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+        committed(outcome);
+    } else {
+        assert_eq!(outcome, CheckpointOutcome::StaleFence);
+    }
+    let outcome = store
+        .checkpoint(request("other", 2, "wrong-owner", "bad", 1), clock.clone())
+        .await
+        .unwrap();
+    if current_claim.permits("other", 2, clock.now.load(Ordering::SeqCst)) {
+        committed(outcome);
+    } else {
+        assert_eq!(outcome, CheckpointOutcome::StaleFence);
+    }
     let mut wrong_iteration = request("worker", 2, "wrong-iteration", "bad", 1);
     wrong_iteration.iteration = 1;
     assert_eq!(
@@ -249,17 +249,15 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     );
     assert_eq!(snapshot(&observer), first);
 
-    assert_eq!(
-        store
-            .checkpoint(request("worker", 2, "second", "third", 30), clock.clone())
-            .await
-            .unwrap(),
-        if current_claim.permits("worker", 2, clock.now.load(Ordering::SeqCst)) {
-            CheckpointOutcome::Committed
-        } else {
-            CheckpointOutcome::StaleFence
-        }
-    );
+    let outcome = store
+        .checkpoint(request("worker", 2, "second", "third", 30), clock.clone())
+        .await
+        .unwrap();
+    if current_claim.permits("worker", 2, clock.now.load(Ordering::SeqCst)) {
+        committed(outcome);
+    } else {
+        assert_eq!(outcome, CheckpointOutcome::StaleFence);
+    }
     let second = snapshot(&observer);
     assert_eq!(
         second,
@@ -273,12 +271,11 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         matches!(error, CheckpointError::Store(StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _))) if e.code == ErrorCode::ConstraintViolation && e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
     );
     assert_eq!(snapshot(&observer), second);
-    assert_eq!(
+    committed(
         store
             .checkpoint(request("worker", 2, "third", "fourth", 20), clock.clone())
             .await
             .unwrap(),
-        CheckpointOutcome::Committed
     );
     let final_snapshot = snapshot(&observer);
     assert_eq!(
@@ -397,7 +394,10 @@ fn checkpoint_survives_process_stop_before_and_after_commit() {
 
 #[test]
 fn checkpoint_outcomes_map_to_runtime_results() {
-    assert_eq!(CheckpointOutcome::Committed.into_run_result(), Ok(()));
+    assert_eq!(
+        CheckpointOutcome::Committed("{}".into()).into_run_result(),
+        Ok(())
+    );
     assert_eq!(
         CheckpointOutcome::StaleFence.into_run_result(),
         Err(RunError::StaleClaim)
@@ -443,6 +443,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     outputs: vec![],
                     task: None,
                     task_update: None,
+                    seen: None,
                 },
                 started,
                 clock.clone(),
@@ -527,6 +528,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     outputs: vec![],
                     task: None,
                     task_update: None,
+                    seen: None,
                 },
                 started,
                 clock.clone(),
@@ -583,6 +585,7 @@ async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_r
         outputs: vec![],
         task: None,
         task_update: None,
+        seen: None,
     };
     assert_eq!(
         worker::checkpoint(
@@ -663,10 +666,7 @@ async fn declared_outputs_commit_with_their_node_result_and_never_twice() {
     let mut first = request("worker", 1, "first", "second", 40);
     first.duration_ms = Some(3);
     first.outputs = vec![output("true")];
-    assert_eq!(
-        store.checkpoint(first, clock.clone()).await.unwrap(),
-        CheckpointOutcome::Committed
-    );
+    committed(store.checkpoint(first, clock.clone()).await.unwrap());
     let outputs = || {
         observer
             .prepare("SELECT run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value FROM output")
@@ -850,10 +850,7 @@ async fn a_task_commits_with_its_checkpoint() {
     let mut created = node_task("run:run:first:0", "Facture F-1");
     created.auto_start = true;
     checkpoint.task = Some(created);
-    assert_eq!(
-        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
-        CheckpointOutcome::Committed
-    );
+    committed(store.checkpoint(checkpoint, clock_at(99)).await.unwrap());
     assert_eq!(task_count(&store).as_deref(), Some("1:1"));
     assert_eq!(
         store
@@ -917,6 +914,7 @@ async fn expired_allowance_never_commits_a_task_while_waiting_for_writer() {
                 outputs: vec![],
                 task: Some(node_task("late", "late")),
                 task_update: None,
+                seen: None,
             },
             started,
             queued_clock,
@@ -961,6 +959,7 @@ async fn task_checkpoint_refuses_when_step_consumes_its_last_millisecond() {
                 outputs: vec![],
                 task: Some(task),
                 task_update: None,
+                seen: None,
             },
             started,
             clock,
@@ -1013,6 +1012,7 @@ async fn task_checkpoint_charges_time_waiting_for_the_writer() {
                 outputs: vec![],
                 task: Some(node_task("on-time", "on time")),
                 task_update: None,
+                seen: None,
             },
             started,
             queued_clock,
@@ -1165,10 +1165,7 @@ async fn a_task_update_writes_the_task_and_the_position_or_neither() {
         result: Some("traitée".into()),
         ..moving("t1", TaskState::Done)
     });
-    assert_eq!(
-        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
-        CheckpointOutcome::Committed
-    );
+    committed(store.checkpoint(checkpoint, clock_at(99)).await.unwrap());
     assert_eq!(
         store
             .text_for_test(
@@ -1229,10 +1226,7 @@ async fn a_workflow_closes_the_todo_task_it_created_for_its_persona() {
     let store = claimed_store_with_task(&dir.path().join("engine.db"), "todo").await;
     let mut checkpoint = request("worker", 1, "first", "second", 40);
     checkpoint.task_update = Some(moving("t1", TaskState::Done));
-    assert_eq!(
-        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
-        CheckpointOutcome::Committed
-    );
+    committed(store.checkpoint(checkpoint, clock_at(99)).await.unwrap());
     assert_eq!(
         store
             .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")

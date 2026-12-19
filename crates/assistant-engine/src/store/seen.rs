@@ -23,6 +23,23 @@ pub(crate) struct SeenSet {
     pub last_key: String,
 }
 
+/// What a seen step does with its key: check whether an earlier commit added it, or add it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeenMode {
+    Check,
+    Add,
+}
+
+/// The membership operation a checkpoint commits in its transaction, after the run's fence: the
+/// driver has already evaluated and bounded the key. The boolean result (`seen` or `added`) is
+/// built there from the store and returned as the step's committed result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenOperation {
+    pub(crate) set: String,
+    pub(crate) key: String,
+    pub(crate) mode: SeenMode,
+}
+
 /// Whether `key` is already in the workflow's `set`.
 pub(crate) fn is_seen(
     tx: &Transaction<'_>,

@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Instant};
 
 use rusqlite::{OptionalExtension, params};
 
+use super::seen::{SeenMode, SeenOperation};
 use super::{Store, StoreError};
 use crate::kanban::{
     CreateResult, CreateTask, StateUpdate, TaskStepUpdate, TaskUpdateRefusal, UpdateResult,
@@ -30,6 +31,9 @@ pub(crate) struct Checkpoint {
     pub(crate) task: Option<NodeTask>,
     /// The task the node updates, written with its result or not at all.
     pub(crate) task_update: Option<TaskStepUpdate>,
+    /// The seen step's membership operation, computed in the transaction and returned as its
+    /// committed result.
+    pub(crate) seen: Option<SeenOperation>,
     /// Deadline and initial allowance, including writer queue and transaction time.
     pub(crate) task_budget: Option<(Instant, i64)>,
 }
@@ -56,9 +60,11 @@ pub(crate) struct NodeOutput {
 
 /// A refusal must be handled before the worker advances the run.
 #[must_use]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CheckpointOutcome {
-    Committed,
+    /// The transaction committed this step result: the request's, or the seen step's outcome
+    /// computed inside the transaction.
+    Committed(String),
     StaleFence,
     IterationMismatch,
     EffectInFlight,
@@ -72,13 +78,24 @@ pub(crate) enum CheckpointOutcome {
 impl CheckpointOutcome {
     pub(crate) fn into_run_result(self) -> Result<(), RunError> {
         match self {
-            Self::Committed => Ok(()),
+            Self::Committed(_) => Ok(()),
             Self::StaleFence => Err(RunError::StaleClaim),
             Self::IterationMismatch => Err(RunError::IterationMismatch),
             Self::EffectInFlight => Err(RunError::InvalidTransition),
             Self::TaskRefused(_) => Err(RunError::TaskRefused),
             Self::TaskUpdateRefused(refusal) => Err(RunError::TaskUpdateRefused(refusal)),
             Self::AllowanceExhausted => Err(RunError::AllowanceExhausted),
+        }
+    }
+
+    /// The result the checkpoint committed; any non-committed outcome maps to its runtime error.
+    pub(crate) fn into_committed(self) -> Result<String, RunError> {
+        match self {
+            Self::Committed(result) => Ok(result),
+            other => {
+                other.into_run_result()?;
+                Err(RunError::InvalidTransition)
+            }
         }
     }
 }
@@ -227,13 +244,45 @@ impl Store {
                 };
                 return Ok(Ok(outcome));
             }
+            let result = match request.seen {
+                Some(seen) => {
+                    let workflow_id: String = tx.query_row(
+                        "SELECT workflow_id FROM run WHERE id=?1",
+                        [request.token.run_id()],
+                        |row| row.get(0),
+                    )?;
+                    match seen.mode {
+                        SeenMode::Check => serde_json::json!({
+                            "seen": super::seen::is_seen(
+                                tx,
+                                &workflow_id,
+                                &seen.set,
+                                &seen.key
+                            )?
+                        })
+                        .to_string(),
+                        SeenMode::Add => serde_json::json!({
+                            "added": super::seen::add_seen(
+                                tx,
+                                &workflow_id,
+                                &seen.set,
+                                &seen.key,
+                                request.token.run_id(),
+                                now
+                            )?
+                        })
+                        .to_string(),
+                    }
+                }
+                None => request.result,
+            };
             tx.execute(
                 "INSERT INTO node_result (run_id,node_id,iteration,result,duration_ms) VALUES (?1,?2,?3,?4,?5)",
                 params![
                     request.token.run_id(),
                     request.node_id,
                     request.iteration,
-                    request.result,
+                    &result,
                     request.duration_ms
                 ],
             )?;
@@ -272,7 +321,7 @@ impl Store {
             if update_savepoint {
                 tx.execute_batch("RELEASE task_update_checkpoint")?;
             }
-            Ok(Ok(CheckpointOutcome::Committed))
+            Ok(Ok(CheckpointOutcome::Committed(result)))
         })
         .await
         .map_err(CheckpointError::from)?

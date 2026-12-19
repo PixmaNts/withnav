@@ -138,6 +138,10 @@ const NOTIFY_PER_HOUR: u32 = 6;
 const NOTIFY_MAX_PER_HOUR: u32 = 60;
 /// The most event lines in one notification; the rest is counted in a last line.
 const NOTIFY_LINES: usize = 10;
+/// The most characters of a task's answer in its own result message.
+const RESULT_CHARS: usize = 1500;
+/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
+const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// How many announced events the state remembers, newest last.
 const NOTIFIED_KEPT: usize = 500;
 /// How many of each kind of event one scan reads, newest first.
@@ -156,8 +160,9 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
-    \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and web_url are optional";
+    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>, \
+    \"results\": <true|false>}, \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and \
+    web_url are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -189,6 +194,8 @@ struct RawNotify {
     enabled: bool,
     #[serde(default = "default_per_hour")]
     max_per_hour: u32,
+    #[serde(default)]
+    results: bool,
 }
 
 fn default_per_hour() -> u32 {
@@ -218,12 +225,16 @@ pub struct ForumConfig {
     pub topics: BTreeMap<i64, String>,
 }
 
-/// Whether, and how often, the channel tells the owner's private chat about failures.
+/// Whether, and how often, the channel tells the owner's private chat about failures, and
+/// whether a board-started task's result is sent there too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotifyConfig {
     pub enabled: bool,
     /// The most notification messages per hour.
     pub max_per_hour: u32,
+    /// Whether a board-started task ending done with a text answer sends that answer as its own
+    /// message; off by default, and only meaningful with `enabled`.
+    pub results: bool,
 }
 
 impl Default for NotifyConfig {
@@ -231,6 +242,7 @@ impl Default for NotifyConfig {
         Self {
             enabled: false,
             max_per_hour: NOTIFY_PER_HOUR,
+            results: false,
         }
     }
 }
@@ -315,6 +327,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Some(notify) if (1..=NOTIFY_MAX_PER_HOUR).contains(&notify.max_per_hour) => NotifyConfig {
             enabled: notify.enabled,
             max_per_hour: notify.max_per_hour,
+            results: notify.results,
         },
         Some(_) => {
             return Err(format!(
@@ -429,6 +442,14 @@ struct Incoming {
 struct Alert {
     key: String,
     line: String,
+}
+
+/// One scan's findings: the lines that share one notification message, and the task results
+/// each sent in a message of their own, both oldest first.
+#[derive(Debug, Default)]
+struct Alerts {
+    lines: Vec<Alert>,
+    results: Vec<Alert>,
 }
 
 struct Inner {
@@ -882,38 +903,83 @@ impl Inner {
             return Ok(());
         };
         let web_url = self.config.web_url.clone();
-        let found = tokio::task::spawn_blocking(move || alerts(&engine, web_url.as_deref()))
-            .await
-            .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
+        let results = notify.results;
+        let found =
+            tokio::task::spawn_blocking(move || alerts(&engine, web_url.as_deref(), results))
+                .await
+                .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
         let now = unix_now();
-        let announce = self.update_state(|state| {
+        let outgoing = self.update_state(|state| {
             let Some(seen) = &mut state.notified else {
-                // First time on: what already failed is the owner's to find in the web app, not
+                // First time on: what already exists is the owner's to find in the web app, not
                 // a burst of old news.
-                state.notified = Some(found.iter().map(|alert| alert.key.clone()).collect());
-                return None;
+                state.notified = Some(
+                    found
+                        .lines
+                        .iter()
+                        .chain(found.results.iter())
+                        .map(|alert| alert.key.clone())
+                        .collect(),
+                );
+                return Vec::new();
             };
-            let fresh: Vec<&Alert> = found
-                .iter()
-                .filter(|alert| !seen.contains(&alert.key))
-                .collect();
             state
                 .notices
                 .retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
-            if fresh.is_empty()
-                || state.notices.len() >= usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX)
-            {
+            let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
+            let mut outgoing = Vec::new();
+            let mut marked = false;
+            // Each result is a send of its own, oldest first, one budget slot each; the rest
+            // wait for a later allowed poll.
+            for alert in &found.results {
+                if seen.contains(&alert.key) {
+                    continue;
+                }
+                if state.notices.len() >= max {
+                    break;
+                }
+                // Marked before it is sent: an announcement is made at most once.
+                seen.push(alert.key.clone());
+                state.notices.push(now);
+                marked = true;
+                outgoing.push(alert.line.clone());
+            }
+            let fresh: Vec<&Alert> = found
+                .lines
+                .iter()
+                .filter(|alert| !seen.contains(&alert.key))
+                .collect();
+            let lines_message = if !fresh.is_empty() && state.notices.len() < max {
+                seen.extend(fresh.iter().map(|alert| alert.key.clone()));
+                state.notices.push(now);
+                marked = true;
+                let mut lines: Vec<String> = fresh
+                    .iter()
+                    .take(NOTIFY_LINES)
+                    .map(|alert| alert.line.clone())
+                    .collect();
+                if fresh.len() > NOTIFY_LINES {
+                    lines.push(format!(
+                        "and {} more: see the web app.",
+                        fresh.len() - NOTIFY_LINES
+                    ));
+                }
+                Some(lines.join("\n"))
+            } else {
                 // Over the hour's budget the events stay unannounced; the next message that may
                 // go out carries them all.
-                return None;
-            }
-            // Marked before it is sent: an announcement is made at most once.
-            seen.extend(fresh.iter().map(|alert| alert.key.clone()));
+                None
+            };
             // Trim the announced keys but keep every one the current scan still shows: dropping
             // one would let a still-visible event be announced again on the next scan. The scan
             // holds at most a few hundred keys, so the trimmed list stays bounded.
-            if seen.len() > NOTIFIED_KEPT {
-                let visible: HashSet<&str> = found.iter().map(|alert| alert.key.as_str()).collect();
+            if marked && seen.len() > NOTIFIED_KEPT {
+                let visible: HashSet<&str> = found
+                    .lines
+                    .iter()
+                    .chain(found.results.iter())
+                    .map(|alert| alert.key.as_str())
+                    .collect();
                 let mut excess = seen.len() - NOTIFIED_KEPT;
                 seen.retain(|key| {
                     if excess > 0 && !visible.contains(key.as_str()) {
@@ -924,21 +990,12 @@ impl Inner {
                     }
                 });
             }
-            state.notices.push(now);
-            let mut lines: Vec<String> = fresh
-                .iter()
-                .take(NOTIFY_LINES)
-                .map(|alert| alert.line.clone())
-                .collect();
-            if fresh.len() > NOTIFY_LINES {
-                lines.push(format!(
-                    "and {} more: see the web app.",
-                    fresh.len() - NOTIFY_LINES
-                ));
+            if let Some(message) = lines_message {
+                outgoing.push(message);
             }
-            Some(lines.join("\n"))
+            outgoing
         })?;
-        if let Some(text) = announce {
+        for text in outgoing {
             let target = Target {
                 chat_id: self.config.owner_user_id,
                 topic: None,
@@ -1320,10 +1377,11 @@ impl Drop for Claim {
 /// out, the incidents of effects whose outcome is unknown, and the terminal tasks whose last
 /// attempt the board started. Each line holds ids, a cause or state and, for a task, its title,
 /// never a run's handled data, a result, a description or a block reason. With `web_url` set, a
-/// task's line ends at its page in the web app.
-fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelError> {
+/// task's line ends at its page in the web app. With `results` on, a board-started task ended
+/// done with a text answer becomes a result of its own instead of a line.
+fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
-    let mut found = Vec::new();
+    let mut found = Alerts::default();
     for (state, shown) in [("failed", "failed"), ("timed_out", "timed out")] {
         let page = engine
             .runs(&RunQuery {
@@ -1334,7 +1392,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelE
             .map_err(failed)?;
         for run in page.items.into_iter().rev() {
             let cause = run.failure_cause.as_deref().unwrap_or(state);
-            found.push(Alert {
+            found.lines.push(Alert {
                 key: format!("run:{}", run.id),
                 line: format!(
                     "Run {shown}: {} (cause: {}).",
@@ -1357,7 +1415,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelE
         .rev()
         .filter(|t| t.kind == "incident")
     {
-        found.push(Alert {
+        found.lines.push(Alert {
             key: format!("incident:{}", task.id),
             line: format!(
                 "Incident: an effect's outcome is unknown ({}); resolve it in the web app.",
@@ -1373,7 +1431,26 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelE
                 .id
                 .as_deref()
                 .unwrap_or(task.assignee.kind.as_str());
-            found.push(Alert {
+            if results && task.state == "done" {
+                let answer = engine
+                    .task(&task.id)
+                    .map_err(failed)?
+                    .and_then(|detail| detail.result)
+                    .and_then(|result| {
+                        result
+                            .get("answer")
+                            .and_then(|answer| answer.as_str().map(str::to_owned))
+                    })
+                    .filter(|answer| !answer.trim().is_empty());
+                if let Some(answer) = answer {
+                    found.results.push(Alert {
+                        key: format!("task-result:{}:{}", task.id, generation),
+                        line: result_message(persona, &task.title, &answer, &task.id, web_url),
+                    });
+                    continue;
+                }
+            }
+            found.lines.push(Alert {
                 key: format!("task-end:{}:{}", task.id, generation),
                 line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
             });
@@ -1382,9 +1459,14 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelE
     Ok(found)
 }
 
+/// The web app's address for task `id`, its id percent-encoded as the app's own links do.
+fn task_link(base: &str, id: &str) -> String {
+    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
+}
+
 /// The line announcing a board-started task that ended: the persona, the title and the state,
-/// then where to open it — its page in the web app when `web_url` is set (the task id
-/// percent-encoded as the app's own links do), the generic hint otherwise.
+/// then where to open it — its page in the web app when `web_url` is set, the generic hint
+/// otherwise.
 fn task_end_line(
     persona: &str,
     title: &str,
@@ -1394,12 +1476,45 @@ fn task_end_line(
 ) -> String {
     let head = format!("{persona} finished: {} ({state})", clip(title, 80));
     match web_url {
-        Some(base) => format!(
-            "{head}; {base}/#taches/{}",
-            utf8_percent_encode(id, URI_COMPONENT)
-        ),
+        Some(base) => format!("{head}; {}", task_link(base, id)),
         None => format!("{head}; see the task in the web app."),
     }
+}
+
+/// A task's answer as its result message shows it: control characters except line breaks
+/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
+fn result_answer(answer: &str) -> String {
+    let cleaned: String = answer
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}{RESULT_SUFFIX}")
+    } else {
+        head
+    }
+}
+
+/// The message carrying a board-started task's result: who finished what, its answer, then the
+/// reference to its page in the web app.
+fn result_message(
+    persona: &str,
+    title: &str,
+    answer: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la fiche dans l'application ({id})"),
+    };
+    format!(
+        "{persona} — {}\n\n{}\n\n{reference}",
+        clip(title, 80),
+        result_answer(answer)
+    )
 }
 
 /// `text` without control characters, cut to `max` characters.
@@ -1600,9 +1715,25 @@ mod tests {
             config.notify,
             NotifyConfig {
                 enabled: false,
-                max_per_hour: 2
+                max_per_hour: 2,
+                results: false,
             }
         );
+    }
+
+    #[test]
+    fn results_are_off_unless_the_file_asks_for_them() {
+        let default = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert!(!default.notify.results);
+        let asking = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": true}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(asking.notify.enabled);
+        assert!(asking.notify.results);
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub struct Tool<'a> {
 const REFUSED_IN_LOOP_BODY: [&str; 4] = ["output", "find_tasks", "agent", "loop"];
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 10] = [
+const CHECKED_EXECUTORS: [&str; 11] = [
     "output",
     "task",
     "if",
@@ -51,6 +51,7 @@ const CHECKED_EXECUTORS: [&str; 10] = [
     "transform",
     "ask",
     "find_tasks",
+    "seen",
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
@@ -564,6 +565,9 @@ fn walk(
         }
         if let Some(transform) = step.get("transform").and_then(Value::as_object) {
             transform_step(walker, transform, &ptr(&location, "transform"), id, errors);
+        }
+        if let Some(seen) = step.get("seen").and_then(Value::as_object) {
+            seen_step(walker, seen, &ptr(&location, "seen"), id, errors);
         }
         if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
             task_create(
@@ -1600,6 +1604,48 @@ fn transform_step(
                 ));
             }
         }
+    }
+}
+
+/// Check a `seen` step the schema shaped: a literal set name and a non-optional text key
+/// expression. The schema already narrowed `mode` to `check` or `add`.
+fn seen_step(
+    walker: &Walker<'_>,
+    seen: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let set = seen["set"].as_str().unwrap_or_default();
+    if set.is_empty()
+        || set.len() > 32
+        || !set
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        errors.push(diag(
+            "seen_set_invalid",
+            &ptr(path, "set"),
+            Some(id),
+            "a seen set is lowercase letters, digits and _, 1 to 32 characters",
+        ));
+    }
+    let key_path = ptr(path, "key");
+    let key = scope::Expression {
+        text: seen["key"].as_str().unwrap_or_default(),
+        path: &key_path,
+        step_id: id,
+        kind: scope::ExpressionKind::Value,
+    };
+    match checked(walker, &key) {
+        Err(error) => errors.push(error),
+        Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => {}
+        Ok(_) => errors.push(diag(
+            "seen_key_type",
+            &key_path,
+            Some(id),
+            "a seen key is text: the expression must give a str, never None",
+        )),
     }
 }
 

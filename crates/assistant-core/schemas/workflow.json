@@ -82,6 +82,7 @@
         { "$ref": "#/$defs/scheduleStep" },
         { "$ref": "#/$defs/askStep" },
         { "$ref": "#/$defs/findTasksStep" },
+        { "$ref": "#/$defs/seenStep" },
         { "$ref": "#/$defs/outputStep" }
       ]
     },
@@ -267,6 +268,21 @@
             "none": { "$ref": "#/$defs/block" },
             "one": { "$ref": "#/$defs/block" },
             "several": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "seenStep": {
+      "$comment": "Cross-run keyed membership: `set` names one of the workflow's own sets (lowercase letters, digits and _, 1 to 32 characters, checked by the validator), `key` is an N0 text expression evaluated and trimmed to 1 to 200 characters at execution, and `mode` either checks whether an earlier commit added the key (result `seen`) or adds it now (result `added`).",
+      "type": "object", "additionalProperties": false, "required": ["id", "seen"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "seen": {
+          "type": "object", "additionalProperties": false, "required": ["set", "key", "mode"],
+          "properties": {
+            "set": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 },
+            "mode": { "enum": ["check", "add"] }
           }
         }
       }

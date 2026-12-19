@@ -2400,6 +2400,7 @@ fn loop_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<
         "find_tasks",
         "agent",
         "tool",
+        "seen",
     ];
     ctx.priced_models = &["local-decision"];
     ctx.tools = &LOOP_TOOLS;
@@ -2773,5 +2774,222 @@ fn result_shapes_validate_typing_and_loop_rules_and_refuse_malformed_fields() {
     ] {
         *steps.pointer_mut(tags).unwrap() = bad;
         assert!(!check(&steps, "{}").is_empty());
+    }
+}
+
+fn seen_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = task_context(schemas);
+    ctx.supported_kinds = &["output", "seen", "if", "task", "loop"];
+    ctx
+}
+
+// Given an engine that runs `seen` and `output` steps
+// When a check step is followed by an output reading its `seen` field
+// Then the workflow validates
+#[test]
+fn a_valid_seen_check_validates() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "known", "seen": {"set": "offers", "key": "event.payload.reference", "mode": "check"}},
+        {"id": "out", "output": {"flag": "known.seen"}}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"flag":{"type":"boolean"}}"#,
+                INVOICE,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given an engine that runs `seen` and `output` steps
+// When an add step is followed by an output reading its `added` field
+// Then the workflow validates
+#[test]
+fn a_valid_seen_add_validates() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "known", "seen": {"set": "offers", "key": "event.payload.reference", "mode": "add"}},
+        {"id": "out", "output": {"added": "known.added"}}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"added":{"type":"boolean"}}"#,
+                INVOICE,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given an engine that runs `seen`, `if`, `task` and `output` steps
+// When a later `if` reads the `seen` field of a check step
+// Then the workflow validates
+#[test]
+fn a_seen_check_result_is_readable_in_a_later_if() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "known", "seen": {"set": "offers", "key": "'https://a'", "mode": "check"}},
+        {"id": "gate", "if": "known.seen", "then": [{
+            "id": "t", "task": {"create": {
+                "assignee": "owner", "title": "'x'", "category": "c", "data": {}
+            }}
+        }], "else": []}
+    ]);
+    assert_eq!(
+        validate(&document(&steps.to_string(), "{}", INVOICE), &ctx),
+        vec![]
+    );
+}
+
+// Given an engine that runs `seen` and `output` steps
+// When an output after a check reads the `added` field the check does not expose
+// Then the read is refused as an unknown field at its path
+#[test]
+fn a_seen_check_exposes_no_added_field() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check"}},
+        {"id": "out", "output": {"flag": "known.added"}}
+    ]);
+    let errors = validate(
+        &document(
+            &steps.to_string(),
+            r#"{"flag":{"type":"boolean"}}"#,
+            INVOICE,
+        ),
+        &ctx,
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "n0.unknown_field"
+            && e.path == "/steps/1/output/flag"
+            && e.step_id.as_deref() == Some("out")),
+        "{errors:?}"
+    );
+}
+
+// Given an engine that runs `seen` steps
+// When a set name is uppercase, hyphenated, empty, non-ASCII or longer than 32 characters
+// Then each is refused at the set's path with the seen_set_invalid code
+#[test]
+fn a_seen_set_name_is_lowercase_digits_or_underscore_up_to_32_characters() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    for set in [
+        "Offers".to_owned(),
+        "a-b".into(),
+        String::new(),
+        "a".repeat(33),
+        "é".into(),
+    ] {
+        let steps = serde_json::json!([
+            {"id": "known", "seen": {"set": set, "key": "'u'", "mode": "check"}}
+        ]);
+        let errors = validate(&document(&steps.to_string(), "{}", INVOICE), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == "seen_set_invalid"
+                && e.path == "/steps/0/seen/set"
+                && e.step_id.as_deref() == Some("known")),
+            "{set:?}: {errors:?}"
+        );
+    }
+}
+
+// Given an engine that runs `seen` steps
+// When the key expression is an integer, an optional event field without a guard, or text
+// Then the non-text forms are refused at the key's path and the text one validates
+#[test]
+fn a_seen_key_must_be_non_optional_text() {
+    let schema = serde_json::json!({
+        "type": "object", "additionalProperties": false, "required": ["reference"],
+        "properties": {"reference": {"type": "string"}, "note": {"type": "string"}}
+    });
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = seen_context(&schemas);
+    for key in ["1", "len('abc')", "event.payload.note"] {
+        let steps = serde_json::json!([
+            {"id": "known", "seen": {"set": "offers", "key": key, "mode": "check"}}
+        ]);
+        let errors = validate(&document(&steps.to_string(), "{}", INVOICE), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == "seen_key_type"
+                && e.path == "/steps/0/seen/key"
+                && e.step_id.as_deref() == Some("known")),
+            "{key}: {errors:?}"
+        );
+    }
+    let steps = serde_json::json!([
+        {"id": "known", "seen": {"set": "offers", "key": "event.payload.reference", "mode": "check"}}
+    ]);
+    assert_eq!(
+        validate(&document(&steps.to_string(), "{}", INVOICE), &ctx),
+        vec![]
+    );
+}
+
+// Given an engine that runs `seen`, `loop` and `output` steps
+// When a check step sits in a loop body over the event's item list with the item as key, and
+//   a later output reads the direct body step's field as a list
+// Then the workflow validates
+#[test]
+fn a_seen_step_in_a_loop_body_validates_and_exposes_its_field_as_a_list() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [{"id": "known", "seen": {"set": "offers", "key": "item", "mode": "check"}}]
+        }},
+        {"id": "report", "output": {"flag": "known[0].seen"}}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"flag":{"type":"boolean"}}"#,
+                r#"[{"event":"demo.list@1"}]"#,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given an engine that runs `seen` steps
+// When a step's mode is not check or add, or either level carries an unknown property
+// Then the schema refuses the step at its path
+#[test]
+fn a_seen_step_shape_is_closed_and_its_mode_is_check_or_add() {
+    let ctx = seen_context(&[]);
+    for step in [
+        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "delete"}}),
+        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check", "extra": 1}}),
+        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check"}, "extra": 1}),
+    ] {
+        let steps = serde_json::json!([step]);
+        let errors = validate(&document(&steps.to_string(), "{}", INVOICE), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "schema" && e.path == "/steps/0"),
+            "{step}: {errors:?}"
+        );
     }
 }

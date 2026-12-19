@@ -88,6 +88,7 @@ pub fn readable(id: &str) -> bool {
 /// - an `output` step: each output it wrote, typed from the declared output schema;
 /// - a `tool` step: each field its `result` declares, as the step stored it;
 /// - a `transform` step: each field its `result` declares, as the worker returned it;
+/// - a `seen` step: `seen` for mode `check`, `added` for mode `add`, a boolean each;
 /// - an `agent` step: `answer`, the persona's finished text.
 pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema::Type> {
     if !readable(step.get("id")?.as_str()?) {
@@ -131,6 +132,13 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
             .iter()
             .map(|(name, field)| Some((name.clone(), schema::from_schema(field).ok()?)))
             .collect::<Option<BTreeMap<_, _>>>()?
+    } else if let Some(seen) = step.get("seen") {
+        let field = match seen["mode"].as_str() {
+            Some("check") => "seen",
+            Some("add") => "added",
+            _ => return None,
+        };
+        BTreeMap::from([(field.to_owned(), schema::Type::Bool)])
     } else {
         step.get("output")?
             .as_object()?
@@ -264,6 +272,27 @@ mod tests {
         };
         assert_eq!(fields["task_id"], schema::Type::Str);
         assert_eq!(fields["revision"], schema::Type::Int);
+    }
+
+    #[test]
+    fn a_seen_steps_result_exposes_only_the_boolean_its_mode_names() {
+        let check =
+            json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check"}});
+        let schema::Type::Object(fields) =
+            result_type(&check, &serde_json::Map::new()).expect("a check result is an object")
+        else {
+            panic!("a seen result is typed as an object");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields["seen"], schema::Type::Bool);
+        let add = json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "add"}});
+        let schema::Type::Object(fields) =
+            result_type(&add, &serde_json::Map::new()).expect("an add result is an object")
+        else {
+            panic!("a seen result is typed as an object");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields["added"], schema::Type::Bool);
     }
 
     #[test]

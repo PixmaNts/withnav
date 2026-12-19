@@ -386,7 +386,7 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
-        let checked = match check_task(input, false) {
+        let checked = match check_task(input, false, false) {
             Ok(checked) => checked,
             Err(result) => return Ok(DelegationStart::Refused(result)),
         };

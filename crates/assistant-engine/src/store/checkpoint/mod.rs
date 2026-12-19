@@ -34,11 +34,13 @@ pub(crate) struct Checkpoint {
     pub(crate) task_budget: Option<(Instant, i64)>,
 }
 
-/// A task a node creates. `external_text` marks a title or description taken from the event.
+/// A task a node creates. `external_text` marks a title or description taken from the event;
+/// `auto_start` records that the task's workflow asked for an automatic start.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeTask {
     pub(crate) create: CreateTask,
     pub(crate) external_text: bool,
+    pub(crate) auto_start: bool,
 }
 
 /// One declared workflow output a node wrote. The run supplies its workflow, admission sequence
@@ -132,10 +134,12 @@ impl Store {
             .map_err(CheckpointError::Run)?;
         let task = match request.task.clone() {
             None => None,
-            Some(task) => match super::kanban::check_task(task.create, task.external_text) {
-                Ok(checked) => Some(checked),
-                Err(refused) => return Ok(CheckpointOutcome::TaskRefused(refused)),
-            },
+            Some(task) => {
+                match super::kanban::check_task(task.create, task.external_text, task.auto_start) {
+                    Ok(checked) => Some(checked),
+                    Err(refused) => return Ok(CheckpointOutcome::TaskRefused(refused)),
+                }
+            }
         };
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {

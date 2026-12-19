@@ -658,6 +658,7 @@ mod tests {
                 waiting_pairs: None,
                 provenance: Provenance::Owner,
                 started_by: None,
+                auto_start: false,
                 revision: 0,
             },
             required_rights: vec![],

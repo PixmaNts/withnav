@@ -40,6 +40,8 @@ pub(in crate::store) struct CheckedTask {
     incident_generation: Option<i64>,
     /// The title and description come from outside text (an event), whoever created the task.
     external_text: bool,
+    /// The task's workflow asked for an automatic start.
+    auto_start: bool,
 }
 
 impl CheckedTask {
@@ -54,6 +56,7 @@ impl CheckedTask {
 pub(in crate::store) fn check_task(
     input: CreateTask,
     external_text: bool,
+    auto_start: bool,
 ) -> Result<CheckedTask, CreateResult> {
     let task = input.task;
     if task.creator != input.creator
@@ -140,6 +143,7 @@ pub(in crate::store) fn check_task(
         incident_id,
         incident_generation,
         external_text,
+        auto_start,
     })
 }
 
@@ -157,6 +161,7 @@ pub(in crate::store) fn insert_task(
         incident_id,
         incident_generation,
         external_text,
+        auto_start,
     } = checked;
     if tx
         .query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(()))
@@ -204,6 +209,12 @@ pub(in crate::store) fn insert_task(
             [&task.id],
         )?;
     }
+    if *auto_start {
+        tx.execute(
+            "INSERT INTO task_auto_start(task_id) VALUES (?1)",
+            [&task.id],
+        )?;
+    }
     if task.state == TaskState::Waiting {
         index_waiting(
             tx,
@@ -219,7 +230,7 @@ pub(in crate::store) fn insert_task(
 impl Store {
     /// The caller supplies authenticated creator identity; no request body may choose it.
     pub(crate) async fn create_task(&self, input: CreateTask) -> Result<CreateResult, StoreError> {
-        let checked = match check_task(input, false) {
+        let checked = match check_task(input, false, false) {
             Ok(checked) => checked,
             Err(result) => return Ok(result),
         };

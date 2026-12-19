@@ -233,6 +233,7 @@ impl Store {
                         incident: None,
                     },
                     false,
+                    false,
                 )
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 if insert_task(tx, &checked)? != CreateResult::Created {

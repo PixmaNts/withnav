@@ -1972,3 +1972,334 @@ fn a_transform_step_nested_in_a_branch_is_validated_like_any_other() {
                 && e.path == "/steps/0/then/0/transform/arguments/invoice")
     );
 }
+
+fn loop_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object", "additionalProperties": false, "required": ["items"],
+        "properties": {
+            "items": {"type": "array", "items": {"type": "string"}},
+            "text": {"type": "string"}
+        }
+    })
+}
+
+static LOOP_TOOLS: [Tool<'static>; 1] = [Tool {
+    server: "shop",
+    name: "stock",
+    input_schema: None,
+}];
+
+fn loop_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = context();
+    ctx.approved_kinds = &["demo.list@1"];
+    ctx.event_schemas = schemas;
+    ctx.supported_kinds = &[
+        "output",
+        "task",
+        "if",
+        "loop",
+        "transform",
+        "decide",
+        "ask",
+        "find_tasks",
+        "agent",
+        "tool",
+    ];
+    ctx.priced_models = &["local-decision"];
+    ctx.tools = &LOOP_TOOLS;
+    ctx
+}
+
+fn loop_task(id: &str, title: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "task": {"create": {
+        "assignee": "owner", "title": title, "category": "notes", "data": {}
+    }}})
+}
+
+fn loop_body_document(body: &[serde_json::Value], outputs: &str) -> Vec<u8> {
+    let steps = serde_json::json!([{
+        "id": "each",
+        "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": body}
+    }]);
+    document(&steps.to_string(), outputs, r#"[{"event":"demo.list@1"}]"#)
+}
+
+fn assert_refused_in_loop_body(errors: &[shape::Diagnostic], kind: &str, path: &str, id: &str) {
+    assert!(
+        errors.iter().any(|e| {
+            e.code == "loop_body_step"
+                && e.path == path
+                && e.step_id.as_deref() == Some(id)
+                && e.message.contains(kind)
+                && e.message.contains("not allowed in a loop body")
+        }),
+        "{kind} at {path}: {errors:?}"
+    );
+}
+
+/// `step` directly in the loop body and once inside an `if` branch of it, with the expected path.
+fn loop_body_placements(step: &serde_json::Value) -> [(serde_json::Value, &'static str); 2] {
+    [
+        (serde_json::json!([step]), "/steps/0/loop/do/0"),
+        (
+            serde_json::json!([{
+                "id": "gate", "if": "True", "then": [step], "else": []
+            }]),
+            "/steps/0/loop/do/0/then/0",
+        ),
+    ]
+}
+
+// Given an engine that runs every step kind
+// When a loop body holds an `if`, a `transform`, a `decide`, an `ask` and a `task`, each branch
+//   holding a `task`, reading the loop binding and an earlier body step's result
+// Then it validates, and after the loop the direct body steps' results are readable as lists
+#[test]
+fn a_loop_body_admits_if_transform_decide_ask_and_task() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [
+                {"id": "check", "if": "item == 'urgent'",
+                 "then": [loop_task("t_check", "item")], "else": []},
+                {"id": "shape", "transform": {
+                    "program": "{'n': len(source['text'])}",
+                    "arguments": {"text": "item"},
+                    "result": {"n": {"type": "integer"}}
+                }},
+                {"id": "pick", "model": "local-decision", "decide": {
+                    "question": "Is the item urgent?",
+                    "arguments": {"text": "item"},
+                    "answers": {
+                        "yes": [loop_task("t_yes", "str(shape.n)")],
+                        "no": [],
+                        "unsure": []
+                    }
+                }},
+                {"id": "choice", "ask": {
+                    "context": "item",
+                    "options": ["keep", "drop"],
+                    "on_answer": {
+                        "keep": [loop_task("t_keep", "str(shape.n)")],
+                        "drop": []
+                    },
+                    "on_refused": []
+                }},
+                loop_task("after_body", "str(shape.n)")
+            ]
+        }},
+        {"id": "report", "output": {
+            "flag": "check[0].condition",
+            "count": "shape[0].n",
+            "outcome": "pick[0].decision"
+        }}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"flag":{"type":"boolean"},"count":{"type":"integer"},"outcome":{"type":"string"}}"#,
+                r#"[{"event":"demo.list@1"}]"#,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given an engine that runs every step kind
+// When a loop body is only a `task` step
+// Then it validates as before
+#[test]
+fn a_task_only_loop_body_validates_as_before() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [loop_task("created", "item")]
+        }},
+        {"id": "report", "output": {"first": "created[0].task_id"}}
+    ]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"first":{"type":"string"}}"#,
+                r#"[{"event":"demo.list@1"}]"#,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given an engine that runs every step kind
+// When an `output` step sits in a loop body, directly or inside an `if` branch of the body
+// Then it is refused at that step's path with a diagnostic naming the kind
+#[test]
+fn an_output_step_in_a_loop_body_is_refused() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let step = serde_json::json!({"id": "out_body", "output": {"flag": "True"}});
+    for (body, path) in loop_body_placements(&step) {
+        let errors = validate(
+            &loop_body_document(body.as_array().unwrap(), r#"{"flag":{"type":"boolean"}}"#),
+            &ctx,
+        );
+        assert_refused_in_loop_body(&errors, "output", path, "out_body");
+    }
+}
+
+// Given an engine that runs every step kind
+// When a `find_tasks` step sits in a loop body, directly or inside an `if` branch of the body
+// Then it is refused at that step's path with a diagnostic naming the kind
+#[test]
+fn a_find_tasks_step_in_a_loop_body_is_refused() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let step = serde_json::json!({"id": "find_body", "find_tasks": {
+        "category": "'c'", "none": [], "one": [], "several": []
+    }});
+    for (body, path) in loop_body_placements(&step) {
+        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
+        assert_refused_in_loop_body(&errors, "find_tasks", path, "find_body");
+    }
+}
+
+// Given an engine that runs every step kind
+// When an `agent` step sits in a loop body, directly or inside an `if` branch of the body
+// Then it is refused at that step's path with a diagnostic naming the kind
+#[test]
+fn an_agent_step_in_a_loop_body_is_refused() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let step = serde_json::json!({"id": "agent_body", "agent": {
+        "goal": "Say hi.", "arguments": {}, "tools": [],
+        "max_turns": 1, "max_output_tokens": 16, "timeout_s": 10
+    }});
+    for (body, path) in loop_body_placements(&step) {
+        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
+        assert_refused_in_loop_body(&errors, "agent", path, "agent_body");
+    }
+}
+
+// Given an engine that runs every step kind
+// When an MCP `tool` step sits in a loop body, directly or inside an `if` branch of the body
+// Then it is refused at that step's path with a diagnostic naming the kind
+#[test]
+fn a_tool_step_in_a_loop_body_is_refused() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let step = serde_json::json!({"id": "tool_body", "tool": {
+        "server": "shop", "name": "stock", "arguments": {},
+        "result": {"ok": {"type": "boolean"}}
+    }});
+    for (body, path) in loop_body_placements(&step) {
+        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
+        assert_refused_in_loop_body(&errors, "tool", path, "tool_body");
+    }
+}
+
+// Given an engine that runs every step kind
+// When a `loop` step sits in a loop body, directly or inside an `if` branch of the body
+// Then it is refused at that step's path with a diagnostic naming the kind
+#[test]
+fn a_loop_in_a_loop_body_is_refused() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let step = serde_json::json!({"id": "inner_loop", "loop": {
+        "over": "event.payload.items", "max": 1, "as": "x",
+        "do": [loop_task("inner_task", "'t'")]
+    }});
+    for (body, path) in loop_body_placements(&step) {
+        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
+        assert_refused_in_loop_body(&errors, "loop", path, "inner_loop");
+    }
+}
+
+// Given an engine that runs `if`, `task` and `output` steps
+// When a step after a loop reads the id of a step that sits inside a branch of the body
+// Then the read is refused as an unknown name at the expression's path
+#[test]
+fn a_branch_step_of_a_loop_body_is_not_readable_after_the_loop() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [{"id": "gate", "if": "True",
+                "then": [loop_task("in_branch", "item")], "else": []}]
+        }},
+        {"id": "report", "output": {"count": "len(in_branch)"}}
+    ]);
+    let errors = validate(
+        &document(
+            &steps.to_string(),
+            r#"{"count":{"type":"integer"}}"#,
+            r#"[{"event":"demo.list@1"}]"#,
+        ),
+        &ctx,
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "n0.unknown_name"
+            && e.path == "/steps/1/output/count"
+            && e.step_id.as_deref() == Some("report")),
+        "{errors:?}"
+    );
+}
+
+// Given an engine that runs `ask`, `task` and `output` steps
+// When a later step of the body, or a step after the loop, reads the `ask` step's id
+// Then each read is refused as an unknown name at its expression's path
+#[test]
+fn an_ask_step_id_is_not_readable_in_or_after_a_loop_body() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let steps = serde_json::json!([
+        {"id": "each", "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [
+                {"id": "choice", "ask": {
+                    "context": "item", "options": ["keep", "drop"],
+                    "on_answer": {"keep": [], "drop": []}, "on_refused": []
+                }},
+                {"id": "after_ask", "task": {"create": {
+                    "assignee": "owner", "title": "str(len(choice))",
+                    "category": "notes", "data": {}
+                }}}
+            ]
+        }},
+        {"id": "report", "output": {"count": "len(choice)"}}
+    ]);
+    let errors = validate(
+        &document(
+            &steps.to_string(),
+            r#"{"count":{"type":"integer"}}"#,
+            r#"[{"event":"demo.list@1"}]"#,
+        ),
+        &ctx,
+    );
+    for (path, step_id) in [
+        ("/steps/0/loop/do/1/task/create/title", "after_ask"),
+        ("/steps/1/output/count", "report"),
+    ] {
+        assert!(
+            errors.iter().any(|e| e.code == "n0.unknown_name"
+                && e.path == path
+                && e.step_id.as_deref() == Some(step_id)),
+            "{path}: {errors:?}"
+        );
+    }
+}

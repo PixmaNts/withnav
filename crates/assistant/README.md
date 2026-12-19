@@ -198,9 +198,10 @@ required and may be empty, an empty block goes to the step after, and the step n
 between several tasks (put an `ask` step there for the owner). `task.find` stays the short form
 for "exactly one or fail". `update` names its task and target state, and exposes `task_id` and
 `state` to later steps; the board's own transition rules apply, so a workflow may close a
-`waiting` task or send it back to `todo`, close a `todo` task it created itself for its own
-persona, and any other move stops the run as `task_transition_refused` with the task unchanged.
-A `todo` task the owner or another workflow created stays out of reach; a `waiting` task may be
+`waiting` task or send it back to `todo`, close a `todo` task a workflow of its own persona
+created (itself or another), and any other move stops the run as `task_transition_refused` with
+the task unchanged. A `todo` task the owner or another persona's workflow created stays out of
+reach; a `waiting` task may be
 closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
 nothing else while it waits). A refused lookup or transition writes nothing in its step; what
 earlier steps committed stays. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.

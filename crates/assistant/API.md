@@ -227,7 +227,8 @@ only. A loop body accepts only `task` steps. `update` names its task, target sta
 and the transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
 task and the run's position unchanged. A workflow may close any `waiting` task it
-finds, and a `todo` task only when it created it itself for its own persona. A definition that closes the
+finds, and a `todo` task only when a workflow of its own persona created it (itself or another: the
+recorded creator is the persona, not the workflow). A definition that closes the
 task a later event answers:
 
 ```json

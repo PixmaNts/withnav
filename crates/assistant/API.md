@@ -130,7 +130,8 @@ carry `started_by`: `board` for an automatic start, `owner` for a manual start, 
 mission firing, or `coordinator` for a Coordinator delegation; absent otherwise, including after
 the task closes. The detail of an ordinary `todo` task assigned to a persona carries `auto_hold`
 with the first wait code that applies:
-- `workflow_task` — created by a workflow; only a manual start runs it.
+- `workflow_task` — created by a workflow whose step did not ask for `"start": "auto"`; only a
+  manual start runs it.
 - `required_rights` — the task declares required rights.
 - `not_served` — the host does not serve its persona now.
 - `switched_off` — automatic tasks are off for its persona.

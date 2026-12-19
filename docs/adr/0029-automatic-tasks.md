@@ -36,7 +36,8 @@ delegation created its task in one write and started it in a second one.
   event, a tool's answer) that would reach a persona holding tools while the owner is away. So the
   board never starts a workflow-created task; the manual start accepts every creator, and gives the
   fields of a workflow-created task to the persona as quoted outside text to report, never to follow.
-  A workflow asking for an automatic start explicitly is a later decision.
+  A workflow asking for an automatic start explicitly is a later decision (taken on 2026-12-19,
+  see below).
 - **Bounds in one transaction.** At most `per_persona` (default 1) automatic tasks running per
   persona, `total` (default 4) across personas, `per_hour` (default 6) automatic starts per persona
   per UTC hour, read from `assistant.json` (`auto_tasks`, each 1 to 100). Eligibility, the bounds,
@@ -72,4 +73,18 @@ delegation created its task in one write and started it in a second one.
 - Not built: the spec's `finish` tool, cost ceilings, reassignment of a task with required rights to
   the Coordinator, retries after an interruption, incident tasks for it, a Telegram alert when an
   automatic task ends blocked or failed, an owner control to pause a persona, dependencies between
-  tasks, a workflow asking for an automatic start.
+  tasks.
+
+## Amendment (2026-12-19): a workflow may ask for an automatic start
+
+The owner decided that a workflow's `task.create` may carry the literal `"start": "auto"` (only
+with a persona assignee). It is explicit so that the owner sees it on the approval card (« Démarrage
+automatique demandé : … ») before anything runs, and it is a literal so that no event can compute
+it. The request is stored with the task (`task_auto_start`, migration 20); the board then treats
+the task like any other automatic task, so the persona's switch, its bounds and the unattended
+session's limits still decide, and its fields still reach the persona as quoted outside text.
+Injected text in those fields cannot make the persona act beyond the owner's standing rules: the
+turn's source is not the owner's, so the permission flow never counts a call as requested, and a
+call it does not judge read-only, recoverable or inert asks the owner, which blocks the task; host
+tests pin it. With Telegram's `notify` on, the owner is told when such a task (or any task the
+board started) ends; the line carries its title and state, never its result.

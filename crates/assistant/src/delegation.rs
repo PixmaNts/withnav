@@ -319,15 +319,28 @@ pub(crate) async fn open_turn<'a>(
     })
 }
 
-/// Setup can publish a session before returning its id. Never drop it midway through setup;
-/// even after the setup deadline a late session is closed without receiving a prompt.
-async fn open_owner_turn<'a>(
+/// Why a task turn's conversation could not be opened.
+#[derive(Debug)]
+pub(crate) enum OpenTaskError {
+    /// The caller's token was already cancelled.
+    Cancelled,
+    /// The opening missed [`LEASE_MARGIN`]; a session appearing later is closed.
+    TimedOut,
+    /// The persona's service could not open a conversation before the deadline.
+    Failed(String),
+}
+
+/// A bounded opening for a task turn. Setup can publish a session before returning its id;
+/// never drop it midway through setup. A conversation not opened within [`LEASE_MARGIN`]
+/// yields [`OpenTaskError::TimedOut`] and a session that appears after the deadline is closed
+/// without receiving a prompt.
+pub(crate) async fn open_task_turn<'a>(
     host: &'a Arc<HostCore>,
     target: &Persona,
     cancel: &CancellationToken,
-) -> Result<Turn<'a>, ()> {
+) -> Result<Turn<'a>, OpenTaskError> {
     if cancel.is_cancelled() {
-        return Err(());
+        return Err(OpenTaskError::Cancelled);
     }
     let opening_host = host.clone();
     let opening_target = target.clone();
@@ -342,16 +355,19 @@ async fn open_owner_turn<'a>(
             id,
             target: target.clone(),
         }),
-        Ok(_) => Err(()),
+        Ok(Ok(Err((_, reason)))) => Err(OpenTaskError::Failed(reason)),
+        Ok(Err(_)) => Err(OpenTaskError::Failed(
+            "the opening task ended without a conversation".into(),
+        )),
         Err(_) => {
             tokio::spawn(async move {
                 if let Ok(Ok((service, id))) = opening.await
                     && let Err(error) = service.close_session(id).await
                 {
-                    tracing::warn!(%error, conversation = %id, "closing a late owner task conversation");
+                    tracing::warn!(%error, conversation = %id, "closing a late task conversation");
                 }
             });
-            Err(())
+            Err(OpenTaskError::TimedOut)
         }
     }
 }
@@ -405,13 +421,18 @@ pub(crate) async fn run_owner_task(
     engine: Engine,
     lock: String,
     started: assistant_engine::DelegatedTask,
+    start: TaskStart,
     cancel: &CancellationToken,
 ) {
     let task = &started.task.item;
-    let end = match open_owner_turn(&host, &target, cancel).await {
+    let source = match start {
+        TaskStart::Owner => "task:owner",
+        TaskStart::Board => "task:auto",
+    };
+    let end = match open_task_turn(&host, &target, cancel).await {
         Ok(turn) => {
-            let prompt = task_instruction(&started.task, TaskStart::Owner);
-            let end = run_turn_inner(&turn, "task:owner", &prompt, cancel, vec![], true)
+            let prompt = task_instruction(&started.task, start);
+            let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                 .await
                 .0;
             if matches!(end, DelegationEnd::Done { .. })
@@ -421,11 +442,11 @@ pub(crate) async fn run_owner_task(
             }
             end
         }
-        Err(()) if cancel.is_cancelled() => DelegationEnd::Cancelled {
+        Err(_) if cancel.is_cancelled() => DelegationEnd::Cancelled {
             reason: OWNER_STOP_REASON.into(),
             evidence: vec![],
         },
-        Err(()) => DelegationEnd::Failed {
+        Err(_) => DelegationEnd::Failed {
             reason:
                 "could not open the assigned persona's conversation; check its service and model"
                     .into(),

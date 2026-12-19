@@ -507,8 +507,16 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
     let handle = state.owner_turns.register(&started.task);
     let response = task_with_stop(StatusCode::ACCEPTED, &started.task, &state.owner_turns);
     tokio::spawn(async move {
-        crate::delegation::run_owner_task(host, target, engine, lock, started, &handle.cancel)
-            .await;
+        crate::delegation::run_owner_task(
+            host,
+            target,
+            engine,
+            lock,
+            started,
+            crate::delegation::TaskStart::Owner,
+            &handle.cancel,
+        )
+        .await;
         drop(handle);
     });
     response

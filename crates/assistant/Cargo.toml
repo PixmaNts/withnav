@@ -51,6 +51,7 @@ getrandom = "0.2"
 subtle = { version = "2.6", default-features = false }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 withnav-harness = { path = "../withnav-harness", features = ["test-support"] }
 tempfile = "3"
 wiremock = "0.6"

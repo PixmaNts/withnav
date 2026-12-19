@@ -3189,6 +3189,72 @@ async fn the_owner_schedules_missions_that_run_without_a_browser() {
     host.personas.close().await;
 }
 
+// Given a scheduled mission whose Shopper conversation is parked before publication
+// When the bounded opening misses LEASE_MARGIN
+// Then the mission's task fails with a reason saying the conversation could not be opened in
+//   time, keeps only the mission evidence, no model was called, and the session published after
+//   the deadline is closed
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the_late_session() {
+    let host = Host::new().await;
+    let (status, mission) = host
+        .schedule(&json!({"persona": "shopper", "goal": "Bonjour", "in_minutes": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mission}");
+    let service = host.personas.service(Persona::Shopper).unwrap().clone();
+    let barrier = withnav_harness::session::ChildPreparationBarrier::default();
+    service.pause_root_publication(barrier.clone());
+    host.clock.advance(Duration::from_secs(60));
+    let mut started = host.personas.fire_due_missions(&host.engine).await;
+    assert_eq!(started.len(), 1);
+    let turn = started.pop().unwrap();
+    barrier.reached.notified().await;
+    let sessions = service
+        .history()
+        .workspace_session_ids(host.personas.workspace(Persona::Shopper))
+        .await
+        .unwrap();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let late = sessions[0];
+    assert!(
+        !service.session_has_runtime(late),
+        "a root parked before publication has no runtime"
+    );
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::timeout(Duration::from_secs(1), turn)
+        .await
+        .expect("the mission turn did not finish after its opening deadline")
+        .unwrap();
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let id = listed["items"][0]["id"].as_str().unwrap();
+    let task = host.task_detail(id).await;
+    assert_eq!(task["state"], "failure", "{task}");
+    assert_eq!(
+        task["result"],
+        json!({"error": "the persona's conversation could not be opened in time"}),
+        "{task}"
+    );
+    assert_eq!(
+        task["evidence"],
+        json!([format!("mission:{}", mission["id"].as_str().unwrap())]),
+        "{task}"
+    );
+    assert!(host.provider.received_requests().await.unwrap().is_empty());
+    barrier.release.notify_one();
+    for _ in 0..1000 {
+        if !service.session_has_runtime(late) && service.session_handle(late).is_none() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !service.session_has_runtime(late) && service.session_handle(late).is_none(),
+        "the late session was not closed"
+    );
+    host.personas.close().await;
+}
+
 // Given no Instinct layer, so every call asks the owner
 // When a mission's turn calls a tool that needs the owner's card
 // Then the card is never answered: the task is blocked with the tool to allow, and the tool

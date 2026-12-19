@@ -76,6 +76,10 @@ pub struct TaskItem {
     /// and `coordinator` for a Coordinator delegation. Absent unless the task is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The lock generation of the task's last attempt when the board started it (its evidence
+    /// holds `start:board:<that generation>`); absent unless the board started that attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_start: Option<u64>,
     /// The task's workflow asked for an automatic start; absent unless set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_start: bool,
@@ -936,6 +940,7 @@ mod tests {
                 source_label: None,
                 provenance: Provenance::Persona,
                 started_by: None,
+                board_start: None,
                 auto_start: false,
                 revision: 3,
             },

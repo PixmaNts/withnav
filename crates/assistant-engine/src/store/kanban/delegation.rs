@@ -331,6 +331,24 @@ impl Store {
             let Some(generation) = start_locked(tx, &task_id, &lock, now, lease_ms)? else {
                 return Ok(None);
             };
+            // The attempt records in its evidence that the board started it at this lock
+            // generation, so a turn's close, recovery or sweep keeps the mark and a later manual
+            // start of the reopened task (a new generation) is never read as a board start.
+            let evidence_text: String = tx.query_row(
+                "SELECT evidence FROM task WHERE id=?1",
+                [&task_id],
+                |row| row.get(0),
+            )?;
+            let mut evidence: Vec<String> = serde_json::from_str(&evidence_text)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mark = format!("start:board:{generation}");
+            if !evidence.contains(&mark) {
+                evidence.push(mark);
+                tx.execute(
+                    "UPDATE task SET evidence=?1 WHERE id=?2",
+                    params![serde_json::Value::from(evidence).to_string(), task_id],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO dispatcher_usage(persona_id,bucket,deliveries) VALUES (?1,?2,1)
                  ON CONFLICT(persona_id,bucket) DO UPDATE SET deliveries=deliveries+1",

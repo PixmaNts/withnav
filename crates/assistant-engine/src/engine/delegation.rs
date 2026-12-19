@@ -931,6 +931,244 @@ mod tests {
         assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
     }
 
+    // Given one todo task for Shopper and an automatic claim
+    // When the claim starts it, then its turn closes done with its own evidence
+    // Then the claim wrote start:board:1 in the task's evidence, the view exposes board_start 1,
+    //   and the close kept the mark before the turn's evidence
+    #[tokio::test]
+    async fn an_automatic_claim_marks_its_generation_and_the_turn_close_keeps_it() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Marked automatic").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, id);
+        assert_eq!(started.task.evidence, ["start:board:1"]);
+        let claimed = serde_json::to_value(&started.task).unwrap();
+        assert_eq!(claimed["board_start"], json!(1), "{claimed}");
+        let closed = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                started.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec!["conversation:shopper/one".into(), "tool:search".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+        assert_eq!(
+            closed.evidence,
+            ["start:board:1", "conversation:shopper/one", "tool:search"]
+        );
+        let closed = serde_json::to_value(&closed).unwrap();
+        assert_eq!(closed["board_start"], json!(1), "{closed}");
+    }
+
+    // Given a running automatic task for Shopper
+    // When its turn is cancelled
+    // Then the cancelled task keeps its board-start mark and still reads as started by the board
+    #[tokio::test]
+    async fn cancelling_a_running_automatic_task_keeps_its_board_start_mark() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Cancelled automatic").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        let cancelled = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                started.generation,
+                DelegationEnd::Cancelled {
+                    reason: "stopped".into(),
+                    evidence: vec!["conversation:shopper/one".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.item.state, "cancelled");
+        assert_eq!(
+            cancelled.evidence,
+            ["start:board:1", "conversation:shopper/one"]
+        );
+        let cancelled = serde_json::to_value(&cancelled).unwrap();
+        assert_eq!(cancelled["board_start"], json!(1), "{cancelled}");
+    }
+
+    // Given a running automatic task for Shopper
+    // When the restart recovery fails the interrupted delegation
+    // Then the failed task keeps its board-start mark and still reads as started by the board
+    #[tokio::test]
+    async fn the_restart_recovery_keeps_the_board_start_mark() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Recovered automatic").await;
+        let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 1);
+        let failed = engine.task(&id).unwrap().unwrap();
+        assert_eq!(failed.item.state, "failure");
+        assert_eq!(failed.item.revision, started.task.item.revision + 1);
+        assert_eq!(failed.evidence, ["start:board:1"]);
+        let failed = serde_json::to_value(&failed).unwrap();
+        assert_eq!(failed["board_start"], json!(1), "{failed}");
+    }
+
+    // Given a running automatic task for Shopper whose lease expires past the sweep margin
+    // When the sweep fails it
+    // Then the failed task keeps its board-start mark and still reads as started by the board
+    #[tokio::test]
+    async fn the_sweep_keeps_the_board_start_mark() {
+        let (_dir, clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Swept automatic").await;
+        let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(121));
+        assert_eq!(
+            engine
+                .fail_expired_delegations(Duration::from_secs(60))
+                .await
+                .unwrap(),
+            1
+        );
+        let failed = engine.task(&id).unwrap().unwrap();
+        assert_eq!(failed.item.state, "failure");
+        assert_eq!(failed.item.revision, started.task.item.revision + 1);
+        assert_eq!(failed.evidence, ["start:board:1"]);
+        let failed = serde_json::to_value(&failed).unwrap();
+        assert_eq!(failed["board_start"], json!(1), "{failed}");
+    }
+
+    // Given a todo task for Shopper that the owner starts by hand
+    // When the manual claim starts it and its turn closes done
+    // Then no board-start mark is written, the view has no board_start field, and the evidence
+    //   holds only the turn's own entries
+    #[tokio::test]
+    async fn the_owners_manual_start_writes_no_board_start_mark() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Manual start").await;
+        let (lock, manual) = engine
+            .claim_owner_task(&id, 0, "shopper", "manual", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            manual.task.evidence.is_empty(),
+            "{:?}",
+            manual.task.evidence
+        );
+        let claimed = serde_json::to_value(&manual.task).unwrap();
+        assert!(claimed.get("board_start").is_none(), "{claimed}");
+        let closed = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                manual.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec!["conversation:shopper/manual".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.evidence, ["conversation:shopper/manual"]);
+        let closed = serde_json::to_value(&closed).unwrap();
+        assert!(closed.get("board_start").is_none(), "{closed}");
+    }
+
+    // Given a task started by the board at generation 1, ended, reopened by the owner and started
+    //   by hand at generation 2, then ended again
+    // When the last attempt is read
+    // Then the read says the last attempt was not started by the board, although the old mark
+    //   stays among the evidence entries
+    #[tokio::test]
+    async fn a_later_manual_attempt_of_a_reopened_board_task_is_not_read_as_board_started() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Reopened task").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "first")
+            .await
+            .unwrap();
+        let closed = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                started.generation,
+                DelegationEnd::Done {
+                    answer: "first".into(),
+                    evidence: vec!["conversation:shopper/first".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+        assert_eq!(
+            serde_json::to_value(&closed).unwrap()["board_start"],
+            json!(1)
+        );
+        let edit = super::super::TaskEdit {
+            state: Some("todo".into()),
+            ..Default::default()
+        };
+        let _ = engine
+            .edit_task_as_owner(&id, closed.item.revision, edit, SystemTime::now())
+            .await
+            .unwrap();
+        let (lock, manual) = engine
+            .claim_owner_task(
+                &id,
+                closed.item.revision + 1,
+                "shopper",
+                "manual",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual.generation, 2);
+        assert_eq!(
+            manual.task.evidence,
+            ["start:board:1", "conversation:shopper/first"]
+        );
+        assert!(
+            serde_json::to_value(&manual.task)
+                .unwrap()
+                .get("board_start")
+                .is_none()
+        );
+        let ended = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                manual.generation,
+                DelegationEnd::Done {
+                    answer: "second".into(),
+                    evidence: vec!["conversation:shopper/second".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ended.item.state, "done");
+        assert_eq!(
+            ended.evidence,
+            [
+                "start:board:1",
+                "conversation:shopper/first",
+                "conversation:shopper/second"
+            ]
+        );
+        let ended = serde_json::to_value(&ended).unwrap();
+        assert!(ended.get("board_start").is_none(), "{ended}");
+    }
+
     // Given one todo task assigned to Shopper
     // When two automatic claims race with different attempt ids
     // Then exactly one starts it, its row is running under that attempt's lock at revision 1,

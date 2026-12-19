@@ -23,7 +23,9 @@ Ask concise grouped questions, then follow up only on what is still unclear:
    - `demo.invoice@1`: a synthetic sample invoice the owner sends from the Workflows screen. Its payload has `reference`, `supplier`, `amount_cents` (integer), `issued_on` (`YYYY-MM-DD`), `subject` (one line: "Facture <reference> — <supplier>, <amount> €") and `synthetic` (true).
    - `demo.reading@1`: a demonstration meter reading, without a readable payload.
 2. **Result:** what should each run do? If it depends on a condition, establish the exact criterion, what happens in each case and what always follows.
-3. **Limits:** how long may one run take (`limits.allowance_s`, in seconds)?
+3. **Limits:** how long may one run take (`limits.allowance_s`, in seconds)? Should it run at most
+   so many times a day (`limits.runs_per_day`, 1 to 1000, counted per Paris day; beyond it events
+   are ignored until midnight)?
 
 Do not fill gaps with assumptions. Record unknowns as questions.
 

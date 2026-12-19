@@ -274,6 +274,10 @@ task a later event answers:
 }
 ```
 
+`limits.runs_per_day` (optional, 1 to 1000, else `runs_per_day_bounds`) caps the runs admitted per
+Europe/Paris day; at the cap a note is refused with `runs_per_day_reached`, cron and one-off
+occurrences are skipped, a task closure is missed, a webhook is refused as unavailable.
+
 A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
 `arguments` (named N0 expressions projected as the worker's `source`), `result` (fields later steps
 read under the step's id: primitives, lists `{"type":"array","items":...}` or objects

@@ -400,6 +400,15 @@ No resource, MCP App or prompt is opened by a connection. The harness still chec
 call permissions: in a conversation the owner answers a permission card, as in nav. Search
 terms are sent to the configured adapter.
 
+## A daily cap
+
+`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per Europe/Paris day, counted
+by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
+instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
+missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
+still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
+per day that it was reached.
+
 ## Pausing a workflow
 
 The owner pauses and resumes a workflow from its page in the web app (`GET`/`POST

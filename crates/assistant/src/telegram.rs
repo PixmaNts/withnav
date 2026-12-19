@@ -35,12 +35,14 @@
 //! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; past that the answer is
 //! dropped and logged, never retried for long.
 //!
-//! With `notify` on, the channel also tells the owner's private chat, in one line per event, that
-//! a workflow run failed or timed out or that an effect's outcome is unknown (an incident to
-//! resolve in the web app). Lines carry no message text and no data, only the workflow id and
-//! the cause; events are grouped into one message, and at most `max_per_hour` messages go out
-//! per hour (the rest wait for the next one). What already existed when notifications were first
-//! switched on is never announced.
+//! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
+//! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
+//! with one reminder after six hours and one line when the workflow works again; an effect's
+//! outcome unknown is an incident to resolve in the web app, and board-started task endings are
+//! told too. Lines carry no message text and no data, only ids, counts and causes; events are
+//! grouped into one message, and at most `max_per_hour` messages go out per hour (the rest wait
+//! for the next one). What already existed when notifications were first switched on is never
+//! announced.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -48,12 +50,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{CardItem, CardQuery, CardSubject, RunQuery, TaskQuery};
+use assistant_api::web::{CardItem, CardQuery, CardSubject, FinishedRun, TaskQuery};
+use assistant_core::time::zone::{PARIS, to_local};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::task::JoinSet;
 use withnav_harness::session::SessionId;
 
@@ -158,6 +163,10 @@ const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 const WEB_URL_MAX: usize = 200;
 /// How many announced events the state remembers, newest last.
 const NOTIFIED_KEPT: usize = 500;
+/// How many finished runs one engine batch reads.
+const FINISHED_BATCH: u32 = 500;
+/// How long an announced episode waits before one reminder with its new count, in seconds.
+const EPISODE_REMINDER: u64 = 6 * 60 * 60;
 /// How many of each kind of event one scan reads, newest first.
 const ALERT_SCAN: u32 = 50;
 /// The key of the private chat's thread in the state.
@@ -415,11 +424,44 @@ struct State {
     /// When (unix seconds) the notification messages of the last hour went out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notices: Vec<u64>,
+    /// The finished run sequence the notification loop has consumed; `None` until notifications
+    /// are first on, when it starts at the latest finished run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finished_cursor: Option<i64>,
+    /// Failed or timed-out run episodes still open, one per (workflow, cause), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    episodes: Vec<Episode>,
+    /// Recovery lines a success closed but no message has carried yet, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recoveries: Vec<Recovery>,
     /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
     /// answered from the web never sends the same question twice. Kept to the cards that are still
     /// pending, so it never grows with the card history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
+}
+
+/// A failed or timed-out run group for one (workflow, cause), open until a success of that
+/// workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Episode {
+    workflow: String,
+    cause: String,
+    /// When the first failed run finished, in unix seconds.
+    since: u64,
+    /// How many failed or timed-out runs belong to this episode.
+    count: u64,
+    /// When (unix seconds) the last announcement went out; absent until one did.
+    announced_at: Option<u64>,
+    /// The count the last announcement carried.
+    announced_count: u64,
+}
+
+/// A recovery line waiting for a message slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Recovery {
+    workflow: String,
+    since: u64,
 }
 
 /// A failure the channel reports, never holding the token.
@@ -962,13 +1004,30 @@ impl Inner {
         };
         let web_url = self.config.web_url.clone();
         let results = notify.results;
-        let found =
-            tokio::task::spawn_blocking(move || alerts(&engine, web_url.as_deref(), results))
-                .await
-                .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
+        let snapshot = self.snapshot_state()?;
+        let first_time = snapshot.notified.is_none();
+        let cursor = snapshot.finished_cursor;
+        let (found, latest, runs) = tokio::task::spawn_blocking(move || {
+            let found = alerts(&engine, web_url.as_deref(), results)?;
+            let latest = if first_time {
+                engine
+                    .latest_finished_sequence()
+                    .map_err(|error| ChannelError::Alerts(error.to_string()))?
+            } else {
+                None
+            };
+            let runs = if first_time {
+                Vec::new()
+            } else {
+                finished_runs_after(&engine, cursor)?
+            };
+            Ok::<_, ChannelError>((found, latest, runs))
+        })
+        .await
+        .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
         let now = unix_now();
         let outgoing = self.update_state(|state| {
-            let Some(seen) = &mut state.notified else {
+            if state.notified.is_none() {
                 // First time on: what already exists is the owner's to find in the web app, not
                 // a burst of old news. Both keys of a task attempt are seeded so switching
                 // results later neither exports an old answer nor repeats its line.
@@ -977,11 +1036,54 @@ impl Inner {
                     mark_seen(&mut seeded, &alert.key);
                 }
                 state.notified = Some(seeded);
+                state.finished_cursor = latest;
                 return Vec::new();
-            };
-            state
-                .notices
-                .retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
+            }
+            if let Some(last) = runs.last() {
+                state.finished_cursor = Some(last.finished_sequence);
+            }
+            apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
+            // Lines the state owes: pending recoveries first, then open episodes due an
+            // opening or a reminder. They come from state, not from `seen`, so a new episode
+            // whose key repeats an earlier one still goes out.
+            let mut owed: Vec<Alert> = Vec::new();
+            let mut recovery_keys: Vec<String> = Vec::new();
+            for recovery in &state.recoveries {
+                let key = recovery_key(recovery);
+                owed.push(Alert {
+                    key: key.clone(),
+                    line: recovery_line(recovery),
+                });
+                recovery_keys.push(key);
+            }
+            let mut due_episodes: Vec<usize> = Vec::new();
+            for (index, episode) in state.episodes.iter().enumerate() {
+                if episode.announced_at.is_none() {
+                    owed.push(Alert {
+                        key: opening_key(episode),
+                        line: episode_line(episode),
+                    });
+                    due_episodes.push(index);
+                } else if episode
+                    .announced_at
+                    .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
+                {
+                    owed.push(Alert {
+                        key: reminder_key(episode),
+                        line: episode_line(episode),
+                    });
+                    due_episodes.push(index);
+                }
+            }
+            let State {
+                notified,
+                notices,
+                episodes,
+                recoveries,
+                ..
+            } = state;
+            let seen = notified.as_mut().expect("notified checked above");
+            notices.retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
             let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
             let mut outgoing = Vec::new();
             let mut marked = false;
@@ -991,12 +1093,12 @@ impl Inner {
                 if attempt_seen(seen, &alert.key) {
                     continue;
                 }
-                if state.notices.len() >= max {
+                if notices.len() >= max {
                     break;
                 }
                 // Marked before it is sent: an announcement is made at most once.
                 mark_seen(seen, &alert.key);
-                state.notices.push(now);
+                notices.push(now);
                 marked = true;
                 outgoing.push(alert.line.clone());
             }
@@ -1005,21 +1107,32 @@ impl Inner {
                 .iter()
                 .filter(|alert| !attempt_seen(seen, &alert.key))
                 .collect();
-            let lines_message = if !fresh.is_empty() && state.notices.len() < max {
+            let lines_message = if (!owed.is_empty() || !fresh.is_empty()) && notices.len() < max {
                 for alert in &fresh {
                     mark_seen(seen, &alert.key);
                 }
-                state.notices.push(now);
+                for alert in &owed {
+                    mark_seen(seen, &alert.key);
+                }
+                for index in due_episodes {
+                    let episode = &mut episodes[index];
+                    episode.announced_at = Some(now);
+                    episode.announced_count = episode.count;
+                }
+                recoveries.retain(|recovery| !recovery_keys.contains(&recovery_key(recovery)));
+                notices.push(now);
                 marked = true;
-                let mut lines: Vec<String> = fresh
+                let mut lines: Vec<String> = owed
                     .iter()
+                    .chain(fresh.iter().copied())
                     .take(NOTIFY_LINES)
                     .map(|alert| alert.line.clone())
                     .collect();
-                if fresh.len() > NOTIFY_LINES {
+                let total = owed.len() + fresh.len();
+                if total > NOTIFY_LINES {
                     lines.push(format!(
                         "and {} more: see the web app.",
-                        fresh.len() - NOTIFY_LINES
+                        total - NOTIFY_LINES
                     ));
                 }
                 Some(lines.join("\n"))
@@ -1403,6 +1516,12 @@ impl Inner {
         Ok(state)
     }
 
+    /// A read-only snapshot of the state, under the same lock as [`Inner::update_state`].
+    fn snapshot_state(&self) -> Result<State, ChannelError> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        self.load()
+    }
+
     /// Reads the state, applies `change` and writes it back, as one step no other turn can
     /// interleave with.
     fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
@@ -1432,35 +1551,15 @@ impl Drop for Claim {
     }
 }
 
-/// The failures and endings the owner is told about, oldest first: runs that failed or timed
-/// out, the incidents of effects whose outcome is unknown, and the terminal tasks whose last
-/// attempt the board started. Each line holds ids, a cause or state and, for a task, its title,
-/// never a run's handled data, a result, a description or a block reason. With `web_url` set, a
-/// task's line ends at its page in the web app. With `results` on, a board-started task ended
-/// done with a text answer becomes a result of its own instead of a line.
+/// The incidents and endings the owner is told about, oldest first: the incidents of effects
+/// whose outcome is unknown and the terminal tasks whose last attempt the board started. Each
+/// line holds ids, a cause or state and, for a task, its title, never a run's handled data, a
+/// result, a description or a block reason. With `web_url` set, a task's line ends at its page in
+/// the web app. With `results` on, a board-started task ended done with a text answer becomes a
+/// result of its own instead of a line.
 fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
-    for (state, shown) in [("failed", "failed"), ("timed_out", "timed out")] {
-        let page = engine
-            .runs(&RunQuery {
-                state: Some(state.to_owned()),
-                limit: Some(ALERT_SCAN),
-                ..RunQuery::default()
-            })
-            .map_err(failed)?;
-        for run in page.items.into_iter().rev() {
-            let cause = run.failure_cause.as_deref().unwrap_or(state);
-            found.lines.push(Alert {
-                key: format!("run:{}", run.id),
-                line: format!(
-                    "Run {shown}: {} (cause: {}).",
-                    clip(&run.workflow_id, 60),
-                    clip(cause, 40)
-                ),
-            });
-        }
-    }
     let page = engine
         .tasks(&TaskQuery {
             category: Some("effect_recovery".to_owned()),
@@ -1579,6 +1678,150 @@ fn result_message(
 /// `text` without control characters, cut to `max` characters.
 fn clip(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Every finished run after `cursor`, oldest finish first, read in engine batches of
+/// [`FINISHED_BATCH`] until a short batch ends the read.
+fn finished_runs_after(
+    engine: &Engine,
+    cursor: Option<i64>,
+) -> Result<Vec<FinishedRun>, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
+    let mut runs = Vec::new();
+    let mut after = cursor;
+    loop {
+        let batch = engine
+            .finished_runs_after(after, FINISHED_BATCH)
+            .map_err(failed)?;
+        let count = batch.len();
+        if let Some(last) = batch.last() {
+            after = Some(last.finished_sequence);
+        }
+        runs.extend(batch);
+        if count < FINISHED_BATCH as usize {
+            return Ok(runs);
+        }
+    }
+}
+
+/// Applies finished `runs`, in finish order, to the open `episodes` and pending `recoveries`: a
+/// failed or timed-out run opens or extends its (workflow, cause) episode, with `timeout` for a
+/// timed-out run; a succeeded run closes every episode of its workflow, each adding one recovery
+/// line; any other terminal state changes nothing. `now` stands in for a run with no finish time.
+fn apply_finished_runs(
+    runs: &[FinishedRun],
+    episodes: &mut Vec<Episode>,
+    recoveries: &mut Vec<Recovery>,
+    now: u64,
+) {
+    for run in runs {
+        match run.state.as_str() {
+            "failed" | "timed_out" => {
+                let cause = if run.state == "timed_out" {
+                    "timeout".to_owned()
+                } else {
+                    run.failure_cause
+                        .clone()
+                        .unwrap_or_else(|| "failure".to_owned())
+                };
+                let since = run
+                    .finished_at
+                    .as_deref()
+                    .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+                    .and_then(|instant| u64::try_from(instant.unix_timestamp()).ok())
+                    .unwrap_or(now);
+                if let Some(episode) = episodes
+                    .iter_mut()
+                    .find(|episode| episode.workflow == run.workflow_id && episode.cause == cause)
+                {
+                    episode.count = episode.count.saturating_add(1);
+                } else {
+                    episodes.push(Episode {
+                        workflow: run.workflow_id.clone(),
+                        cause,
+                        since,
+                        count: 1,
+                        announced_at: None,
+                        announced_count: 0,
+                    });
+                }
+            }
+            "succeeded" => {
+                let mut closed = Vec::new();
+                episodes.retain(|episode| {
+                    if episode.workflow == run.workflow_id {
+                        closed.push(episode.since);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for since in closed {
+                    recoveries.push(Recovery {
+                        workflow: run.workflow_id.clone(),
+                        since,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `HH:MM` in Europe/Paris at `seconds` since the Unix epoch.
+fn paris_minute(seconds: u64) -> String {
+    let Ok(seconds) = i64::try_from(seconds) else {
+        return "--:--".to_owned();
+    };
+    let Ok(instant) = OffsetDateTime::from_unix_timestamp(seconds) else {
+        return "--:--".to_owned();
+    };
+    let local = to_local(instant, &PARIS).unwrap_or(instant);
+    format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// The French name of an episode's cause.
+fn cause_french(cause: &str) -> &'static str {
+    match cause {
+        "outside_service_unavailable" => "service extérieur indisponible",
+        "timeout" => "délai dépassé",
+        _ => "échec",
+    }
+}
+
+fn opening_key(episode: &Episode) -> String {
+    format!(
+        "episode:{}:{}:{}",
+        episode.workflow, episode.cause, episode.since
+    )
+}
+
+fn reminder_key(episode: &Episode) -> String {
+    format!(
+        "episode:{}:{}:{}:{}",
+        episode.workflow, episode.cause, episode.since, episode.announced_count
+    )
+}
+
+fn recovery_key(recovery: &Recovery) -> String {
+    format!("recovered:{}:{}", recovery.workflow, recovery.since)
+}
+
+/// The opening or reminder line of an episode: the workflow, its count, the Paris minute of the
+/// first failure and its cause in French.
+fn episode_line(episode: &Episode) -> String {
+    format!(
+        "{} : {} exécution(s) en échec depuis {} ({})",
+        clip(&episode.workflow, 60),
+        episode.count,
+        paris_minute(episode.since),
+        cause_french(&episode.cause)
+    )
+}
+
+/// The line saying a workflow works again.
+fn recovery_line(recovery: &Recovery) -> String {
+    format!("{} fonctionne de nouveau", clip(&recovery.workflow, 60))
 }
 
 fn unix_now() -> u64 {
@@ -2107,5 +2350,210 @@ mod tests {
         assert_eq!(api_override(None).unwrap(), None);
         let value = api_override(Some("http://127.0.0.1:9".into())).unwrap();
         assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
+    }
+
+    fn test_inner(state: PathBuf) -> Inner {
+        Inner {
+            config: TelegramConfig {
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+                web_url: None,
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: String::new(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state,
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn an_old_state_file_without_episode_fields_loads_with_empty_episodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        std::fs::write(
+            &path,
+            r#"{"offset": 4, "notified": ["task-end:t:1"], "notices": [7]}"#,
+        )
+        .unwrap();
+        let inner = test_inner(path);
+        let state = inner.load().unwrap();
+        assert_eq!(state.offset, Some(4));
+        assert_eq!(
+            state.notified.as_deref(),
+            Some(&["task-end:t:1".to_owned()][..])
+        );
+        assert_eq!(state.notices, [7]);
+        assert_eq!(state.finished_cursor, None);
+        assert!(state.episodes.is_empty());
+        assert!(state.recoveries.is_empty());
+        inner.update_state(|state| state.offset = Some(5)).unwrap();
+        let after = inner.load().unwrap();
+        assert_eq!(after.offset, Some(5));
+        assert!(after.episodes.is_empty());
+    }
+
+    fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {
+        Episode {
+            workflow: workflow.to_owned(),
+            cause: cause.to_owned(),
+            since,
+            count,
+            announced_at: None,
+            announced_count: 0,
+        }
+    }
+
+    #[test]
+    fn episode_lines_use_paris_time_and_french_causes() {
+        assert_eq!(paris_minute(1_796_806_800), "10:00");
+        let outside =
+            episode_line_fixture("tri", "outside_service_unavailable", 1_796_806_800, 200);
+        assert_eq!(
+            episode_line(&outside),
+            "tri : 200 exécution(s) en échec depuis 10:00 (service extérieur indisponible)"
+        );
+        assert_eq!(
+            episode_line(&episode_line_fixture("tri", "timeout", 1_796_806_800, 1)),
+            "tri : 1 exécution(s) en échec depuis 10:00 (délai dépassé)"
+        );
+        for cause in ["failure", "invalid_response", "revoked", "anything_else"] {
+            let line = episode_line(&episode_line_fixture("tri", cause, 1_796_806_800, 1));
+            assert!(line.ends_with(" (échec)"), "{cause}: {line}");
+        }
+        assert_eq!(
+            opening_key(&outside),
+            "episode:tri:outside_service_unavailable:1796806800"
+        );
+        let mut announced = outside.clone();
+        announced.announced_at = Some(10);
+        announced.announced_count = 200;
+        assert_eq!(
+            reminder_key(&announced),
+            "episode:tri:outside_service_unavailable:1796806800:200"
+        );
+        let recovery = Recovery {
+            workflow: "tri".into(),
+            since: 1_796_806_800,
+        };
+        assert_eq!(recovery_line(&recovery), "tri fonctionne de nouveau");
+        assert_eq!(recovery_key(&recovery), "recovered:tri:1796806800");
+    }
+
+    fn finished_run(
+        id: &str,
+        workflow: &str,
+        state: &str,
+        cause: Option<&str>,
+        at: &str,
+        sequence: i64,
+    ) -> FinishedRun {
+        FinishedRun {
+            id: id.to_owned(),
+            workflow_id: workflow.to_owned(),
+            state: state.to_owned(),
+            failure_cause: cause.map(str::to_owned),
+            finished_at: Some(at.to_owned()),
+            finished_sequence: sequence,
+        }
+    }
+
+    #[test]
+    fn finished_runs_group_by_workflow_and_cause_and_a_success_closes_them() {
+        let mut episodes = Vec::new();
+        let mut recoveries = Vec::new();
+        apply_finished_runs(
+            &[
+                finished_run(
+                    "r1",
+                    "tri",
+                    "failed",
+                    Some("failure"),
+                    "2026-12-09T09:00:00Z",
+                    1,
+                ),
+                finished_run(
+                    "r2",
+                    "tri",
+                    "failed",
+                    Some("failure"),
+                    "2026-12-09T09:01:00Z",
+                    2,
+                ),
+                finished_run("r3", "tri", "timed_out", None, "2026-12-09T09:02:00Z", 3),
+                finished_run(
+                    "r4",
+                    "autre",
+                    "failed",
+                    Some("outside_service_unavailable"),
+                    "2026-12-09T09:03:00Z",
+                    4,
+                ),
+                finished_run("r5", "tri", "cancelled", None, "2026-12-09T09:04:00Z", 5),
+                finished_run("r6", "tri", "stopped", None, "2026-12-09T09:05:00Z", 6),
+            ],
+            &mut episodes,
+            &mut recoveries,
+            1_000,
+        );
+        assert_eq!(
+            episodes,
+            [
+                Episode {
+                    workflow: "tri".into(),
+                    cause: "failure".into(),
+                    since: 1_796_806_800,
+                    count: 2,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+                Episode {
+                    workflow: "tri".into(),
+                    cause: "timeout".into(),
+                    since: 1_796_806_920,
+                    count: 1,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+                Episode {
+                    workflow: "autre".into(),
+                    cause: "outside_service_unavailable".into(),
+                    since: 1_796_806_980,
+                    count: 1,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+            ]
+        );
+        assert!(recoveries.is_empty());
+        apply_finished_runs(
+            &[finished_run(
+                "r7",
+                "tri",
+                "succeeded",
+                None,
+                "2026-12-09T09:06:00Z",
+                7,
+            )],
+            &mut episodes,
+            &mut recoveries,
+            1_000,
+        );
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].workflow, "autre");
+        assert_eq!(
+            recoveries
+                .iter()
+                .map(|recovery| (recovery.workflow.as_str(), recovery.since))
+                .collect::<Vec<_>>(),
+            [("tri", 1_796_806_800), ("tri", 1_796_806_920)]
+        );
     }
 }

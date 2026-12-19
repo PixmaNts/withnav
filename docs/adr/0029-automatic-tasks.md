@@ -71,9 +71,9 @@ delegation created its task in one write and started it in a second one.
 - A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
   creates twelve an hour against six starts): the backlog grows, the spend does not.
 - Not built: the spec's `finish` tool, cost ceilings, reassignment of a task with required rights to
-  the Coordinator, retries after an interruption, incident tasks for it, a Telegram alert when an
-  automatic task ends blocked or failed, an owner control to pause a persona, dependencies between
-  tasks.
+  the Coordinator, retries after an interruption, incident tasks for it, an owner control to pause
+  a persona, dependencies between tasks. (The Telegram notice when an automatic task ends came
+  with the amendment below.)
 
 ## Amendment (2026-12-19): a workflow may ask for an automatic start
 
@@ -83,8 +83,10 @@ automatique demandé : … ») before anything runs, and it is a literal so that
 it. The request is stored with the task (`task_auto_start`, migration 20); the board then treats
 the task like any other automatic task, so the persona's switch, its bounds and the unattended
 session's limits still decide, and its fields still reach the persona as quoted outside text.
-Injected text in those fields cannot make the persona act beyond the owner's standing rules: the
-turn's source is not the owner's, so the permission flow never counts a call as requested, and a
-call it does not judge read-only, recoverable or inert asks the owner, which blocks the task; host
-tests pin it. With Telegram's `notify` on, the owner is told when such a task (or any task the
+Injected text in those fields cannot make the persona act beyond the owner's standing rules and
+the permission flow's judgement: the turn's source is not the owner's, so the flow never counts a
+call as requested, and a call it does not judge read-only, recoverable or inert asks the owner,
+which blocks the task; host tests pin it. A call the flow judges read-only still runs without a
+rule, and its arguments leave the machine (a search query can carry text from the task): the
+flow's judgement, not a deterministic check, is the limit there, as everywhere since ADR 0015. With Telegram's `notify` on, the owner is told when such a task (or any task the
 board started) ends; the line carries its title and state, never its result.

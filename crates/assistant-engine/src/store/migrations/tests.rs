@@ -680,3 +680,35 @@ fn version_20_adds_an_empty_auto_start_table_and_keeps_every_earlier_row() {
             .is_err()
     );
 }
+
+// Given a fresh home and a version 19 home holding one task
+// When each upgrades through the registered migrations
+// Then both reach version 20, and the existing task gained no automatic-start mark: the
+//   migration only adds the empty side table
+#[test]
+fn an_upgrade_to_auto_start_schema_adds_no_mark_to_existing_tasks() {
+    for old in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut db = open_writer(&path).unwrap();
+        if old {
+            apply(&mut db, &path, &MIGRATIONS[..19]).unwrap();
+            assert_eq!(version(&db), 19);
+            db.execute_batch(
+                "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES('t','é','','task','test','todo','owner','owner','[]','[]')",
+            )
+            .unwrap();
+        }
+        apply(&mut db, &path, MIGRATIONS).unwrap();
+        assert_eq!(version(&db), 20);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM task WHERE title='é' AND NOT EXISTS(SELECT 1 FROM task_auto_start)",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+            old
+        );
+    }
+}

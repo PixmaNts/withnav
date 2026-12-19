@@ -4953,6 +4953,66 @@ async fn an_old_automatic_task_ending_after_many_newer_tasks_is_announced() {
     host.personas.close().await;
 }
 
+// Given the private chat with notify on and a board-started task whose title carries CR, LF and
+//   TAB and whose result is PRIVATE
+// When the task ends and the channel polls
+// Then the line holds only the visible letters of the title and never the private result
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_end_title_drops_control_characters_and_never_shows_the_result() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 1}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (id, lock, generation) = host.board_started_task("A\r\nB\tC").await;
+    host.finish_board_task(&id, &lock, generation, "PRIVATE")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(
+        sent,
+        ["budget finished: ABC (done); see the task in the web app."]
+    );
+    assert!(!sent[0].contains("PRIVATE"), "{sent:?}");
+    host.personas.close().await;
+}
+
+// Given notify on, one board-started task ended and announced, then 499 other announced keys
+//   appended to the state, then a second board-started task ended and announced
+// When the channel polls again
+// Then the first ending is still in the scan and was never dropped by trimming, so only the
+//   two ending lines were ever sent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ending_still_in_the_scan_is_not_announced_again_after_trimming() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    for title in ["Old", "New"] {
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        let (id, lock, generation) = host.board_started_task(title).await;
+        host.finish_board_task(&id, &lock, generation, "private")
+            .await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        if title == "Old" {
+            let mut state = host.state();
+            state["notified"]
+                .as_array_mut()
+                .unwrap()
+                .extend((1..500).map(|i| json!(format!("run:{i}"))));
+            std::fs::write(
+                host.dirs.data_dir.join("telegram-state.json"),
+                state.to_string(),
+            )
+            .unwrap();
+        }
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    host.personas.close().await;
+}
+
 /// A workflow `id` that creates an owner task titled from each owner's note.
 fn note_workflow(id: &str) -> Value {
     json!({

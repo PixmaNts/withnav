@@ -826,8 +826,21 @@ impl Inner {
             }
             // Marked before it is sent: an announcement is made at most once.
             seen.extend(fresh.iter().map(|alert| alert.key.clone()));
-            let excess = seen.len().saturating_sub(NOTIFIED_KEPT);
-            seen.drain(..excess);
+            // Trim the announced keys but keep every one the current scan still shows: dropping
+            // one would let a still-visible event be announced again on the next scan. The scan
+            // holds at most a few hundred keys, so the trimmed list stays bounded.
+            if seen.len() > NOTIFIED_KEPT {
+                let visible: HashSet<&str> = found.iter().map(|alert| alert.key.as_str()).collect();
+                let mut excess = seen.len() - NOTIFIED_KEPT;
+                seen.retain(|key| {
+                    if excess > 0 && !visible.contains(key.as_str()) {
+                        excess -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             state.notices.push(now);
             let mut lines: Vec<String> = fresh
                 .iter()

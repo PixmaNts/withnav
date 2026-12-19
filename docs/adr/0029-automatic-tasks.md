@@ -100,4 +100,5 @@ answer of a task the board started and that ended `done`, clipped to 1 500 chara
 link to the task when `web_url` is set. It is off by default because the answer then goes through
 Telegram's servers; switching it on is the owner's choice, made once for every automatic task.
 Other endings of a board-started task keep the one-line notice; tasks started by hand send nothing.
-Switching results on later never sends the answers of tasks that already ended.
+An attempt already announced by its one-line notice is never sent as a result later; an answer
+that ended while results were off and was not yet announced is sent once they are on.

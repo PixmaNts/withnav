@@ -714,7 +714,8 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
 token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
-(`http://127.0.0.1:<port>` or `http://[::1]:<port>`) is accepted, anything else refuses to start. While `serve` runs, it
+(`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
+anything else refuses to start. While `serve` runs, it
 long-polls the Bot API and answers only the owner: a message counts when it comes from that
 user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
 through a bot). Anything else (another user, another chat, a topic the file does not declare) is

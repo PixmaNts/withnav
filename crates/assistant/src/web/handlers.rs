@@ -182,7 +182,7 @@ impl OwnerTurns {
             .cloned()
     }
 
-    fn register(&self, task: &assistant_api::web::TaskDetail) -> OwnerTurn {
+    pub(super) fn register(&self, task: &assistant_api::web::TaskDetail) -> OwnerTurn {
         let key = (task.item.id.clone(), task.item.revision);
         let cancel = CancellationToken::new();
         self.handles().insert(key.clone(), cancel.clone());
@@ -194,10 +194,10 @@ impl OwnerTurns {
     }
 }
 
-struct OwnerTurn {
+pub(super) struct OwnerTurn {
     registry: OwnerTurns,
     key: TurnKey,
-    cancel: CancellationToken,
+    pub(super) cancel: CancellationToken,
 }
 
 impl Drop for OwnerTurn {

@@ -15,6 +15,7 @@
 //! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
 
 mod admin;
+mod auto_tasks;
 mod browser;
 mod conversations;
 mod events;

@@ -41,6 +41,36 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
+/// Fails, as the system, every running ordinary task under a delegation lock, with `reason`
+/// as its result. When `expired_before` is given only tasks whose lock expired before it are
+/// failed. An owner-task lock keeps the last result and records `block_reason` as before.
+pub(in crate::store) fn fail_running_delegations(
+    tx: &Transaction<'_>,
+    reason: &str,
+    block_reason: &str,
+    expired_before: Option<i64>,
+) -> rusqlite::Result<usize> {
+    if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
+        return Ok(0);
+    }
+    tx.execute(
+        "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,
+         result=CASE WHEN instr(lock_owner,?4)=1 THEN coalesce(result,?1) ELSE ?1 END,
+         block_reason=CASE WHEN instr(lock_owner,?4)=1 THEN ?5 ELSE block_reason END,
+         ever_terminal=1,revision=revision+1
+         WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3
+           AND (?6 IS NULL OR lock_expiry < ?6)",
+        params![
+            serde_json::json!({"error": reason}).to_string(),
+            i64::try_from(LOCK_PREFIX.len()).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            LOCK_PREFIX,
+            lock_owner(OWNER_TASK_LOCK),
+            block_reason,
+            expired_before,
+        ],
+    )
+}
+
 /// How a delegated turn ended, as the task records it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DelegationClose {
@@ -353,20 +383,32 @@ impl Store {
         reason: String,
     ) -> Result<usize, StoreError> {
         self.write(move |tx| {
-            if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
-                return Ok(0);
-            }
-            tx.execute(
-                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,
-                 result=CASE WHEN instr(lock_owner,?4)=1 THEN coalesce(result,?1) ELSE ?1 END,
-                 block_reason=CASE WHEN instr(lock_owner,?4)=1 THEN ?5 ELSE block_reason END,
-                 ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3",
-                params![
-                    serde_json::json!({"error": reason}).to_string(),
-                    i64::try_from(LOCK_PREFIX.len()).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    LOCK_PREFIX, lock_owner(OWNER_TASK_LOCK), "the assistant stopped before the task turn ended"
-                ],
+            fail_running_delegations(
+                tx,
+                &reason,
+                "the assistant stopped before the task turn ended",
+                None,
             )
+        })
+        .await
+    }
+
+    /// Fails, as the system, every running task under a delegation lock whose expiry is
+    /// earlier than `margin_ms` before `clock`'s time, with `reason` as its result and reason.
+    /// A task whose lock expired within the margin or has not expired is left running. Returns
+    /// how many were failed.
+    pub(crate) async fn fail_expired_delegations(
+        &self,
+        reason: String,
+        margin_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<usize, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let cutoff = now
+                .checked_sub(margin_ms)
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            fail_running_delegations(tx, &reason, &reason, Some(cutoff))
         })
         .await
     }

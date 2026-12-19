@@ -52,6 +52,10 @@ pub enum DelegationEnd {
     },
 }
 
+/// What a task's turn is failed with when its lock expired past the margin without an
+/// outcome recorded.
+const TURN_ENDED_UNRECORDED: &str = "the task's turn ended without recording an outcome";
+
 /// What a task a host stopped during its turn is failed with.
 const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
 
@@ -199,6 +203,18 @@ impl Engine {
         Ok(self
             .store
             .fail_interrupted_delegations(INTERRUPTED.into())
+            .await?)
+    }
+
+    /// Fails every running ordinary task under a delegation lock whose lock expired more than
+    /// `margin` ago, with the result saying its turn ended without recording an outcome, and
+    /// returns how many. A turn cannot outlive its lock plus `margin`, so such a task has lost
+    /// its worker; nothing is run again.
+    pub async fn fail_expired_delegations(&self, margin: Duration) -> Result<usize, EngineError> {
+        let margin_ms = i64::try_from(margin.as_millis()).unwrap_or(i64::MAX);
+        Ok(self
+            .store
+            .fail_expired_delegations(TURN_ENDED_UNRECORDED.into(), margin_ms, self.clock.clone())
             .await?)
     }
 
@@ -1200,6 +1216,88 @@ mod tests {
             )
         );
         assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+    }
+
+    // Given one task whose lock expired past the margin, one expired within the margin, one
+    //   still live, one to do, and one running under a dispatcher's bare lock
+    // When the sweep runs with LEASE_MARGIN
+    // Then only the past-margin task fails with the unrecorded-outcome error, at the next
+    //   revision, its lock cleared; every other row is unchanged
+    #[tokio::test]
+    async fn the_sweep_fails_only_locks_expired_past_the_margin() {
+        let (_dir, clock, engine) = auto_engine();
+        let expired = owner_todo(&engine, "shopper", "Expired").await;
+        let within = owner_todo(&engine, "shopper", "Within").await;
+        let live = owner_todo(&engine, "shopper", "Live").await;
+        let todo = owner_todo(&engine, "shopper", "To do").await;
+        let dispatched = owner_todo(&engine, "shopper", "Dispatched").await;
+        let (_, expired_start) = engine
+            .claim_owner_task(&expired, 0, "shopper", "expired", Duration::from_secs(1))
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, within_start) = engine
+            .claim_owner_task(&within, 0, "shopper", "within", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        clock.advance(Duration::from_millis(61_001));
+        let (_, live_start) = engine
+            .claim_owner_task(&live, 0, "shopper", "live", Duration::from_secs(600))
+            .await
+            .unwrap()
+            .unwrap();
+        engine
+            .store
+            .run_as_dispatched(dispatched.clone(), "01JDISPATCHED".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            engine
+                .fail_expired_delegations(Duration::from_secs(60))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            engine
+                .fail_expired_delegations(Duration::from_secs(60))
+                .await
+                .unwrap(),
+            0
+        );
+        let failed = engine.task(&expired).unwrap().unwrap();
+        assert_eq!(failed.item.state, "failure");
+        assert_eq!(
+            failed.result,
+            Some(json!({"error": "the task's turn ended without recording an outcome"}))
+        );
+        assert_eq!(failed.item.revision, expired_start.task.item.revision + 1);
+        assert_eq!(failed.evidence, expired_start.task.evidence);
+        assert_eq!(
+            task_row(&engine, &within),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:within".to_owned(),
+                within_start.task.item.revision
+            )
+        );
+        assert_eq!(
+            task_row(&engine, &live),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:live".to_owned(),
+                live_start.task.item.revision
+            )
+        );
+        assert_eq!(
+            task_row(&engine, &todo),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(
+            task_row(&engine, &dispatched),
+            ("running".to_owned(), "01JDISPATCHED".to_owned(), 1)
+        );
     }
 
     // Given one eligible task for Shopper

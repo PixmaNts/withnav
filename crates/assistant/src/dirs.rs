@@ -40,6 +40,27 @@ pub enum DirsError {
     },
 }
 
+/// The limits on automatic task starts, from `assistant.json`'s optional `auto_tasks` object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AutoTaskSettings {
+    /// Automatic tasks running at once per persona.
+    pub per_persona: usize,
+    /// Automatic tasks running at once across all personas.
+    pub total: usize,
+    /// Automatic starts per persona in one UTC hour.
+    pub per_hour: usize,
+}
+
+impl Default for AutoTaskSettings {
+    fn default() -> Self {
+        Self {
+            per_persona: 1,
+            total: 4,
+            per_hour: 6,
+        }
+    }
+}
+
 /// The assistant's configuration and data directories, where its personas are defined and
 /// where each of them works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +77,50 @@ pub struct AssistantDirs {
     pub personas_dir: PathBuf,
     /// Where a persona works when its definition names no `root`: `<persona_roots>/<id>`.
     pub persona_roots: PathBuf,
+    /// Automatic task bounds read once from `assistant.json`, or their defaults.
+    pub auto_tasks: AutoTaskSettings,
+}
+
+/// Automatic task bounds read from the optional `auto_tasks` object of `assistant.json`,
+/// defaulting each key when absent; any other key or value refuses the start.
+fn auto_task_settings(
+    value: Option<serde_json::Value>,
+    invalid: &impl Fn(String) -> DirsError,
+) -> Result<AutoTaskSettings, DirsError> {
+    const KEYS: [&str; 3] = ["per_persona", "total", "per_hour"];
+    let defaults = AutoTaskSettings::default();
+    let Some(value) = value else {
+        return Ok(defaults);
+    };
+    let serde_json::Value::Object(map) = value else {
+        return Err(invalid(format!(
+            "auto_tasks must be an object with {}",
+            KEYS.join(", ")
+        )));
+    };
+    for key in map.keys() {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(invalid(format!(
+                "auto_tasks: unknown field {key:?}; the fields are {}",
+                KEYS.join(", ")
+            )));
+        }
+    }
+    let bound = |key: &str, default: usize| -> Result<usize, DirsError> {
+        let Some(value) = map.get(key) else {
+            return Ok(default);
+        };
+        let message = || invalid(format!("auto_tasks.{key} must be an integer from 1 to 100"));
+        match value.as_u64() {
+            Some(value @ 1..=100) => usize::try_from(value).map_err(|_| message()),
+            _ => Err(message()),
+        }
+    };
+    Ok(AutoTaskSettings {
+        per_persona: bound("per_persona", defaults.per_persona)?,
+        total: bound("total", defaults.total)?,
+        per_hour: bound("per_hour", defaults.per_hour)?,
+    })
 }
 
 impl AssistantDirs {
@@ -73,6 +138,7 @@ impl AssistantDirs {
             workspace: data_dir.join("workspace"),
             config_dir,
             data_dir,
+            auto_tasks: AutoTaskSettings::default(),
         })
     }
 
@@ -89,6 +155,7 @@ impl AssistantDirs {
             workspace: data_dir.join("workspace"),
             config_dir,
             data_dir,
+            auto_tasks: AutoTaskSettings::default(),
         })
     }
 
@@ -101,6 +168,7 @@ impl AssistantDirs {
         struct Settings {
             personas_dir: Option<PathBuf>,
             persona_roots: Option<PathBuf>,
+            auto_tasks: Option<serde_json::Value>,
         }
         let path = self.config_dir.join(SETTINGS_FILE);
         let invalid = |reason: String| DirsError::Settings {
@@ -113,6 +181,7 @@ impl AssistantDirs {
             Err(error) => return Err(invalid(error.to_string())),
         };
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+        self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
         for (field, value, slot) in [
             (
                 "personas_dir",
@@ -580,6 +649,54 @@ mod tests {
             std::fs::write(&file, bad.to_string()).unwrap();
             let error = dirs.clone().configured().unwrap_err().to_string();
             assert!(error.contains(SETTINGS_FILE), "{error}");
+        }
+    }
+
+    // Given assistant.json with no auto_tasks, each bound set alone, and each bound with a
+    //   non-integer or out-of-range value
+    // When the directories are configured
+    // Then absent keys keep their defaults, each set key is read, and each bad value refuses
+    //   naming the file and the key
+    #[test]
+    fn assistant_json_auto_tasks_bounds_defaults_and_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        assert_eq!(
+            dirs.clone().configured().unwrap().auto_tasks,
+            AutoTaskSettings::default()
+        );
+        let file = dirs.config_dir.join(SETTINGS_FILE);
+        for (key, apply) in [
+            (
+                "per_persona",
+                (|s: &mut AutoTaskSettings| s.per_persona = 7) as fn(&mut AutoTaskSettings),
+            ),
+            ("total", |s: &mut AutoTaskSettings| s.total = 7),
+            ("per_hour", |s: &mut AutoTaskSettings| s.per_hour = 7),
+        ] {
+            let mut auto = serde_json::Map::new();
+            auto.insert(key.to_owned(), json!(7));
+            std::fs::write(&file, json!({"auto_tasks": auto}).to_string()).unwrap();
+            let mut expected = AutoTaskSettings::default();
+            apply(&mut expected);
+            assert_eq!(
+                dirs.clone().configured().unwrap().auto_tasks,
+                expected,
+                "{key}"
+            );
+        }
+        for key in ["per_persona", "total", "per_hour"] {
+            for bad in [json!(0), json!(101), json!("2"), json!(1.5), json!(null)] {
+                let mut auto = serde_json::Map::new();
+                auto.insert(key.to_owned(), bad.clone());
+                std::fs::write(&file, json!({"auto_tasks": auto}).to_string()).unwrap();
+                let error = dirs.clone().configured().unwrap_err().to_string();
+                assert!(
+                    error.contains(SETTINGS_FILE) && error.contains(key),
+                    "{key} {bad}: {error}"
+                );
+            }
         }
     }
 

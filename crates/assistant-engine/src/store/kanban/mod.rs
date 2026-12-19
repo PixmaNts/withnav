@@ -33,7 +33,7 @@ mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
 pub(in crate::store) use delegation::start_locked;
-pub(crate) use delegation::{DelegationClose, OWNER_TASK_LOCK};
+pub(crate) use delegation::{DelegationClose, DelegationStart, OWNER_TASK_LOCK};
 
 fn index_waiting(
     tx: &Transaction<'_>,

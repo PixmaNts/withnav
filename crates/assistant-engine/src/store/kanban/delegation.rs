@@ -3,6 +3,7 @@
 //! the kanban's own ([`may_transition`]), fenced by the lock the start took.
 
 use super::*;
+use crate::kanban::{CreateResult, CreateTask};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
 use std::sync::Arc;
@@ -30,6 +31,19 @@ pub(crate) struct DelegationClose {
     pub result: Option<serde_json::Value>,
     pub evidence: Vec<String>,
     pub block_reason: Option<String>,
+}
+
+/// What inserting and starting a delegated task in one store transaction did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DelegationStart {
+    /// The task was inserted and started under the delegation lock at this generation.
+    Started(u64),
+    /// The drawn id was already taken; nothing was written.
+    DuplicateId,
+    /// The store refused the checked task; nothing was written.
+    Refused(CreateResult),
+    /// The lock lease could not be taken; nothing was written.
+    NotStarted,
 }
 
 /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock from
@@ -101,19 +115,34 @@ impl Store {
         }).await
     }
 
-    /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock for
-    /// `lease_ms`: the dispatcher's transition, taken for one turn the host runs now. Returns
-    /// the lock's generation, or `None` when the task is not a persona's task to do.
-    pub(crate) async fn start_delegation(
+    /// Inserts `input`, checked as at creation, as a `todo` task and starts it under
+    /// `session_id`'s delegation lock from the clock's time for `lease_ms`, in one
+    /// transaction, returning the lock's generation. Nothing is written when the store
+    /// refuses the task, the drawn id is taken, or the lease cannot be taken.
+    pub(crate) async fn create_delegated_task(
         &self,
-        task_id: String,
+        input: CreateTask,
         session_id: String,
         lease_ms: i64,
         clock: Arc<dyn Clock>,
-    ) -> Result<Option<u64>, StoreError> {
+    ) -> Result<DelegationStart, StoreError> {
+        let checked = match check_task(input, false) {
+            Ok(checked) => checked,
+            Err(result) => return Ok(DelegationStart::Refused(result)),
+        };
         self.write(move |tx| {
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            start_locked(tx, &task_id, &session_id, now, lease_ms)
+            if lease_ms <= 0 || session_id.is_empty() || now.checked_add(lease_ms).is_none() {
+                return Ok(DelegationStart::NotStarted);
+            }
+            match insert_task(tx, &checked)? {
+                CreateResult::Created => {}
+                CreateResult::DuplicateId => return Ok(DelegationStart::DuplicateId),
+                other => return Ok(DelegationStart::Refused(other)),
+            }
+            let generation = start_locked(tx, checked.id(), &session_id, now, lease_ms)?
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            Ok(DelegationStart::Started(generation))
         })
         .await
     }

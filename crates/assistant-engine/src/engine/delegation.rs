@@ -7,12 +7,13 @@
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::TaskDetail;
-use assistant_core::kanban::{Actor, TaskState};
+use assistant_core::kanban::{Actor, Creator, TaskState};
 use serde_json::json;
 
+use super::tasks::{ID_ATTEMPTS, task_id};
 use super::{Engine, EngineError, NewTask};
 use crate::kanban::UpdateResult;
-use crate::store::kanban::{DelegationClose, OWNER_TASK_LOCK};
+use crate::store::kanban::{DelegationClose, DelegationStart, OWNER_TASK_LOCK};
 
 /// A delegated task, running under its turn's session.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +86,7 @@ impl Engine {
     }
 
     /// Creates `task` as persona `creator`'s, assigned to the persona that runs it, and starts
-    /// it under `session_id`'s lock for `lease`.
+    /// it under `session_id`'s lock for `lease`, in one store transaction.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses; nothing written.
@@ -103,22 +104,38 @@ impl Engine {
                 "a delegated task is assigned to a persona",
             )]));
         }
-        let created = self.create_task(creator, task, now).await?;
+        Self::check_creator(creator)?;
+        let creator = Creator::Persona(creator.to_owned());
+        let fields = self.checked_new_task(task, now)?;
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
-        let generation = self
-            .store
-            .start_delegation(
-                created.item.id.clone(),
-                session_id.to_owned(),
-                lease_ms,
-                self.clock.clone(),
-            )
-            .await?
-            .ok_or_else(|| EngineError::Store("a created task could not be started".into()))?;
-        let task = self
-            .task(&created.item.id)?
-            .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
-        Ok(DelegatedTask { task, generation })
+        for _ in 0..ID_ATTEMPTS {
+            let id = task_id(now);
+            let input = Self::create_input(&creator, &fields, id.clone());
+            match self
+                .store
+                .create_delegated_task(input, session_id.to_owned(), lease_ms, self.clock.clone())
+                .await?
+            {
+                DelegationStart::Started(generation) => {
+                    let task = self.task(&id)?.ok_or_else(|| {
+                        EngineError::Store("a started task could not be read back".into())
+                    })?;
+                    return Ok(DelegatedTask { task, generation });
+                }
+                DelegationStart::DuplicateId => continue,
+                DelegationStart::Refused(result) => {
+                    return Err(EngineError::Store(format!(
+                        "the task store refused a checked task: {result:?}"
+                    )));
+                }
+                DelegationStart::NotStarted => {
+                    return Err(EngineError::Store(
+                        "a created task could not be started".into(),
+                    ));
+                }
+            }
+        }
+        Err(EngineError::Store("no free task id".into()))
     }
 
     /// Fails every delegated task left running by a host that stopped during its turn, with a
@@ -557,5 +574,99 @@ mod tests {
             .tasks(&assistant_api::web::TaskQuery::default())
             .unwrap();
         assert!(all.items.is_empty());
+    }
+
+    // Given an empty engine
+    // When a delegation cannot take its lock because its lease is zero
+    // Then it is refused and no task was written, not even as to do
+    #[tokio::test]
+    async fn an_unstartable_delegation_writes_no_task() {
+        let (_dir, engine) = engine();
+        let refused = engine
+            .start_delegated_task(
+                "coordinator",
+                goal(),
+                "s",
+                Duration::ZERO,
+                SystemTime::now(),
+            )
+            .await;
+        match refused {
+            Err(EngineError::Store(_)) => {}
+            other => panic!("a delegation without a usable lease was accepted: {other:?}"),
+        }
+        let all = engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap();
+        assert!(all.items.is_empty(), "{:?}", all.items);
+    }
+
+    // Given an empty engine
+    // When a delegation has a blank title
+    // Then it is refused naming the field and nothing is written
+    #[tokio::test]
+    async fn a_delegation_with_a_refused_field_writes_no_task() {
+        let (_dir, engine) = engine();
+        let task = NewTask {
+            title: "  ".into(),
+            ..goal()
+        };
+        let refused = engine
+            .start_delegated_task(
+                "coordinator",
+                task,
+                "s",
+                Duration::from_secs(60),
+                SystemTime::now(),
+            )
+            .await;
+        let Err(EngineError::Invalid(errors)) = refused else {
+            panic!("a blank title was accepted: {refused:?}");
+        };
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "title");
+        assert_eq!(errors[0].code, "invalid_task");
+        let all = engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap();
+        assert!(all.items.is_empty(), "{:?}", all.items);
+    }
+
+    // Given an empty engine
+    // When a delegation starts under its session's lock
+    // Then the task is running at the lock's generation from the start, and a competing claim
+    //   at revision zero gets nothing
+    #[tokio::test]
+    async fn a_delegated_task_is_running_from_its_first_committed_state() {
+        let (_dir, engine) = engine();
+        let started = engine
+            .start_delegated_task(
+                "coordinator",
+                goal(),
+                "s",
+                Duration::from_secs(60),
+                SystemTime::now(),
+            )
+            .await
+            .unwrap();
+        let id = started.task.item.id.clone();
+        assert_eq!(started.task.item.state, "running");
+        assert_eq!(started.task.item.revision, 1);
+        assert_eq!(started.generation, 1);
+        assert!(
+            engine
+                .claim_owner_task(&id, 0, "shopper", "competing", Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let all = engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap();
+        assert_eq!(all.items.len(), 1, "{:?}", all.items);
+        assert_eq!(
+            (all.items[0].id.as_str(), all.items[0].state.as_str()),
+            (id.as_str(), "running")
+        );
     }
 }

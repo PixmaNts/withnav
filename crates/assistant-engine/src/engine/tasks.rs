@@ -29,7 +29,7 @@ pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE
 
 /// A fresh id clashing with a stored one is drawn again this many times before the creation
 /// fails; with 64 random bits a single clash is already unheard of.
-const ID_ATTEMPTS: usize = 4;
+pub(super) const ID_ATTEMPTS: usize = 4;
 
 /// What a persona may set on a task it creates.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,7 +44,59 @@ pub struct NewTask {
     pub assignee: String,
 }
 
+/// A new task's fields after every creation check passed, before an id is drawn.
+#[derive(Clone, Debug)]
+pub(super) struct NewTaskFields {
+    title: String,
+    description: String,
+    category: String,
+    due_at_ms: Option<i64>,
+    assignee: Assignee,
+}
+
+impl NewTaskFields {
+    /// The task record to insert for `id`, with `creator` recorded as its creator.
+    pub(super) fn record(&self, creator: &Creator, id: String) -> Task {
+        Task {
+            id,
+            title: self.title.clone(),
+            description: self.description.clone(),
+            kind: TaskKind::Task,
+            category: self.category.clone(),
+            state: TaskState::Todo,
+            assignee: self.assignee.clone(),
+            creator: creator.clone(),
+            parent: None,
+            required_rights: vec![],
+            due_at_ms: self.due_at_ms,
+            expires_at_ms: None,
+            data: None,
+            source_label: None,
+            result: None,
+            evidence: vec![],
+            waiting_for: None,
+            block_reason: None,
+            wake_reason: None,
+            lock: None,
+            last_lock_generation: 0,
+            ever_terminal: false,
+            revision: 0,
+        }
+    }
+}
+
 impl Engine {
+    /// Refuses an empty creating persona with the diagnostic every creation path gives.
+    pub(super) fn check_creator(creator: &str) -> Result<(), EngineError> {
+        if creator.is_empty() {
+            return Err(EngineError::Invalid(vec![invalid(
+                "creator",
+                "the creating persona is unknown",
+            )]));
+        }
+        Ok(())
+    }
+
     /// Create `task` as persona `creator`, in state `todo`, and return it as the API shows it.
     /// The caller authenticated `creator`; nothing in `task` can change who created it.
     ///
@@ -56,12 +108,7 @@ impl Engine {
         task: NewTask,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
-        if creator.is_empty() {
-            return Err(EngineError::Invalid(vec![invalid(
-                "creator",
-                "the creating persona is unknown",
-            )]));
-        }
+        Self::check_creator(creator)?;
         self.create(Creator::Persona(creator.to_owned()), task, now)
             .await
     }
@@ -105,6 +152,35 @@ impl Engine {
         task: NewTask,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
+        let fields = self.checked_new_task(task, now)?;
+        for _ in 0..ID_ATTEMPTS {
+            let id = task_id(now);
+            let input = Self::create_input(&creator, &fields, id.clone());
+            let created = self.store.create_task(input).await?;
+            match created {
+                CreateResult::Created => {
+                    return self.task(&id)?.ok_or_else(|| {
+                        EngineError::Store("a created task could not be read back".into())
+                    });
+                }
+                CreateResult::DuplicateId => continue,
+                other => {
+                    return Err(EngineError::Store(format!(
+                        "the task store refused a checked task: {other:?}"
+                    )));
+                }
+            }
+        }
+        Err(EngineError::Store("no free task id".into()))
+    }
+
+    /// Check `task`'s fields and assignee as every creation path requires, returning what
+    /// is stored; nothing is written.
+    pub(super) fn checked_new_task(
+        &self,
+        task: NewTask,
+        now: SystemTime,
+    ) -> Result<NewTaskFields, EngineError> {
         let mut errors = Vec::new();
         let title = task.title.trim();
         if !fits(title, MAX_TITLE) {
@@ -145,60 +221,35 @@ impl Engine {
                 None
             }
         };
-        let Some(assignee) = assignee.filter(|_| errors.is_empty()) else {
+        if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
-        };
-        for _ in 0..ID_ATTEMPTS {
-            let id = task_id(now);
-            let record = Task {
-                id: id.clone(),
-                title: title.to_owned(),
-                description: task.description.clone(),
-                kind: TaskKind::Task,
-                category: category.to_owned(),
-                state: TaskState::Todo,
-                assignee: assignee.clone(),
-                creator: creator.clone(),
-                parent: None,
-                required_rights: vec![],
-                due_at_ms,
-                expires_at_ms: None,
-                data: None,
-                source_label: None,
-                result: None,
-                evidence: vec![],
-                waiting_for: None,
-                block_reason: None,
-                wake_reason: None,
-                lock: None,
-                last_lock_generation: 0,
-                ever_terminal: false,
-                revision: 0,
-            };
-            let created = self
-                .store
-                .create_task(CreateTask {
-                    task: record,
-                    creator: creator.clone(),
-                    coordinator: COORDINATOR.into(),
-                    incident: None,
-                })
-                .await?;
-            match created {
-                CreateResult::Created => {
-                    return self.task(&id)?.ok_or_else(|| {
-                        EngineError::Store("a created task could not be read back".into())
-                    });
-                }
-                CreateResult::DuplicateId => continue,
-                other => {
-                    return Err(EngineError::Store(format!(
-                        "the task store refused a checked task: {other:?}"
-                    )));
-                }
-            }
         }
-        Err(EngineError::Store("no free task id".into()))
+        let Some(assignee) = assignee else {
+            return Err(EngineError::Store(
+                "a checked task has no valid assignee".into(),
+            ));
+        };
+        Ok(NewTaskFields {
+            title: title.to_owned(),
+            description: task.description,
+            category: category.to_owned(),
+            due_at_ms,
+            assignee,
+        })
+    }
+
+    /// The store input for `fields` under `id`, with `creator` recorded as its creator.
+    pub(super) fn create_input(
+        creator: &Creator,
+        fields: &NewTaskFields,
+        id: String,
+    ) -> CreateTask {
+        CreateTask {
+            task: fields.record(creator, id),
+            creator: creator.clone(),
+            coordinator: COORDINATOR.into(),
+            incident: None,
+        }
     }
 }
 
@@ -581,7 +632,7 @@ fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
     i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).map_err(|_| "out of range")
 }
 
-fn task_id(now: SystemTime) -> String {
+pub(super) fn task_id(now: SystemTime) -> String {
     super::fresh_id("task", now)
 }
 

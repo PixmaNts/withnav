@@ -581,6 +581,127 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
     assert_eq!(store.write(|tx| tx.query_row("SELECT count(*) FROM waiting_task_key WHERE task_id='w' AND key='reference' AND value='F1'", [], |r| r.get::<_,i64>(0))).await.unwrap(), 1);
 }
 
+fn delegated_input(id: &str) -> CreateTask {
+    let creator = Creator::Persona("coordinator".into());
+    CreateTask {
+        task: Task {
+            id: id.into(),
+            title: "Compare chairs".into(),
+            description: "Compare two chairs".into(),
+            kind: TaskKind::Task,
+            category: "delegation".into(),
+            state: TaskState::Todo,
+            assignee: Assignee::Persona("shopper".into()),
+            creator: creator.clone(),
+            parent: None,
+            required_rights: vec![],
+            due_at_ms: None,
+            expires_at_ms: None,
+            data: None,
+            source_label: None,
+            result: None,
+            evidence: vec![],
+            waiting_for: None,
+            block_reason: None,
+            wake_reason: None,
+            lock: None,
+            last_lock_generation: 0,
+            ever_terminal: false,
+            revision: 0,
+        },
+        creator,
+        coordinator: "coordinator".into(),
+        incident: None,
+    }
+}
+
+#[tokio::test]
+async fn a_delegated_task_is_inserted_and_started_in_one_store_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = open_writer(&path).unwrap();
+    writer
+        .execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    let store = Store::start_writer(path, writer, 4).unwrap();
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000);
+    let clock = std::sync::Arc::new(crate::test_support::clock::ControlledClock::new(now));
+    let started = store
+        .create_delegated_task(
+            delegated_input("delegated"),
+            "session-1".into(),
+            5_000,
+            clock,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started, DelegationStart::Started(1));
+    assert_eq!(
+        store.enqueued_for_test(),
+        1,
+        "the insert and the start are one write"
+    );
+    let task = store.load_task("delegated".into()).await.unwrap().unwrap();
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(task.revision, 1);
+    assert_eq!(task.last_lock_generation, 1);
+    assert_eq!(
+        task.lock,
+        Some(assistant_core::execution::Claim {
+            owner: "delegation:session-1".into(),
+            generation: 1,
+            expires_at: 1_005_000,
+        })
+    );
+    let reader = open_reader(&dir.path().join("engine.db")).unwrap();
+    let first: (String, i64) = reader
+        .query_row(
+            "SELECT state, revision FROM task WHERE id='delegated'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(first, ("running".into(), 1));
+}
+
+#[tokio::test]
+async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = open_writer(&path).unwrap();
+    writer
+        .execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    let store = Store::start_writer(path, writer, 4).unwrap();
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000);
+    let clock = || std::sync::Arc::new(crate::test_support::clock::ControlledClock::new(now));
+    for (session, lease_ms) in [("session-1", 0), ("", 5_000)] {
+        let started = store
+            .create_delegated_task(
+                delegated_input("delegated"),
+                session.into(),
+                lease_ms,
+                clock(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            started,
+            DelegationStart::NotStarted,
+            "{session:?} {lease_ms}"
+        );
+        assert_eq!(store.load_task("delegated".into()).await.unwrap(), None);
+    }
+    let mut forged = delegated_input("forged");
+    forged.creator = Creator::Owner;
+    let refused = store
+        .create_delegated_task(forged, "session-1".into(), 5_000, clock())
+        .await
+        .unwrap();
+    assert_eq!(refused, DelegationStart::Refused(CreateResult::Refused));
+    assert_eq!(store.load_task("forged".into()).await.unwrap(), None);
+}
+
 #[test]
 fn task_schema_rejects_duplicate_incident_and_reversed_monotonic_fields() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();

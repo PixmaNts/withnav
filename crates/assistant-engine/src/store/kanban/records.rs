@@ -42,6 +42,12 @@ pub(in crate::store) struct CheckedTask {
     external_text: bool,
 }
 
+impl CheckedTask {
+    pub(super) fn id(&self) -> &str {
+        &self.task.id
+    }
+}
+
 /// Check `input` against the rules that need no stored state: who may create what, and the
 /// fields a new task must or must not have. The caller supplies authenticated creator identity;
 /// no request body may choose it.

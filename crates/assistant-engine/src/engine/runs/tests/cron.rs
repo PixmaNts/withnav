@@ -837,3 +837,33 @@ async fn a_restart_while_paused_admits_nothing_and_catches_up_after_resume() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].1, "succeeded");
 }
+
+// Given a cron workflow every five minutes taking every missed occurrence and capped at one run
+//   per day, paused before three occurrences come due
+// When the resume preview is read, then the workflow is resumed and the worker wakes
+// Then the preview lists only the first occurrence the cap leaves room for, says two are skipped
+//   by the cap, and the worker admits exactly what the preview listed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_preview_lists_only_the_cron_runs_the_daily_cap_allows() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    let mut workflow = cron_workflow("daily", "*/5 * * * *", "UTC", Some("all"));
+    workflow["limits"]["runs_per_day"] = json!(1);
+    approved(&engine, &workflow).await;
+    transition(&engine, "daily", PauseAction::Pause).await;
+    clock.advance(Duration::from_secs(900));
+    engine.wake_due_crons().await.unwrap();
+    assert!(occurrences(&engine, "daily").is_empty());
+    let preview = engine
+        .workflow_pause_preview("daily", PauseAction::Resume)
+        .unwrap();
+    assert_eq!(
+        preview.snapshot.sentences,
+        ["2 échéance(s) ignorée(s) : plafond quotidien atteint"]
+    );
+    transition(&engine, "daily", PauseAction::Resume).await;
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        preview.snapshot.cron_occurrences,
+        occurrences(&engine, "daily")
+    );
+}

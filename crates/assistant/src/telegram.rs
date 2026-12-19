@@ -1798,8 +1798,9 @@ fn finished_runs_after(
 
 /// Applies finished `runs`, in finish order, to the open `episodes` and pending `recoveries`: a
 /// failed or timed-out run opens or extends its (workflow, cause) episode, with `timeout` for a
-/// timed-out run; a succeeded run closes every episode of its workflow, each adding one recovery
-/// line; any other terminal state changes nothing. `now` stands in for a run with no finish time.
+/// timed-out run; a succeeded run closes every episode of its workflow and adds one recovery
+/// line from the earliest of them; any other terminal state changes nothing. `now` stands in for
+/// a run with no finish time.
 fn apply_finished_runs(
     runs: &[FinishedRun],
     episodes: &mut Vec<Episode>,
@@ -1839,16 +1840,16 @@ fn apply_finished_runs(
                 }
             }
             "succeeded" => {
-                let mut closed = Vec::new();
+                let mut earliest: Option<u64> = None;
                 episodes.retain(|episode| {
                     if episode.workflow == run.workflow_id {
-                        closed.push(episode.since);
+                        earliest = Some(earliest.map_or(episode.since, |e| e.min(episode.since)));
                         false
                     } else {
                         true
                     }
                 });
-                for since in closed {
+                if let Some(since) = earliest {
                     recoveries.push(Recovery {
                         workflow: run.workflow_id.clone(),
                         since,
@@ -2651,7 +2652,44 @@ mod tests {
                 .iter()
                 .map(|recovery| (recovery.workflow.as_str(), recovery.since))
                 .collect::<Vec<_>>(),
-            [("tri", 1_796_806_800), ("tri", 1_796_806_920)]
+            [("tri", 1_796_806_800)]
+        );
+    }
+
+    // Given a workflow whose failures opened two cause episodes, then a run that succeeds
+    // When the finished runs are applied in order
+    // Then both episodes close and one recovery line is produced for the workflow
+    #[test]
+    fn a_success_closes_every_cause_with_one_recovery_line() {
+        let mut episodes = Vec::new();
+        let mut recoveries = Vec::new();
+        for i in 1..=401 {
+            let state = match i {
+                400 => "timed_out",
+                401 => "succeeded",
+                _ => "failed",
+            };
+            apply_finished_runs(
+                &[finished_run(
+                    &i.to_string(),
+                    "tri",
+                    state,
+                    Some("outside_service_unavailable"),
+                    "2026-12-09T09:00:00Z",
+                    i,
+                )],
+                &mut episodes,
+                &mut recoveries,
+                0,
+            );
+            if i == 399 {
+                assert_eq!(episodes.len(), 1);
+                assert_eq!(episodes[0].count, 399);
+            }
+        }
+        assert_eq!(
+            recoveries.iter().map(recovery_line).collect::<Vec<_>>(),
+            ["tri fonctionne de nouveau"]
         );
     }
 }

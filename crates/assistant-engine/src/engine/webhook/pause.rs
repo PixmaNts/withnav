@@ -308,6 +308,7 @@ fn wire(preview: PausePreview) -> Option<WorkflowPausePreview> {
         sentences: s.sentences,
         clock_once: s.clock_once,
         cron_occurrences: s.cron_occurrences,
+        cron_skipped: s.cron_skipped,
         blockers: s.blockers.iter().filter_map(blocker).collect(),
         warnings: s.warnings.iter().map(warning).collect(),
         acknowledge: action.acknowledgement().into(),

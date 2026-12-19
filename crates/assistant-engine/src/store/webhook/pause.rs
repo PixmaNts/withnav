@@ -242,8 +242,9 @@ pub(crate) struct PauseSnapshot {
     /// Every run not finished, by admission order, when at most [`TRANSITION_LIMIT`]; empty above
     /// it (the counts stay exact).
     pub(crate) runs: Vec<RunFact>,
-    /// One French sentence per trigger of this workflow, saying what pausing it does; empty
-    /// for a resume preview.
+    /// One French sentence per trigger of this workflow, saying what pausing it does; on a
+    /// resume preview, the sentence saying how many cron occurrences the daily cap skips when
+    /// it cuts, if any.
     pub(crate) sentences: Vec<String>,
     /// Resume only: the overdue one-shot clock instant that will run once, as the approved
     /// version wrote it.
@@ -251,6 +252,8 @@ pub(crate) struct PauseSnapshot {
     /// Resume only: the cron occurrence instants the next scan would admit, oldest first, in
     /// UTC RFC 3339.
     pub(crate) cron_occurrences: Vec<String>,
+    /// Resume only: how many of those occurrences the daily cap will skip.
+    pub(crate) cron_skipped: i64,
     pub(crate) limit: i64,
     pub(crate) blockers: Vec<Blocker>,
     pub(crate) warnings: Vec<Warning>,
@@ -480,6 +483,7 @@ fn canonical(s: &PauseSnapshot) -> Vec<u8> {
     for occurrence in &s.cron_occurrences {
         text(&mut out, occurrence);
     }
+    int(&mut out, s.cron_skipped);
     out
 }
 
@@ -622,15 +626,15 @@ fn paris_day_bounds(now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
     Ok((ms(midnight(date)?)?, ms(midnight(next)?)?, day))
 }
 
-/// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
-/// Europe/Paris day, counting runs whose event was received between Paris midnights.
-pub(crate) fn cap_reached(
+/// The workflow's cap and the runs it has already counted for the current Europe/Paris day,
+/// counting runs whose event was received between Paris midnights.
+fn cap_count(
     tx: &Transaction<'_>,
     workflow: &str,
     now_ms: i64,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<(i64, i64)>> {
     let Some(cap) = cap_of(tx, workflow)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let (start, end, _) = paris_day_bounds(now_ms)?;
     let runs: i64 = tx.query_row(
@@ -639,7 +643,29 @@ pub(crate) fn cap_reached(
         params![workflow, start, end],
         |r| r.get(0),
     )?;
-    Ok(runs >= cap)
+    Ok(Some((cap, runs)))
+}
+
+/// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
+/// Europe/Paris day, counting runs whose event was received between Paris midnights.
+pub(crate) fn cap_reached(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    Ok(matches!(
+        cap_count(tx, workflow, now_ms)?,
+        Some((cap, runs)) if runs >= cap
+    ))
+}
+
+/// How many more runs `workflow` may still admit today under its cap, when it sets one.
+fn cap_remaining(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    now_ms: i64,
+) -> rusqlite::Result<Option<i64>> {
+    Ok(cap_count(tx, workflow, now_ms)?.map(|(cap, runs)| (cap - runs).max(0)))
 }
 
 /// Records that `workflow`'s cap stopped something on the Paris day of `now_ms`, once per day,
@@ -824,15 +850,16 @@ fn overdue_clock_once(
 }
 
 /// The cron occurrences the next scan at `cutoff` would admit for this workflow, through the
-/// same computation the cron worker uses.
+/// same computation the cron worker uses, trimmed to what the daily cap leaves room for, and how
+/// many the cap will skip.
 fn due_cron_occurrences(
     tx: &Transaction<'_>,
     workflow_id: &str,
     cutoff: i64,
     cron_handled: &Arc<Mutex<HashMap<(String, i64), i64>>>,
-) -> rusqlite::Result<Vec<String>> {
+) -> rusqlite::Result<(Vec<String>, i64)> {
     let Some(pending) = pending_cron_in(tx, Some(workflow_id))?.into_iter().next() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     };
     let remembered = cron_handled
         .lock()
@@ -840,14 +867,24 @@ fn due_cron_occurrences(
         .get(&(pending.workflow.clone(), pending.version))
         .copied();
     let Some(computed) = due_cron(&pending, remembered, cutoff) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     };
-    Ok(computed
+    let mut occurrences: Vec<String> = computed
         .due
         .runs
         .into_iter()
         .map(assistant_core::time::cron::occurrence_text)
-        .collect())
+        .collect();
+    let Some(remaining) = cap_remaining(tx, workflow_id, cutoff)? else {
+        return Ok((occurrences, 0));
+    };
+    let total = occurrences.len();
+    let allowed = total.min(usize::try_from(remaining).unwrap_or(usize::MAX));
+    occurrences.truncate(allowed);
+    Ok((
+        occurrences,
+        i64::try_from(total - allowed).unwrap_or(i64::MAX),
+    ))
 }
 
 /// Reads every fact the transition depends on, in the caller's transaction, and derives what
@@ -986,14 +1023,22 @@ fn snapshot(
             }
         }
     }
-    let (clock_once, cron_occurrences) = if action == PauseAction::Resume {
+    let (clock_once, cron_occurrences, cron_skipped) = if action == PauseAction::Resume {
         let cutoff = cutoff.ok_or(rusqlite::Error::InvalidQuery)?;
+        let (cron_occurrences, cron_skipped) =
+            due_cron_occurrences(tx, workflow_id, cutoff, cron_handled)?;
+        if cron_skipped > 0 {
+            sentences.push(format!(
+                "{cron_skipped} échéance(s) ignorée(s) : plafond quotidien atteint"
+            ));
+        }
         (
             overdue_clock_once(tx, workflow_id, cutoff)?,
-            due_cron_occurrences(tx, workflow_id, cutoff, cron_handled)?,
+            cron_occurrences,
+            cron_skipped,
         )
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), 0)
     };
 
     Ok(PauseSnapshot {
@@ -1011,6 +1056,7 @@ fn snapshot(
         sentences,
         clock_once,
         cron_occurrences,
+        cron_skipped,
         limit: TRANSITION_LIMIT,
         blockers,
         warnings,

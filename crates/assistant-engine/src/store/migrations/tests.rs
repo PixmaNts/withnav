@@ -904,3 +904,28 @@ fn version_22_adds_the_finished_sequence_index_and_keeps_every_earlier_row() {
         );
     }
 }
+
+// Given a database migrated to version 21 holding a key-value entry
+// When the migrations through version 22 are applied
+// Then the version is 22 and the entry is unchanged
+#[test]
+fn version_22_keeps_kv_entries_through_the_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..21]).unwrap();
+    assert_eq!(version(&db), 21);
+    db.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value) VALUES ('workflow','x','k',1,'z')",
+        [],
+    )
+    .unwrap();
+    apply(&mut db, &path, MIGRATIONS).unwrap();
+    assert_eq!(version(&db), 22);
+    assert_eq!(
+        db.query_row("SELECT value FROM kv_entry WHERE key='k'", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "z"
+    );
+}

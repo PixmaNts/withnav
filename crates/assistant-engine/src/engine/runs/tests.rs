@@ -927,3 +927,31 @@ async fn the_daily_cap_follows_the_paris_day_across_the_dst_change() {
         NoteSubmitted::Started(_)
     ));
 }
+
+// Given a note workflow capped at one run per day
+// When two distinct notes are sent at the same time
+// Then exactly one starts and the other is refused as runs_per_day_reached
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daily_cap_admits_only_one_of_two_concurrent_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(
+        &dir.path().join("engine.db"),
+        &ControlledClock::new(morning()),
+    );
+    let mut notes = note_workflow("notes");
+    notes["limits"]["runs_per_day"] = json!(1);
+    propose(&engine, &notes, true).await;
+    let (first, second) = tokio::join!(
+        engine.run_owner_note("notes", "R-1", "call", None),
+        engine.run_owner_note("notes", "R-2", "call", None)
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, NoteSubmitted::Started(_)))
+            .count(),
+        1
+    );
+    assert!(outcomes.contains(&NoteSubmitted::Refused("runs_per_day_reached".into())));
+}

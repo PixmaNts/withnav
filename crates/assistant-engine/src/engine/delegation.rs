@@ -1572,4 +1572,60 @@ mod tests {
         assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
         assert_eq!(usage_rows(&engine, "shopper"), "");
     }
+
+    // Given two owner tasks for one persona, a per-persona bound of 2 and an hourly bound of 1
+    // When two automatic claims race, the claimed turn's lock then expires past the margin, and an
+    //   hour passes
+    // Then exactly one claim wins, the sweep fails the expired task, a late close of it is
+    //   refused, the committed start still counts for the hour (no second start that hour), the
+    //   next hour starts the other task, and the restart recovery fails it
+    #[tokio::test]
+    async fn a_committed_automatic_start_counts_for_its_hour_even_after_its_lock_expired() {
+        let (_dir, clock, engine) = auto_engine();
+        let first = owner_todo(&engine, "ops", "A").await;
+        let second = owner_todo(&engine, "ops", "B").await;
+        let personas = ["ops", "ops"];
+        let (x, y) = tokio::join!(
+            auto_claim(&engine, &personas, 2, 2, 1, "x"),
+            auto_claim(&engine, &personas, 2, 2, 1, "y")
+        );
+        assert_ne!(x.is_some(), y.is_some());
+        let (lock, started) = x.or(y).unwrap();
+        assert_eq!(started.task.item.id, first);
+        clock.advance(Duration::from_secs(121));
+        engine
+            .fail_expired_delegations(Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(task_row(&engine, &first).0, "failure");
+        assert!(
+            engine
+                .close_delegated_task(
+                    &first,
+                    &lock,
+                    started.generation,
+                    DelegationEnd::Cancelled {
+                        reason: "late".into(),
+                        evidence: vec![],
+                    },
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(auto_claim(&engine, &personas, 2, 2, 1, "z").await.is_none());
+        clock.advance(Duration::from_secs(3600));
+        assert_eq!(
+            auto_claim(&engine, &personas, 2, 2, 1, "next")
+                .await
+                .unwrap()
+                .1
+                .task
+                .item
+                .id,
+            second
+        );
+        engine.fail_interrupted_delegations().await.unwrap();
+        assert_eq!(task_row(&engine, &second).0, "failure");
+    }
 }

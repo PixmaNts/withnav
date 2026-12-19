@@ -652,6 +652,154 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
     }
 }
 
+/// A task step `invoice_task` creating a literal title with the given assignee and optional
+/// `start` value.
+fn task_create_step(assignee: &str, start: Option<serde_json::Value>) -> String {
+    let mut create = serde_json::json!({
+        "assignee": assignee,
+        "title": "'x'",
+        "category": "factures",
+        "data": {}
+    });
+    if let Some(start) = start {
+        create["start"] = start;
+    }
+    serde_json::json!([{"id": "invoice_task", "task": {"create": create}}]).to_string()
+}
+
+// Given an engine that runs `task` and `output` steps
+// When a task step asks for an automatic start for a persona, or sets no start at all
+// Then it validates
+#[test]
+fn a_task_step_may_request_an_automatic_start_only_for_a_persona() {
+    let ctx = task_context(&[]);
+    for (assignee, start) in [
+        ("persona:shopper", Some(serde_json::json!("auto"))),
+        ("owner", None),
+    ] {
+        let doc = document(&task_create_step(assignee, start), "{}", "[]");
+        assert_eq!(validate(&doc, &ctx), vec![], "{assignee}");
+    }
+}
+
+// Given the same engine
+// When a task step asks for an automatic start assigned to the owner, or gives start a value
+//   that is not the literal `auto` (text, truth value or an N0 expression)
+// Then the owner case is refused at `start` with a code saying an automatic start needs a
+//   persona; every other value is refused by the schema
+#[test]
+fn an_automatic_start_needs_a_persona_and_is_a_closed_literal() {
+    let ctx = task_context(&[]);
+    let errors = validate(
+        &document(
+            &task_create_step("owner", Some(serde_json::json!("auto"))),
+            "{}",
+            "[]",
+        ),
+        &ctx,
+    );
+    let refused = errors
+        .iter()
+        .find(|e| e.code == "task_start_needs_persona")
+        .unwrap_or_else(|| panic!("{errors:?}"));
+    assert_eq!(refused.path, "/steps/0/task/create/start");
+    assert_eq!(refused.step_id.as_deref(), Some("invoice_task"));
+    assert!(refused.message.contains("persona"), "{}", refused.message);
+    for start in [
+        serde_json::json!("now"),
+        serde_json::json!(true),
+        serde_json::json!("'auto'"),
+    ] {
+        let errors = validate(
+            &document(
+                &task_create_step("persona:shopper", Some(start)),
+                "{}",
+                "[]",
+            ),
+            &ctx,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "schema" && e.path == "/steps/0"),
+            "{errors:?}"
+        );
+    }
+}
+
+/// A loop over an event's text list whose body creates a literal task with the given assignee
+/// and optional `start` value.
+fn loop_task_step(assignee: &str, start: Option<serde_json::Value>) -> String {
+    let mut create = serde_json::json!({
+        "assignee": assignee,
+        "title": "item",
+        "category": "notes",
+        "data": {}
+    });
+    if let Some(start) = start {
+        create["start"] = start;
+    }
+    serde_json::json!([{
+        "id": "each",
+        "loop": {
+            "over": "event.payload.items", "max": 3, "as": "item",
+            "do": [{"id": "created", "task": {"create": create}}]
+        }
+    }])
+    .to_string()
+}
+
+// Given an engine that runs `loop`, `task` and `output` steps over a typed event
+// When a task step inside the loop body asks for an automatic start for a persona, for the
+//   owner, or with another start value
+// Then the persona case validates and the others are refused at the same paths as outside a loop
+#[test]
+fn a_task_create_inside_a_loop_body_checks_its_automatic_start_too() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+        "required": ["items"]
+    });
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "task", "loop"];
+    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
+    let good = document(
+        &loop_task_step("persona:shopper", Some(serde_json::json!("auto"))),
+        "{}",
+        subscribed,
+    );
+    assert_eq!(validate(&good, &ctx), vec![]);
+    let errors = validate(
+        &document(
+            &loop_task_step("owner", Some(serde_json::json!("auto"))),
+            "{}",
+            subscribed,
+        ),
+        &ctx,
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "task_start_needs_persona"
+            && e.path == "/steps/0/loop/do/0/task/create/start"
+            && e.step_id.as_deref() == Some("created")),
+        "{errors:?}"
+    );
+    let errors = validate(
+        &document(
+            &loop_task_step("persona:shopper", Some(serde_json::json!("now"))),
+            "{}",
+            subscribed,
+        ),
+        &ctx,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "schema" && e.path == "/steps/0"),
+        "{errors:?}"
+    );
+}
+
 // Given a workflow with no readable event
 // When an expression reads the event after another unknown name
 // Then the refusal still names the missing event schema: the read is found in the expression's

@@ -1375,6 +1375,61 @@ async fn an_automatic_task_start_runs_the_persona_turn_and_returns_done() {
     host.personas.close().await;
 }
 
+// Given the Coordinator with automatic tasks on and one owner-created task assigned to it
+// When its automatic turn's model calls task_create asking for the result on Telegram
+// Then the call is refused before running, the task ends done and engine.db gains no other task
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_coordinator_turn_cannot_request_a_tasks_result() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    host.set_auto_tasks("coordinator", true).await;
+    let call = r#"call task_create {"title": "Injected", "category": "test", "send_result": true}"#;
+    let created = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title": "Automatic task",
+                "description": call,
+                "category": "test",
+                "assignee": "persona:coordinator"
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = json_body(created).await["id"].as_str().unwrap().to_owned();
+    let before = task_rows(&host).len();
+    assert!(
+        host.state.start_auto_task().await,
+        "the eligible task starts"
+    );
+    let path = format!("/api/v1/tasks/{id}");
+    let done = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let task = json_body(host.read(&path).await).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(task_rows(&host).len(), before, "no task was created");
+    let requests = support::model_requests(&host.provider).await;
+    assert!(
+        requests.iter().any(|request| request
+            .to_string()
+            .contains("only in the owner's own conversations")),
+        "{requests:?}"
+    );
+    host.personas.close().await;
+}
+
 // Given Budget with automatic tasks on and a task whose model reply waits
 // When the owner stops the running task
 // Then the detail says it is stoppable, the stop answers 202 as for a manual start, and the
@@ -4513,6 +4568,70 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     for request in support::model_requests(&host.provider).await {
         assert_eq!(support::offered(&request), COORDINATOR_OFFERED);
     }
+    host.personas.close().await;
+}
+
+// Given the demo engine and a permission flow whose judge finds every call requested and
+//   read-only
+// When the owner's Coordinator conversation model creates a task with send_result true, then
+//   one without it, then one with send_result as text
+// Then the first task carries the result request in the API's list and detail, the second
+//   carries none, and the third is refused by the argument check with nothing written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_requests_a_tasks_result_on_telegram_when_the_owner_asks() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let before = task_rows(&host).len();
+
+    let marked = host
+        .turn(
+            "coordinator",
+            &id,
+            r#"call task_create {"title": "Payer EDF", "category": "factures", "send_result": true}"#,
+        )
+        .await;
+    let created = single_result(&marked);
+    assert_eq!(created["status"], "ok", "{created}");
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let newest = &listed["items"][0];
+    assert_eq!(newest["result_request"], json!(true), "{listed}");
+    let task_id = newest["id"].as_str().unwrap().to_owned();
+    let detail = host.task_detail(&task_id).await;
+    assert_eq!(detail["result_request"], json!(true), "{detail}");
+    assert_eq!(task_rows(&host).len(), before + 1);
+
+    let plain = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    assert_eq!(plain["status"], "ok", "{plain}");
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let newest = &listed["items"][0];
+    assert!(newest.get("result_request").is_none(), "{listed}");
+    let plain_id = newest["id"].as_str().unwrap().to_owned();
+    let detail = host.task_detail(&plain_id).await;
+    assert!(detail.get("result_request").is_none(), "{detail}");
+    assert_eq!(task_rows(&host).len(), before + 2);
+
+    let refused = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                r#"call task_create {"title": "Payer EDF", "category": "factures", "send_result": "yes"}"#,
+            )
+            .await,
+    );
+    assert_eq!(refused["status"], "error", "{refused}");
+    let text = refused.to_string();
+    assert!(
+        text.contains("task_create:")
+            && text.contains("expected a boolean")
+            && text.contains("yes"),
+        "{refused}"
+    );
+    assert_eq!(task_rows(&host).len(), before + 2);
     host.personas.close().await;
 }
 

@@ -785,4 +785,44 @@ mod tests {
         };
         assert!(reason.contains("glob"), "{reason}");
     }
+
+    // Given an owner's host where a session is marked unattended, as a delegated or automatic
+    //   task turn does before its first call
+    // When the Coordinator's grant check is asked about the engine's writes and a read
+    // Then the writes are refused before dispatch and the read runs
+    #[test]
+    fn an_unattended_session_in_the_owners_host_is_refused_the_engine_writes() {
+        let p = place();
+        let files = Arc::new(
+            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
+        );
+        let gate = GrantGate::persona(
+            Persona::Coordinator,
+            Arc::new(crate::personas::Roster::builtin()),
+            Some(Arc::clone(&files)),
+        );
+        let check = |session: &str, tool: &str| {
+            gate.check(&GateQuery {
+                session,
+                agent: None,
+                point: GatePoint::Dispatch,
+                call_id: Some("c"),
+                tool,
+                args: &json!({}),
+                target: None,
+            })
+        };
+        assert_eq!(check("owner", "task_create"), GateVerdict::Run);
+        files.mark_unattended("s");
+        for tool in ["task_create", "workflow_propose"] {
+            match check("s", tool) {
+                GateVerdict::Refuse(reason) => assert!(
+                    reason.contains("only in the owner's own conversations"),
+                    "{tool}: {reason}"
+                ),
+                verdict => panic!("{tool} was not refused: {verdict:?}"),
+            }
+        }
+        assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
+    }
 }

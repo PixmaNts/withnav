@@ -1,6 +1,8 @@
 //! Real call admission of callable workflows: authenticated caller scoping, typed arguments,
 //! request deduplication and declared outputs.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::{WorkflowCall, WorkflowCallState};
 use assistant_api::web::{RunQuery, TaskQuery};
@@ -774,4 +776,92 @@ async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event()
         text(engine, "SELECT CAST(COUNT(*) AS TEXT) FROM workflow"),
         before
     );
+}
+
+// Given an approved callable workflow whose input has a nested object, and one admitted call
+// When the run finishes, an undeclared output row appears for it, the caller's grant is revoked,
+//   and calls arrive with an unknown nested field, a new request id and the original request id
+// Then readback returns only the declared output, the nested unknown field and the new request are
+//   refused without writes, and the original request still returns its run as a duplicate
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_outputs() {
+    let home = call_home();
+    let engine = &home.engine;
+    let mut definition = callable_definition("classeur", &["coordinator"], &[]);
+    definition["callable"]["input"]["properties"]["meta"] =
+        json!({"type": "object", "properties": {"source": {"type": "string"}}});
+    propose(engine, &definition, true).await;
+    let arguments = json!({"reference": "R-1", "meta": {"source": "mail"}});
+    let WorkflowCall::Admitted { run_id } = engine
+        .call_workflow("coordinator", "first", "classeur", arguments.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("the first call was not admitted");
+    };
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO output (run_id, workflow_id, name, triggering_time, admission_sequence,
+                schema_version, value)
+             SELECT run_id, workflow_id, 'undeclared', triggering_time, admission_sequence,
+                schema_version, '\"hidden\"'
+             FROM output WHERE workflow_id='classeur';"
+                .into(),
+        )
+        .await;
+    let state = engine
+        .workflow_call_state("coordinator", "first", "classeur")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.outputs,
+        BTreeMap::from([("echo".to_owned(), json!("R-1"))])
+    );
+    let counts = || {
+        [
+            "SELECT CAST(COUNT(*) AS TEXT) FROM event",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM workflow_call",
+        ]
+        .map(|sql| text(engine, sql))
+    };
+    let before = counts();
+    let nested = engine
+        .call_workflow(
+            "coordinator",
+            "nested",
+            "classeur",
+            json!({"reference": "R-2", "meta": {"source": "mail", "extra": 1}}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(&nested, WorkflowCall::Refused(message) if message.starts_with("invalid_input")),
+        "{nested:?}"
+    );
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE grant_right SET revoked_at=1
+             WHERE holder_id='coordinator' AND target_id='classeur' AND right_name='execute';"
+                .into(),
+        )
+        .await;
+    assert_eq!(
+        engine
+            .call_workflow("coordinator", "second", "classeur", arguments.clone())
+            .await
+            .unwrap(),
+        WorkflowCall::Refused("unauthorized".into())
+    );
+    assert_eq!(
+        engine
+            .call_workflow("coordinator", "first", "classeur", arguments)
+            .await
+            .unwrap(),
+        WorkflowCall::Duplicate { run_id }
+    );
+    assert_eq!(counts(), before);
 }

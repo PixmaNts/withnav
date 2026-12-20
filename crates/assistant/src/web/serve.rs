@@ -27,7 +27,11 @@ pub async fn serve(
     // Again once the directories exist: creating them follows whatever the missing part of a
     // path had become in between.
     dirs.check_apart_from_withnav()?;
-    let engine = Engine::open(dirs.engine_db())?;
+    // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
+    // without the file), parsed before the engine opens so every card it creates follows them.
+    let quiet =
+        crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
     // engine.db is this process's alone, and a delegation lives only inside the tool call of
     // the host that ran it: one still running now was cut off when a previous server stopped.
     // It is failed with that reason, never run again. Before the personas start, so no

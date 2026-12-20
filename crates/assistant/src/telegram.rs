@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{CardItem, CardQuery, CardSubject, FinishedRun, TaskDetail, TaskQuery};
+use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{PARIS, to_local};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
@@ -423,6 +424,24 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     }))
 }
 
+/// The quiet hours of `config/telegram.json`, or the default 22:00-08:00 when it is absent.
+pub fn configured_quiet_hours(config_dir: &Path) -> Result<QuietHours, String> {
+    match config(config_dir)? {
+        Some(config) => {
+            Ok(QuietHours::parse(&config.quiet_start, &config.quiet_end).unwrap_or(QUIET_DEFAULT))
+        }
+        None => Ok(QUIET_DEFAULT),
+    }
+}
+
+/// Whether `now` falls inside the configured quiet hours on the Europe/Paris wall clock.
+pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime) -> bool {
+    QuietHours::parse(&config.quiet_start, &config.quiet_end)
+        .unwrap_or(QUIET_DEFAULT)
+        .is_quiet(OffsetDateTime::from(now), &PARIS)
+        .unwrap_or(false)
+}
+
 /// One `HH:MM` wall-clock time on the Europe/Paris clock.
 pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
     let invalid = || format!("{field} is HH:MM (Europe/Paris), from 00:00 to 23:59");
@@ -688,6 +707,8 @@ struct Inner {
     io: Mutex<()>,
     /// The keys of the places whose turn is running.
     busy: Mutex<HashSet<String>>,
+    /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
+    now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 /// The owner's Telegram channel to the personas.
@@ -779,6 +800,7 @@ impl PersonaHost {
                 engine: OnceLock::new(),
                 io: Mutex::new(()),
                 busy: Mutex::default(),
+                now: Arc::new(SystemTime::now),
             }),
         }))
     }
@@ -791,6 +813,16 @@ impl TelegramChannel {
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
+        self
+    }
+
+    /// Fixes the wall clock quiet hours are read on (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_clock(mut self, now: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.now = now;
+        }
         self
     }
 
@@ -864,6 +896,11 @@ impl TelegramChannel {
 }
 
 impl Inner {
+    /// Whether the channel's clock now falls inside the configured quiet hours.
+    fn quiet_now(&self) -> bool {
+        is_quiet_now(&self.config, (self.now)())
+    }
+
     /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
     /// many it started a job for.
     async fn read_batch(self: &Arc<Self>, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
@@ -1359,7 +1396,7 @@ impl Inner {
                 chat_id: self.config.owner_user_id,
                 topic: None,
             };
-            self.send(&target, &text).await?;
+            self.send_automatic(&target, &text).await?;
         }
         Ok(())
     }
@@ -1402,7 +1439,8 @@ impl Inner {
         for card in to_send {
             let text = format_ask(&card);
             let keyboard = ask_keyboard(&card);
-            if let Err(error) = self.send_ask(&target, &text, &keyboard).await {
+            let silent = !card.urgent && self.quiet_now();
+            if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
                 // A failed send must be retried on the next sweep, not remembered as sent.
                 self.update_state(|state| {
@@ -1462,6 +1500,7 @@ impl Inner {
         target: &Target,
         text: &str,
         keyboard: &[Vec<Value>],
+        silent: bool,
     ) -> Result<(), ChannelError> {
         let mut body = json!({
             "chat_id": target.chat_id,
@@ -1470,6 +1509,9 @@ impl Inner {
         });
         if let Some(topic) = target.topic {
             body["message_thread_id"] = json!(topic);
+        }
+        if silent {
+            body["disable_notification"] = json!(true);
         }
         let mut attempt = 1;
         loop {
@@ -1623,6 +1665,21 @@ impl Inner {
 
     /// Sends `text` to `target`, in parts within Telegram's limit.
     async fn send(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
+        self.send_silent(target, text, false).await
+    }
+
+    /// Sends an automatic message (notification, task result, digest): during quiet hours it
+    /// goes out at once, without sound, and never waited.
+    async fn send_automatic(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
+        self.send_silent(target, text, self.quiet_now()).await
+    }
+
+    async fn send_silent(
+        &self,
+        target: &Target,
+        text: &str,
+        silent: bool,
+    ) -> Result<(), ChannelError> {
         let text = if text.trim().is_empty() {
             "(no text answer)"
         } else {
@@ -1631,7 +1688,7 @@ impl Inner {
         let chars: Vec<char> = text.chars().collect();
         for part in chars.chunks(CHUNK) {
             let part: String = part.iter().collect();
-            self.send_part(target, &part).await?;
+            self.send_part(target, &part, silent).await?;
         }
         Ok(())
     }
@@ -1639,10 +1696,18 @@ impl Inner {
     /// One `sendMessage`, tried again after the wait the Bot API names when it answers 429
     /// (the bot sends too fast): [`SEND_ATTEMPTS`] times at most, and not at all when the wait
     /// is longer than [`MAX_RETRY_WAIT`], where the answer is dropped instead of held.
-    async fn send_part(&self, target: &Target, part: &str) -> Result<(), ChannelError> {
+    async fn send_part(
+        &self,
+        target: &Target,
+        part: &str,
+        silent: bool,
+    ) -> Result<(), ChannelError> {
         let mut body = json!({"chat_id": target.chat_id, "text": part});
         if let Some(topic) = target.topic {
             body["message_thread_id"] = json!(topic);
+        }
+        if silent {
+            body["disable_notification"] = json!(true);
         }
         let mut attempt = 1;
         loop {
@@ -2539,6 +2604,7 @@ mod tests {
             engine: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
         };
         let state = inner.load().unwrap();
         assert_eq!(state.offset, Some(4));
@@ -2660,6 +2726,7 @@ mod tests {
             engine: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
         };
         let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
         assert!(inner.callback_is_owners(&callback(7, 7, false)));
@@ -2781,6 +2848,7 @@ mod tests {
             engine: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
         }
     }
 

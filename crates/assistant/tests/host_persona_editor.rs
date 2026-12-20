@@ -3927,6 +3927,18 @@ impl FakeBot {
         *self.throttled.lock().unwrap() = waits.iter().copied().collect();
     }
 
+    /// Every `sendMessage` body, in order, the throttled ones too.
+    async fn send_bodies(&self) -> Vec<Value> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect()
+    }
+
     /// Every `sendMessage` received (chat, topic, text), in order, the throttled ones too.
     async fn deliveries(&self) -> Vec<(i64, Option<i64>, String)> {
         self.server
@@ -4081,6 +4093,20 @@ impl Host {
     /// The channel, given the engine to announce failures from.
     fn notifying_channel(&self, bot: &FakeBot) -> assistant::telegram::TelegramChannel {
         self.channel(bot).with_engine(self.engine.clone())
+    }
+
+    /// The channel with quiet hours read at `time`, and the engine to announce asks and
+    /// failures from.
+    fn channel_at(&self, bot: &FakeBot, time: SystemTime) -> assistant::telegram::TelegramChannel {
+        self.channel(bot).with_clock(Arc::new(move || time))
+    }
+
+    fn notifying_channel_at(
+        &self,
+        bot: &FakeBot,
+        time: SystemTime,
+    ) -> assistant::telegram::TelegramChannel {
+        self.channel_at(bot, time).with_engine(self.engine.clone())
     }
 
     /// The conversations `persona` lists, as the web app reads them.
@@ -4704,6 +4730,200 @@ fn dividing_workflow_named(id: &str) -> Value {
              "else": [{"id": "no", "output": {"matched": "False"}}]}
         ]
     })
+}
+
+/// An instant from RFC 3339.
+fn instant(iso: &str) -> SystemTime {
+    SystemTime::from(
+        time::OffsetDateTime::parse(iso, &time::format_description::well_known::Rfc3339).unwrap(),
+    )
+}
+
+/// A workflow whose `ask` step parks a run behind a card, `urgent` when asked.
+fn ask_workflow(id: &str, urgent: bool) -> Value {
+    let mut ask = json!({
+        "context": "event.payload.text",
+        "options": ["keep", "drop"],
+        "on_answer": {
+            "keep": [{"id": "kept", "output": {"chosen": "True"}}],
+            "drop": [{"id": "dropped", "output": {"chosen": "False"}}]
+        },
+        "on_refused": [{"id": "refused", "output": {"chosen": "False"}}]
+    });
+    if urgent {
+        ask["urgent"] = json!(true);
+    }
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {"chosen": {"type": "boolean"}},
+        "steps": [{"id": "which", "ask": ask}]
+    })
+}
+
+// Given notify on and a workflow that can fail, and the channel clock at 23:00 Paris then at
+//   10:00
+// When the owner's Telegram message is answered at 23:00; a failure is announced at 23:00; and
+//   another is announced at 10:00
+// Then the owner's reply has no silent flag; the night announcement goes out at once with
+//   disable_notification true; the day announcement has no flag; nothing is held
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_hours_silence_automatic_messages_but_leave_owner_replies_unchanged() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    let night = instant("2026-12-09T23:00:00+01:00");
+    let day = instant("2026-12-09T10:00:00+01:00");
+    host.notifying_channel_at(&bot, night)
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.sent().await.is_empty());
+
+    bot.queue(vec![owners(10, "Bonjour la nuit")]);
+    host.channel_at(&bot, night).poll_once().await.unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["text"], json!("done"));
+    assert!(
+        bodies[0].get("disable_notification").is_none(),
+        "{:?}",
+        bodies[0]
+    );
+
+    host.failing_run("N").await;
+    host.notifying_channel_at(&bot, night)
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let notice = bodies
+        .iter()
+        .find(|body| body["text"].as_str().unwrap_or("").contains("tri :"))
+        .expect("an episode line");
+    assert_eq!(notice["disable_notification"], json!(true));
+
+    host.succeeding_run("ok-day").await;
+    host.failing_run("D").await;
+    host.notifying_channel_at(&bot, day)
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    assert!(
+        bodies[2].get("disable_notification").is_none(),
+        "{:?}",
+        bodies[2]
+    );
+    host.personas.close().await;
+}
+
+// Given an approved ask workflow whose card is pending, at 23:00 Paris (ordinary and urgent),
+//   at 10:00, across midnight, on a DST change day, and with custom 13:00-14:00 quiet hours
+// When the channel sweeps pending ask cards at each time
+// Then a non-urgent card carries disable_notification true only inside quiet hours, an urgent
+//   card never carries it, and outside the hours no card carries it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_hours_make_non_urgent_ask_cards_silent_and_never_urgent_ones() {
+    let cases = [
+        (
+            "night-ordinary",
+            false,
+            "2026-12-09T23:00:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "night-urgent",
+            true,
+            "2026-12-09T23:00:00+01:00",
+            None,
+            false,
+        ),
+        (
+            "day-ordinary",
+            false,
+            "2026-12-09T10:00:00+01:00",
+            None,
+            false,
+        ),
+        (
+            "midnight-ordinary",
+            false,
+            "2026-12-09T00:30:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "dst-ordinary",
+            false,
+            "2026-10-25T02:30:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "custom-quiet",
+            false,
+            "2026-12-09T13:30:00+01:00",
+            Some(("13:00", "14:00")),
+            true,
+        ),
+        (
+            "custom-awake",
+            false,
+            "2026-12-09T14:00:00+01:00",
+            Some(("13:00", "14:00")),
+            false,
+        ),
+    ];
+    for (tag, urgent, iso, quiet, silent) in cases {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(support::scripted_model().await, None).await;
+        let mut file = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID});
+        if let Some((start, end)) = quiet {
+            file["quiet_start"] = json!(start);
+            file["quiet_end"] = json!(end);
+        }
+        host.telegram_file(&file);
+        let workflow = format!("choix-{tag}");
+        host.activate(&ask_workflow(&workflow, urgent)).await;
+        let (run_id, state) = host.note_state(&workflow, "R-1", "que faire ?").await;
+        assert_eq!(state, "waiting", "{tag}: {run_id}");
+        host.channel_at(&bot, instant(iso))
+            .with_engine(host.engine.clone())
+            .poll_once()
+            .await
+            .unwrap();
+        let bodies = bot.send_bodies().await;
+        assert_eq!(bodies.len(), 1, "{tag}: {bodies:?}");
+        assert!(
+            bodies[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Une exécution attend"),
+            "{tag}: {:?}",
+            bodies[0]
+        );
+        if silent {
+            assert_eq!(
+                bodies[0]["disable_notification"],
+                json!(true),
+                "{tag}: {:?}",
+                bodies[0]
+            );
+        } else {
+            assert!(
+                bodies[0].get("disable_notification").is_none(),
+                "{tag}: {:?}",
+                bodies[0]
+            );
+        }
+        host.personas.close().await;
+    }
 }
 
 /// A one-shot agent workflow on the owner's notes, for Budget.

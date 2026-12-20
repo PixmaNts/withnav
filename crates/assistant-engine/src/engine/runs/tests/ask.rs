@@ -154,6 +154,45 @@ async fn an_ask_step_waits_then_answers_and_finishes() {
     assert_eq!(step_cards(&engine), 1);
 }
 
+// Given an engine built with quiet hours ending at 07:00 and a non-urgent ask workflow
+// When a note parks the run behind its card at 23:00 Paris
+// Then the card expires at 08:00 Paris, one hour after the configured quiet hours end
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_deadline_uses_the_configured_quiet_hours() {
+    use assistant_core::time::quiet::QuietHours;
+    use assistant_core::time::zone::PARIS;
+    use time::format_description::well_known::Rfc3339;
+
+    let dir = tempfile::tempdir().unwrap();
+    let night = time::OffsetDateTime::parse("2026-12-09T23:00:00+01:00", &Rfc3339).unwrap();
+    let clock = ControlledClock::new(SystemTime::from(night));
+    let quiet = QuietHours::parse("22:00", "07:00").unwrap();
+    let engine = Engine::open_with_clock_and_quiet(
+        dir.path().join("engine.db"),
+        Arc::new(clock.clone()),
+        quiet,
+    )
+    .unwrap();
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    approved(&engine, &ask_workflow()).await;
+    let NoteSubmitted::Started(started) = engine
+        .run_owner_note("choix", "R-1", "que faire ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    let card = pending_card(&engine, &started.run_id).await;
+    let expires = time::OffsetDateTime::parse(&card.expires_at, &Rfc3339).unwrap();
+    let local = assistant_core::time::zone::to_local(expires, &PARIS).unwrap();
+    assert_eq!(
+        (local.hour(), local.minute()),
+        (8, 0),
+        "configured quiet hours end at 07:00, so the deadline is 08:00: {}",
+        card.expires_at
+    );
+}
+
 /// Given the same workflow
 /// When the owner refuses the card, and separately when an answer comes as `drop`
 /// Then the run succeeds through `on_refused` or the `drop` branch accordingly, with no new card

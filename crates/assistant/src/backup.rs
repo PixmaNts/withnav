@@ -41,6 +41,12 @@ pub(crate) struct Manifest {
     pub(crate) created_at: String,
     pub(crate) live: bool,
     pub(crate) note: String,
+    /// The source home's absolute path when the backup covers a `--home` layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_home: Option<String>,
+    /// The source persona working-folder parent, absolute as resolved at backup time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) persona_roots: Option<String>,
     pub(crate) files: Vec<ManifestFile>,
 }
 
@@ -98,6 +104,22 @@ fn refuse_existing(target: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// The source home of a `--home` layout, absent for the spread per-user directories.
+fn recorded_source_home(dirs: &AssistantDirs) -> Option<String> {
+    let parent = dirs.config_dir.parent()?;
+    let home_layout = dirs.config_dir.file_name()? == "config"
+        && dirs.data_dir.file_name()? == "data"
+        && dirs.data_dir.parent()? == parent;
+    home_layout.then(|| recorded_path(parent))
+}
+
+fn recorded_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupReport> {
     let mut writer = Writer {
         files: BTreeMap::new(),
@@ -141,6 +163,8 @@ fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupRep
         created_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
         live: true,
         note: LIVE_NOTE.to_owned(),
+        source_home: recorded_source_home(dirs),
+        persona_roots: Some(recorded_path(&dirs.persona_roots)),
         files,
     };
     let manifest_text = serde_json::to_vec_pretty(&manifest)?;

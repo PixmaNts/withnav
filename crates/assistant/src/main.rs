@@ -203,6 +203,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 report.files,
                 report.home.display()
             );
+            println!(
+                "rewrote {} project permission rule(s) for the new home",
+                report.rewritten_rules
+            );
+            println!(
+                "left {} project permission rule(s) outside the old home unchanged",
+                report.unchanged_project_rules
+            );
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"

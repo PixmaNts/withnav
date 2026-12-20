@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
@@ -23,6 +24,8 @@ use crate::dirs::{AssistantDirs, create_private};
 pub struct RestoreReport {
     pub home: PathBuf,
     pub files: usize,
+    pub rewritten_rules: usize,
+    pub unchanged_project_rules: usize,
 }
 
 struct VerifiedFile {
@@ -66,18 +69,100 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     let files = verify_files(backup_dir, &manifest)?;
     let count = files.len();
     ensure_home(home, home_existed)?;
-    if let Err(error) = write_files(home, files) {
-        let _ = fs::remove_dir_all(home);
-        if home_existed {
-            let _ = fs::create_dir(home);
-            let _ = set_dir_mode(home, 0o700);
+    let rules = write_files(home, files).and_then(|()| rewrite_project_rules(home, &manifest));
+    let (rewritten_rules, unchanged_project_rules) = match rules {
+        Ok(rules) => rules,
+        Err(error) => {
+            let _ = fs::remove_dir_all(home);
+            if home_existed {
+                let _ = fs::create_dir(home);
+                let _ = set_dir_mode(home, 0o700);
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     Ok(RestoreReport {
         home: home.to_path_buf(),
         files: count,
+        rewritten_rules,
+        unchanged_project_rules,
     })
+}
+
+/// Rewrites every `scope='project'` rule under the recorded source persona roots or source home
+/// to the same relative path under the restored home's corresponding location, in one
+/// transaction. Rules outside the recorded paths are left untouched and counted.
+fn rewrite_project_rules(home: &Path, manifest: &Manifest) -> anyhow::Result<(usize, usize)> {
+    let db_path = home.join("data").join("withnav.db");
+    if !db_path.is_file() {
+        return Ok((0, 0));
+    }
+    let mut connection = Connection::open(&db_path)
+        .with_context(|| format!("open permission database {}", db_path.display()))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let has_table: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='permission_rules')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if !has_table {
+        return Ok((0, 0));
+    }
+    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let source_home = manifest.source_home.as_deref().map(Path::new);
+    let persona_roots = manifest.persona_roots.as_deref().map(Path::new);
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows: Vec<(i64, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, scope_value FROM permission_rules WHERE scope='project' ORDER BY id",
+        )?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut rewritten = 0;
+    let mut unchanged = 0;
+    for (id, value) in rows {
+        let Some(mapped) = map_project_path(&value, source_home, persona_roots, &new_home) else {
+            unchanged += 1;
+            continue;
+        };
+        let mapped = mapped.to_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "restored permission path is not valid UTF-8: {}",
+                mapped.display()
+            )
+        })?;
+        transaction.execute(
+            "UPDATE permission_rules SET scope_value=?1 WHERE id=?2",
+            params![mapped, id],
+        )?;
+        rewritten += 1;
+    }
+    transaction.commit()?;
+    Ok((rewritten, unchanged))
+}
+
+fn map_project_path(
+    value: &str,
+    source_home: Option<&Path>,
+    persona_roots: Option<&Path>,
+    new_home: &Path,
+) -> Option<PathBuf> {
+    let value = Path::new(value);
+    if let Some(base) = persona_roots
+        && let Ok(relative) = value.strip_prefix(base)
+    {
+        return Some(new_home.join("personas").join(relative));
+    }
+    if let Some(base) = source_home
+        && let Ok(relative) = value.strip_prefix(base)
+    {
+        return Some(new_home.join(relative));
+    }
+    None
 }
 
 /// Refuses a backup tree that is a symlink or holds a symlink anywhere, before reading any

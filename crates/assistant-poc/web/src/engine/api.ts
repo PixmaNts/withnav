@@ -21,6 +21,8 @@ export type EngineTask = {
   provenance: Provenance | string
   /** Who started the running turn (`board`, `owner`, `mission`, `coordinator`), present while it runs. */
   started_by?: string
+  /** The task's creation asked for its result to be sent on Telegram when it ends done; absent unless set. */
+  result_request?: boolean
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
@@ -251,7 +253,7 @@ function task(v: unknown): EngineTask | null {
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), revision: typeof v.revision === "number" ? v.revision : 0,
+    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), result_request: v.result_request === true ? true : undefined, revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
 
@@ -711,16 +713,17 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
 export type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
 export type TaskWaitFind = { step: string; find: Record<string, unknown>; findTasks: boolean }
 export type TaskAutoStart = { step: string; persona: string }
-export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[]; autoStarts: TaskAutoStart[] }
+export type TaskResultRequest = { step: string }
+export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[]; autoStarts: TaskAutoStart[]; resultRequests: TaskResultRequest[] }
 
 const TASK_FIND_CRITERIA = ["category", "assignee", "state", "waiting_for"] as const
 const hasFindCriteria = (find: Record<string, unknown>) => TASK_FIND_CRITERIA.some((key) => key in find)
 
 /**
- * The waiting task creations, automatic-start task creations and task searches of a definition, branches included: a
- * `task.create` carrying `waiting_for`, a `task.create` carrying `start: "auto"` with its persona assignee, and a
- * `task.find` or `find_tasks` carrying criteria, each with its step id. Null when the text is not a definition object
- * with a steps list.
+ * The waiting task creations, automatic-start task creations, Telegram result requests and task searches of a
+ * definition, branches included: a `task.create` carrying `waiting_for`, a `task.create` carrying `start: "auto"` with
+ * its persona assignee, a `task.create` carrying `send_result: "telegram"`, and a `task.find` or `find_tasks` carrying
+ * criteria, each with its step id. Null when the text is not a definition object with a steps list.
  */
 export function taskWaits(definition: string): TaskWaits | null {
   let parsed: unknown
@@ -729,6 +732,7 @@ export function taskWaits(definition: string): TaskWaits | null {
   const creations: TaskWaitCreation[] = []
   const finds: TaskWaitFind[] = []
   const autoStarts: TaskAutoStart[] = []
+  const resultRequests: TaskResultRequest[] = []
   for (const step of allSteps(parsed.steps)) {
     if (!isObject(step) || typeof step.id !== "string" || !step.id) continue
     const task = isObject(step.task) ? step.task : undefined
@@ -741,12 +745,13 @@ export function taskWaits(definition: string): TaskWaits | null {
       const persona = creation.assignee.slice("persona:".length)
       if (persona) autoStarts.push({ step: step.id, persona })
     }
+    if (creation && creation.send_result === "telegram") resultRequests.push({ step: step.id })
     const find = task && isObject(task.find) && hasFindCriteria(task.find) ? task.find : undefined
     if (find) finds.push({ step: step.id, find, findTasks: false })
     const findTasks = isObject(step.find_tasks) && hasFindCriteria(step.find_tasks) ? step.find_tasks : undefined
     if (findTasks) finds.push({ step: step.id, find: findTasks, findTasks: true })
   }
-  return { creations, finds, autoStarts }
+  return { creations, finds, autoStarts, resultRequests }
 }
 
 const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"

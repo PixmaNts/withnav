@@ -482,6 +482,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           {task.due_at && <span className={cn(!isClosed(task) && dueSoon(task.due_at) && "font-medium text-warn")}>· pour le {dateFr(task.due_at)}</span>}
         </p>
         {startedBy && <p data-section="started-by" className="m-0 text-meta text-muted-foreground">{startedBy}</p>}
+        {task.result_request && <p data-section="result-request" className="m-0 text-meta text-muted-foreground">Résultat demandé sur Telegram</p>}
         {holdWords && (
           <p data-section="auto-hold" className="m-0 text-meta text-muted-foreground">
             Lancement automatique : {task.auto_hold === "switched_off" && task.assignee.id

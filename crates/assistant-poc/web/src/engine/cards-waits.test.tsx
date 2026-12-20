@@ -99,4 +99,46 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
     expect(document.body.textContent).not.toContain("Démarrage automatique demandé")
     expect(document.querySelector('[data-section="card-waits"]')).toBeNull()
   })
+
+  it("annonce l’envoi du résultat sur Telegram pour une création qui le demande", () => {
+    const step = {
+      id: "notify",
+      task: { create: { assignee: "owner", send_result: "telegram", title: "event.payload.text", category: "notes", data: {} } },
+    }
+    const body = { ...definition, steps: [step] }
+    expect(taskWaits(JSON.stringify(body))!.resultRequests).toEqual([{ step: "notify" }])
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
+    expect(section).toBeTruthy()
+    expect(section.querySelector('[data-result-request-step="notify"]')).toBeTruthy()
+    expect(section.textContent).toContain("Le résultat de cette tâche vous sera envoyé sur Telegram quand elle sera terminée.")
+  })
+
+  it("annonce l’envoi du résultat demandé dans le corps d’une boucle", () => {
+    const body = {
+      ...definition,
+      steps: [{
+        id: "each",
+        loop: {
+          over: "event.payload.items", max: 3, as: "item",
+          do: [{ id: "created", task: { create: { assignee: "owner", send_result: "telegram", title: "item", category: "notes", data: {} } } }],
+        },
+      }],
+    }
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
+    expect(section).toBeTruthy()
+    expect(section.querySelector('[data-result-request-step="created"]')).toBeTruthy()
+    expect(section.textContent).toContain("Le résultat de cette tâche vous sera envoyé sur Telegram quand elle sera terminée.")
+  })
+
+  it("n’affiche aucune phrase d’envoi de résultat sans l’option", () => {
+    const body = {
+      ...definition,
+      steps: [{ id: "plain", task: { create: { assignee: "owner", title: "event.payload.text", category: "notes", data: {} } } }],
+    }
+    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    expect(document.body.textContent).not.toContain("Le résultat de cette tâche vous sera envoyé sur Telegram")
+    expect(document.querySelector('[data-section="card-waits"]')).toBeNull()
+  })
 })

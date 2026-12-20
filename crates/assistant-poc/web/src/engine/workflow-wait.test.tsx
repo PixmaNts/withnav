@@ -135,6 +135,40 @@ describe("workflow waits in the inspector", () => {
     await settle()
     expect(inspector.textContent).toContain("démarrage automatique demandé")
   })
+
+  it("shows a task.create step's Telegram result request", async () => {
+    const resultDefinition = {
+      ...definition,
+      id: "result-flow",
+      steps: [{ id: "notify", task: { create: { assignee: "owner", send_result: "telegram", title: "event.payload.text", category: "notes", data: {} } } }],
+    }
+    const resultDetail = {
+      ...detail,
+      id: "result-flow",
+      graph: {
+        nodes: [{ id: "event", kind: "trigger", label: "owner.note@1" }, { id: "notify", kind: "task", label: "tâche" }],
+        edges: [{ from: "event", to: "notify" }],
+      },
+    }
+    window.location.hash = "#workflows/result-flow"
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.startsWith("/api/v1/workflows?")) return json({ items: [resultDetail], watermark: 0 })
+      if (path === "/api/v1/workflows/result-flow") return json(resultDetail)
+      if (path === "/api/v1/workflows/result-flow/definition") return json({ definition: resultDefinition, persona: "budget", version: 1 })
+      if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
+      return new Response(null, { status: 404 })
+    }))
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle()
+    await waitFor(() => expect(document.querySelector('[data-step-id="notify"]')).toBeTruthy())
+    fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
+    const inspector = document.querySelector<HTMLElement>('[data-section="workflow-inspector"]')!
+    fireEvent.click(document.querySelector('[data-step-id="notify"]')!)
+    await settle()
+    expect(inspector.textContent).toContain("résultat envoyé sur Telegram")
+  })
 })
 
 describe("task waiting pairs parsing", () => {

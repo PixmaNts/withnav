@@ -81,8 +81,9 @@ impl Home {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state =
-            HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config).unwrap();
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+            .unwrap()
+            .with_config_dir(dirs.config_dir.clone());
         Self {
             root,
             app: router(state),
@@ -151,6 +152,25 @@ impl Home {
                     .uri(path)
                     .header(header::COOKIE, cookie)
                     .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn bearer(&self, method: &str, path: &str, body: Option<Value>) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        self.app
+            .clone()
+            .oneshot(
+                request
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
                     .unwrap(),
             )
             .await
@@ -623,6 +643,165 @@ async fn two_homes_keep_their_own_files() {
                 .unwrap();
         assert_eq!(written["providers"]["local"]["base_url"], json!(base));
     }
+}
+
+// Given an owner's paired browser on an imported home
+// When a named secret is stored, listed, replaced and deleted, and a bearer asks the same routes
+// Then the list shows its name and set time and never its value, the file is private, the
+//   replacement replaces it, deleting removes it (a second delete is 404), and the bearer gets
+//   403 owner_only
+#[tokio::test]
+async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_returned() {
+    const FIRST: &str = "sk-host-secret-never-echoed";
+    const SECOND: &str = "sk-host-secret-replacement";
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let put = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": FIRST})),
+        )
+        .await;
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+    assert!(
+        put.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty(),
+        "a stored secret answers an empty 204"
+    );
+    let listed = home.read(&cookie, "/api/v1/admin/secrets").await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let answer = body(listed).await;
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["items"][0]["name"], json!("gateway_token"));
+    assert!(
+        answer["items"][0]["set_at"]
+            .as_str()
+            .is_some_and(|at| !at.is_empty()),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains(FIRST));
+
+    let path = home.dirs().config_dir.join("secrets.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the secret store is readable by its owner alone"
+        );
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().contains(FIRST));
+
+    let replaced = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": SECOND})),
+        )
+        .await;
+    assert_eq!(replaced.status(), StatusCode::NO_CONTENT);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert!(!answer.to_string().contains(SECOND));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(stored.contains(SECOND) && !stored.contains(FIRST));
+
+    let deleted = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let again = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"], json!([]));
+
+    for (method, path, payload) in [
+        ("GET", "/api/v1/admin/secrets", None),
+        (
+            "PUT",
+            "/api/v1/admin/secrets/other_name",
+            Some(json!({"value": "sk-bearer-must-not-store"})),
+        ),
+        ("DELETE", "/api/v1/admin/secrets/other_name", None),
+    ] {
+        let response = home.bearer(method, path, payload).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let refused = body(response).await;
+        assert_eq!(refused["code"], json!("owner_only"), "{method} {path}");
+    }
+}
+
+// Given an owner's paired browser
+// When a secret name holding a slash or a parent segment is sent, or an empty or too-long value
+// Then each is refused 400 naming its field, and the refused value never appears in the answer
+#[tokio::test]
+async fn a_malformed_secret_name_or_value_names_the_field_without_echoing_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for name in ["a%2Fb", "..", "UPPER_CASE"] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("/api/v1/admin/secrets/{name}"),
+                Some(json!({"value": "ok"})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        let problem = body(response).await;
+        assert_eq!(
+            problem["errors"][0]["path"],
+            json!("name"),
+            "{name}: {problem}"
+        );
+    }
+    for value in [String::new(), format!("{}MARKER", "x".repeat(4097))] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                "/api/v1/admin/secrets/valid_name",
+                Some(json!({"value": value})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = body(response).await;
+        assert_eq!(problem["errors"][0]["path"], json!("value"), "{problem}");
+        assert!(!problem.to_string().contains("MARKER"), "{problem}");
+        assert!(!problem.to_string().contains(&"x".repeat(64)), "{problem}");
+    }
+    let at_limit = "x".repeat(4096);
+    let accepted = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/valid_name",
+            Some(json!({"value": at_limit})),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert!(!listed.to_string().contains(&at_limit[..64]));
 }
 
 // A write that names no revision is malformed rather than a silent zero, so a client cannot wipe

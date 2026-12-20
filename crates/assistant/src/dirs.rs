@@ -65,7 +65,7 @@ impl Default for AutoTaskSettings {
 /// where each of them works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssistantDirs {
-    /// `models.json`, `auth.json`, `config.json`, `assistant.json`.
+    /// `models.json`, `auth.json`, `config.json`, `assistant.json`, `secrets.json`.
     pub config_dir: PathBuf,
     /// The conversation databases, secrets, permission rules, captures and logs.
     pub data_dir: PathBuf,

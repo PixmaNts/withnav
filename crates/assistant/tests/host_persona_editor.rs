@@ -3637,6 +3637,79 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     host.personas.close().await;
 }
 
+fn store_secret(dirs: &AssistantDirs, name: &str, value: &str) {
+    let mut secrets = serde_json::Map::new();
+    secrets.insert(
+        name.to_owned(),
+        json!({"value": value, "set_at": "2026-12-20T00:00:00Z"}),
+    );
+    let path = dirs.config_dir.join("secrets.json");
+    std::fs::write(&path, json!({"version": 1, "secrets": secrets}).to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+// Given a named secret in the assistant home and a wrapped HTTP MCP declaration whose
+// Authorization header names it, with Shopper granted that server's search tool
+// When the host restarts and connects Shopper's MCP server
+// Then every request to the HTTP server carries the stored value in its header, and no view
+//   handed to the owner or the model ever shows it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_header_reads_a_named_secret_from_the_store() {
+    const SECRET_VALUE: &str = "mcp-secret-value-never-shown-0004";
+    let http = support::mcp_server_changing(&[support::SEARCH, support::SIBLING], None).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    store_secret(&host.dirs, "camofox_token", SECRET_VALUE);
+    std::fs::write(
+        host.dirs.config_dir.join("persona-mcp.json"),
+        json!({
+            "camofox": {
+                "withnav": {
+                    "type": "http",
+                    "url": format!("{}/mcp", http.uri()),
+                    "headers": {"Authorization": "Bearer {secret:camofox_token}"}
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut edit = edit_of(&host.definition_of("shopper").await);
+    edit["mcp"] = json!([{"server": "camofox", "tools": [support::SEARCH]}]);
+    host.save("shopper", &edit).await;
+    let host = host.restart().await;
+    let shopper = host.personas.roster().persona("shopper").cloned().unwrap();
+    host.personas
+        .service(&shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let view = host.definition_of("shopper").await;
+    assert!(
+        !view.to_string().contains(SECRET_VALUE),
+        "the definition view never shows the stored value"
+    );
+    let received = http.received_requests().await.unwrap();
+    assert!(!received.is_empty(), "Shopper's MCP server was contacted");
+    assert!(
+        received.iter().all(|r| r
+            .headers
+            .get("authorization")
+            .is_some_and(|v| v.to_str().unwrap() == format!("Bearer {SECRET_VALUE}"))),
+        "every request to the HTTP server carries the stored secret"
+    );
+    let all = host.provider.received_requests().await.unwrap();
+    for request in &all {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains(SECRET_VALUE));
+    }
+    host.personas.close().await;
+}
+
 /// The result of `persona`'s `memory_remember` call of `text` in conversation `id`, and the
 /// first request of the turn.
 async fn remember(host: &Host, persona: &str, id: &str, text: &str) -> (Value, Value) {
@@ -4049,6 +4122,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
         refused.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"),
         "{refused}"
     );
+    assert!(refused.contains("telegram_bot_token"), "{refused}");
     for bad in [
         json!({"owner_user_id": OWNER_ID}),
         json!({"owner_user_id": OWNER_ID, "forum": {"chat_id": 5}}),

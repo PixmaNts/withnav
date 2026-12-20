@@ -73,6 +73,9 @@ use crate::personas::Persona;
 pub const CONFIG_FILE: &str = "telegram.json";
 /// The environment variable `serve` reads the bot token from.
 pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
+
+/// The named secret read when [`TOKEN_ENV`] is not set.
+pub const TOKEN_SECRET: &str = "telegram_bot_token";
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.
 pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
@@ -663,9 +666,15 @@ impl PersonaHost {
             };
             topics.insert(*topic, persona.clone());
         }
+        let token = match token.filter(|t| !t.trim().is_empty()) {
+            Some(token) => Some(token),
+            None => crate::secrets::get(&core.dirs.config_dir, TOKEN_SECRET)
+                .map_err(|error| format!("the secret {TOKEN_SECRET} cannot be read: {error}"))?,
+        };
         let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
             return Err(format!(
-                "{CONFIG_FILE} enables Telegram but {TOKEN_ENV} is not set"
+                "{CONFIG_FILE} enables Telegram but neither {TOKEN_ENV} nor the secret \
+                 {TOKEN_SECRET} is set"
             ));
         };
         let client = reqwest::Client::builder()

@@ -12,9 +12,10 @@
 //! (`"type": "stdio"` with `command` and `env`, or `"type": "http"` with `url` and `headers`),
 //! checked by the harness as nav checks it, and more strictly here: the type is explicit, a
 //! command starts with an absolute path, and every header and environment value takes its
-//! secret from the assistant's environment (`{env:NAME}`), never written in the file. A stdio
-//! server's process gets the harness's base environment (path, home, temporary folder, locale)
-//! and the variables declared for it, never the rest of the assistant's environment.
+//! value from the assistant's environment (`{env:NAME}`) or from its named secret store
+//! (`{secret:NAME}`), never written in the file. A stdio server's process gets the harness's base
+//! environment (path, home, temporary folder, locale) and the variables declared for it, never
+//! the rest of the assistant's environment.
 //!
 //! A server nobody is granted is never contacted by a persona's service (the owner's catalogue
 //! lists every declared one); a granted server the file does not declare is granted but
@@ -102,11 +103,12 @@ pub fn scope(
             )));
         }
     }
-    let declarations = match std::fs::read_to_string(&path) {
+    let mut declarations = match std::fs::read_to_string(&path) {
         Ok(text) => declarations(&text).map_err(invalid)?,
         Err(error) if error.kind() == ErrorKind::NotFound => serde_json::Map::new(),
         Err(error) => return Err(invalid(error.to_string())),
     };
+    resolve_secrets(&mut declarations, config_dir).map_err(invalid)?;
     let mut servers = serde_json::Map::new();
     let mut allowed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for grant in grants {
@@ -156,11 +158,12 @@ pub fn catalog_scope(config_dir: &Path) -> Result<(ToolScope, String), ConfigErr
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => return Err(invalid(error.to_string())),
     };
-    let declarations = if text.is_empty() {
+    let mut declarations = if text.is_empty() {
         serde_json::Map::new()
     } else {
         declarations(&text).map_err(invalid)?
     };
+    resolve_secrets(&mut declarations, config_dir).map_err(invalid)?;
     let mut scope = ToolScope::default();
     scope
         .add_configured(&Value::Object(declarations))
@@ -276,17 +279,79 @@ fn wrapped(id: &str, fields: &serde_json::Map<String, Value>) -> Result<Value, S
         let Value::Object(values) = values else {
             return Err(format!("{id}: \"{field}\" is an object"));
         };
-        if values
-            .values()
-            .any(|value| value.as_str().is_none_or(|text| !text.contains("{env:")))
-        {
+        if values.values().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|text| !text.contains("{env:") && !text.contains("{secret:"))
+        }) {
             return Err(format!(
-                "{id}: every \"{field}\" value is read from the environment \
-                 ({{env:NAME}}); no value is written in this file (values omitted)"
+                "{id}: every \"{field}\" value is read from the environment ({{env:NAME}}) \
+                 or a named secret ({{secret:NAME}}); no value is written in this file \
+                 (values omitted)"
             ));
         }
     }
     Ok(Value::Object(inner.clone()))
+}
+
+/// Replaces every `{secret:NAME}` reference in the declarations' header and environment values
+/// with the stored value. A reference to a secret that is not stored refuses, naming the server
+/// and the secret, never a value.
+fn resolve_secrets(
+    declarations: &mut serde_json::Map<String, Value>,
+    config_dir: &Path,
+) -> Result<(), String> {
+    let stored = crate::secrets::values(config_dir).map_err(|error| error.to_string())?;
+    for (id, declaration) in declarations.iter_mut() {
+        let Some(fields) = declaration.as_object_mut() else {
+            continue;
+        };
+        for field in ["headers", "env"] {
+            let Some(Value::Object(entries)) = fields.get_mut(field) else {
+                continue;
+            };
+            for value in entries.values_mut() {
+                let Some(text) = value.as_str() else {
+                    continue;
+                };
+                if text.contains("{secret:") {
+                    *value = Value::String(substitute_secrets(id, field, text, &stored)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn substitute_secrets(
+    id: &str,
+    field: &str,
+    text: &str,
+    stored: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    const MARKER: &str = "{secret:";
+    let mut resolved = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(MARKER) {
+        resolved.push_str(&rest[..start]);
+        rest = &rest[start + MARKER.len()..];
+        let end = rest
+            .find('}')
+            .ok_or_else(|| format!("{id}: \"{field}\" has an unterminated secret reference"))?;
+        let name = &rest[..end];
+        if !crate::secrets::valid_name(name) {
+            return Err(format!(
+                "{id}: \"{field}\" has an invalid secret reference name"
+            ));
+        }
+        let value = stored.get(name).ok_or_else(|| {
+            format!("{id}: \"{field}\" names the secret {name}, which is not set")
+        })?;
+        resolved.push_str(value);
+        rest = &rest[end + 1..];
+    }
+    resolved.push_str(rest);
+    Ok(resolved)
 }
 
 /// The persona a service runs for: its definition in `roster`, and where its gate reads its
@@ -466,14 +531,57 @@ mod tests {
             r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp"},"url":"https://secret/"}}"#,
             r#"{"cf":{"withnav":"secret"}}"#,
         ] {
-            std::fs::write(&path, bad).unwrap();
+            let sentinel = bad.replace("secret", "LEAK");
+            std::fs::write(&path, &sentinel).unwrap();
             let Err(error) = scope(dir.path(), &[], &[]) else {
-                panic!("{bad} was accepted");
+                panic!("{sentinel} was accepted");
             };
             let error = error.to_string();
-            assert!(!error.contains("secret"), "{error}");
+            assert!(!error.contains("LEAK"), "{error}");
             assert!(error.contains("cf:") || error.contains("tb:"), "{error}");
-            assert!(catalog_scope(dir.path()).is_err(), "{bad}");
+            assert!(catalog_scope(dir.path()).is_err(), "{sentinel}");
         }
+    }
+
+    fn store_secret(config_dir: &Path, name: &str, value: &str) {
+        let mut secrets = serde_json::Map::new();
+        secrets.insert(
+            name.to_owned(),
+            serde_json::json!({"value": value, "set_at": "2026-12-20T00:00:00Z"}),
+        );
+        let path = config_dir.join("secrets.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({"version": 1, "secrets": secrets}).to_string(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    // Given a declaration whose header names a stored secret
+    // When a persona's scope is built before and after that secret is stored
+    // Then it is refused naming the server and the missing secret, and accepted once stored
+    #[test]
+    fn a_secret_reference_is_resolved_and_a_missing_one_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"Bearer {secret:cf_token}"}}}}"#,
+        )
+        .unwrap();
+        let Err(error) = scope(dir.path(), &[grant("cf", "browse")], &[]) else {
+            panic!("a missing secret was accepted");
+        };
+        let error = error.to_string();
+        assert!(error.contains("cf_token"), "{error}");
+        assert!(error.contains("cf:"), "{error}");
+        assert!(!error.contains("cf_token_value"), "{error}");
+        store_secret(dir.path(), "cf_token", "cf_token_value");
+        assert!(scope(dir.path(), &[grant("cf", "browse")], &[]).is_ok());
+        assert!(catalog_scope(dir.path()).is_ok());
     }
 }

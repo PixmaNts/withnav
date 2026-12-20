@@ -221,6 +221,26 @@ pub struct AdminKeyRequest {
     pub api_key: String,
 }
 
+/// One named secret as the owner's screen lists it: never its value.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminSecret {
+    pub name: String,
+    pub set_at: String,
+}
+
+/// The owner's named secrets, never their values.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminSecrets {
+    pub items: Vec<AdminSecret>,
+}
+
+/// Storing one named secret's value once; the value is never echoed back or returned.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminSecretRequest {
+    pub value: String,
+}
+
 /// The outcome of a key write: the new state, never the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {

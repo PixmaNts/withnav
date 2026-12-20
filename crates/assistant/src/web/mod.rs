@@ -96,6 +96,8 @@ const ADMIN_CATALOGUE: &str = "/api/v1/admin/catalogue";
 const ADMIN_ASSIGNMENTS: &str = "/api/v1/admin/assignments";
 const ADMIN_KEY: &str = "/api/v1/admin/providers/{id}/key";
 const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
+const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
+const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
@@ -148,6 +150,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_ASSIGNMENTS, Class::Owner),
     route("POST", ADMIN_KEY, Class::Owner),
     route("POST", ADMIN_KEY_CLEAR, Class::Owner),
+    route("GET", ADMIN_SECRETS, Class::Owner),
+    route("PUT", ADMIN_SECRET, Class::Owner),
+    route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
@@ -232,6 +237,8 @@ pub struct HostState {
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// The inbound mail intake `serve` runs, when configured.
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
+    /// The assistant's configuration directory, where the owner's named secrets live.
+    config_dir: Option<PathBuf>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
@@ -263,6 +270,7 @@ impl HostState {
             owner_turns: Default::default(),
             auto_turns: Default::default(),
             mail_intake: None,
+            config_dir: None,
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
         })
@@ -277,6 +285,12 @@ impl HostState {
     /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
     pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
         self.mail_intake = Some(info);
+        self
+    }
+
+    /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
+    pub fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
+        self.config_dir = Some(config_dir);
         self
     }
 
@@ -338,6 +352,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_ASSIGNMENTS) => post(admin::write_assignments),
         ("POST", ADMIN_KEY) => post(admin::store_key),
         ("POST", ADMIN_KEY_CLEAR) => post(admin::clear_key),
+        ("GET", ADMIN_SECRETS) => get(admin::list_secrets),
+        ("PUT", ADMIN_SECRET) => put(admin::put_secret),
+        ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),

@@ -12,7 +12,8 @@
 //! making a missing key impossible to diagnose.
 
 use assistant_api::admin::{
-    AdminAssignmentsRequest, AdminCatalogueRequest, AdminKeyRequest, AdminKeyStored, AdminState,
+    AdminAssignmentsRequest, AdminCatalogueRequest, AdminKeyRequest, AdminKeyStored,
+    AdminSecretRequest, AdminSecrets, AdminState,
 };
 use assistant_engine::{AdminKeyOutcome, AdminWrite};
 use axum::Json;
@@ -39,6 +40,8 @@ use super::{HostState, problem};
 const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 /// A key is far shorter than this; a longer body is not one.
 const MAX_KEY_BYTES: usize = 8 * 1024;
+/// One secret value, even fully escaped in JSON, fits well under this.
+const MAX_SECRET_BODY_BYTES: usize = 32 * 1024;
 
 /// `GET /api/v1/admin`: the whole administration state.
 pub(super) async fn state(State(state): State<HostState>) -> Response {
@@ -161,6 +164,97 @@ pub(super) async fn clear_key(
             problem::internal()
         }
     }
+}
+
+/// `GET /api/v1/admin/secrets`: the owner's named secrets, names and set times only.
+pub(super) async fn list_secrets(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.as_deref() else {
+        return problem::internal();
+    };
+    match crate::secrets::list(config_dir) {
+        Ok(items) => Json(AdminSecrets { items }).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "listing the owner's named secrets failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `PUT /api/v1/admin/secrets/{name}`: store one named secret's value once.
+pub(super) async fn put_secret(
+    State(state): State<HostState>,
+    name: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Some(config_dir) = state.config_dir.as_deref() else {
+        return problem::internal();
+    };
+    let Ok(Path(name)) = name else {
+        return invalid_secret_field("name", "the secret name is not valid");
+    };
+    if !crate::secrets::valid_name(&name) {
+        return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SECRET_BODY_BYTES || !json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminSecretRequest>(&body) else {
+        return problem::malformed();
+    };
+    if !crate::secrets::valid_value(&request.value) {
+        return invalid_secret_field("value", "the secret value must be 1 to 4096 bytes");
+    }
+    match crate::secrets::set(config_dir, &name, &request.value) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(crate::secrets::SecretError::InvalidName) => {
+            invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
+        }
+        Err(crate::secrets::SecretError::InvalidValue) => {
+            invalid_secret_field("value", "the secret value must be 1 to 4096 bytes")
+        }
+        Err(error) => {
+            tracing::error!(%error, "storing a named secret failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `DELETE /api/v1/admin/secrets/{name}`: forget one named secret.
+pub(super) async fn delete_secret(
+    State(state): State<HostState>,
+    name: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Some(config_dir) = state.config_dir.as_deref() else {
+        return problem::internal();
+    };
+    let Ok(Path(name)) = name else {
+        return invalid_secret_field("name", "the secret name is not valid");
+    };
+    if !crate::secrets::valid_name(&name) {
+        return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    match crate::secrets::remove(config_dir, &name) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => problem::not_found(),
+        Err(crate::secrets::SecretError::InvalidName) => {
+            invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
+        }
+        Err(error) => {
+            tracing::error!(%error, "removing a named secret failed");
+            problem::internal()
+        }
+    }
+}
+
+fn invalid_secret_field(field: &str, message: &str) -> Response {
+    problem::problem(
+        StatusCode::BAD_REQUEST,
+        "invalid",
+        vec![diagnostic(field, message)],
+    )
 }
 
 /// `GET /api/v1/admin/providers/{id}/models`: what the connection announces.

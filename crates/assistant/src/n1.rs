@@ -13,10 +13,15 @@ use assistant_n1_worker::{ErrorCode, Limits, Reply, Task, supervisor::Supervisor
 /// The binary name the worker is installed under, next to the `assistant` executable.
 const WORKER_BIN: &str = "assistant-n1-worker";
 
+/// The refusal when the executable's own path cannot be read: no worker is looked for in
+/// an ancestor folder, the working directory or `PATH`.
+const UNLOCATED: &str = "the N1 worker binary cannot be located beside the assistant executable: the executable's own path is unavailable";
+
 /// A worker at a path the host chose.
 #[derive(Clone, Debug)]
 pub struct HostTransform {
-    supervisor: Supervisor,
+    /// `None` when the executable's own folder cannot be known: nothing is run then.
+    supervisor: Option<Supervisor>,
 }
 
 impl HostTransform {
@@ -24,40 +29,40 @@ impl HostTransform {
     /// [`available`](Self::available), never replaced.
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
-            supervisor: Supervisor::new(path),
+            supervisor: Some(Supervisor::new(path)),
         }
     }
 
-    /// The worker installed next to the `assistant` executable. In a release install both sit in
-    /// the same directory, so the executable's own directory is probed first. An integration-test
-    /// binary lives one directory deeper (`target/debug/deps/<test>-<hash>`), so its parent — one
-    /// level up — is probed second; under a caching build wrapper the test binary sits deeper
-    /// still (`target/debug/build/<crate>/<hash>/out/`), covered by walking up a few ancestors.
-    /// The closest worker found wins; none means [`available`](Self::available) reports the
-    /// executable's own directory, which is where the binary is expected to be installed.
+    /// The worker installed beside the `assistant` executable, and only there. The worker is
+    /// the confinement boundary for user programs: no ancestor folder, working directory,
+    /// `PATH` entry or environment variable can choose another binary, and an absent sibling
+    /// is reported by [`available`](Self::available) without searching anywhere else.
     pub fn next_to_exe() -> Self {
-        let exe = std::env::current_exe().ok();
-        let mut probe = exe.as_deref().and_then(Path::parent);
-        for _ in 0..8 {
-            let Some(dir) = probe else { break };
-            let candidate = dir.join(WORKER_BIN);
-            if candidate.is_file() {
-                return Self::at(candidate);
-            }
-            probe = dir.parent();
+        match std::env::current_exe() {
+            Ok(exe) => Self::beside(&exe),
+            Err(_) => Self::unlocated(),
         }
-        Self::at(
-            exe.as_deref()
-                .and_then(Path::parent)
-                .map(|dir| dir.join(WORKER_BIN))
-                .unwrap_or_else(|| PathBuf::from(WORKER_BIN)),
-        )
+    }
+
+    /// The worker beside `exe`, in the executable's own folder.
+    fn beside(exe: &Path) -> Self {
+        match exe.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            Some(dir) => Self::at(dir.join(WORKER_BIN)),
+            None => Self::unlocated(),
+        }
+    }
+
+    fn unlocated() -> Self {
+        Self { supervisor: None }
     }
 }
 
 impl TransformRunner for HostTransform {
     fn available(&self) -> Result<(), String> {
-        let path = self.supervisor.worker();
+        let Some(supervisor) = &self.supervisor else {
+            return Err(UNLOCATED.into());
+        };
+        let path = supervisor.worker();
         match std::fs::metadata(path) {
             Ok(metadata) if metadata.is_file() => Ok(()),
             Ok(_) => Err(format!(
@@ -72,6 +77,12 @@ impl TransformRunner for HostTransform {
     }
 
     fn run(&self, request: TransformRequest) -> TransformReply {
+        let Some(supervisor) = &self.supervisor else {
+            return TransformReply::Failed {
+                code: TransformError::Unavailable,
+                message: UNLOCATED.into(),
+            };
+        };
         let task = Task {
             source: request.source,
             program: request.program,
@@ -81,7 +92,7 @@ impl TransformRunner for HostTransform {
                 output_bytes: request.output_bytes,
             },
         };
-        match self.supervisor.run(&task) {
+        match supervisor.run(&task) {
             Ok(reply) => map_reply(reply),
             // The binary disappeared since `available` last held: no spawn is possible, and no
             // in-process substitute stands in. Any other spawn error is a broken worker.
@@ -93,6 +104,30 @@ impl TransformRunner for HostTransform {
                 code: TransformError::WorkerCrashed,
                 message: error.to_string(),
             },
+        }
+    }
+}
+
+/// The built worker located from the test executable's own build folder. Test code uses this
+/// instead of [`HostTransform::next_to_exe`], whose production lookup only accepts the sibling
+/// beside the `assistant` executable.
+#[cfg(test)]
+pub(crate) fn test_worker() -> HostTransform {
+    let exe = std::env::current_exe().expect("the test executable path");
+    let mut dir = exe
+        .parent()
+        .expect("the test executable has a folder")
+        .to_path_buf();
+    loop {
+        let candidate = dir.join(WORKER_BIN);
+        if candidate.is_file() {
+            return HostTransform::at(candidate);
+        }
+        if !dir.pop() {
+            panic!(
+                "the built {WORKER_BIN} was not found above {}",
+                exe.display()
+            );
         }
     }
 }
@@ -121,5 +156,56 @@ fn map_error(code: ErrorCode) -> TransformError {
         ErrorCode::MemoryLimit => TransformError::MemoryLimit,
         ErrorCode::OutputLimit => TransformError::OutputLimit,
         ErrorCode::WorkerCrashed => TransformError::WorkerCrashed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given an executable relocated to a temp folder with a worker in an ancestor folder
+    // When the worker beside the executable is resolved
+    // Then only the sibling path is considered: an ancestor worker is not used and the
+    //   missing sibling is named; a sibling worker is used
+    #[test]
+    fn the_worker_is_only_looked_for_beside_the_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let bin = root.join("relocated/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("assistant");
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(root.join(WORKER_BIN), "").unwrap();
+        let beside = HostTransform::beside(&exe);
+        let Err(error) = beside.available() else {
+            panic!("an ancestor worker was used");
+        };
+        let sibling = bin.join(WORKER_BIN);
+        assert!(error.contains(&sibling.display().to_string()), "{error}");
+        std::fs::write(&sibling, "").unwrap();
+        assert!(HostTransform::beside(&exe).available().is_ok());
+    }
+
+    // Given an executable whose own path cannot be known
+    // When the worker beside it is resolved
+    // Then it fails closed: no worker is available and no transform runs
+    #[test]
+    fn a_worker_without_the_executable_path_fails_closed() {
+        let unlocated = HostTransform::unlocated();
+        assert!(unlocated.available().is_err());
+        let reply = unlocated.run(TransformRequest {
+            source: serde_json::json!({}),
+            program: "1".into(),
+            cpu_ms: 100,
+            memory_bytes: 1024 * 1024,
+            output_bytes: 1024,
+        });
+        assert!(matches!(
+            reply,
+            TransformReply::Failed {
+                code: TransformError::Unavailable,
+                ..
+            }
+        ));
     }
 }

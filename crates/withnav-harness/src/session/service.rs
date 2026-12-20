@@ -1333,7 +1333,27 @@ impl Service {
     /// decided at each call.
     pub fn advertised_tools(&self, id: SessionId) -> Option<Vec<String>> {
         let handle = self.handle(id)?;
-        (handle.lifecycle == Lifecycle::Active).then(|| handle.status.offer())
+        (handle.lifecycle == Lifecycle::Active).then(|| {
+            let host = self.host();
+            let role = handle.status.selection.current();
+            let session = id.to_string();
+            handle
+                .status
+                .offer()
+                .into_iter()
+                .filter(|tool| {
+                    host.offers(&crate::agent::host::GateQuery {
+                        session: &session,
+                        agent: Some(role.id.as_str()),
+                        point: crate::agent::host::GatePoint::Offer,
+                        call_id: None,
+                        tool,
+                        args: &serde_json::Value::Null,
+                        target: None,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// A clone of the session's handle, for routing without holding the

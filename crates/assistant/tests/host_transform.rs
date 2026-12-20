@@ -4,10 +4,13 @@
 //! temporary home; the worker's clock and entropy are configured away, so `now` and unseeded
 //! `random` are unavailable inside the sandbox.
 //!
-//! The `assistant-n1-worker` binary must be built before these tests run: the host resolves it
-//! next to the `assistant` executable, never from an in-process interpreter. From an unpacked
-//! `cargo test` run that means `target/debug/assistant-n1-worker`, one directory above the test
-//! binary.
+//! The `assistant-n1-worker` binary must be built before these tests run: production resolves
+//! it only beside the `assistant` executable, never from an in-process interpreter, so these
+//! tests locate the built binary from the test executable's own build folder and pass it to
+//! `HostTransform::at`.
+
+#[path = "support/worker.rs"]
+mod worker;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,7 +114,7 @@ async fn note_run(engine: &Engine, reference: &str, text: &str) -> String {
 async fn a_note_runs_through_the_real_worker_and_decides_on_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_home(&dir.path().join("engine.db"));
-    engine.set_transform_runner(Arc::new(assistant::n1::HostTransform::next_to_exe()));
+    engine.set_transform_runner(Arc::new(worker::test_worker()));
     approve(&engine, &workflow()).await;
 
     let run_id = note_run(&engine, "real", "deux mots").await;
@@ -136,7 +139,7 @@ async fn a_note_runs_through_the_real_worker_and_decides_on_its_result() {
 async fn a_raising_program_fails_the_run_as_a_sandbox_error() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_home(&dir.path().join("engine.db"));
-    engine.set_transform_runner(Arc::new(assistant::n1::HostTransform::next_to_exe()));
+    engine.set_transform_runner(Arc::new(worker::test_worker()));
     let mut definition = workflow();
     definition["steps"][0]["transform"]["program"] = json!("source['absent']");
     approve(&engine, &definition).await;
@@ -153,7 +156,7 @@ async fn a_raising_program_fails_the_run_as_a_sandbox_error() {
 async fn a_looping_program_hits_the_time_limit_quickly() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_home(&dir.path().join("engine.db"));
-    engine.set_transform_runner(Arc::new(assistant::n1::HostTransform::next_to_exe()));
+    engine.set_transform_runner(Arc::new(worker::test_worker()));
     let mut definition = workflow();
     definition["steps"][0]["transform"]["program"] = json!("while True:\n    pass\n");
     definition["steps"][0]["transform"]["limits"] = json!({"cpu_ms": 100});
@@ -179,7 +182,7 @@ async fn a_looping_program_hits_the_time_limit_quickly() {
 async fn a_result_outside_the_declared_shape_fails_as_transform_result_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_home(&dir.path().join("engine.db"));
-    engine.set_transform_runner(Arc::new(assistant::n1::HostTransform::next_to_exe()));
+    engine.set_transform_runner(Arc::new(worker::test_worker()));
     let mut definition = workflow();
     definition["steps"][0]["transform"]["program"] = json!("{'n': 'pas un entier'}");
     approve(&engine, &definition).await;

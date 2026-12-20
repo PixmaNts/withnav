@@ -708,6 +708,113 @@ async fn only_an_owner_coordinator_gets_the_engine_writes() {
     }
 }
 
+// Given an owner host whose Coordinator is granted the engine's writes
+// When a task conversation is marked unattended before its turn, while the owner's own
+//   conversation runs in the same host
+// Then the task conversation's advertised tools and the tools sent to the model exclude
+//   task_create, workflow_propose and source_propose, a call is still refused by host policy,
+//   and the owner's own conversation still offers them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_conversation_is_not_offered_the_engine_writes() {
+    let (home, model) = Home::new(Presence::Owner, None).await;
+    let service = home.host.service(Persona::Coordinator).unwrap().clone();
+    let root = home.root(Persona::Coordinator);
+    let task_id = service
+        .create_session_as(&root, None, false, Some(Persona::Coordinator.id()))
+        .await
+        .unwrap();
+    home.host
+        .core()
+        .files
+        .get(&Persona::Coordinator)
+        .unwrap()
+        .mark_unattended(&task_id.to_string());
+    let reply = home
+        .host
+        .converse(
+            Persona::Coordinator,
+            Some(task_id),
+            &OwnerText::authenticated("hello"),
+            TIMEOUT,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.session_id, task_id);
+    let writes = [
+        crate::engine_tools::TASK_CREATE,
+        crate::engine_tools::WORKFLOW_PROPOSE,
+        crate::engine_tools::SOURCE_PROPOSE,
+    ];
+    let advertised = service.advertised_tools(task_id).unwrap();
+    assert!(
+        advertised.iter().any(|name| name == "read"),
+        "the task conversation lost its tools: {advertised:?}"
+    );
+    for write in writes {
+        assert!(
+            !advertised.iter().any(|name| name == write),
+            "the task conversation advertised {write}: {advertised:?}"
+        );
+    }
+    let task_request = support::model_requests(&model)
+        .await
+        .last()
+        .cloned()
+        .expect("the task turn reached the model");
+    let model_tools = support::offered(&task_request);
+    for write in writes {
+        assert!(
+            !model_tools.iter().any(|name| name == write),
+            "the task model request offered {write}: {model_tools:?}"
+        );
+    }
+    let refused = home
+        .call(
+            Persona::Coordinator,
+            Some(task_id),
+            crate::engine_tools::SOURCE_PROPOSE,
+            &json!({"definition": "{}"}),
+        )
+        .await;
+    assert_floor(
+        &home,
+        Persona::Coordinator,
+        &refused,
+        "source_propose in a task conversation",
+    )
+    .await;
+
+    let owner = home
+        .host
+        .converse(
+            Persona::Coordinator,
+            None,
+            &OwnerText::authenticated("hello"),
+            TIMEOUT,
+        )
+        .await
+        .unwrap();
+    let advertised = service.advertised_tools(owner.session_id).unwrap();
+    for write in writes {
+        assert!(
+            advertised.iter().any(|name| name == write),
+            "the owner conversation lacks {write}: {advertised:?}"
+        );
+    }
+    let owner_request = support::model_requests(&model)
+        .await
+        .last()
+        .cloned()
+        .expect("the owner turn reached the model");
+    let model_tools = support::offered(&owner_request);
+    for write in writes {
+        assert!(
+            model_tools.iter().any(|name| name == write),
+            "the owner model request lacks {write}: {model_tools:?}"
+        );
+    }
+}
+
 // Given Budget's service composed for this test only with a subagent (no shipped persona can
 //   delegate), and a child started from an owner conversation
 // When the child writes into the configured scratch folder, a temporary folder and the

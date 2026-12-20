@@ -312,41 +312,10 @@ impl ToolGate for GrantGate {
                 ));
             }
         }
-        let presence = files
-            .as_ref()
-            .map_or(Presence::Unattended, |f| f.presence_in(query.session));
-        let delegated = files.as_ref().is_some_and(|f| presence != f.presence());
-        if delegated {
-            // A turn delegated in the owner's service: nobody is there to answer a question,
-            // and no engine write is made for the owner.
-            if query.point == GatePoint::Yield {
-                return GateVerdict::Refuse(
-                    "the owner is not in this conversation and cannot answer; say what you need \
-                     in your answer instead"
-                        .into(),
-                );
-            }
-            if crate::engine_tools::WRITES.contains(&query.tool) {
-                return GateVerdict::Refuse(format!(
-                    "{} is made only in the owner's own conversations",
-                    query.tool
-                ));
-            }
+        if let Some(reason) = session_refusal(files.as_deref(), query) {
+            return GateVerdict::Refuse(reason);
         }
-        if OUTSIDE_TOOLS.contains(&query.tool)
-            || crate::delegation::TOOLS.contains(&query.tool)
-            || crate::memory_tool::TOOLS.contains(&query.tool)
-            || crate::note_runs::TOOLS.contains(&query.tool)
-        {
-            // A shell or a fetch reaches past the persona's files, a delegation starts another
-            // persona's turn: only in the owner's own conversation. There the harness's
-            // permission flow decides as it does in nav.
-            if presence != Presence::Owner {
-                return GateVerdict::Refuse(format!(
-                    "{} runs only in the owner's own conversations",
-                    query.tool
-                ));
-            }
+        if query.point == GatePoint::Offer {
             return GateVerdict::Run;
         }
         if !FILE_TOOLS.contains(&query.tool) {
@@ -361,6 +330,56 @@ impl ToolGate for GrantGate {
             Some(reason) => GateVerdict::Refuse(reason),
         }
     }
+
+    /// The offer uses the same session rule as the call-time gate: a tool the session would
+    /// always be refused is not offered to its model. Grants and arguments are not judged
+    /// here, since the frozen ceiling already decides what a session holds.
+    fn offers(&self, query: &GateQuery<'_>) -> bool {
+        let Some(PersonaPolicy { files, .. }) = &self.persona else {
+            return false;
+        };
+        session_refusal(files.as_deref(), query).is_none()
+    }
+}
+
+/// The refusal of `query` that follows from where the conversation runs and what the tool
+/// reaches, before any argument: the one rule for the offer and the call-time gate alike.
+fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option<String> {
+    let presence = files.map_or(Presence::Unattended, |f| f.presence_in(query.session));
+    let delegated = files.is_some_and(|f| presence != f.presence());
+    if delegated {
+        // A turn delegated in the owner's service: nobody is there to answer a question, and
+        // no engine write is made for the owner.
+        if query.point == GatePoint::Yield {
+            return Some(
+                "the owner is not in this conversation and cannot answer; say what you need \
+                 in your answer instead"
+                    .into(),
+            );
+        }
+        if crate::engine_tools::WRITES.contains(&query.tool) {
+            return Some(format!(
+                "{} is made only in the owner's own conversations",
+                query.tool
+            ));
+        }
+    }
+    if OUTSIDE_TOOLS.contains(&query.tool)
+        || crate::delegation::TOOLS.contains(&query.tool)
+        || crate::memory_tool::TOOLS.contains(&query.tool)
+        || crate::note_runs::TOOLS.contains(&query.tool)
+    {
+        // A shell or a fetch reaches past the persona's files, a delegation starts another
+        // persona's turn: only in the owner's own conversation. There the harness's permission
+        // flow decides as it does in nav.
+        if presence != Presence::Owner {
+            return Some(format!(
+                "{} runs only in the owner's own conversations",
+                query.tool
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -72,6 +72,9 @@ impl ToolCeiling {
 /// Where a [`ToolGate`] is consulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatePoint {
+    /// Before a tool is offered to the model, in a request or the live offer list: a refusal
+    /// hides it from both. The call-time points still judge every action.
+    Offer,
     /// Before the permission decision runs: no question is asked, no decision recorded, no
     /// skill validated or loaded for a call refused here.
     Admission,
@@ -118,6 +121,13 @@ pub enum GateVerdict {
 /// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
 pub trait ToolGate: Send + Sync + std::fmt::Debug {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
+
+    /// Whether `tool` may be offered in this session, before a call exists. The default asks
+    /// [`Self::check`] at the offer point; a host may narrow it to the session rule its
+    /// call-time check shares, without the argument or grant checks.
+    fn offers(&self, query: &GateQuery<'_>) -> bool {
+        self.check(query) == GateVerdict::Run
+    }
 }
 
 /// A host's session composition. Cheap to share behind an `Arc`.
@@ -159,6 +169,11 @@ impl HostComposition {
 
     pub fn permits(&self, tool: &str) -> bool {
         self.tools.permits(tool)
+    }
+
+    /// Whether the host's gate offers `query.tool` in `query.session`; true with no gate.
+    pub fn offers(&self, query: &GateQuery<'_>) -> bool {
+        self.gate.as_ref().is_none_or(|gate| gate.offers(query))
     }
 
     /// The gate's refusal of `query`, worded for the model; `None` when it may run or when the

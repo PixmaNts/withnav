@@ -263,6 +263,22 @@ impl AgentActor {
             })
     }
 
+    /// Whether `name` is offered to the model as `role`: installed and allowed for the role,
+    /// and not refused at the host gate's offer point. A hidden tool still reaches the
+    /// call-time gate when a model calls it directly, where the same rule refuses it.
+    pub fn tool_offered_for_role(&self, name: &str, role: Option<&AgentDefinition>) -> bool {
+        self.tool_allowed_for_role(name, role)
+            && self.host.offers(&super::host::GateQuery {
+                session: &self.permission_session,
+                agent: role.map(|role| role.id.as_str()),
+                point: super::host::GatePoint::Offer,
+                call_id: None,
+                tool: name,
+                args: &serde_json::Value::Null,
+                target: None,
+            })
+    }
+
     /// Read-only follows the known child access exclusions, including session
     /// control and the navigator's intent writer. Unknown installed tools keep
     /// their declared policy; they are not guessed to be mutations by name.
@@ -275,7 +291,7 @@ impl AgentActor {
         role: Option<&AgentDefinition>,
     ) -> Vec<crate::provider::openai::ToolDef> {
         self.registry
-            .schemas_filtered(|name| self.tool_allowed_for_role(name, role))
+            .schemas_filtered(|name| self.tool_offered_for_role(name, role))
     }
 
     pub fn effective_skills_catalog(&self) -> Option<&str> {

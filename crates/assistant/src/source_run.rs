@@ -164,7 +164,6 @@ fn project_payload(result: &Value, payload_schema: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::n1::HostTransform;
     use crate::source_fetch::{LoopbackHttp, MAX_BODY_BYTES, fetch_once, serve_loopback};
     use assistant_api::web::RunQuery;
     use assistant_engine::cards::Surface;
@@ -182,7 +181,7 @@ mod tests {
     fn open_engine(path: &Path) -> Engine {
         let engine = Engine::open(path).unwrap();
         engine.set_personas(["coordinator", "budget"]);
-        let worker = HostTransform::next_to_exe();
+        let worker = crate::n1::test_worker();
         if let Err(reason) = worker.available() {
             panic!("the N1 worker is unavailable for the source run tests: {reason}");
         }

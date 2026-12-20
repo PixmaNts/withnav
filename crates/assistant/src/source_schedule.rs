@@ -128,7 +128,6 @@ pub(crate) async fn run_source_schedule(engine: Engine) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::n1::HostTransform;
     use crate::source_fetch::{LoopbackHttp, fetch_once, serve_loopback};
     use assistant_api::web::RunQuery;
     use assistant_engine::cards::Surface;
@@ -192,7 +191,7 @@ mod tests {
     fn engine_at(path: &std::path::Path, clock: Arc<TestClock>) -> Engine {
         let engine = Engine::open_with_clock(path, clock).unwrap();
         engine.set_personas(["coordinator", "budget"]);
-        let worker = HostTransform::next_to_exe();
+        let worker = crate::n1::test_worker();
         if let Err(reason) = worker.available() {
             panic!("the N1 worker is unavailable for the source schedule tests: {reason}");
         }

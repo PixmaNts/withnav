@@ -3188,7 +3188,7 @@ async fn preview_refusals_match_the_answer_route() {
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
-    let cases: Vec<(Vec<(&str, &str)>, StatusCode, &str)> = vec![
+    let cases = [
         (vec![], StatusCode::UNAUTHORIZED, "unauthenticated"),
         (with_bearer, StatusCode::FORBIDDEN, "owner_only"),
         (no_csrf, StatusCode::FORBIDDEN, "csrf"),

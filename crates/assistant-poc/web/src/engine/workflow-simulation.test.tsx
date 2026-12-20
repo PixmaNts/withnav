@@ -80,6 +80,58 @@ describe("prévisualisation d’une modification de workflow", () => {
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-notes" }), "approve")
   })
 
+  it("garde l’ordre du rapport pour les événements prévisualisés", async () => {
+    const events = [
+      { admission_sequence: 9, occurred: "2026-12-09T09:30:00Z", kind: "owner.note", outcome: { state: "completed" }, outputs: [], tasks: [], seen: [], truncated: false },
+      { admission_sequence: 4, occurred: "2026-12-09T08:30:00Z", kind: "owner.note", outcome: { state: "completed" }, outputs: [], tasks: [], seen: [], truncated: false },
+      { admission_sequence: 7, occurred: "2026-12-09T09:00:00Z", kind: "owner.note", outcome: { state: "completed" }, outputs: [], tasks: [], seen: [], truncated: false },
+    ]
+    vi.stubGlobal("fetch", vi.fn(async () => json(report({ events }))))
+    render(<CardView card={modificationCard()} onAnswer={async () => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
+    await waitFor(() => expect(document.querySelector("[data-preview-panel]")).toBeTruthy())
+    const rendered = [...document.querySelectorAll("[data-preview-event]")]
+    expect(rendered.map((node) => node.getAttribute("data-preview-event"))).toEqual(["9", "4", "7"])
+  })
+
+  it("annonce pour un déclencheur clock que seules les actions sont rejouées", async () => {
+    const clockBase = { ...baseDefinition, subscribe: [{ event: "clock.cron@1", expression: "0 8 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
+    const clockCandidate = { ...candidate, subscribe: [{ event: "clock.cron@1", expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
+    vi.stubGlobal("fetch", vi.fn(async () => json(report({ events: [] }))))
+    render(<CardView card={modificationCard(clockCandidate, clockBase)} onAnswer={async () => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
+    await waitFor(() => expect(document.querySelector("[data-preview-actions-only]")).toBeTruthy())
+    expect(document.body.textContent).toContain("Rejoue les événements passés pour tester les actions, pas le nouvel horaire / déclencheur")
+  })
+
+  it("laisse Activer et Refuser disponibles pendant et après une prévisualisation", async () => {
+    let release: ((response: Response) => void) | null = null
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { release = resolve })))
+    const answer = vi.fn(async () => {})
+    render(<CardView card={modificationCard()} onAnswer={answer} />)
+    const activate = screen.getByRole("button", { name: "Activer notes version 2" }) as HTMLButtonElement
+    const refuse = screen.getByRole("button", { name: "Refuser notes version 2" }) as HTMLButtonElement
+    fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
+    expect(activate.disabled).toBe(false)
+    expect(refuse.disabled).toBe(false)
+    release!(json(report()))
+    await waitFor(() => expect(document.querySelector("[data-preview-panel]")).toBeTruthy())
+    expect(activate.disabled).toBe(false)
+    expect(refuse.disabled).toBe(false)
+    fireEvent.click(activate)
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-notes" }), "approve")
+  })
+
+  it("retire le panneau affiché quand le binding change", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(report())))
+    const { rerender } = render(<CardView card={modificationCard()} onAnswer={async () => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
+    await waitFor(() => expect(document.querySelector("[data-preview-panel]")).toBeTruthy())
+    rerender(<CardView card={modificationCard(candidate, baseDefinition, "d".repeat(64))} onAnswer={async () => {}} />)
+    expect(document.querySelector("[data-preview-panel]")).toBeNull()
+    expect(screen.queryByText(/Simulé sur l'état du/)).toBeNull()
+  })
+
   it("dit qu’aucun événement passé n’existe, nomme les données indisponibles et marque les résultats tronqués", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ events: [] }))))
     render(<CardView card={modificationCard()} onAnswer={async () => {}} />)

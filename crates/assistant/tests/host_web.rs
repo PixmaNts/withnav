@@ -2827,6 +2827,131 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     assert_eq!(limited["truncated"], false);
 }
 
+// Given an active note workflow and a pending modification whose task step creates a task from
+//   planted title and data text while a retained note payload carries a third planted string
+// When the paired owner previews the modification
+// Then the response omits all three planted strings and carries no task title, data or
+//   description fields, while tasks, runs, the workflow's active version and the card stay as
+//   they were; approving the card afterwards still activates the proposed version
+#[tokio::test]
+async fn preview_hides_planted_private_text_and_leaves_live_state_until_approval() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let active = note_preview_workflow(
+        "notes",
+        json!({"text": {"type": "string"}}),
+        json!([{"id": "emit", "output": {"text": "'ok'"}}]),
+    );
+    activate_engine_workflow(&host, &active).await;
+    const PAYLOAD_MARKER: &str = "ZZQ-payload-marker-7391";
+    const TITLE_MARKER: &str = "ZZQ-title-marker-8842";
+    const DATA_MARKER: &str = "ZZQ-data-marker-5517";
+    host.engine
+        .run_owner_note("notes", "R-1", PAYLOAD_MARKER, None)
+        .await
+        .unwrap();
+    let candidate = note_preview_workflow(
+        "notes",
+        json!({"saved": {"type": "string"}}),
+        json!([
+            {"id": "made", "task": {"create": {
+                "assignee": "owner", "title": format!("'{TITLE_MARKER}'"), "category": "notes",
+                "data": {"text": format!("'{DATA_MARKER}'")}
+            }}},
+            {"id": "out", "output": {"saved": "'ok'"}}
+        ]),
+    );
+    let card = propose_engine_workflow(&host, &candidate).await;
+    let tasks_before: Vec<String> = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    let runs_before: Vec<String> = host
+        .engine
+        .runs(&assistant_api::web::RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|run| run.id)
+        .collect();
+    let workflow_before = host.engine.workflow("notes").unwrap().unwrap();
+    let response = host
+        .send(
+            "POST",
+            &format!("/api/v1/cards/{}/preview", card.id),
+            &json!({"binding": card.binding}).to_string(),
+            &owner,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    for marker in [PAYLOAD_MARKER, TITLE_MARKER, DATA_MARKER] {
+        assert!(!text.contains(marker), "leaked {marker}: {text}");
+    }
+    for field in ["\"title\"", "\"data\"", "\"description\""] {
+        assert!(!text.contains(field), "leaked {field}: {text}");
+    }
+    let preview: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(preview["events"].as_array().unwrap().len(), 1);
+    let tasks_after: Vec<String> = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    let runs_after: Vec<String> = host
+        .engine
+        .runs(&assistant_api::web::RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|run| run.id)
+        .collect();
+    assert_eq!(tasks_after, tasks_before);
+    assert_eq!(runs_after, runs_before);
+    let workflow_after = host.engine.workflow("notes").unwrap().unwrap();
+    assert_eq!(
+        workflow_after.item.active_version,
+        workflow_before.item.active_version
+    );
+    assert_eq!(
+        workflow_after.definition_hash,
+        workflow_before.definition_hash
+    );
+    assert_eq!(card_row(&host, &card.id), pending());
+    let approved = host
+        .send(
+            "POST",
+            &format!("/api/v1/cards/{}/answer", card.id),
+            &json!({"option": "approve", "binding": card.binding}).to_string(),
+            &owner,
+        )
+        .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(json_body(approved).await["state"], "approved");
+    assert_eq!(
+        host.engine
+            .workflow("notes")
+            .unwrap()
+            .unwrap()
+            .item
+            .active_version,
+        Some(2)
+    );
+}
+
 // Given a pending workflow modification, a creation card, an answered card and an expired card
 // When the paired owner previews them with wrong credentials, a missing CSRF header or Origin,
 //   a malformed body, an unknown field or duplicate field, a short or uppercase binding, a wrong
@@ -3030,6 +3155,63 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
     assert_eq!(card_row(&host, &late.id), pending());
 }
 
+// Given a pending workflow modification and a paired browser
+// When preview and answer receive no credential, a non-owner bearer, no CSRF header or no Origin
+// Then both routes refuse with the same status and stable code and the card stays pending
+#[tokio::test]
+async fn preview_refusals_match_the_answer_route() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let definition = |value: &str| {
+        note_preview_workflow(
+            "notes",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": value}}]),
+        )
+    };
+    activate_engine_workflow(&host, &definition("True")).await;
+    host.engine
+        .run_owner_note("notes", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let card = propose_engine_workflow(&host, &definition("False")).await;
+    let preview_path = format!("/api/v1/cards/{}/preview", card.id);
+    let answer_path = format!("/api/v1/cards/{}/answer", card.id);
+    let preview_body = json!({"binding": card.binding}).to_string();
+    let answer_body = json!({"option": "refuse", "binding": card.binding}).to_string();
+    let bearer = format!("Bearer {TOKEN}");
+    let with_bearer = vec![
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let cases: Vec<(Vec<(&str, &str)>, StatusCode, &str)> = vec![
+        (vec![], StatusCode::UNAUTHORIZED, "unauthenticated"),
+        (with_bearer, StatusCode::FORBIDDEN, "owner_only"),
+        (no_csrf, StatusCode::FORBIDDEN, "csrf"),
+        (no_origin, StatusCode::FORBIDDEN, "origin"),
+    ];
+    for (headers, status, code) in &cases {
+        assert_problem(
+            host.send("POST", &preview_path, &preview_body, headers)
+                .await,
+            *status,
+            code,
+        )
+        .await;
+        assert_problem(
+            host.send("POST", &answer_path, &answer_body, headers).await,
+            *status,
+            code,
+        )
+        .await;
+        assert_eq!(card_row(&host, &card.id), pending(), "{code}");
+    }
+}
+
 // Given a pending modification whose base moved, then another whose proposed version was
 //   altered, then one whose selected event lost its payload, then one over oversized task state,
 //   and a modification with no retained event at all
@@ -3169,11 +3351,67 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
     .await;
 }
 
+// Given a pending workflow modification whose retained note lost its payload
+// When the owner requests its preview twice and both are refused as unavailable input
+// Then restoring the payload lets the next preview answer 200, so an error has not kept the
+//   host permit
+#[tokio::test]
+async fn preview_error_releases_the_permit_for_the_next_preview() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = |value: &str| {
+        note_preview_workflow(
+            "notes",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": value}}]),
+        )
+    };
+    activate_engine_workflow(&host, &definition("True")).await;
+    host.engine
+        .run_owner_note("notes", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let card = propose_engine_workflow(&host, &definition("False")).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute("UPDATE event SET payload=NULL WHERE kind='owner.note'", [])
+        .unwrap();
+    drop(db);
+    let path = format!("/api/v1/cards/{}/preview", card.id);
+    let body = json!({"binding": card.binding}).to_string();
+    for _ in 0..2 {
+        assert_problem(
+            host.send("POST", &path, &body, &owner).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "input_unavailable",
+        )
+        .await;
+    }
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute(
+        "UPDATE event SET payload=?1 WHERE kind='owner.note'",
+        [serde_json::to_string(&json!({"text": "hello", "reference": "R-1"})).unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    let response = host.send("POST", &path, &body, &owner).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let preview = json_body(response).await;
+    assert_eq!(preview["events"].as_array().unwrap().len(), 1);
+    assert_eq!(card_row(&host, &card.id), pending());
+}
+
 // Given a pending modification with enough retained events and effects that one preview keeps the
 //   host busy for a while
-// When a second preview for the same host arrives while the first is still running
-// Then exactly one answers 200, the other is refused with 409 preview_in_progress, and the card
-//   stays pending with no live effects
+// When a second preview for the same host arrives while the first is still running, then another
+//   preview arrives after both finished
+// Then exactly one of the concurrent pair answers 200, the other is refused with 409
+//   preview_in_progress, the later preview answers 200, and the card stays pending with no live
+//   effects
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_concurrent_preview_is_refused() {
     let host = Host::new().await;
@@ -3247,5 +3485,20 @@ async fn a_second_concurrent_preview_is_refused() {
     };
     assert_eq!(ok.status(), StatusCode::OK);
     assert_problem(busy, StatusCode::CONFLICT, "preview_in_progress").await;
+    assert_eq!(card_row(&host, &card.id), pending());
+    // Both requests are finished, so the permit was released and a later preview succeeds.
+    let third = host
+        .send(
+            "POST",
+            &path,
+            &body,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_eq!(third.status(), StatusCode::OK);
     assert_eq!(card_row(&host, &card.id), pending());
 }

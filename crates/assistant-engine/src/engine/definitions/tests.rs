@@ -1351,6 +1351,7 @@ fn the_sources_list_shows_approved_http_inputs() {
             health: "unknown".into(),
             last_success: None,
             last_error: None,
+            last_error_at: None,
         }]
     );
 }
@@ -1420,6 +1421,9 @@ fn source_admission_dedupes_by_id_and_checks_generation_state_and_health() {
         source_health(&home),
         json!({"health": "checked", "last_error": null, "last_success": 1})
     );
+    let listed = home.engine.sources().unwrap();
+    assert_eq!(listed[0].last_error, None);
+    assert_eq!(listed[0].last_error_at, None);
 
     let duplicate = home
         .rt
@@ -1513,6 +1517,12 @@ fn source_health_failure_is_recorded_only_for_the_active_generation() {
     assert_eq!(
         source_health(&home),
         json!({"health": "could_not_check", "last_error": "payload_invalid", "last_success": 0})
+    );
+    let listed = home.engine.sources().unwrap();
+    assert_eq!(listed[0].last_error.as_deref(), Some("payload_invalid"));
+    assert_eq!(
+        listed[0].last_error_at.as_deref(),
+        Some("2026-12-09T09:00:00Z")
     );
     let active = home
         .engine

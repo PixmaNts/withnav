@@ -2,9 +2,10 @@
 //! claimed in the store (advancing its cursor), then run in a spawned task bounded to a few
 //! sources at once so one slow fetch never blocks the others.
 //!
-//! A stopped source is never claimed; a result still in flight when the owner stops it is refused
-//! at admission. A stopped source runs again only after a new version is approved, which
-//! advances the generation and restarts its schedule.
+//! A stopped source is never claimed; a claimed occurrence binds the generation and version it
+//! was claimed at, so a queued run fetches nothing after a stop or a replacement approval, and a
+//! result already in flight is refused at admission. A stopped source runs again only after a new
+//! version is approved, which advances the generation and restarts its schedule.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,7 +50,7 @@ pub(crate) async fn tick_sources(
         .filter(|source| source.state == "active")
     {
         match engine.claim_source_occurrence(&source.id).await {
-            Ok(Some(occurrence)) => {
+            Ok(Some(claim)) => {
                 let engine = engine.clone();
                 let source_id = source.id.clone();
                 let fetch = Arc::clone(fetch);
@@ -59,9 +60,13 @@ pub(crate) async fn tick_sources(
                         return;
                     };
                     let source_for_fetch = source_id.clone();
-                    let run = run_source_once(&engine, &source_id, move |url| {
-                        fetch(&source_for_fetch, url)
-                    })
+                    let occurrence = claim.occurrence.clone();
+                    let run = run_source_once(
+                        &engine,
+                        &source_id,
+                        Some((claim.generation, claim.version)),
+                        move |url| fetch(&source_for_fetch, url),
+                    )
                     .await;
                     let admitted = matches!(
                         &run,
@@ -128,6 +133,7 @@ mod tests {
     use assistant_api::web::RunQuery;
     use assistant_engine::cards::Surface;
     use assistant_engine::ports::clock::{Clock, Wait};
+    use assistant_engine::ports::transform::TransformRunner;
     use assistant_engine::{CardAnswered, Engine, Proposal, SourceStop};
     use axum::Router;
     use axum::body::Body;
@@ -186,7 +192,11 @@ mod tests {
     fn engine_at(path: &std::path::Path, clock: Arc<TestClock>) -> Engine {
         let engine = Engine::open_with_clock(path, clock).unwrap();
         engine.set_personas(["coordinator", "budget"]);
-        engine.set_transform_runner(Arc::new(HostTransform::next_to_exe()));
+        let worker = HostTransform::next_to_exe();
+        if let Err(reason) = worker.available() {
+            panic!("the N1 worker is unavailable for the source schedule tests: {reason}");
+        }
+        engine.set_transform_runner(Arc::new(worker));
         engine
     }
 
@@ -438,5 +448,37 @@ mod tests {
         clock.set("2026-12-15T10:20:00Z");
         assert_eq!(tick(&engine, &fetch, &permits).await, 1);
         assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    // Given a claimed occurrence whose run is queued behind the concurrency limit
+    // When the owner stops the source and approves a replacement version before the run starts
+    // Then the queued run does nothing and the replacement source is never fetched
+    #[tokio::test]
+    async fn revoked_queue_entry_cannot_run_replacement() {
+        let c = TestClock::new("2026-12-15T10:02:00Z");
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine_at(&dir.path().join("e.db"), c.clone());
+        approve_source(&e, &source_definition("prices", "*/5 * * * *")).await;
+        let p = Arc::new(Semaphore::new(0));
+        let n = Arc::new(AtomicUsize::new(0));
+        let a = serve_loopback(
+            Router::new()
+                .route("/feed", get(feed))
+                .with_state(n.clone()),
+        )
+        .await;
+        c.set("2026-12-15T10:05:00Z");
+        let jobs = tick_sources(&e, &loopback_fetch(a), &p).await;
+        assert_eq!(jobs.len(), 1);
+        assert!(matches!(
+            e.stop_source("source.prices", 1).await.unwrap(),
+            SourceStop::Stopped(_)
+        ));
+        approve_source(&e, &source_definition("prices", "0 23 * * *")).await;
+        p.add_permits(1);
+        for j in jobs {
+            j.await.unwrap();
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 0);
     }
 }

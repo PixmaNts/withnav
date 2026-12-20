@@ -2525,6 +2525,20 @@ async fn the_sources_list_shows_http_input_health_through_the_web_api() {
     assert_eq!(listed["sources"][0]["id"], "source.prices");
     assert_eq!(listed["sources"][0]["health"], "could_not_check");
     assert_eq!(listed["sources"][0]["last_error"], "program_failed");
+    assert!(
+        listed["sources"][0]["last_error_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    host.engine
+        .admit_source_event("source.prices", 1, json!({"id": "i2", "amount": 3}), "i2")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["health"], "checked");
+    assert!(listed["sources"][0].get("last_error").is_none());
+    assert!(listed["sources"][0].get("last_error_at").is_none());
 }
 
 // Given an approved HTTP input source

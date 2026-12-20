@@ -19,7 +19,9 @@ use super::demo::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
-use crate::source::{self, ActiveSource, Configuration, SourceAdmission, SourceState, SourceStop};
+use crate::source::{
+    self, ActiveSource, Configuration, SourceAdmission, SourceClaim, SourceState, SourceStop,
+};
 
 /// The configuration of HTTP input source row `id`, when its row is an HTTP input.
 pub(crate) fn configuration(
@@ -150,6 +152,28 @@ fn mark_checked(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Re
         "UPDATE source SET health='checked', last_success=?2, last_error=NULL WHERE id=?1",
         params![source_id, now],
     )?;
+    clear_last_error_at(tx, source_id)
+}
+
+/// The instant of the last failed check lives in `kv_entry` beside the short reason, so the
+/// existing source table needs no schema change.
+fn set_last_error_at(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Result<()> {
+    let value = now.to_string();
+    tx.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+         VALUES ('source.last_error_at',?1,'at',length(?2),?2)
+         ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+         SET size=excluded.size, value=excluded.value",
+        params![source_id, value],
+    )?;
+    Ok(())
+}
+
+fn clear_last_error_at(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM kv_entry WHERE owner_kind='source.last_error_at' AND owner_id=?1 AND key='at'",
+        [source_id],
+    )?;
     Ok(())
 }
 
@@ -179,14 +203,24 @@ fn schedule_of(definition: &Value) -> Option<Schedule> {
     Schedule::parse(expression, timezone, None).ok()
 }
 
-/// `kind, health, last_success, last_error, configuration`.
-type SourceRow = (String, String, Option<i64>, Option<String>, String);
+/// `kind, health, last_success, last_error, last_error_at, configuration`.
+type SourceRow = (
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    String,
+);
 
 /// One HTTP input source row as the API lists it.
 fn source_item(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<SourceItem>> {
     let row: Option<SourceRow> = tx
         .query_row(
-            "SELECT kind, health, last_success, last_error, configuration
+            "SELECT kind, health, last_success, last_error,
+                (SELECT CAST(value AS INTEGER) FROM kv_entry
+                 WHERE owner_kind='source.last_error_at' AND owner_id=source.id AND key='at'),
+                configuration
              FROM source WHERE id=?1",
             [id],
             |row| {
@@ -196,11 +230,12 @@ fn source_item(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Source
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((kind, health, last_success, last_error, text)) = row else {
+    let Some((kind, health, last_success, last_error, last_error_at, text)) = row else {
         return Ok(None);
     };
     if kind != source::SOURCE_KIND {
@@ -220,6 +255,7 @@ fn source_item(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Source
         health,
         last_success: last_success.and_then(rfc3339_ms),
         last_error,
+        last_error_at: last_error_at.and_then(rfc3339_ms),
     }))
 }
 
@@ -230,7 +266,7 @@ fn claim_occurrence(
     tx: &Transaction<'_>,
     source_id: &str,
     cutoff_ms: i64,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<Option<SourceClaim>> {
     let Some(active) = configuration(tx, source_id)? else {
         return Ok(None);
     };
@@ -285,18 +321,26 @@ fn claim_occurrence(
         return Ok(None);
     };
     let claimed = occurrence_text(*occurrence);
-    // Re-check inside this transaction that the source is still active at the same generation.
+    // Re-check inside this transaction that the source is still active at the same generation
+    // and active version before claiming the occurrence for that binding.
     let Some(current) = configuration(tx, source_id)? else {
         return Ok(None);
     };
-    if current.state != SourceState::Active || current.generation != active.generation {
+    if current.state != SourceState::Active
+        || current.generation != active.generation
+        || current.active_version != active.active_version
+    {
         return Ok(None);
     }
     tx.execute(
         "UPDATE source SET cursor=?2 WHERE id=?1 AND kind=?3",
         params![source_id, claimed, source::SOURCE_KIND],
     )?;
-    Ok(Some(claimed))
+    Ok(Some(SourceClaim {
+        occurrence: claimed,
+        generation: current.generation,
+        version: current.active_version,
+    }))
 }
 
 impl Store {
@@ -305,7 +349,10 @@ impl Store {
         self.read(|tx| {
             let rows = tx
                 .prepare(
-                    "SELECT id, health, last_success, last_error, configuration
+                    "SELECT id, health, last_success, last_error,
+                        (SELECT CAST(value AS INTEGER) FROM kv_entry
+                         WHERE owner_kind='source.last_error_at' AND owner_id=source.id AND key='at'),
+                        configuration
                      FROM source WHERE kind=?1 ORDER BY id",
                 )?
                 .query_map([source::SOURCE_KIND], |row| {
@@ -314,24 +361,28 @@ impl Store {
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<i64>>(2)?,
                         row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, String>(5)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows
                 .into_iter()
-                .filter_map(|(id, health, last_success, last_error, text)| {
-                    let configuration = Configuration::parse(&text)?;
-                    Some(SourceItem {
-                        id,
-                        active_version: u64::try_from(configuration.active_version).ok()?,
-                        generation: configuration.generation,
-                        state: configuration.state.as_str().to_owned(),
-                        health,
-                        last_success: last_success.and_then(rfc3339_ms),
-                        last_error,
-                    })
-                })
+                .filter_map(
+                    |(id, health, last_success, last_error, last_error_at, text)| {
+                        let configuration = Configuration::parse(&text)?;
+                        Some(SourceItem {
+                            id,
+                            active_version: u64::try_from(configuration.active_version).ok()?,
+                            generation: configuration.generation,
+                            state: configuration.state.as_str().to_owned(),
+                            health,
+                            last_success: last_success.and_then(rfc3339_ms),
+                            last_error,
+                            last_error_at: last_error_at.and_then(rfc3339_ms),
+                        })
+                    },
+                )
                 .collect())
         })
     }
@@ -436,6 +487,7 @@ impl Store {
         source_id: String,
         generation: i64,
         reason: String,
+        clock: Arc<dyn Clock>,
     ) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let Some(current) = configuration(tx, &source_id)? else {
@@ -444,10 +496,13 @@ impl Store {
             if current.state != SourceState::Active || current.generation != generation {
                 return Ok(false);
             }
+            let now =
+                crate::run::clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
             tx.execute(
                 "UPDATE source SET health='could_not_check', last_error=?2 WHERE id=?1",
                 params![source_id, reason],
             )?;
+            set_last_error_at(tx, &source_id, now)?;
             Ok(true)
         })
         .await
@@ -458,7 +513,7 @@ impl Store {
         &self,
         source_id: String,
         cutoff_ms: i64,
-    ) -> Result<Option<String>, StoreError> {
+    ) -> Result<Option<SourceClaim>, StoreError> {
         self.write(move |tx| claim_occurrence(tx, &source_id, cutoff_ms))
             .await
     }

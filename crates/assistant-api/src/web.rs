@@ -418,6 +418,9 @@ pub struct SourceItem {
     /// The short fixed reason of the last failed fetch or run; absent after a success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// When the last failed check was recorded, RFC 3339 UTC; absent after a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_at: Option<String>,
 }
 
 /// `GET /api/v1/sources`.

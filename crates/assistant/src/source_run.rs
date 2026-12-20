@@ -34,17 +34,25 @@ pub(crate) enum SourceRun {
 }
 
 /// Run one scheduled fetch and transform of `source_id`: read the active definition and
-/// generation, fetch its URL once, build the N1 request with the transform default limits
-/// (refusing it past the worker's whole-request bound), run the worker, project its object result
-/// onto the declared payload schema and admit it with the field's value as the event id.
+/// generation, check the optional claim binding `(generation, version)` so a queued run refuses
+/// to fetch after a stop or a replacement approval, fetch its URL once, build the N1 request with
+/// the transform default limits (refusing it past the worker's whole-request bound), run the
+/// worker, project its object result onto the declared payload schema and admit it with the
+/// field's value as the event id.
 pub(crate) async fn run_source_once(
     engine: &Engine,
     source_id: &str,
+    bound: Option<(i64, i64)>,
     fetch: impl FnOnce(String) -> FetchBox,
 ) -> Result<SourceRun, EngineError> {
     let Some(active) = engine.active_source(source_id)? else {
         return Ok(SourceRun::Stopped);
     };
+    if bound.is_some_and(|(generation, version)| {
+        active.generation != generation || active.version != version
+    }) {
+        return Ok(SourceRun::Stopped);
+    }
     let definition = &active.definition;
     let url = definition["fetch"]["url"]
         .as_str()
@@ -91,7 +99,15 @@ pub(crate) async fn run_source_once(
     };
     let result = match engine.run_transform(request).await {
         TransformReply::Result(result) => result,
-        TransformReply::Failed { .. } => {
+        TransformReply::Failed { code, message } => {
+            tracing::warn!(
+                source = %source_id,
+                ?code,
+                %message,
+                "the source program failed in the N1 worker"
+            );
+            #[cfg(test)]
+            eprintln!("source_run {source_id}: worker failed: {code:?}: {message}");
             return unhealthy(engine, source_id, active.generation, "program_failed").await;
         }
     };
@@ -152,6 +168,7 @@ mod tests {
     use crate::source_fetch::{LoopbackHttp, MAX_BODY_BYTES, fetch_once, serve_loopback};
     use assistant_api::web::RunQuery;
     use assistant_engine::cards::Surface;
+    use assistant_engine::ports::transform::TransformRunner;
     use assistant_engine::{CardAnswered, Engine, Proposal};
     use axum::Router;
     use axum::body::Body;
@@ -165,7 +182,11 @@ mod tests {
     fn open_engine(path: &Path) -> Engine {
         let engine = Engine::open(path).unwrap();
         engine.set_personas(["coordinator", "budget"]);
-        engine.set_transform_runner(Arc::new(HostTransform::next_to_exe()));
+        let worker = HostTransform::next_to_exe();
+        if let Err(reason) = worker.available() {
+            panic!("the N1 worker is unavailable for the source run tests: {reason}");
+        }
+        engine.set_transform_runner(Arc::new(worker));
         engine
     }
 
@@ -296,7 +317,7 @@ mod tests {
         .await;
         approve_reader(&engine).await;
 
-        let first = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let first = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(first, SourceRun::Admitted { admission_id: 1 });
@@ -309,7 +330,7 @@ mod tests {
         assert_eq!(sources[0].last_error, None);
         assert!(sources[0].last_success.is_some());
 
-        let second = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let second = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(second, SourceRun::Duplicate { admission_id: 1 });
@@ -336,7 +357,7 @@ mod tests {
         )
         .await;
         approve_reader(&engine).await;
-        let run = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let run = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(
@@ -357,7 +378,7 @@ mod tests {
             &source_definition("prices", "https://example.test/feed", "source['missing']"),
         )
         .await;
-        let run = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let run = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(
@@ -384,7 +405,7 @@ mod tests {
             &source_definition("prices", "https://example.test/huge", "source['body']"),
         )
         .await;
-        let run = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let run = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(
@@ -412,7 +433,7 @@ mod tests {
             &source_definition("prices", "https://example.test/redirect", "source['body']"),
         )
         .await;
-        let run = run_source_once(&engine, "source.prices", loopback_fetch(addr))
+        let run = run_source_once(&engine, "source.prices", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert_eq!(
@@ -473,7 +494,7 @@ mod tests {
                 fetched
             })
         };
-        let run = run_source_once(&engine, "source.prices", fetch)
+        let run = run_source_once(&engine, "source.prices", None, fetch)
             .await
             .unwrap();
         assert_eq!(run, SourceRun::Superseded);
@@ -534,7 +555,7 @@ mod tests {
                 fetched
             })
         };
-        let run = run_source_once(&engine, "source.prices", fetch)
+        let run = run_source_once(&engine, "source.prices", None, fetch)
             .await
             .unwrap();
         assert_eq!(run, SourceRun::Stopped);
@@ -600,7 +621,7 @@ mod tests {
         else {
             panic!("the subscribed workflow was not approved");
         };
-        let run = run_source_once(&engine, "source.prix", loopback_fetch(addr))
+        let run = run_source_once(&engine, "source.prix", None, loopback_fetch(addr))
             .await
             .unwrap();
         assert!(matches!(run, SourceRun::Admitted { .. }), "{run:?}");
@@ -611,5 +632,97 @@ mod tests {
         assert_eq!(detail.outputs[0].value, json!("Lampe"));
         let stored = serde_json::to_string(&detail).unwrap();
         assert!(!stored.contains("private"), "{stored}");
+    }
+
+    // Given a source workflow definition
+    // When it is proposed through the workflow entry instead of the source entry
+    // Then the workflow entry refuses it as an unsupported kind and stores nothing
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workflow_entry_refuses_a_source() {
+        let d = tempfile::tempdir().unwrap();
+        let engine = open_engine(&d.path().join("e.db"));
+        let doc = source_definition("news", "https://example.org/news", "source['body']");
+        match engine
+            .propose_workflow(serde_json::to_vec(&doc).unwrap())
+            .await
+            .unwrap()
+        {
+            Proposal::Invalid(errors) => assert!(
+                errors
+                    .iter()
+                    .any(|error| error.code == "unsupported_kind" && error.path == "/kind"),
+                "{errors:?}"
+            ),
+            other => panic!("workflow entry accepted a source: {other:?}"),
+        }
+        assert!(
+            engine
+                .cards(&assistant_api::web::CardQuery::default())
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    }
+
+    // Given a workflow definition
+    // When it is proposed through the source entry instead of the workflow entry
+    // Then the source entry refuses it as an unsupported kind and stores nothing
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn source_entry_refuses_a_workflow() {
+        let d = tempfile::tempdir().unwrap();
+        let engine = open_engine(&d.path().join("e.db"));
+        let workflow = json!({
+            "lang": 1, "kind": "workflow", "id": "lecteur", "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [], "limits": {"allowance_s": 60},
+            "outputs": {"ok": {"type": "boolean"}},
+            "steps": [{"id": "mark", "output": {"ok": "True"}}]
+        });
+        match engine
+            .propose_source(serde_json::to_vec(&workflow).unwrap())
+            .await
+            .unwrap()
+        {
+            Proposal::Invalid(errors) => assert!(
+                errors
+                    .iter()
+                    .any(|error| error.code == "unsupported_kind" && error.path == "/kind"),
+                "{errors:?}"
+            ),
+            other => panic!("source entry accepted a workflow: {other:?}"),
+        }
+        assert!(
+            engine
+                .cards(&assistant_api::web::CardQuery::default())
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    }
+
+    // Given a program result whose nested object fields include an undeclared property
+    // When it is projected onto the declared payload schema
+    // Then the nested undeclared field is dropped and a missing required nested field fails
+    #[test]
+    fn nested_projection_drops_undeclared_fields() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"k": {"type": "string"}},
+                        "required": ["k"]
+                    }
+                }
+            },
+            "required": ["rows"]
+        });
+        assert_eq!(
+            project_payload(&json!({"rows": [{"k": "x", "extra": 1}]}), &schema),
+            Some(json!({"rows": [{"k": "x"}]}))
+        );
+        assert_eq!(project_payload(&json!({"rows": [{}]}), &schema), None);
     }
 }

@@ -4,7 +4,7 @@
 
 use super::{Engine, EngineError};
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
-use crate::source::{ActiveSource, SourceAdmission, SourceStop};
+use crate::source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 use crate::workers::drive;
 use serde_json::Value;
 
@@ -46,7 +46,12 @@ impl Engine {
         reason: &str,
     ) -> Result<(), EngineError> {
         self.store
-            .record_source_unhealthy(source_id.to_owned(), generation, reason.to_owned())
+            .record_source_unhealthy(
+                source_id.to_owned(),
+                generation,
+                reason.to_owned(),
+                self.clock.clone(),
+            )
             .await?;
         Ok(())
     }
@@ -75,7 +80,7 @@ impl Engine {
     pub async fn claim_source_occurrence(
         &self,
         source_id: &str,
-    ) -> Result<Option<String>, EngineError> {
+    ) -> Result<Option<SourceClaim>, EngineError> {
         let cutoff = self.clock_now_ms()?;
         Ok(self
             .store

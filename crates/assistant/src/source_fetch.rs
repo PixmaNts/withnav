@@ -207,34 +207,27 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
+    // An allow-list reading of global unicast: only 2000::/3 is global unicast, and the
+    // special-purpose blocks inside it are refused; everything outside (IPv4-mapped,
+    // IPv4-compatible and IPv4-translated ::ffff:0:0/96, NAT64, discard 100::/64, unique-local,
+    // link-local, site-local, multicast, unspecified, loopback) is refused by the prefix.
     let segments = ip.segments();
-    if ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        // IPv4-mapped and the deprecated IPv4-compatible forms both embed an IPv4 address.
-        || ip.to_ipv4().is_some()
-    {
+    if (segments[0] & 0xe000) != 0x2000 {
         return false;
     }
-    if (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80 {
-        return false; // unique-local fc00::/7 and link-local fe80::/10
+    // 2001::/23 IETF protocol assignments (Teredo 2001::/32, benchmarking 2001:2::/48, ORCHID...).
+    if segments[0] == 0x2001 && (segments[1] & 0xfe00) == 0 {
+        return false;
     }
-    if (segments[0] & 0xffc0) == 0xfec0 {
-        return false; // deprecated site-local fec0::/10
-    }
-    if segments[0] == 0x0064 && segments[1] == 0xff9b {
-        return false; // NAT64, both 64:ff9b::/96 and 64:ff9b:1::/48
-    }
+    // Documentation 2001:db8::/32 and 3fff::/20.
     if segments[0] == 0x2001 && segments[1] == 0x0db8 {
-        return false; // documentation 2001:db8::/32
+        return false;
     }
-    if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
-        return false; // discard-only 100::/64
+    if segments[0] == 0x3fff && (segments[1] & 0xf000) == 0 {
+        return false;
     }
-    if segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0 {
-        return false; // benchmarking 2001:2::/48
-    }
-    true
+    // 6to4 2002::/16 embeds an IPv4 address and is not a directly routable global unicast block.
+    segments[0] != 0x2002
 }
 
 /// Parse and validate the stored source URL again: https only, host present, no userinfo, no
@@ -565,5 +558,76 @@ mod tests {
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(axum::body::Body::from(body))
             .unwrap()
+    }
+
+    // Given IPv6 and IPv4 special-purpose addresses, including the 6to4, Teredo, documentation,
+    //   discard, IPv4-translated, NAT64 and mapped forms
+    // When each is classified for the broker's public-address check
+    // Then every special form is refused and the public address stays accepted
+    #[test]
+    fn special_ipv6_forms_are_not_global() {
+        assert!(is_public("2606:4700:4700::1111".parse().unwrap()));
+        let bad = [
+            "2002:a00:1::1",
+            "2001:0:4136:e378:8000:63bf:f5ff:fffe",
+            "3fff::1",
+            "100:0:0:1::1",
+            "::ffff:0:10.0.0.1",
+            "fec0::1",
+            "::10.0.0.1",
+            "64:ff9b:1::1",
+            "100.127.255.255",
+            "198.19.255.255",
+            "0.0.0.0",
+            "255.255.255.255",
+        ];
+        let accepted: Vec<_> = bad
+            .into_iter()
+            .filter(|text| is_public(text.parse().unwrap()))
+            .collect();
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    // Given URLs the fetch parser accepts or refuses
+    // When the core computes their canonical origin and the fetch parser computes theirs
+    // Then both agree on every valid URL and both refuse every invalid one
+    #[test]
+    fn core_origin_matches_the_fetch_url_parser() {
+        for url in [
+            "https://[abc]/",
+            "https://999.1.1.1/",
+            "https://[2606:4700:4700:0:0:0:0:1111]/",
+            "https://Example.ORG:443/feed.json",
+            "https://example.org:8443/feed.json?x=1",
+        ] {
+            assert_eq!(
+                super::origin(url).ok(),
+                reqwest::Url::parse(url)
+                    .ok()
+                    .map(|parsed| parsed.origin().ascii_serialization()),
+                "{url}"
+            );
+        }
+    }
+
+    // Given a gzip-encoded body that decodes past the one-MiB body ceiling
+    // When the broker fetches it through the loopback transport
+    // Then the decoded stream is refused as body_too_large
+    #[tokio::test]
+    async fn a_decoded_gzip_body_past_the_cap_is_refused() {
+        let addr = serve_loopback(axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                (
+                    [("content-encoding", "gzip")],
+                    include_bytes!("../tests/fixtures/bomb.gz").as_slice(),
+                )
+            }),
+        ))
+        .await;
+        assert_eq!(
+            fetch_once("https://example.test/", &LoopbackHttp { addr }).await,
+            Err(FetchRefusal::BodyTooLarge)
+        );
     }
 }

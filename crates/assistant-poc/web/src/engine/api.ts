@@ -128,6 +128,7 @@ export type EngineSource = {
   health: string
   last_success?: string
   last_error?: string
+  last_error_at?: string
 }
 
 /** The home's approved HTTP input sources, from `GET /api/v1/sources`. */
@@ -141,6 +142,7 @@ export async function listSources(): Promise<EngineSource[]> {
     return [{
       id: raw.id, active_version: raw.active_version as number, generation: raw.generation as number,
       state: raw.state, health: raw.health, last_success: str(raw.last_success), last_error: str(raw.last_error),
+      last_error_at: str(raw.last_error_at),
     }]
   })
 }

@@ -159,9 +159,10 @@ function whenFr(iso: string): string {
 
 /** One health line: what the last run proved, with the fixed reason and the last success time. */
 function sourceHealth(source: EngineSource) {
-  const success = source.last_success ? <> · dernière réussite <time dateTime={source.last_success}>{whenFr(source.last_success)}</time></> : null
+  const success = source.last_success ? <> · dernière réussite <time data-source-last-success dateTime={source.last_success}>{whenFr(source.last_success)}</time></> : null
+  const failure = source.last_error_at ? <> · dernier échec : <time data-source-last-error-at dateTime={source.last_error_at}>{whenFr(source.last_error_at)}</time></> : null
   if (source.health === "checked") return <>Vérifiée{success}</>
-  if (source.health === "could_not_check") return <>Vérification impossible{source.last_error ? ` : ${source.last_error}` : ""}{success}</>
+  if (source.health === "could_not_check") return <>Vérification impossible{source.last_error ? ` : ${source.last_error}` : ""}{failure}{success}</>
   return <>Inconnue{success}</>
 }
 

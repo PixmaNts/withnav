@@ -73,7 +73,7 @@ const sources = (active = true): EngineSource[] => [
   },
   {
     id: "source.rates", active_version: 2, generation: 2, state: "active", health: "could_not_check",
-    last_error: "program_failed", last_success: "2026-12-15T09:00:00Z",
+    last_error: "program_failed", last_success: "2026-12-15T09:00:00Z", last_error_at: "2026-12-15T09:30:00Z",
   },
 ]
 
@@ -107,10 +107,12 @@ describe("the HTTP sources list", () => {
     })
     const prices = section.querySelector<HTMLElement>('[data-source-id="source.prices"]')!
     expect(prices.querySelector("[data-source-health]")!.textContent).toContain("Vérifiée")
-    expect(prices.querySelector("time")!.getAttribute("datetime")).toBe("2026-12-15T10:05:00Z")
+    expect(prices.querySelector("[data-source-last-success]")!.getAttribute("datetime")).toBe("2026-12-15T10:05:00Z")
     const rates = section.querySelector<HTMLElement>('[data-source-id="source.rates"]')!
     expect(rates.querySelector("[data-source-health]")!.textContent).toContain("Vérification impossible : program_failed")
-    expect(rates.querySelector("time")!.getAttribute("datetime")).toBe("2026-12-15T09:00:00Z")
+    expect(rates.querySelector("[data-source-health]")!.textContent).toContain("dernier échec :")
+    expect(rates.querySelector("[data-source-last-error-at]")!.getAttribute("datetime")).toBe("2026-12-15T09:30:00Z")
+    expect(rates.querySelector("[data-source-last-success]")!.getAttribute("datetime")).toBe("2026-12-15T09:00:00Z")
     expect(within(rates).getByRole("button", { name: "Arrêter" })).toBeTruthy()
     expect(prices.querySelector('[data-action="source-stop"]')!.getAttribute("data-source-generation")).toBe("1")
 

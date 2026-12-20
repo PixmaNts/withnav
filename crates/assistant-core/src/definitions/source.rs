@@ -19,9 +19,6 @@ pub const KIND: &str = "source";
 /// The longest fetch URL a source may name, in characters.
 pub const MAX_SOURCE_URL: usize = 2048;
 
-/// The default https port, omitted from the canonical origin.
-const HTTPS_PORT: u16 = 443;
-
 /// Why a source fetch URL is refused. The scheme, userinfo and fragment keep their own refusals
 /// so a card can name the faulting part; every other malformation is an invalid URL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,9 +29,10 @@ pub enum UrlProblem {
     Invalid,
 }
 
-/// Parse a source fetch URL and return its canonical origin `https://<host>[:<port>]`: the
-/// host is lowercased and the default 443 port dropped. Only the origin is compared and granted;
-/// the URL itself is fetched as written by the host broker.
+/// Parse a source fetch URL with the `url` crate — the same parser the host broker uses — and
+/// return its canonical origin `https://<host>[:<port>]`: lowercase scheme and host, punycode host,
+/// default https port omitted. Only the origin is compared and granted; the URL itself is fetched
+/// as written by the host broker.
 pub fn origin(url: &str) -> Result<String, UrlProblem> {
     if url.is_empty()
         || url.chars().count() > MAX_SOURCE_URL
@@ -42,69 +40,27 @@ pub fn origin(url: &str) -> Result<String, UrlProblem> {
     {
         return Err(UrlProblem::Invalid);
     }
-    let Some((scheme, rest)) = url.split_once("://") else {
+    // The URL parser folds extra slashes after the scheme; an empty authority is no URL with a host.
+    if url
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
+    {
         return Err(UrlProblem::Invalid);
-    };
-    if !scheme.eq_ignore_ascii_case("https") {
+    }
+    let parsed = url::Url::parse(url).map_err(|_| UrlProblem::Invalid)?;
+    if parsed.scheme() != "https" {
         return Err(UrlProblem::NotHttps);
     }
-    if url.contains('#') {
-        return Err(UrlProblem::Fragment);
-    }
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    if authority.is_empty() {
-        return Err(UrlProblem::Invalid);
-    }
-    if authority.contains('@') {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(UrlProblem::Userinfo);
     }
-    let (host, port) = split_host_port(authority).ok_or(UrlProblem::Invalid)?;
-    let host = host.to_ascii_lowercase();
-    Ok(match port {
-        Some(port) if port != HTTPS_PORT => format!("https://{host}:{port}"),
-        _ => format!("https://{host}"),
-    })
-}
-
-/// Split an authority into its host and optional port: a bracketed IPv6 literal or a hostname
-/// of ASCII letters, digits, '-' and '.', with a numeric port from 1 to 65535.
-fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
-    if authority.starts_with('[') {
-        let close = authority.find(']')?;
-        let inside = &authority[1..close];
-        if inside.is_empty()
-            || !inside
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
-        {
-            return None;
-        }
-        let port = match &authority[close + 1..] {
-            "" => None,
-            tail => Some(parse_port(tail.strip_prefix(':')?)?),
-        };
-        return Some((&authority[..=close], port));
+    if parsed.fragment().is_some() {
+        return Err(UrlProblem::Fragment);
     }
-    let (host, port) = match authority.split_once(':') {
-        None => (authority, None),
-        Some((host, port)) => (host, Some(parse_port(port)?)),
-    };
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-    {
-        return None;
+    if parsed.host_str().is_none() {
+        return Err(UrlProblem::Invalid);
     }
-    Some((host, port))
-}
-
-fn parse_port(text: &str) -> Option<u16> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<u16>().ok().filter(|port| *port > 0)
+    Ok(parsed.origin().ascii_serialization())
 }
 
 /// The canonical origin of `definition`'s fetch URL, when it is a valid source fetch URL.

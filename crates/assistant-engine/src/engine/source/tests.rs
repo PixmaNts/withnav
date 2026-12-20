@@ -98,6 +98,7 @@ impl Home {
             .claim_source_occurrence("source.prices")
             .await
             .unwrap()
+            .map(|claim| claim.occurrence)
     }
 }
 

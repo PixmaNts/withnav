@@ -543,6 +543,7 @@ fn checked(
     bytes: &[u8],
     host: &Host,
     now_ms: i64,
+    expected_kind: &'static str,
 ) -> rusqlite::Result<Result<Checked, Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse_deciding_on(bytes, &host.decision_model) {
         Ok(parsed) => parsed,
@@ -556,46 +557,44 @@ fn checked(
     };
     let id = value["id"].as_str().unwrap_or_default();
     let document_kind = value["kind"].as_str().unwrap_or_default();
-    let (target_kind, target_id, base) = match document_kind {
-        TARGET => {
-            let base = match workflow_base(tx, id)? {
-                BaseLookup::New => None,
-                BaseLookup::Broken => {
-                    return Ok(Err(vec![diagnostic(
-                        "modification_unsupported",
-                        "/id",
-                        "the existing workflow has no readable active version to modify",
-                    )]));
-                }
-                BaseLookup::Modification(base) => Some(base),
-            };
-            (TARGET, id.to_owned(), base)
-        }
-        source::KIND => {
-            let target_id = source::target_id(id);
-            let base = match source_base(tx, &target_id)? {
-                BaseLookup::New => None,
-                BaseLookup::Broken => {
-                    return Ok(Err(vec![diagnostic(
-                        "modification_unsupported",
-                        "/id",
-                        "the existing source has no readable active version to modify",
-                    )]));
-                }
-                BaseLookup::Modification(base) => Some(base),
-            };
-            (source::TARGET_KIND, target_id, base)
-        }
-        _ => {
-            return Ok(Err(vec![diagnostic(
-                "unsupported_kind",
-                "/kind",
-                "only workflow and source definitions can be proposed",
-            )]));
-        }
+    if document_kind != expected_kind {
+        let message = if expected_kind == source::KIND {
+            "only a source definition can be proposed here"
+        } else {
+            "only a workflow definition can be proposed here"
+        };
+        return Ok(Err(vec![diagnostic("unsupported_kind", "/kind", message)]));
+    }
+    let (target_kind, target_id, base) = if expected_kind == source::KIND {
+        let target_id = source::target_id(id);
+        let base = match source_base(tx, &target_id)? {
+            BaseLookup::New => None,
+            BaseLookup::Broken => {
+                return Ok(Err(vec![diagnostic(
+                    "modification_unsupported",
+                    "/id",
+                    "the existing source has no readable active version to modify",
+                )]));
+            }
+            BaseLookup::Modification(base) => Some(base),
+        };
+        (source::TARGET_KIND, target_id, base)
+    } else {
+        let base = match workflow_base(tx, id)? {
+            BaseLookup::New => None,
+            BaseLookup::Broken => {
+                return Ok(Err(vec![diagnostic(
+                    "modification_unsupported",
+                    "/id",
+                    "the existing workflow has no readable active version to modify",
+                )]));
+            }
+            BaseLookup::Modification(base) => Some(base),
+        };
+        (TARGET, id.to_owned(), base)
     };
     let catalogue = catalogue(tx)?;
-    let errors = if document_kind == source::KIND {
+    let errors = if expected_kind == source::KIND {
         validate(bytes, &catalogue, &[], host)
     } else {
         // A tool step's right is the only one a proposal may ask for: no declared input.
@@ -664,7 +663,7 @@ impl Store {
         rules: CardRules,
         host: Host,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host))
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host, TARGET))
             .await
     }
 
@@ -678,8 +677,18 @@ impl Store {
         rules: CardRules,
         host: Host,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host))
-            .await
+        self.write(move |tx| {
+            propose(
+                tx,
+                &bytes,
+                &ids,
+                clock.as_ref(),
+                &rules,
+                &host,
+                source::KIND,
+            )
+        })
+        .await
     }
 
     /// Propose version `version` of workflow `id` again, as the next version based on the active
@@ -728,11 +737,12 @@ fn propose(
     clock: &dyn Clock,
     rules: &CardRules,
     host: &Host,
+    expected_kind: &'static str,
 ) -> rusqlite::Result<Proposed> {
     let (created_ms, expires_ms) =
         cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
     let (value, canonical, base, target_kind, target_id) =
-        match checked(tx, bytes, host, created_ms)? {
+        match checked(tx, bytes, host, created_ms, expected_kind)? {
             Ok(checked) => (
                 checked.value,
                 checked.canonical,
@@ -860,7 +870,7 @@ fn propose_rollback(
     if version == base.version || hash == base.hash {
         return Ok(RolledBack::AlreadyActive);
     }
-    propose(tx, text.as_bytes(), ids, clock, rules, host).map(RolledBack::Proposed)
+    propose(tx, text.as_bytes(), ids, clock, rules, host, TARGET).map(RolledBack::Proposed)
 }
 
 /// The change a card asks about, with the version it proposes.
@@ -952,7 +962,19 @@ fn still_valid(
     if change.stored_hash != change.proposed_hash {
         return Ok(None);
     }
-    let Ok(checked) = checked(tx, change.definition.as_bytes(), host, now_ms)? else {
+    let expected_kind = if change.target_kind == TARGET {
+        TARGET
+    } else {
+        source::KIND
+    };
+    let Ok(checked) = checked(
+        tx,
+        change.definition.as_bytes(),
+        host,
+        now_ms,
+        expected_kind,
+    )?
+    else {
         return Ok(None);
     };
     if checked.target_kind != change.target_kind || checked.target_id != change.target_id {

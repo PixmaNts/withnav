@@ -36,7 +36,7 @@ pub use engine::{
     WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
-pub use source::{ActiveSource, SourceAdmission, SourceStop};
+pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::latest_schema_version;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.

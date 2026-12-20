@@ -40,6 +40,15 @@ pub struct ActiveSource {
     pub definition: Value,
 }
 
+/// One due schedule occurrence claimed for an active source: the occurrence text and the
+/// active definition generation and version the claim was made at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceClaim {
+    pub occurrence: String,
+    pub generation: i64,
+    pub version: i64,
+}
+
 /// What admitting one source event did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceAdmission {

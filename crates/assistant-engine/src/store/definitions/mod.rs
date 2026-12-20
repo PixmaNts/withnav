@@ -34,6 +34,8 @@ use crate::ports::tools::PersonaTools;
 use crate::ports::transform::TransformRunner;
 use crate::source::{self, Configuration, SourceState};
 
+pub(crate) mod simulation;
+
 /// The step executors a proposed workflow may use: those the engine runs today.
 const SUPPORTED_STEPS: &[&str] = &[
     "output",

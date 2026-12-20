@@ -37,11 +37,65 @@ pub(super) enum Kind {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RequestError {
     Interrupted,
+    /// The send failed before any byte could reach the server: nothing was sent.
+    NotSent,
     Disconnected,
     Timeout,
     /// The server answered with a JSON-RPC error; its code, never its message (which is
     /// server text that may carry anything).
     Rejected(i32),
+}
+
+/// Whether the error proves the send failed before any byte reached the server: a reqwest
+/// connect failure or an io `ConnectionRefused` anywhere in the error chain. rmcp 3.11's
+/// `StreamableHttpError::Client` carries no `#[source]`, so `source()` stops at the wrapper;
+/// the rmcp wrapper is downcast explicitly to reach its inner reqwest or io error.
+fn failed_before_send(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(reqwest) = error.downcast_ref::<reqwest::Error>()
+            && reqwest.is_connect()
+        {
+            return true;
+        }
+        if let Some(io) = error.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return true;
+        }
+        if let Some(dynamic) = error.downcast_ref::<rmcp::transport::DynamicTransportError>()
+            && failed_before_send(dynamic.error.as_ref())
+        {
+            return true;
+        }
+        if let Some(streamable) = error.downcast_ref::<
+            rmcp::transport::streamable_http_client::StreamableHttpError<reqwest::Error>,
+        >() {
+            match streamable {
+                rmcp::transport::streamable_http_client::StreamableHttpError::Client(reqwest)
+                    if reqwest.is_connect() =>
+                {
+                    return true;
+                }
+                rmcp::transport::streamable_http_client::StreamableHttpError::Io(io)
+                    if io.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        current = error.source();
+    }
+    false
+}
+
+fn send_error(error: rmcp::ServiceError) -> RequestError {
+    if failed_before_send(&error) {
+        RequestError::NotSent
+    } else {
+        RequestError::Disconnected
+    }
 }
 
 /// Sends one request under the call's cancellation, the connection's lifetime and an
@@ -62,7 +116,7 @@ pub(super) async fn request(
         _ = disconnected.cancelled() => return Err(RequestError::Disconnected),
         _ = &mut expired => return Err(RequestError::Timeout),
         result = peer.send_cancellable_request(request, rmcp::service::PeerRequestOptions::no_options()) => {
-            result.map_err(|_| RequestError::Disconnected)?
+            result.map_err(send_error)?
         }
     };
     let error = tokio::select! {
@@ -74,7 +128,8 @@ pub(super) async fn request(
             return match response {
                 Ok(Ok(response)) => Ok(response),
                 Ok(Err(rmcp::ServiceError::McpError(error))) => Err(RequestError::Rejected(error.code.0)),
-                _ => Err(RequestError::Disconnected),
+                Ok(Err(error)) => Err(send_error(error)),
+                Err(_) => Err(RequestError::Disconnected),
             };
         }
     };
@@ -878,7 +933,7 @@ impl McpTool {
     pub(super) fn failure(&self, error: RequestError) -> ToolResult {
         match error {
             RequestError::Interrupted => ToolResult::interrupted().with_metadata(self.metadata()),
-            RequestError::Disconnected => {
+            RequestError::NotSent | RequestError::Disconnected => {
                 self.error("mcp_disconnected", "MCP server is disconnected")
             }
             RequestError::Timeout => self.error("mcp_timeout", "MCP tool call timed out"),
@@ -992,6 +1047,7 @@ impl McpTool {
             Ok(response) => response,
             Err(RequestError::Rejected(code)) => return DirectOutcome::Rejected(code),
             Err(RequestError::Timeout) => return DirectOutcome::Unknown(UnknownOutcome::Timeout),
+            Err(RequestError::NotSent) => return DirectOutcome::NotSent,
             Err(RequestError::Disconnected) => {
                 return DirectOutcome::Unknown(UnknownOutcome::Disconnected);
             }
@@ -1902,5 +1958,301 @@ mod tests {
         }
         let valid = normalize(json!({"properties":{"x":{"type":["string","null"],"minLength":0,"maxLength":10,"enum":[null,"x"],"pattern":"x","title":"x","description":"x","default":42,"const":42,"examples":42}},"additionalProperties":false,"uniqueItems":true})).unwrap();
         assert_eq!(valid["properties"]["x"]["examples"], 42);
+    }
+
+    struct FakeHttpMcp {
+        url: String,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        stop: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeHttpMcp {
+        async fn start() -> Self {
+            use tokio::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = CancellationToken::new();
+            let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+            let task = {
+                let stop = stop.clone();
+                let mode = mode.clone();
+                tokio::spawn(async move {
+                    let mut connections = Vec::new();
+                    loop {
+                        tokio::select! {
+                            _ = stop.cancelled() => break,
+                            accepted = listener.accept() => {
+                                let Ok((socket, _)) = accepted else { break };
+                                let mode = mode.clone();
+                                let stop = stop.clone();
+                                connections.push(tokio::spawn(async move {
+                                    fake_http_connection(socket, mode, stop).await;
+                                }));
+                            }
+                        }
+                    }
+                    drop(listener);
+                    for connection in connections {
+                        connection.abort();
+                    }
+                })
+            };
+            Self {
+                url: format!("http://{addr}/mcp"),
+                mode,
+                stop,
+                task,
+            }
+        }
+
+        fn mode(&self, mode: u8) {
+            self.mode.store(mode, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        async fn shutdown(self) {
+            self.stop.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.task).await;
+        }
+    }
+
+    async fn fake_http_connection(
+        mut socket: tokio::net::TcpStream,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        stop: CancellationToken,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0;
+        let header_end = loop {
+            let chunk = tokio::select! {
+                _ = stop.cancelled() => return,
+                result = socket.read(&mut buf[read..]) => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                },
+            };
+            read += chunk;
+            if let Some(at) = buf[..read]
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            {
+                break at;
+            }
+            if read == buf.len() {
+                return;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let body_start = header_end + 4;
+        while read < body_start + length {
+            let chunk = tokio::select! {
+                _ = stop.cancelled() => return,
+                result = socket.read(&mut buf[read..]) => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                },
+            };
+            read += chunk;
+        }
+        let body = &buf[body_start..body_start + length];
+        if mode.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+            let _ = socket.shutdown().await;
+            return;
+        }
+        let message: Value = serde_json::from_slice(body).unwrap_or_default();
+        let method = message["method"].as_str().unwrap_or_default();
+        if method == "tools/call" && mode.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+        let Some(id) = message.get("id").cloned() else {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+            return;
+        };
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": message["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake-http", "version": "1"},
+            }),
+            "tools/list" => json!({"tools": [{
+                "name": "echo",
+                "description": "echo",
+                "inputSchema": {"type": "object", "properties": {}},
+            }]}),
+            "tools/call" => json!({"content": [{"type": "text", "text": "ok"}]}),
+            _ => json!({}),
+        };
+        let reply = serde_json::to_string(&json!({
+            "jsonrpc": "2.0", "id": id, "result": result,
+        }))
+        .unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+    }
+
+    async fn http_direct_fixture(
+        url: String,
+        call_timeout_ms: u64,
+    ) -> (McpTool, CancellationToken) {
+        let declaration = json!({
+            "type": "http",
+            "url": url,
+            "enabled": false,
+            "call_timeout_ms": call_timeout_ms,
+        });
+        let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
+        let (changed, _) = tokio::sync::watch::channel(0u64);
+        let server = Arc::new(crate::mcp::Server {
+            id: "fake".into(),
+            config,
+            tool_allowlist: None,
+            ready: std::sync::Mutex::new(None),
+            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
+                server_id: "fake".into(),
+                state: "starting",
+                tool_count: 0,
+                skipped_tools: vec![],
+                error: None,
+                stderr_tail: String::new(),
+            }),
+            stderr: std::sync::Mutex::new(Default::default()),
+            secrets: std::sync::Mutex::new(vec![]),
+            changed,
+        });
+        let cancel = CancellationToken::new();
+        let (task_server, task_cancel) = (server.clone(), cancel.clone());
+        tokio::spawn(async move {
+            crate::mcp::connection::supervise(
+                task_server,
+                task_cancel,
+                Arc::new(tokio::sync::Semaphore::new(4)),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if server
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .state
+                    == "ready"
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let definition = rmcp::model::Tool::new(
+            "echo".to_owned(),
+            "echo".to_owned(),
+            json!({"type": "object"}).as_object().unwrap().clone(),
+        );
+        (McpTool::new(server, definition).unwrap(), cancel)
+    }
+
+    // Given a reqwest connect error and an io ConnectionRefused error, and errors of other kinds
+    // When classifying whether a send failed before any byte could reach the server
+    // Then only the connect failure and the refused connection count as not sent
+    #[tokio::test]
+    async fn only_a_refused_or_failed_connect_is_not_sent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let error = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_connect(), "{error:?}");
+        assert!(failed_before_send(&error));
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert!(failed_before_send(&refused));
+        for other in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::BrokenPipe,
+        ] {
+            let error = std::io::Error::new(other, "other");
+            assert!(!failed_before_send(&error), "{other:?}");
+        }
+        let other = reqwest::Client::new()
+            .get("not a url")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!other.is_connect());
+        assert!(!failed_before_send(&other));
+    }
+
+    // Given an HTTP MCP server that answered initialize and tools/list and is then stopped with
+    //   its port closed
+    // When a direct call is made
+    // Then the outcome is NotSent: nothing could have reached the server
+    #[tokio::test]
+    async fn a_direct_call_to_a_stopped_http_server_is_not_sent() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 5_000).await;
+        http.shutdown().await;
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(outcome, DirectOutcome::NotSent);
+        cancel.cancel();
+    }
+
+    // Given an HTTP MCP server that answers initialize and tools/list and then closes the
+    //   connection without answering the call
+    // When a direct call is made
+    // Then the outcome is Unknown: the request may have reached the server
+    #[tokio::test]
+    async fn a_close_without_an_answer_leaves_the_direct_outcome_unknown() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 5_000).await;
+        http.mode(1);
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(
+            outcome,
+            DirectOutcome::Unknown(UnknownOutcome::Disconnected)
+        );
+        cancel.cancel();
+        http.shutdown().await;
+    }
+
+    // Given an HTTP MCP server that answers initialize and tools/list and then answers a call
+    //   after the deadline
+    // When a direct call is made
+    // Then the outcome is Unknown(Timeout)
+    #[tokio::test]
+    async fn an_answer_after_the_deadline_is_an_unknown_timeout() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 200).await;
+        http.mode(2);
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(outcome, DirectOutcome::Unknown(UnknownOutcome::Timeout));
+        cancel.cancel();
+        http.shutdown().await;
     }
 }

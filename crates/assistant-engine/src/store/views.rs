@@ -3,7 +3,9 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
-use assistant_api::web::{CardItem, CardSubject, Page, Party, Provenance, TaskDetail, TaskItem};
+use assistant_api::web::{
+    CardItem, CardSubject, Page, Party, Provenance, TaskDependencyItem, TaskDetail, TaskItem,
+};
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 use std::collections::BTreeMap;
 
@@ -75,27 +77,32 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
-            tx.prepare(&format!(
-                "SELECT {TASK_COLUMNS} FROM task
-                 WHERE state IN ('done','blocked','failure','cancelled')
-                   AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
-                               WHERE entry.value = 'start:board:' || task.last_lock_generation)
-                        OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id))
-                 ORDER BY rowid DESC LIMIT ?1"
-            ))?
-            .query_map([i64::from(limit)], |row| {
-                let generation = u64::try_from(row.get::<_, i64>(27)?)
-                    .map_err(|_| invalid(27, "negative lock generation"))?;
-                Ok((task_item(row)?, generation))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            let mut items = tx
+                .prepare(&format!(
+                    "SELECT {TASK_COLUMNS} FROM task
+                     WHERE state IN ('done','blocked','failure','cancelled')
+                       AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
+                                   WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                            OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id))
+                     ORDER BY rowid DESC LIMIT ?1"
+                ))?
+                .query_map([i64::from(limit)], |row| {
+                    let generation = u64::try_from(row.get::<_, i64>(27)?)
+                        .map_err(|_| invalid(27, "negative lock generation"))?;
+                    Ok((task_item(row)?, generation))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (item, _) in &mut items {
+                item.after = dependencies(tx, &item.id)?;
+            }
+            Ok(items)
         })
     }
 
     pub(crate) fn task_page(&self, filter: TaskFilter) -> Result<Page<TaskItem>, StoreError> {
         self.read(move |tx| {
             let (assignee_kind, assignee_id) = filter.assignee.clone().unzip();
-            let rows = tx
+            let mut rows = tx
                 .prepare(&format!(
                     "SELECT {TASK_COLUMNS} FROM task
                      WHERE (?1 IS NULL OR state=?1)
@@ -116,29 +123,37 @@ impl Store {
                     |row| Ok((row.get::<_, i64>(0)?, task_item(row)?)),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (_, item) in &mut rows {
+                item.after = dependencies(tx, &item.id)?;
+            }
             page(tx, rows, filter.limit)
         })
     }
 
     pub(crate) fn task_detail(&self, id: String) -> Result<Option<TaskDetail>, StoreError> {
         self.read(move |tx| {
-            tx.query_row(
-                &format!("SELECT {TASK_COLUMNS} FROM task WHERE id=?1"),
-                [id],
-                |row| {
-                    Ok(TaskDetail {
-                        item: task_item(row)?,
-                        required_rights: strings(row, 16)?,
-                        evidence: strings(row, 17)?,
-                        data: optional_json(row, 18)?,
-                        result: optional_json(row, 19)?,
-                        waiting_for: optional_json(row, 20)?,
-                        block_reason: row.get(21)?,
-                        wake_reason: row.get(22)?,
-                    })
-                },
-            )
-            .optional()
+            let mut detail = tx
+                .query_row(
+                    &format!("SELECT {TASK_COLUMNS} FROM task WHERE id=?1"),
+                    [&id],
+                    |row| {
+                        Ok(TaskDetail {
+                            item: task_item(row)?,
+                            required_rights: strings(row, 16)?,
+                            evidence: strings(row, 17)?,
+                            data: optional_json(row, 18)?,
+                            result: optional_json(row, 19)?,
+                            waiting_for: optional_json(row, 20)?,
+                            block_reason: row.get(21)?,
+                            wake_reason: row.get(22)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(detail) = &mut detail {
+                detail.item.after = dependencies(tx, &detail.item.id)?;
+            }
+            Ok(detail)
         })
     }
 
@@ -248,6 +263,26 @@ fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_
         .transpose()
 }
 
+/// The tasks `task_id` waits for, at most [`assistant_core::kanban::MAX_DEPENDENCIES`], in id
+/// order with each predecessor's current state.
+fn dependencies(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Vec<TaskDependencyItem>> {
+    let limit = i64::try_from(assistant_core::kanban::MAX_DEPENDENCIES)
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    tx.prepare(
+        "SELECT p.id, p.title, p.state FROM task_dependency d
+         JOIN task p ON p.id=d.depends_on
+         WHERE d.task_id=?1 ORDER BY p.id LIMIT ?2",
+    )?
+    .query_map(params![task_id, limit], |row| {
+        Ok(TaskDependencyItem {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            state: row.get(2)?,
+        })
+    })?
+    .collect()
+}
+
 fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let creator_kind: String = row.get(9)?;
     let external: bool = row.get(23)?;
@@ -321,6 +356,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         board_start,
         auto_start: row.get(26)?,
         result_request: row.get(28)?,
+        after: Vec::new(),
         revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
     })
 }

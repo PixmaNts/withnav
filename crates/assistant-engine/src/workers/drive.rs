@@ -572,6 +572,7 @@ fn create_step(
     };
     let env = reading.env();
     let waiting_for = waiting_for(create, &env)?.map(Value::Object);
+    let after = after_list(create, &env)?;
     Ok(build_task(
         step,
         create,
@@ -579,7 +580,31 @@ fn create_step(
         origin,
         iteration,
         waiting_for,
+        after,
     ))
+}
+
+/// The evaluated predecessors of a create step: each named expression gives one task id, and
+/// the 1 to 8 ids must be distinct, non-empty and free of surrounding whitespace. Any other
+/// value fails the step under `task_after_invalid` before a task is written.
+fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>, &'static str> {
+    let Some(value) = step.get("after") else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or("task_after_invalid")?;
+    let mut ids = Vec::with_capacity(items.len());
+    for expression in items {
+        let text = match evaluate(expression, env) {
+            Some(Value::String(text)) => text,
+            _ => return Err("task_after_invalid"),
+        };
+        ids.push(text);
+    }
+    assistant_core::kanban::valid_dependencies(&ids).map_err(|_| "task_after_invalid")?;
+    if ids.is_empty() {
+        return Err("task_after_invalid");
+    }
+    Ok(ids)
 }
 
 /// The evaluated structured wait of a create or find step: each named expression must give text,
@@ -620,6 +645,7 @@ fn build_task(
     origin: &Origin<'_>,
     iteration: i64,
     waiting_for: Option<Value>,
+    after: Vec<String>,
 ) -> Option<StepDone> {
     let assignee = match create.get("assignee")?.as_str()? {
         "owner" => Assignee::Owner,
@@ -695,6 +721,7 @@ fn build_task(
             coordinator: COORDINATOR.into(),
             incident: None,
             result_request,
+            after,
         },
         external_text,
         auto_start,
@@ -1623,7 +1650,7 @@ async fn drive(
                             run_id = token.run_id(),
                             step = %at.next_node,
                             code,
-                            "a create step's waiting_for is not usable text; nothing is created and the run fails there"
+                            "a create step's field is not usable; nothing is created and the run fails there"
                         );
                         return finish_with_code(
                             store,

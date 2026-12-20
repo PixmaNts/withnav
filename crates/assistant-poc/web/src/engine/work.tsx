@@ -25,7 +25,7 @@ import { TaskWaitDialog } from "./task-wait"
 import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
-  KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
+  KIND_FR, PartyMark, STATES, afterWords, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
   canLaunch, canStartWait, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
@@ -173,7 +173,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
         <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
       </div>
       <p className="m-0 text-meta text-muted-foreground">Les activités, comme une sauvegarde vérifiée ou un résumé envoyé, ne sont pas du travail : elles ne figurent pas ici.</p>
-      <AddTask open={adding} personas={personas} categories={categories} onClose={() => setAdding(false)} reread={reread} onSignedOut={onSignedOut} />
+      <AddTask open={adding} personas={personas} categories={categories} tasks={tasks} onClose={() => setAdding(false)} reread={reread} onSignedOut={onSignedOut} />
     </div>
   )
 }
@@ -192,6 +192,7 @@ function NoTasks() {
 
 function TaskRow({ task, who }: { task: EngineTask; who: string }) {
   const due = dateFr(task.due_at)
+  const after = afterWords(task)
   return (
     <a href={taskHref(task.id)} data-task-id={task.id} aria-label={`${task.title} — ${stateFr(task.state)}`}
       className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 text-foreground no-underline hover:bg-foreground/4 focus-visible:bg-foreground/4">
@@ -203,6 +204,7 @@ function TaskRow({ task, who }: { task: EngineTask; who: string }) {
         <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
           {[task.kind !== "task" && KIND_FR[task.kind], task.category, `créée par ${partyInline(task.creator)}`, task.source_label].filter(Boolean).join(" · ")}
         </span>
+        {after && <span data-section="task-after" className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{after}</span>}
       </span>
       <span className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-meta">
         <PartyMark party={task.state === "failure" || (task.state === "blocked" && task.assignee.kind !== "owner") ? { kind: "owner" } : task.assignee} />
@@ -215,15 +217,40 @@ function TaskRow({ task, who }: { task: EngineTask; who: string }) {
 }
 
 /** One refused field of a write, by the server's path. */
-type FieldErrors = Partial<Record<"title" | "category" | "description" | "due_at" | "assignee" | "state" | "", string>>
+type FieldErrors = Partial<Record<"title" | "category" | "description" | "due_at" | "assignee" | "state" | "after" | "", string>>
 const fieldErrors = (e: EngineError): FieldErrors => Object.fromEntries(e.fields.map((f) => [f.path.replace(/^\//, ""), f.message]))
 
-function AddTask({ open, personas, categories, onClose, reread, onSignedOut }: { open: boolean; personas: string[]; categories: string[]; onClose: () => void; reread: () => void; onSignedOut: () => void }) {
+/** Pick the earlier tasks a task waits for, up to eight. */
+function AfterPicker({ tasks, selected, selfId, disabled, onChange }: {
+  tasks: EngineTask[]; selected: string[]; selfId?: string; disabled: boolean; onChange: (ids: string[]) => void
+}) {
+  const titleOf = (taskId: string) => tasks.find((t) => t.id === taskId)?.title ?? taskId
+  const available = tasks.filter((t) => t.id !== selfId && !selected.includes(t.id))
+  return (
+    <div className="flex flex-col gap-2">
+      {selected.length > 0 && <ul aria-label="Tâches précédentes" className="m-0 flex list-none flex-col gap-1 p-0">
+        {selected.map((taskId) => <li key={taskId} className="flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5">
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{titleOf(taskId)}</span>
+          <Button type="button" variant="ghost" size="sm" disabled={disabled} data-action="task-after-remove" aria-label={`Retirer ${titleOf(taskId)}`}
+            onClick={() => onChange(selected.filter((x) => x !== taskId))}>Retirer</Button>
+        </li>)}
+      </ul>}
+      {selected.length < 8 && available.length > 0 && <NativeSelect aria-label="Ajouter une tâche précédente" className="w-full" value="" disabled={disabled}
+        onChange={(e) => { const taskId = e.currentTarget.value; if (taskId) onChange([...selected, taskId]) }}>
+        <NativeSelectOption value="">Ajouter une tâche précédente…</NativeSelectOption>
+        {available.map((t) => <NativeSelectOption key={t.id} value={t.id}>{t.title} · {stateFr(t.state)}</NativeSelectOption>)}
+      </NativeSelect>}
+    </div>
+  )
+}
+
+function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedOut }: { open: boolean; personas: string[]; categories: string[]; tasks: EngineTask[]; onClose: () => void; reread: () => void; onSignedOut: () => void }) {
   const [title, setTitle] = useState("")
   const [assignee, setAssignee] = useState("owner")
   const [category, setCategory] = useState("")
   const [due, setDue] = useState("")
   const [description, setDescription] = useState("")
+  const [after, setAfter] = useState<string[]>([])
   const [errors, setErrors] = useState<FieldErrors>({})
   const [sending, setSending] = useState(false)
   const listId = useId()
@@ -234,8 +261,8 @@ function AddTask({ open, personas, categories, onClose, reread, onSignedOut }: {
     setErrors({})
     try {
       // Only what the owner filled in: an empty due date or description is not sent.
-      const created = await createTask({ title: title.trim(), category: category.trim(), assignee, ...(due ? { due_at: due } : {}), ...(description.trim() ? { description } : {}) })
-      setTitle(""); setCategory(""); setDue(""); setDescription(""); setAssignee("owner")
+      const created = await createTask({ title: title.trim(), category: category.trim(), assignee, ...(due ? { due_at: due } : {}), ...(description.trim() ? { description } : {}), ...(after.length ? { after } : {}) })
+      setTitle(""); setCategory(""); setDue(""); setDescription(""); setAssignee("owner"); setAfter([])
       onClose()
       reread()
       location.hash = taskHref(created.id)
@@ -286,6 +313,12 @@ function AddTask({ open, personas, categories, onClose, reread, onSignedOut }: {
             <Textarea id="t-desc" maxLength={4000} value={description} onChange={(e) => setDescription(e.currentTarget.value)} />
             {errors.description && <FieldError>{errors.description}</FieldError>}
           </Field>
+          <Field data-invalid={!!errors.after || undefined}>
+            <FieldLabel>Attend (facultatif)</FieldLabel>
+            <AfterPicker tasks={tasks} selected={after} disabled={sending} onChange={setAfter} />
+            <FieldDescription>La tâche ne démarre pas tant que chaque tâche choisie n’est pas terminée.</FieldDescription>
+            {errors.after && <FieldError>{errors.after}</FieldError>}
+          </Field>
           {errors[""] && <p role="alert" className="m-0 text-destructive">{errors[""]}</p>}
         </form>
         <DialogFooter>
@@ -297,8 +330,9 @@ function AddTask({ open, personas, categories, onClose, reread, onSignedOut }: {
   )
 }
 
-type Draft = { title: string; category: string; description: string; due: string; assignee: string }
-const draftOf = (t: EngineTask): Draft => ({ title: t.title, category: t.category, description: t.description, due: dayOf(t.due_at), assignee: assigneeValue(t.assignee) })
+type Draft = { title: string; category: string; description: string; due: string; assignee: string; after: string[] }
+const draftOf = (t: EngineTask): Draft => ({ title: t.title, category: t.category, description: t.description, due: dayOf(t.due_at), assignee: assigneeValue(t.assignee), after: (t.after ?? []).map((dependency) => dependency.id) })
+const sameAfter = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((id, i) => id === [...b].sort()[i])
 
 /** The fields the owner changed and that differ from the task as read now: nothing else is sent. */
 function patchOf(task: EngineTask, edits: Partial<Draft>): TaskPatch {
@@ -309,6 +343,7 @@ function patchOf(task: EngineTask, edits: Partial<Draft>): TaskPatch {
   if (edits.description !== undefined && edits.description !== base.description) patch.description = edits.description
   if (edits.due !== undefined && edits.due !== base.due) patch.due_at = edits.due === "" ? null : edits.due
   if (edits.assignee !== undefined && edits.assignee !== base.assignee && edits.assignee !== "") patch.assignee = edits.assignee
+  if (edits.after !== undefined && !sameAfter(edits.after, base.after)) patch.after = edits.after
   return patch
 }
 
@@ -461,6 +496,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
   const following = task.state === "running" && ((personaTask(task) && !mission) || canStopTask(task) || currentStop !== null)
   const startedBy = startedByWords(task)
+  const after = afterWords(task)
   const holdWords = autoHoldWords(task)
 
   return (
@@ -482,6 +518,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           {task.due_at && <span className={cn(!isClosed(task) && dueSoon(task.due_at) && "font-medium text-warn")}>· pour le {dateFr(task.due_at)}</span>}
         </p>
         {startedBy && <p data-section="started-by" className="m-0 text-meta text-muted-foreground">{startedBy}</p>}
+        {after && <p data-section="task-after" className="m-0 text-meta text-muted-foreground">{after}</p>}
         {task.result_request && <p data-section="result-request" className="m-0 text-meta text-muted-foreground">Résultat demandé sur Telegram</p>}
         {holdWords && (
           <p data-section="auto-hold" className="m-0 text-meta text-muted-foreground">
@@ -580,6 +617,12 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 <FieldLabel htmlFor="te-desc">Description</FieldLabel>
                 <Textarea id="te-desc" maxLength={4000} value={value.description} onChange={(e) => set("description")(e.currentTarget.value)} />
                 {errors.description && <FieldError>{errors.description}</FieldError>}
+              </Field>
+              <Field data-invalid={!!errors.after || undefined}>
+                <FieldLabel>Attend</FieldLabel>
+                <AfterPicker tasks={tasks} selected={value.after} selfId={task.id} disabled={unavailable} onChange={(ids) => setEdits((e) => ({ ...e, after: ids }))} />
+                <FieldDescription>La tâche ne démarre pas tant que chaque tâche choisie n’est pas terminée.</FieldDescription>
+                {errors.after && <FieldError>{errors.after}</FieldError>}
               </Field>
               {errors[""] && <p role="alert" className="m-0 text-destructive">{errors[""]}</p>}
               <div className="flex flex-wrap gap-2">

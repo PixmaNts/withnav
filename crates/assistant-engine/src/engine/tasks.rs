@@ -12,8 +12,8 @@ use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
 use crate::kanban::{
-    CreateResult, CreateTask, MAX_OWNER_WAIT_REASON, TaskFields, UpdateResult, owner_wait_reason,
-    valid_owner_wait_reason,
+    CreateResult, CreateTask, EditTaskOutcome, MAX_OWNER_WAIT_REASON, TaskFields, UpdateResult,
+    owner_wait_reason, valid_owner_wait_reason,
 };
 use assistant_core::kanban::Actor;
 
@@ -55,6 +55,7 @@ pub(super) struct NewTaskFields {
     due_at_ms: Option<i64>,
     assignee: Assignee,
     result_request: bool,
+    after: Vec<String>,
 }
 
 impl NewTaskFields {
@@ -111,8 +112,21 @@ impl Engine {
         task: NewTask,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
+        self.create_task_after(creator, task, Vec::new(), now).await
+    }
+
+    /// [`Engine::create_task`] with `after`: the predecessor tasks the new task waits for. Each
+    /// must exist, none may be the new task itself, and together they may not form a cycle;
+    /// those checks run inside the write transaction that inserts the task.
+    pub async fn create_task_after(
+        &self,
+        creator: &str,
+        task: NewTask,
+        after: Vec<String>,
+        now: SystemTime,
+    ) -> Result<TaskDetail, EngineError> {
         Self::check_creator(creator)?;
-        self.create(Creator::Persona(creator.to_owned()), task, now)
+        self.create(Creator::Persona(creator.to_owned()), task, after, now)
             .await
     }
 
@@ -125,7 +139,17 @@ impl Engine {
         task: NewTask,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
-        self.create(Creator::Owner, task, now).await
+        self.create_owner_task_after(task, Vec::new(), now).await
+    }
+
+    /// [`Engine::create_owner_task`] with `after`: the predecessor tasks the new task waits for.
+    pub async fn create_owner_task_after(
+        &self,
+        task: NewTask,
+        after: Vec<String>,
+        now: SystemTime,
+    ) -> Result<TaskDetail, EngineError> {
+        self.create(Creator::Owner, task, after, now).await
     }
 
     /// `assignee` as the engine stores it: `owner`, or `persona:<id>` of a persona the host
@@ -153,9 +177,10 @@ impl Engine {
         &self,
         creator: Creator,
         task: NewTask,
+        after: Vec<String>,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
-        let fields = self.checked_new_task(task, now)?;
+        let fields = self.checked_new_task(task, after, now)?;
         for _ in 0..ID_ATTEMPTS {
             let id = task_id(now);
             let input = Self::create_input(&creator, &fields, id.clone());
@@ -168,6 +193,12 @@ impl Engine {
                     });
                 }
                 CreateResult::DuplicateId => continue,
+                CreateResult::Dependency(refusal) => {
+                    return Err(EngineError::Invalid(vec![invalid(
+                        "after",
+                        refusal.message(),
+                    )]));
+                }
                 other => {
                     return Err(EngineError::Store(format!(
                         "the task store refused a checked task: {other:?}"
@@ -183,6 +214,7 @@ impl Engine {
     pub(super) fn checked_new_task(
         &self,
         task: NewTask,
+        after: Vec<String>,
         now: SystemTime,
     ) -> Result<NewTaskFields, EngineError> {
         let mut errors = Vec::new();
@@ -225,6 +257,9 @@ impl Engine {
                 None
             }
         };
+        if let Err(message) = assistant_core::kanban::valid_dependencies(&after) {
+            errors.push(invalid("after", message));
+        }
         if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
         }
@@ -240,6 +275,7 @@ impl Engine {
             due_at_ms,
             assignee,
             result_request: task.result_request,
+            after,
         })
     }
 
@@ -255,6 +291,7 @@ impl Engine {
             coordinator: COORDINATOR.into(),
             incident: None,
             result_request: fields.result_request,
+            after: fields.after.clone(),
         }
     }
 }
@@ -357,6 +394,9 @@ pub struct TaskEdit {
     pub state: Option<String>,
     /// Required to enter or edit `waiting`; not accepted with other states.
     pub waiting_for: Option<String>,
+    /// The predecessors to set, replacing the stored list; `None` leaves them unchanged and
+    /// `Some(vec![])` removes every dependency.
+    pub after: Option<Vec<String>>,
 }
 
 /// What the owner's edit of a task did.
@@ -429,7 +469,8 @@ impl Engine {
                 && edit.category.is_none()
                 && edit.due_at.is_none()
                 && edit.assignee.is_none()
-                && edit.waiting_for.is_none();
+                && edit.waiting_for.is_none()
+                && edit.after.is_none();
             let allowed_target =
                 matches!(edit.state.as_deref(), Some("done" | "cancelled" | "todo"));
             if !only_state || !allowed_target {
@@ -483,6 +524,11 @@ impl Engine {
                 Ok(assignee) => task.assignee = assignee,
                 Err(error) => errors.push(error),
             }
+        }
+        if let Some(after) = &edit.after
+            && let Err(message) = assistant_core::kanban::valid_dependencies(after)
+        {
+            errors.push(invalid("after", message));
         }
         let target = match edit.state.as_deref() {
             None => None,
@@ -543,12 +589,13 @@ impl Engine {
                     assignee: task.assignee,
                     state: task.state,
                     owner_wait_reason: wait_reason,
+                    after: edit.after.clone(),
                 },
                 self.store.owner_done_wake(self.clock.clone()),
             )
             .await?;
         Ok(match applied {
-            UpdateResult::Applied { .. } => {
+            EditTaskOutcome::Updated(UpdateResult::Applied { .. }) => {
                 // Committed: a workflow woken by this edit to done has a run for its worker.
                 self.owner_done.notify_one();
                 // Committed: an edited or reopened task may be eligible for an automatic start,
@@ -558,10 +605,16 @@ impl Engine {
                     EngineError::Store("an edited task could not be read back".into())
                 })?))
             }
-            UpdateResult::Missing => Edit::Missing,
-            UpdateResult::Stale => Edit::Changed,
-            UpdateResult::Refused | UpdateResult::RevisionExhausted => {
+            EditTaskOutcome::Updated(UpdateResult::Missing) => Edit::Missing,
+            EditTaskOutcome::Updated(UpdateResult::Stale) => Edit::Changed,
+            EditTaskOutcome::Updated(UpdateResult::Refused | UpdateResult::RevisionExhausted) => {
                 Edit::Refused("the task cannot be edited now".into())
+            }
+            EditTaskOutcome::Dependency(refusal) => {
+                return Err(EngineError::Invalid(vec![invalid(
+                    "after",
+                    refusal.message(),
+                )]));
             }
         })
     }

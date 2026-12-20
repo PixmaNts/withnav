@@ -44,6 +44,35 @@ guessed and no second task is made. The transition rules are the board's: a work
 unchanged: a `todo` task the owner or another persona's workflow created stays out of reach. The failing step writes
 nothing; what earlier steps committed stays.
 
+## Wait for earlier tasks
+
+A `create` step may name 1 to 8 predecessor tasks with `after`. The task is not started by the
+board and cannot be launched by hand until every named task is `done`; a predecessor that failed
+or was cancelled keeps it held, with nothing cascading automatically.
+
+```json
+{
+  "steps": [
+    {"id": "prepare", "task": {"create": {
+      "assignee": "persona:budget", "title": "'Préparer les comptes'", "category": "comptes", "data": {}
+    }}},
+    {"id": "publish", "task": {"create": {
+      "assignee": "persona:budget", "title": "'Publier les comptes'", "category": "comptes", "data": {},
+      "after": ["prepare.task_id"]
+    }}}
+  ]
+}
+```
+
+Each entry of `after` is an N0 expression giving one task id: a quoted literal id such as
+`"'task-123'"` or an earlier step's result path such as `"prepare.task_id"`. Every id must name
+an existing ordinary task, none may be the new task itself, and the list may not form a cycle;
+those checks run when the task is created. The validator refuses 0 or more than 8 entries
+(`task_after_count`), a repeated entry (`task_after_duplicate`) and a non-text expression
+(`task_after_type`); an evaluated value that is empty or not a usable id fails the run as
+`task_after_invalid` and creates nothing. The owner can remove a dependency in the task's edit
+form; there is no automatic cascade when a predecessor fails or is cancelled.
+
 ## Open a wait in one run, close it in another
 
 One workflow opens a task in state `waiting` with `waiting_for`; another run finds it by those

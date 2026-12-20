@@ -226,6 +226,13 @@ fn auto_hold(
     if !task.required_rights.is_empty() {
         return Some("required_rights");
     }
+    if item
+        .after
+        .iter()
+        .any(|dependency| dependency.state != "done")
+    {
+        return Some("waiting_dependency");
+    }
     let Some(host) = host else {
         return Some("not_served");
     };
@@ -344,6 +351,9 @@ struct OwnerTask {
     /// `owner` (the default) or `persona:<id>` of a persona this host serves.
     #[serde(default)]
     assignee: Option<String>,
+    /// Task ids the new task waits for before it can start.
+    #[serde(default)]
+    after: Option<Vec<String>>,
 }
 
 /// `PATCH /api/v1/tasks/{id}` body: the fields to change, at least one. `due_at: null` removes
@@ -371,6 +381,9 @@ struct OwnerTaskEdit {
         deserialize_with = "withnav_session_http::request::present_or_null"
     )]
     waiting_for: Option<Option<String>>,
+    /// The predecessors to set; `[]` removes them all and omitting the field leaves them as is.
+    #[serde(default)]
+    after: Option<Vec<String>>,
 }
 
 /// The most bytes a task body may take: the longest description is 4000 characters.
@@ -408,6 +421,7 @@ pub(super) async fn create_task(
         Ok(task) => task,
         Err(refused) => return *refused,
     };
+    let after = task.after.unwrap_or_default();
     let task = assistant_engine::NewTask {
         title: task.title,
         description: task.description.unwrap_or_default(),
@@ -418,7 +432,7 @@ pub(super) async fn create_task(
     };
     match state
         .engine
-        .create_owner_task(task, std::time::SystemTime::now())
+        .create_owner_task_after(task, after, std::time::SystemTime::now())
         .await
     {
         Ok(task) => with_etag(StatusCode::CREATED, &task),
@@ -479,6 +493,7 @@ pub(super) async fn edit_task(
         assignee: edit.assignee,
         state: edit.state,
         waiting_for: edit.waiting_for.map(Option::unwrap_or_default),
+        after: edit.after,
     };
     match state
         .engine
@@ -555,6 +570,26 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
         || !task.required_rights.is_empty()
     {
         return refused();
+    }
+    if let Some(dependency) = task
+        .item
+        .after
+        .iter()
+        .find(|dependency| dependency.state != "done")
+    {
+        return problem::problem(
+            StatusCode::CONFLICT,
+            "waiting_dependency",
+            vec![assistant_api::web::Diagnostic {
+                code: "waiting_dependency".into(),
+                path: "after".into(),
+                step_id: None,
+                message: format!(
+                    "wait for predecessor {} ({})",
+                    dependency.title, dependency.state
+                ),
+            }],
+        );
     }
     let Some(host) = state.conversations.map(|chats| chats.host) else {
         return problem::problem(

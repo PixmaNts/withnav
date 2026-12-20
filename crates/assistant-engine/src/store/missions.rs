@@ -232,6 +232,7 @@ impl Store {
                         coordinator: "coordinator".into(),
                         incident: None,
                         result_request: false,
+                        after: vec![],
                     },
                     false,
                     false,

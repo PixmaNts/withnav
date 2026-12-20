@@ -299,6 +299,8 @@ impl Store {
                  JOIN bounds b ON b.persona_id=t.assignee_id
                  WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
                    AND t.required_rights='[]' AND t.assignee_kind='persona'
+                   AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
+                                  WHERE d.task_id=t.id AND p.state<>'done')
                    AND (t.creator_kind IN ('owner','persona')
                         OR (t.creator_kind='workflow'
                             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
@@ -386,6 +388,8 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
                   AND t.state='todo' AND t.assignee_kind='persona'
                   AND t.assignee_id=?3 AND t.required_rights='[]' AND t.lock_owner IS NULL
+                  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
+                                 WHERE d.task_id=t.id AND p.state<>'done')
                   AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?3 AND p.state='paused'))",
                 params![id, i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?, persona],
                 |row| row.get(0),

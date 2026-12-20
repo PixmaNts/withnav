@@ -3,6 +3,8 @@
 
 export type Party = { kind: string; id?: string }
 export type Provenance = "owner" | "persona" | "workflow" | "external"
+/** One task another task waits for: its id, title and current state. */
+export type TaskDependency = { id: string; title: string; state: string }
 export type EngineTask = {
   id: string
   title: string
@@ -23,6 +25,8 @@ export type EngineTask = {
   started_by?: string
   /** The task's creation asked for its result to be sent on Telegram when it ends done; absent unless set. */
   result_request?: boolean
+  /** Earlier tasks this task waits for; absent when it names none. */
+  after?: TaskDependency[]
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
@@ -327,12 +331,19 @@ function waitingPairs(v: unknown): Record<string, string> | undefined {
   return entries.every(([, value]) => typeof value === "string") ? Object.fromEntries(entries) as Record<string, string> : undefined
 }
 
+function dependencies(v: unknown): TaskDependency[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const list = v.flatMap((o) => isObject(o) && typeof o.id === "string" && typeof o.title === "string" && typeof o.state === "string"
+    ? [{ id: o.id, title: o.title, state: o.state }] : [])
+  return list.length ? list : undefined
+}
+
 function task(v: unknown): EngineTask | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.state !== "string") return null
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), result_request: v.result_request === true ? true : undefined, revision: typeof v.revision === "number" ? v.revision : 0,
+    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), result_request: v.result_request === true ? true : undefined, after: dependencies(v.after), revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
 
@@ -1293,9 +1304,9 @@ export async function getTask(id: string, signal?: AbortSignal): Promise<EngineT
 }
 
 /** A new ordinary task, created by the owner: `assignee` is `owner` or `persona:<id>`; `due_at` a date YYYY-MM-DD. */
-export type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string }
-/** The fields an edit changes, and only those: `due_at: null` removes the due date. */
-export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string } & (
+export type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string; after?: string[] }
+/** The fields an edit changes, and only those: `due_at: null` removes the due date; `after: []` removes every predecessor. */
+export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string; after?: string[] } & (
   { state?: "todo" | "done" | "cancelled"; waiting_for?: never } | { state: "waiting"; waiting_for: string }
 )
 

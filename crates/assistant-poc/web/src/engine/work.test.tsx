@@ -57,9 +57,17 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, ...item }) => item), watermark: 0 } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
+    const withAfter = (b: Record<string, unknown>) => {
+      if (!Array.isArray(b.after)) return b
+      const { after, ...rest } = b
+      return { ...rest, after: (after as string[]).map((id) => {
+        const dep = tasks.find((x) => x.id === id)
+        return { id, title: dep?.title ?? id, state: dep?.state ?? "todo" }
+      }) }
+    }
     if (c.path === "/api/v1/tasks" && c.method === "POST") {
-      const b = JSON.parse(c.body!)
-      const created = t("t-new", { ...b, assignee: b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: b.assignee.slice(8) } })
+      const b = withAfter(JSON.parse(c.body!))
+      const created = t("t-new", { ...b, assignee: b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: (b.assignee as string).slice(8) } })
       tasks.unshift(created)
       return json({ status: 201, body: detailOf(created) })
     }
@@ -74,12 +82,12 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
         Object.assign(found, { state: "running", revision: found.revision + 1 })
         return json({ status: 202, body: detailOf(found), etag: `"${found.revision}"` })
       }
-      const b = c.method === "POST" ? { state: "done" } : JSON.parse(c.body!)
+      const b = c.method === "POST" ? { state: "done" } : withAfter(JSON.parse(c.body!))
       if (b.state === "waiting") {
         found.wait_reason = b.waiting_for
         delete b.waiting_for
       } else if (b.state) delete found.wait_reason
-      if (b.assignee) b.assignee = b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: b.assignee.slice(8) }
+      if (b.assignee) b.assignee = b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: String(b.assignee).slice(8) }
       if (b.due_at === null) { delete b.due_at; delete found.due_at }
       Object.assign(found, b, { revision: found.revision + 1 })
       return json({ status: 200, body: detailOf(found) })
@@ -1002,5 +1010,61 @@ describe("Aujourd’hui", () => {
     await settle()
     expect(writes().map((c) => [c.method, c.path, c.headers["if-match"]])).toEqual([["POST", "/api/v1/tasks/t-mine/done", '"3"']])
     expect(await screen.findByRole("heading", { level: 1, name: "Rien ne vous attend." })).toBeTruthy()
+  })
+})
+
+describe("Task dependencies", () => {
+  const assigned = { kind: "persona", id: "budget" }
+
+  it("shows what a task waits for on the board and in detail, names a failed one, and withholds launch", async () => {
+    const tasks = host()
+    tasks.push(t("t-dep", {
+      title: "Publier les comptes", assignee: assigned, auto_hold: "waiting_dependency",
+      after: [
+        { id: "t-failed", title: "Synchroniser les photos", state: "failure" },
+        { id: "t-mine", title: "Payer la cantine", state: "todo" },
+      ],
+    }))
+    await open("taches")
+    expect(within(card("t-dep")).queryByRole("button", { name: /^Lancer/ })).toBeNull()
+    expect(card("t-dep").querySelector('[data-section="task-after"]')?.textContent)
+      .toBe("Attend : Synchroniser les photos (échouée), Payer la cantine")
+    await go("taches/t-dep")
+    await screen.findByRole("heading", { level: 1, name: "Publier les comptes" })
+    expect(document.querySelector('[data-section="task-after"]')?.textContent)
+      .toBe("Attend : Synchroniser les photos (échouée), Payer la cantine")
+    expect(document.querySelector('[data-section="auto-hold"]')?.textContent)
+      .toBe("Lancement automatique : attend qu’une tâche précédente soit terminée")
+    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
+  })
+
+  it("adds a predecessor when creating a task and removes it on edit", async () => {
+    const tasks = host()
+    tasks.push(t("t-a", { title: "Première" }))
+    await open("taches")
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter une tâche" }))
+    const box = await dialog()
+    fireEvent.change(within(box).getByLabelText("Titre"), { target: { value: "Seconde" } })
+    fireEvent.change(within(box).getByLabelText("Catégorie"), { target: { value: "maison" } })
+    fireEvent.change(within(box).getByLabelText("Ajouter une tâche précédente"), { target: { value: "t-a" } })
+    expect(within(box).getByText("Première")).toBeTruthy()
+    fireEvent.click(within(box).getByRole("button", { name: "Ajouter", hidden: true }))
+    await settle()
+    expect(JSON.parse(writes()[0].body!)).toEqual({ title: "Seconde", category: "maison", assignee: "owner", after: ["t-a"] })
+
+    await go("taches/t-mine")
+    fireEvent.click(await screen.findByRole("button", { name: "Modifier" }))
+    const form = () => screen.getByRole("form", { name: "Modifier la tâche" })
+    fireEvent.change(within(form()).getByLabelText("Ajouter une tâche précédente"), { target: { value: "t-a" } })
+    fireEvent.click(within(form()).getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(JSON.parse(writes()[1].body!)).toEqual({ after: ["t-a"] })
+    expect(screen.getByText("Attend : Première")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Modifier" }))
+    fireEvent.click(within(form()).getByRole("button", { name: "Retirer Première" }))
+    fireEvent.click(within(form()).getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(JSON.parse(writes()[2].body!)).toEqual({ after: [] })
+    expect(screen.queryByText("Attend : Première")).toBeNull()
   })
 })

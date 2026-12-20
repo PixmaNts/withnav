@@ -19,6 +19,29 @@ pub struct CreateTask {
     /// The creating workflow or the engine asked for the task's result to be sent to the owner
     /// on Telegram when the task ends done.
     pub result_request: bool,
+    /// The tasks the created task waits for, each named by id.
+    pub after: Vec<String>,
+}
+
+/// Why a predecessor list was refused inside the store transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DependencyRefusal {
+    /// A named predecessor does not exist.
+    Missing,
+    /// The task names itself as a predecessor.
+    SelfReference,
+    /// The named predecessors would make the task wait on itself through a cycle.
+    Cycle,
+}
+
+impl DependencyRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "a predecessor task does not exist",
+            Self::SelfReference => "a task cannot wait for itself",
+            Self::Cycle => "predecessors would form a cycle",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,6 +51,8 @@ pub enum CreateResult {
     DuplicateId,
     DuplicateIncident,
     Invalid,
+    /// A predecessor was missing, the task itself, or closed a cycle.
+    Dependency(DependencyRefusal),
 }
 
 /// The owner's edit of a task: its new fields, written together with one revision. The caller
@@ -46,6 +71,16 @@ pub struct TaskFields {
     pub assignee: assistant_core::kanban::Assignee,
     pub state: TaskState,
     pub owner_wait_reason: Option<String>,
+    /// The predecessors to set, replacing the stored list; `None` leaves them unchanged.
+    pub after: Option<Vec<String>>,
+}
+
+/// The store's answer to one owner edit: an ordinary update outcome, or a predecessor list the
+/// transaction refused before writing anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditTaskOutcome {
+    Updated(UpdateResult),
+    Dependency(DependencyRefusal),
 }
 
 /// The owner can record a brief single-line reason for a manual wait.

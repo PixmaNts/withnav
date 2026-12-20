@@ -44,6 +44,8 @@ pub(in crate::store) struct CheckedTask {
     auto_start: bool,
     /// The task's creation asked for its result to be sent to the owner on Telegram.
     result_request: bool,
+    /// The predecessor tasks this task waits for, each named by id.
+    after: Vec<String>,
 }
 
 impl CheckedTask {
@@ -61,6 +63,10 @@ pub(in crate::store) fn check_task(
     auto_start: bool,
 ) -> Result<CheckedTask, CreateResult> {
     let result_request = input.result_request;
+    let after = input.after;
+    if assistant_core::kanban::valid_dependencies(&after).is_err() {
+        return Err(CreateResult::Invalid);
+    }
     let task = input.task;
     if task.creator != input.creator
         || !may_create(
@@ -148,6 +154,7 @@ pub(in crate::store) fn check_task(
         external_text,
         auto_start,
         result_request,
+        after,
     })
 }
 
@@ -167,6 +174,7 @@ pub(in crate::store) fn insert_task(
         external_text,
         auto_start,
         result_request,
+        after,
     } = checked;
     if tx
         .query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(()))
@@ -206,8 +214,12 @@ pub(in crate::store) fn insert_task(
             return Ok(CreateResult::DuplicateIncident);
         }
     }
+    if let Some(refusal) = dependency::check_dependencies(tx, &task.id, after)? {
+        return Ok(CreateResult::Dependency(refusal));
+    }
     tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,wake_reason,interrupted_task_id,interrupted_generation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         params![task.id, task.title, task.description, kind_name(task.kind), task.category, state_name(task.state), assignee_kind, assignee_id, creator_kind, creator_id, task.parent, string_list(&task.required_rights), task.due_at_ms, task.expires_at_ms, task.data.as_ref().map(json), task.source_label, task.result.as_ref().map(json), string_list(&task.evidence), task.waiting_for.as_ref().map(json), task.block_reason, task.wake_reason, incident_id, incident_generation])?;
+    dependency::replace_dependencies(tx, &task.id, after)?;
     if *external_text {
         tx.execute(
             "INSERT INTO task_external_text(task_id) VALUES (?1)",

@@ -3262,3 +3262,61 @@ fn a_source_payload_nests_at_most_three_containers() {
         "{errors:?}"
     );
 }
+
+/// A two-step workflow whose second create step names `after` predecessors.
+fn task_after_step(after: serde_json::Value) -> String {
+    serde_json::json!([
+        {"id": "first", "task": {"create": {"assignee": "owner", "title": "'A'", "category": "factures", "data": {}}}},
+        {"id": "second", "task": {"create": {"assignee": "owner", "title": "'B'", "category": "factures", "data": {}, "after": after}}}
+    ])
+    .to_string()
+}
+
+// Given a workflow whose second create step names predecessors
+// When `after` holds an earlier step's task_id or a literal id, or breaks the rules
+// Then the valid lists pass and a repeated or non-text entry is refused at its path
+#[test]
+fn a_task_step_waits_for_a_bounded_list_of_text_expressions() {
+    let ctx = task_context(&[]);
+    for after in [
+        serde_json::json!(["first.task_id"]),
+        serde_json::json!(["'external-task'"]),
+    ] {
+        let doc = document(&task_after_step(after.clone()), "{}", "[]");
+        assert_eq!(validate(&doc, &ctx), vec![], "{after}");
+    }
+    let duplicate = validate(
+        &document(
+            &task_after_step(serde_json::json!(["first.task_id", "first.task_id"])),
+            "{}",
+            "[]",
+        ),
+        &ctx,
+    );
+    assert!(
+        duplicate.iter().any(|e| e.code == "task_after_duplicate"
+            && e.path == "/steps/1/task/create/after/1"
+            && e.step_id.as_deref() == Some("second")),
+        "{duplicate:?}"
+    );
+    let date = validate(
+        &document(&task_after_step(serde_json::json!(["now"])), "{}", "[]"),
+        &ctx,
+    );
+    assert!(
+        date.iter().any(|e| e.code == "task_after_type"
+            && e.path == "/steps/1/task/create/after/0"
+            && e.step_id.as_deref() == Some("second")),
+        "{date:?}"
+    );
+    for after in [
+        serde_json::json!([]),
+        serde_json::json!(["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+    ] {
+        let errors = validate(&document(&task_after_step(after), "{}", "[]"), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == "schema"),
+            "after must fail the schema"
+        );
+    }
+}

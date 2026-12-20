@@ -38,7 +38,10 @@ async fn task_create_load_round_trip_and_incident_identity() {
     let path = dir.path().join("engine.db");
     let writer = open_writer(&path).unwrap();
     writer
-        .execute_batch(include_str!("../migrations/task.sql"))
+        .execute_batch(concat!(
+            include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_dependency.sql")
+        ))
         .unwrap();
     let store = Store::start_writer(path, writer, 4).unwrap();
     let task = fixture("source", Creator::Owner, Assignee::Owner, TaskKind::Task);
@@ -48,6 +51,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
         coordinator: "coord".into(),
         incident: None,
         result_request: false,
+        after: vec![],
     };
     assert_eq!(
         store.create_task(input.clone()).await.unwrap(),
@@ -72,6 +76,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
                 coordinator: "coord".into(),
                 incident: None,
                 result_request: false,
+                after: vec![],
             })
             .await
             .unwrap(),
@@ -87,6 +92,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
                 coordinator: "coord".into(),
                 incident: None,
                 result_request: false,
+                after: vec![],
             })
             .await
             .unwrap(),
@@ -117,6 +123,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
         coordinator: "coord".into(),
         incident: Some(incident.clone()),
         result_request: false,
+        after: vec![],
     };
     assert_eq!(
         store.create_task(build("incident-1")).await.unwrap(),
@@ -209,7 +216,10 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     let path = dir.path().join("engine.db");
     let writer = open_writer(&path).unwrap();
     writer
-        .execute_batch(include_str!("../migrations/task.sql"))
+        .execute_batch(concat!(
+            include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_dependency.sql")
+        ))
         .unwrap();
     writer.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,last_lock_generation,lock_owner,lock_expiry) VALUES ('task','t','d','task','x','running','owner','owner','[]','[]',7,'session',100)").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
@@ -353,8 +363,11 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
 async fn a_find_by_waiting_for_matches_every_named_pair_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
-    db.execute_batch(include_str!("../migrations/task.sql"))
-        .unwrap();
+    db.execute_batch(concat!(
+        include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_dependency.sql")
+    ))
+    .unwrap();
     db.execute_batch(include_str!("../migrations/waiting_task.sql"))
         .unwrap();
     db.execute_batch(
@@ -431,8 +444,11 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    db.execute_batch(include_str!("../migrations/task.sql"))
-        .unwrap();
+    db.execute_batch(concat!(
+        include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_dependency.sql")
+    ))
+    .unwrap();
     db.execute_batch(include_str!("../migrations/waiting_task.sql"))
         .unwrap();
     db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('invoice','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('invoice','reference','F1');").unwrap();
@@ -498,8 +514,11 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
 async fn receipt_insert_failure_rolls_back_close_and_index() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
-    db.execute_batch(include_str!("../migrations/task.sql"))
-        .unwrap();
+    db.execute_batch(concat!(
+        include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_dependency.sql")
+    ))
+    .unwrap();
     db.execute_batch(include_str!("../migrations/waiting_task.sql"))
         .unwrap();
     db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('t','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('t','reference','F1'); CREATE TRIGGER reject_receipt BEFORE INSERT ON task_receipt BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
@@ -537,8 +556,11 @@ async fn receipt_insert_failure_rolls_back_close_and_index() {
 async fn create_waiting_task_populates_index_in_same_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
-    db.execute_batch(include_str!("../migrations/task.sql"))
-        .unwrap();
+    db.execute_batch(concat!(
+        include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_dependency.sql")
+    ))
+    .unwrap();
     db.execute_batch(include_str!("../migrations/waiting_task.sql"))
         .unwrap();
     let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
@@ -578,6 +600,7 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
                 coordinator: "coord".into(),
                 incident: None,
                 result_request: false,
+                after: vec![],
             })
             .await
             .unwrap(),
@@ -618,6 +641,7 @@ fn delegated_input(id: &str) -> CreateTask {
         coordinator: "coordinator".into(),
         incident: None,
         result_request: false,
+        after: vec![],
     }
 }
 
@@ -627,7 +651,10 @@ async fn a_delegated_task_is_inserted_and_started_in_one_store_transaction() {
     let path = dir.path().join("engine.db");
     let writer = open_writer(&path).unwrap();
     writer
-        .execute_batch(include_str!("../migrations/task.sql"))
+        .execute_batch(concat!(
+            include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_dependency.sql")
+        ))
         .unwrap();
     let store = Store::start_writer(path, writer, 4).unwrap();
     let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000);
@@ -676,7 +703,10 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
     let path = dir.path().join("engine.db");
     let writer = open_writer(&path).unwrap();
     writer
-        .execute_batch(include_str!("../migrations/task.sql"))
+        .execute_batch(concat!(
+            include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_dependency.sql")
+        ))
         .unwrap();
     let store = Store::start_writer(path, writer, 4).unwrap();
     let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000);
@@ -714,7 +744,10 @@ async fn claiming_a_workflow_task_takes_it_once_among_racing_claims() {
     let path = dir.path().join("engine.db");
     let writer = open_writer(&path).unwrap();
     writer
-        .execute_batch(include_str!("../migrations/task.sql"))
+        .execute_batch(concat!(
+            include_str!("../migrations/task.sql"),
+            include_str!("../migrations/task_dependency.sql")
+        ))
         .unwrap();
     writer
         .execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
@@ -767,8 +800,11 @@ async fn claiming_a_workflow_task_takes_it_once_among_racing_claims() {
 #[test]
 fn task_schema_rejects_duplicate_incident_and_reversed_monotonic_fields() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
-    conn.execute_batch(include_str!("../migrations/task.sql"))
-        .unwrap();
+    conn.execute_batch(concat!(
+        include_str!("../migrations/task.sql"),
+        include_str!("../migrations/task_dependency.sql")
+    ))
+    .unwrap();
     assert!(conn.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES ('invalid','t','d','incident','x','todo','persona','coord','watchdog','[]','[]')").is_err());
     conn.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES ('source','t','d','task','x','todo','owner','owner','[]','[]'); INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,last_lock_generation,interrupted_task_id,interrupted_generation,ever_terminal) VALUES ('a','t','d','incident','x','todo','persona','coord','watchdog','[]','[]',7,'source',1,1)").unwrap();
     assert!(conn.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,interrupted_task_id,interrupted_generation) VALUES ('b','t','d','incident','x','todo','persona','coord','watchdog','[]','[]','source',1)").is_err());

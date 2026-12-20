@@ -4,7 +4,8 @@
 use super::owner_done::{OwnerDoneWake, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
-    StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
+    EditTaskOutcome, StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason,
+    valid_owner_wait_reason,
 };
 use assistant_core::kanban::{
     Actor, Assignee, Creator, TaskState, may_transition, may_transition_as, task::next_revision,
@@ -32,6 +33,7 @@ pub(super) fn insert_incident(
 mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
+mod dependency;
 pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{
     AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, MISSION_LOCK, OWNER_TASK_LOCK,
@@ -233,7 +235,7 @@ impl Store {
         &self,
         edit: TaskFields,
         wake: OwnerDoneWake,
-    ) -> Result<UpdateResult, StoreError> {
+    ) -> Result<EditTaskOutcome, StoreError> {
         self.write(move |tx| {
             let row = tx
                 .query_row(
@@ -249,15 +251,15 @@ impl Store {
                 )
                 .optional()?;
             let Some((kind, state, current, waiting, locked, indexed, title, description, category, due_at, assignee_kind, assignee_id)) = row else {
-                return Ok(UpdateResult::Missing);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Missing));
             };
             let current = u64::try_from(current)
                 .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, current))?;
             if current != edit.expected_revision {
-                return Ok(UpdateResult::Stale);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Stale));
             }
             let Ok(next) = next_revision(current, edit.expected_revision) else {
-                return Ok(UpdateResult::RevisionExhausted);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::RevisionExhausted));
             };
             let next_stored = i64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let waiting_value = waiting
@@ -269,10 +271,10 @@ impl Store {
             let manual_wait = state == "waiting" && !indexed && manual_marker;
             let workflow_wait = state == "waiting" && indexed && !manual_marker;
             if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
-                return Ok(UpdateResult::Refused);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
             if state == "waiting" && !manual_wait && !workflow_wait {
-                return Ok(UpdateResult::Refused);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
             }
             if workflow_wait {
                 let stored_assignee = match assignee_kind.as_str() {
@@ -287,13 +289,14 @@ impl Store {
                     && edit.due_at_ms == due_at
                     && stored_assignee.as_ref() == Some(&edit.assignee);
                 if !fields_unchanged
+                    || edit.after.is_some()
                     || edit.owner_wait_reason.is_some()
                     || !matches!(
                         edit.state,
                         TaskState::Done | TaskState::Cancelled | TaskState::Todo
                     )
                 {
-                    return Ok(UpdateResult::Refused);
+                    return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
                 }
                 // No workflow is woken here: the owner-done wake is owed only for a task that
                 // goes from to do to done, and this one leaves a wait.
@@ -307,13 +310,19 @@ impl Store {
                     },
                     None,
                     None,
-                );
+                )
+                .map(EditTaskOutcome::Updated);
             }
             let entering_or_editing_wait = edit.state == TaskState::Waiting;
             if (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))
                 || entering_or_editing_wait != edit.owner_wait_reason.as_deref().is_some_and(valid_owner_wait_reason)
             {
-                return Ok(UpdateResult::Refused);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
+            }
+            if let Some(after) = &edit.after
+                && let Some(refusal) = dependency::check_dependencies(tx, &edit.id, after)?
+            {
+                return Ok(EditTaskOutcome::Dependency(refusal));
             }
             let (assignee_kind, assignee_id) = match &edit.assignee {
                 Assignee::Owner => ("owner", None),
@@ -342,10 +351,15 @@ impl Store {
                 ],
             )?;
             if changed != 1 {
-                return Ok(UpdateResult::Stale);
+                return Ok(EditTaskOutcome::Updated(UpdateResult::Stale));
+            }
+            if let Some(after) = &edit.after {
+                dependency::replace_dependencies(tx, &edit.id, after)?;
             }
             wake_on_owner_done(tx, &wake, &edit.id, &kind, &state, edit.state, current, next)?;
-            Ok(UpdateResult::Applied { revision: next })
+            Ok(EditTaskOutcome::Updated(UpdateResult::Applied {
+                revision: next,
+            }))
         })
         .await
     }

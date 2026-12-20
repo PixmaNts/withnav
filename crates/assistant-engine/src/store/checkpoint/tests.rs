@@ -803,6 +803,7 @@ fn node_task(id: &str, title: &str) -> NodeTask {
             coordinator: "coordinator".into(),
             incident: None,
             result_request: false,
+            after: vec![],
         },
         external_text: true,
         auto_start: false,

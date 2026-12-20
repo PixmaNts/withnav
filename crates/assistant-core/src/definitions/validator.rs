@@ -1023,6 +1023,9 @@ fn task_create(
     if let Some(waiting_for) = create.get("waiting_for") {
         task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
     }
+    if let Some(after) = create.get("after") {
+        task_after(walker, after, &ptr(path, "after"), id, errors);
+    }
     // The automatic start is a literal request checked here, never computed from an event: a
     // definition can only ask the board to start a task assigned to a persona, whose own switch
     // still decides whether anything starts.
@@ -1042,6 +1045,61 @@ fn task_create(
             Some(id),
             "an automatic start needs a persona assignee",
         ));
+    }
+}
+
+/// Check the predecessor list of a `task.create` step: 1 to [`crate::kanban::MAX_DEPENDENCIES`]
+/// distinct text expressions, each evaluated to a task id, usually a quoted literal or an earlier
+/// step's `task_id`.
+fn task_after(
+    walker: &Walker<'_>,
+    after: &Value,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let items = after.as_array().expect("schema checked");
+    if items.is_empty() || items.len() > crate::kanban::MAX_DEPENDENCIES {
+        errors.push(diag(
+            "task_after_count",
+            path,
+            Some(id),
+            &format!(
+                "a task waits for 1 to {} predecessors",
+                crate::kanban::MAX_DEPENDENCIES
+            ),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, expression) in items.iter().enumerate() {
+        let item_path = ptr(path, &index.to_string());
+        let text = expression.as_str().unwrap_or_default();
+        if !seen.insert(text) {
+            errors.push(diag(
+                "task_after_duplicate",
+                &item_path,
+                Some(id),
+                "a predecessor is named once",
+            ));
+        }
+        match checked(
+            walker,
+            &scope::Expression {
+                text,
+                path: &item_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        ) {
+            Err(error) => errors.push(error),
+            Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => {}
+            Ok(_) => errors.push(diag(
+                "task_after_type",
+                &item_path,
+                Some(id),
+                "a predecessor is text: the expression must give a str, never None",
+            )),
+        }
     }
 }
 

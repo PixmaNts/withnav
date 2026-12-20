@@ -797,3 +797,172 @@ fn the_owner_edits_and_moves_an_ordinary_task() {
         assert_eq!(engine.task(&other).unwrap().unwrap(), before, "{state}");
     }
 }
+
+// Given a task A and a task B that names A as its predecessor
+// When the owner lists and edits them
+// Then B exposes A's id, title and state; a missing predecessor, a self-reference and a cycle
+//   are refused at `after` inside the write transaction without writing; removing the
+//   dependency and naming a new one both work; more than eight or repeated ids are refused
+#[test]
+fn a_task_names_existing_predecessors_without_a_cycle() {
+    use assistant_api::web::TaskDependencyItem;
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let a = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap();
+    let b = rt
+        .block_on(engine.create_owner_task_after(
+            NewTask {
+                title: "Relire EDF".into(),
+                ..edf()
+            },
+            vec![a.item.id.clone()],
+            morning(),
+        ))
+        .unwrap();
+    assert_eq!(
+        b.item.after,
+        [TaskDependencyItem {
+            id: a.item.id.clone(),
+            title: "Payer EDF".into(),
+            state: "todo".into(),
+        }]
+    );
+    let listed = engine.tasks(&TaskQuery::default()).unwrap();
+    let listed_b = listed.items.iter().find(|t| t.id == b.item.id).unwrap();
+    assert_eq!(listed_b.after, b.item.after);
+
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.create_owner_task_after(edf(), vec!["absent".into()], morning()))
+    else {
+        panic!("a missing predecessor was accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+    assert!(errors[0].message.contains("does not exist"), "{errors:?}");
+
+    let cycle = TaskEdit {
+        after: Some(vec![b.item.id.clone()]),
+        ..TaskEdit::default()
+    };
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.edit_task_as_owner(&a.item.id, 0, cycle, morning()))
+    else {
+        panic!("a cycle was accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+    assert!(errors[0].message.contains("cycle"), "{errors:?}");
+    assert!(
+        engine
+            .task(&a.item.id)
+            .unwrap()
+            .unwrap()
+            .item
+            .after
+            .is_empty()
+    );
+
+    let own = TaskEdit {
+        after: Some(vec![b.item.id.clone()]),
+        ..TaskEdit::default()
+    };
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.edit_task_as_owner(&b.item.id, 0, own, morning()))
+    else {
+        panic!("a self-reference was accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+    assert!(errors[0].message.contains("itself"), "{errors:?}");
+
+    let removed = TaskEdit {
+        after: Some(vec![]),
+        ..TaskEdit::default()
+    };
+    let Edit::Edited(removed) = rt
+        .block_on(engine.edit_task_as_owner(&b.item.id, 0, removed, morning()))
+        .unwrap()
+    else {
+        panic!("removing the dependency was refused");
+    };
+    assert!(removed.item.after.is_empty());
+    assert_eq!(removed.item.revision, 1);
+
+    let edited = TaskEdit {
+        after: Some(vec![b.item.id.clone()]),
+        ..TaskEdit::default()
+    };
+    let Edit::Edited(edited) = rt
+        .block_on(engine.edit_task_as_owner(&a.item.id, 0, edited, morning()))
+        .unwrap()
+    else {
+        panic!("a predecessor was refused once the cycle was gone");
+    };
+    assert_eq!(edited.item.after[0].id, b.item.id);
+
+    let too_many: Vec<String> = (0..9).map(|i| format!("task-{i}")).collect();
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.create_owner_task_after(edf(), too_many, morning()))
+    else {
+        panic!("nine predecessors were accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+    let repeated = vec![a.item.id.clone(), a.item.id.clone()];
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.create_owner_task_after(edf(), repeated, morning()))
+    else {
+        panic!("a repeated predecessor was accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+}
+
+// Given A, B waiting for A and C waiting for B
+// When the owner makes A wait for C, or names a missing predecessor on edit
+// Then the transitive cycle and the missing predecessor are refused at `after`, nothing written
+#[test]
+fn a_transitive_cycle_and_a_missing_predecessor_are_refused_on_edit() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let a = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    let b = rt
+        .block_on(engine.create_owner_task_after(edf(), vec![a.clone()], morning()))
+        .unwrap()
+        .item
+        .id;
+    let c = rt
+        .block_on(engine.create_owner_task_after(edf(), vec![b.clone()], morning()))
+        .unwrap()
+        .item
+        .id;
+    let cycle = TaskEdit {
+        after: Some(vec![c]),
+        ..TaskEdit::default()
+    };
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.edit_task_as_owner(&a, 0, cycle, morning()))
+    else {
+        panic!("a transitive cycle was accepted");
+    };
+    assert_eq!(errors[0].path, "after");
+    assert!(errors[0].message.contains("cycle"), "{errors:?}");
+    assert!(engine.task(&a).unwrap().unwrap().item.after.is_empty());
+    let missing = TaskEdit {
+        after: Some(vec!["absent".into()]),
+        ..TaskEdit::default()
+    };
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.edit_task_as_owner(&b, 0, missing, morning()))
+    else {
+        panic!("a missing predecessor was accepted on edit");
+    };
+    assert_eq!(errors[0].path, "after");
+    assert!(errors[0].message.contains("does not exist"), "{errors:?}");
+    assert_eq!(
+        engine.task(&b).unwrap().unwrap().item.after[0].id,
+        a,
+        "the refused edit left the predecessor list unchanged"
+    );
+}

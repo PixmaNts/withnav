@@ -662,6 +662,7 @@ mod tests {
                 board_start: None,
                 auto_start: false,
                 result_request: false,
+                after: vec![],
                 revision: 0,
             },
             required_rights: vec![],

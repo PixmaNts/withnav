@@ -80,6 +80,54 @@ async fn a_literal_task_on_the_clock_is_assigned_to_a_known_persona_and_is_not_o
     );
 }
 
+// Given a clock workflow whose first step creates task A and whose second creates B after A
+// When the run completes
+// Then both tasks exist and B exposes A's id, title and state as its predecessor
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_step_creates_a_task_after_an_earlier_step_task() {
+    let (_dir, clock, engine) = fresh();
+    let flow = clock_workflow(
+        "chained-tasks",
+        json!([
+            {"id": "first", "task": {"create": {
+                "assignee": "persona:shopper", "title": "'Première'", "category": "ops", "data": {}}}},
+            {"id": "second", "task": {"create": {
+                "assignee": "persona:shopper", "title": "'Seconde'", "category": "ops", "data": {},
+                "after": ["first.task_id"]}}},
+            {"id": "remember", "output": {"first": "first.task_id", "second": "second.task_id"}}
+        ]),
+        json!({"first": {"type": "string"}, "second": {"type": "string"}}),
+    );
+    propose(&engine, &flow, true).await;
+    let runs = wake(&engine, &clock).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+    let detail = engine.run(&runs[0].0).unwrap().unwrap();
+    let output = |name: &str| {
+        detail
+            .outputs
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .value
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = output("first");
+    let second = output("second");
+    let dependent = engine.task(&second).unwrap().unwrap();
+    assert_eq!(dependent.item.after.len(), 1);
+    assert_eq!(
+        (
+            dependent.item.after[0].id.as_str(),
+            dependent.item.after[0].title.as_str(),
+            dependent.item.after[0].state.as_str(),
+        ),
+        (first.as_str(), "Première", "todo")
+    );
+}
+
 // Given a waiting task and a clock workflow that finds it, then closes it with the revision it
 //   read; and a second workflow that quotes a revision that no longer matches
 // When both run

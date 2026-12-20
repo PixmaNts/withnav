@@ -1648,6 +1648,145 @@ async fn a_marked_workflow_task_follows_the_switch_and_an_unmarked_one_stays_wor
     host.personas.close().await;
 }
 
+// Given Budget with automatic tasks on, a dependent task waiting for a todo predecessor and a
+//   task waiting for a failed one, plus an independent task
+// When details, manual start and automatic start are read, then a predecessor is finished
+// Then the hold reason is waiting_dependency naming the predecessor's state, manual start is
+//   refused with that code, automatic start claims the independent task first, and finishing
+//   the predecessor releases the dependent task
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_with_an_unfinished_predecessor_is_held_and_refuses_manual_start() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let predecessor = host.new_task("Préparer", "", "owner").await;
+    let created = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title": "Publier",
+                "category": "test",
+                "assignee": "persona:budget",
+                "after": [predecessor]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let dependent = json_body(created).await["id"].as_str().unwrap().to_owned();
+    let detail = assert_auto_hold(&host, &dependent, "waiting_dependency").await;
+    assert_eq!(detail["after"][0]["id"], json!(predecessor));
+    assert_eq!(detail["after"][0]["title"], "Préparer");
+    assert_eq!(detail["after"][0]["state"], "todo");
+
+    let refused = host
+        .send(
+            "POST",
+            &format!("/api/v1/tasks/{dependent}/start"),
+            "",
+            &[
+                ("cookie", host.cookie.as_str()),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(refused).await["code"], "waiting_dependency");
+
+    let failed = host.new_task("Échouer", "", "owner").await;
+    engine_sql(
+        &host,
+        &format!(
+            "UPDATE task SET state='failure', ever_terminal=1, revision=revision+1 WHERE id='{failed}'"
+        ),
+    );
+    let blocked = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title": "Après l'échec",
+                "category": "test",
+                "assignee": "persona:budget",
+                "after": [failed]
+            }),
+        )
+        .await;
+    assert_eq!(blocked.status(), StatusCode::CREATED);
+    let blocked = json_body(blocked).await["id"].as_str().unwrap().to_owned();
+    let blocked_detail = assert_auto_hold(&host, &blocked, "waiting_dependency").await;
+    assert_eq!(blocked_detail["after"][0]["state"], "failure");
+    let listed = json_body(
+        host.read("/api/v1/tasks?state=todo&assignee=persona:budget")
+            .await,
+    )
+    .await;
+    let listed_blocked = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == json!(blocked))
+        .unwrap();
+    assert_eq!(listed_blocked["after"][0]["state"], "failure");
+
+    let independent = host.new_task("Indépendante", "", "persona:budget").await;
+    assert!(host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&dependent).await["state"], "todo");
+    let independent_detail = wait_task(
+        &host,
+        &format!("/api/v1/tasks/{independent}"),
+        Duration::from_secs(8),
+        |task| task["state"] == "done",
+    )
+    .await;
+    assert_eq!(independent_detail["state"], "done", "{independent_detail}");
+
+    let finished = host
+        .send(
+            "PATCH",
+            &format!("/api/v1/tasks/{predecessor}"),
+            &json!({"state": "done"}).to_string(),
+            &[
+                ("cookie", host.cookie.as_str()),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+        )
+        .await;
+    assert_eq!(finished.status(), StatusCode::OK);
+    let released = assert_auto_hold(&host, &dependent, "queued").await;
+    assert_eq!(released["after"][0]["state"], "done");
+    let cleared = host
+        .send(
+            "PATCH",
+            &format!("/api/v1/tasks/{blocked}"),
+            &json!({"after": []}).to_string(),
+            &[
+                ("cookie", host.cookie.as_str()),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+        )
+        .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let cleared = json_body(cleared).await;
+    assert!(cleared.get("after").is_none(), "{cleared}");
+    host.personas.close().await;
+}
+
 // Given Budget with automatic tasks on and a marked workflow-created todo task assigned to it
 // When the single automatic start runs a turn
 // Then the task ends done and the model receives the fields only inside the quoted
@@ -4825,6 +4964,77 @@ async fn the_coordinator_requests_a_tasks_result_on_telegram_when_the_owner_asks
         text.contains("task_create:")
             && text.contains("expected a boolean")
             && text.contains("yes"),
+        "{refused}"
+    );
+    assert_eq!(task_rows(&host).len(), before + 2);
+    host.personas.close().await;
+}
+
+// Given the demo engine and a permission flow whose judge allows the Coordinator's task_create
+// When its model creates a task after an earlier task, then one after a missing task
+// Then the first task waits for the earlier one and the second is refused at `after` with
+//   nothing written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_creates_a_task_waiting_for_an_earlier_task() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let before = task_rows(&host).len();
+    let first = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                r#"call task_create {"title": "Préparer", "category": "test"}"#,
+            )
+            .await,
+    );
+    assert_eq!(first["status"], "ok", "{first}");
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let predecessor = listed["items"][0]["id"].as_str().unwrap().to_owned();
+    let second = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                &format!(
+                    "call task_create {}",
+                    json!({
+                        "title": "Publier",
+                        "category": "test",
+                        "assignee": "persona:shopper",
+                        "after": [predecessor]
+                    })
+                ),
+            )
+            .await,
+    );
+    assert_eq!(second["status"], "ok", "{second}");
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let dependent = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["title"] == "Publier")
+        .expect("the dependent task exists");
+    assert_eq!(dependent["after"][0]["id"], json!(predecessor));
+    assert_eq!(dependent["after"][0]["title"], "Préparer");
+    assert_eq!(dependent["after"][0]["state"], "todo");
+    let refused = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                r#"call task_create {"title": "Orpheline", "category": "test", "after": ["absent"]}"#,
+            )
+            .await,
+    );
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert!(
+        refused.to_string().contains("after") && refused.to_string().contains("does not exist"),
         "{refused}"
     );
     assert_eq!(task_rows(&host).len(), before + 2);

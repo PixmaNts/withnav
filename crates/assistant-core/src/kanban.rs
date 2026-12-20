@@ -8,6 +8,33 @@ pub const MAX_TITLE: usize = 200;
 pub const MAX_DESCRIPTION: usize = 4000;
 pub const MAX_CATEGORY: usize = 64;
 
+/// The most predecessor tasks one task may name.
+pub const MAX_DEPENDENCIES: usize = 8;
+
+/// Whether `id` is a usable predecessor task id: non-empty, no surrounding whitespace and no
+/// control characters.
+pub fn valid_dependency_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+/// Check a predecessor list: at most [`MAX_DEPENDENCIES`] distinct ids. An empty list names no
+/// predecessor.
+pub fn valid_dependencies(after: &[String]) -> Result<(), &'static str> {
+    if after.len() > MAX_DEPENDENCIES {
+        return Err("at most 8 predecessors");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for id in after {
+        if !valid_dependency_id(id) {
+            return Err("a predecessor is a task id without surrounding spaces");
+        }
+        if !seen.insert(id.as_str()) {
+            return Err("each predecessor is named once");
+        }
+    }
+    Ok(())
+}
+
 /// The most keys a workflow task's `waiting_for` may name, the longest key, and the longest value
 /// a pair may hold, in characters.
 pub const MAX_WAITING_FOR_KEYS: usize = 8;

@@ -343,7 +343,7 @@ impl Engine {
         }
         Self::check_creator(creator)?;
         let creator = Creator::Persona(creator.to_owned());
-        let fields = self.checked_new_task(task, now)?;
+        let fields = self.checked_new_task(task, Vec::new(), now)?;
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
         for _ in 0..ID_ATTEMPTS {
             let id = task_id(now);
@@ -2842,5 +2842,157 @@ mod tests {
             assert_eq!(counts.wait_reason("ops", &limits), None);
             assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
         }
+    }
+
+    fn plain(assignee: &str, title: &str) -> NewTask {
+        NewTask {
+            title: title.into(),
+            description: "Do it".into(),
+            category: "test".into(),
+            due_at: None,
+            assignee: assignee.into(),
+            result_request: false,
+        }
+    }
+
+    // Given a dependent task assigned to Shopper and an independent one created after it
+    // When automatic and manual claims run before and after the predecessor is done
+    // Then the dependent task is skipped while held, the independent one is still claimed,
+    //   and once the predecessor is done both automatic and manual claims take it
+    #[tokio::test]
+    async fn claims_skip_a_task_until_its_predecessor_is_done() {
+        let (_dir, _clock, engine) = auto_engine();
+        let predecessor = engine
+            .create_owner_task(plain("owner", "First"), auto_now())
+            .await
+            .unwrap()
+            .item
+            .id;
+        let dependent = engine
+            .create_owner_task_after(goal(), vec![predecessor.clone()], auto_now())
+            .await
+            .unwrap();
+        assert_eq!(dependent.item.after.len(), 1);
+        assert_eq!(dependent.item.after[0].id, predecessor);
+        assert!(
+            engine
+                .claim_owner_task(
+                    &dependent.item.id,
+                    0,
+                    "shopper",
+                    "manual",
+                    Duration::from_secs(60)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let independent = engine
+            .create_owner_task(goal(), auto_now())
+            .await
+            .unwrap()
+            .item
+            .id;
+        let claimed = auto_claim(&engine, &["shopper"], 2, 2, 10, "held")
+            .await
+            .expect("the independent task is claimed while the dependent one waits");
+        assert_eq!(claimed.1.task.item.id, independent);
+
+        engine.finish_task_as_owner(&predecessor, 0).await.unwrap();
+        assert_eq!(
+            engine.task(&predecessor).unwrap().unwrap().item.state,
+            "done"
+        );
+        let claimed = auto_claim(&engine, &["shopper"], 2, 2, 10, "released")
+            .await
+            .expect("the dependent task is claimed once its predecessor is done");
+        assert_eq!(claimed.1.task.item.id, dependent.item.id);
+
+        let manual_predecessor = engine
+            .create_owner_task(plain("owner", "First"), auto_now())
+            .await
+            .unwrap()
+            .item
+            .id;
+        let manual_dependent = engine
+            .create_owner_task_after(goal(), vec![manual_predecessor.clone()], auto_now())
+            .await
+            .unwrap()
+            .item
+            .id;
+        assert!(
+            engine
+                .claim_owner_task(
+                    &manual_dependent,
+                    0,
+                    "shopper",
+                    "manual-1",
+                    Duration::from_secs(60)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        engine
+            .finish_task_as_owner(&manual_predecessor, 0)
+            .await
+            .unwrap();
+        assert!(
+            engine
+                .claim_owner_task(
+                    &manual_dependent,
+                    0,
+                    "shopper",
+                    "manual-2",
+                    Duration::from_secs(60)
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Given a task B waiting for a predecessor that failed
+    // When its detail and both claim paths are read
+    // Then B stays held and exposes the predecessor's failed state, never cascading
+    #[tokio::test]
+    async fn a_failed_predecessor_keeps_the_task_held_with_its_state_visible() {
+        let (_dir, _clock, engine) = auto_engine();
+        let predecessor = engine
+            .create_owner_task(plain("owner", "First"), auto_now())
+            .await
+            .unwrap()
+            .item
+            .id;
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                "UPDATE task SET state='failure', ever_terminal=1, revision=revision+1 WHERE id='{predecessor}'"
+            ))
+            .await;
+        let dependent = engine
+            .create_owner_task_after(goal(), vec![predecessor], auto_now())
+            .await
+            .unwrap();
+        assert_eq!(dependent.item.after.len(), 1);
+        assert_eq!(dependent.item.after[0].state, "failure");
+        assert!(
+            auto_claim(&engine, &["shopper"], 1, 1, 10, "failed")
+                .await
+                .is_none()
+        );
+        assert!(
+            engine
+                .claim_owner_task(
+                    &dependent.item.id,
+                    0,
+                    "shopper",
+                    "manual",
+                    Duration::from_secs(60)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

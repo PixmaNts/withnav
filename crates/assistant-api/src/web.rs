@@ -41,6 +41,14 @@ pub struct Party {
     pub id: Option<String>,
 }
 
+/// One task `task_id` waits for: its id, title and current state.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TaskDependencyItem {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+}
+
 /// A task as every list and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskItem {
@@ -87,6 +95,10 @@ pub struct TaskItem {
     /// ends done; absent unless set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub result_request: bool,
+    /// The tasks this task waits for: it starts only when each is `done`. At most eight, in id
+    /// order; absent when it names no predecessor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<TaskDependencyItem>,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
 }
@@ -1177,6 +1189,7 @@ mod tests {
                 board_start: None,
                 auto_start: false,
                 result_request: false,
+                after: vec![],
                 revision: 3,
             },
             required_rights: vec![],

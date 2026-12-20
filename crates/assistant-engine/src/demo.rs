@@ -169,6 +169,7 @@ async fn seed_store(
                 coordinator: COORDINATOR.into(),
                 incident: None,
                 result_request: false,
+                after: vec![],
             })
             .await?;
         match created {

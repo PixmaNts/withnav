@@ -78,12 +78,24 @@ export const waitingPairs = (t: EngineTask) => t.kind === "task" && t.state === 
 /** The pairs as one line, keys in the object's order: « reference = F-2026-118, supplier = EDF ». */
 export const waitingPairsLine = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => `${key} = ${value}`).join(", ")
 
+/** The predecessors not yet done; the task waits for each of them. */
+export const pendingAfter = (t: EngineTask) => (t.after ?? []).filter((dependency) => dependency.state !== "done")
+const AFTER_STATE_FR: Record<string, string> = { failure: "échouée", cancelled: "annulée" }
+/** What the task still waits for, as the card and the detail show it: « Attend : Devis (échouée) ». */
+export const afterWords = (t: EngineTask) => {
+  const pending = pendingAfter(t)
+  if (!pending.length) return null
+  return `Attend : ${pending.map((dependency) => AFTER_STATE_FR[dependency.state]
+    ? `${dependency.title} (${AFTER_STATE_FR[dependency.state]})` : dependency.title).join(", ")}`
+}
+
 /** Whether a task is an ordinary task assigned to a persona.
  * The owner may launch it by hand whatever created it (owner, Coordinator, workflow, or a mission whose task was
- * reopened: starting it again is a plain rerun on its title and description), unless it requires rights. */
+ * reopened: starting it again is a plain rerun on its title and description), unless it requires rights or waits for
+ * a predecessor not yet done. */
 export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
 export const startCandidate = (t: EngineTask, personas: string[]) => personaTask(t) && t.state === "todo"
-  && personas.includes(t.assignee.id ?? "")
+  && personas.includes(t.assignee.id ?? "") && pendingAfter(t).length === 0
 export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
 
 /** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
@@ -99,6 +111,7 @@ export const startedByWords = (t: EngineTask) => (t.state === "running" && t.sta
 export const AUTO_HOLD_FR: Record<string, string> = {
   workflow_task: "créée par un workflow : à lancer à la main",
   required_rights: "demande des droits : à lancer à la main",
+  waiting_dependency: "attend qu’une tâche précédente soit terminée",
   not_served: "persona non servi par cette instance",
   switched_off: "désactivé pour ce persona",
   paused: "persona en pause",

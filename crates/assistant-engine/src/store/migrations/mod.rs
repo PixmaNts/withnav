@@ -139,6 +139,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 23,
         sql: include_str!("task_result_request.sql"),
     },
+    Migration {
+        version: 24,
+        sql: include_str!("task_dependency.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.

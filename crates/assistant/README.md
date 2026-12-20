@@ -372,6 +372,18 @@ setting « Tâches simultanées » to 2 lets the persona run two tasks at once, 
 towards the shared `total`. Saving changes affects the next automatic start, not a running turn.
 Setting a limit does not switch automatic tasks on.
 
+A task may wait for earlier tasks. The owner names predecessors on creation or in the edit form
+(`POST /api/v1/tasks` and `PATCH /api/v1/tasks/{id}` with `after`, 1 to 8 task ids, removable
+there too), the Coordinator's `task_create` does with its optional `after`, and a workflow's
+`task.create` step with `after` naming literal ids or earlier step results. Each named task must
+exist, none may be the task itself, and the list may not form a cycle (checked in the write
+transaction). The task is not started automatically and is not offered to « Lancer » until every
+predecessor is `done`; a failed or cancelled predecessor keeps it held and the board and detail
+name which predecessor blocks it, with its state. Nothing cascades: finishing a predecessor only
+makes the waiting task eligible at the next automatic pass or manual start, and removing the
+dependency in an edit releases it at once. The API shows the predecessors as `after` on list
+items and detail, and the hold reason `waiting_dependency`, see `API.md`.
+
 Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
 question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
 `task:owner` or `task:auto`; the instruction gives the task's title, description and data, and

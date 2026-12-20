@@ -1349,6 +1349,178 @@ fn the_sources_list_shows_approved_http_inputs() {
             generation: 1,
             state: "active".into(),
             health: "unknown".into(),
+            last_success: None,
+            last_error: None,
         }]
     );
+}
+
+fn source_health(home: &Home) -> serde_json::Value {
+    serde_json::from_str(
+        &home
+            .engine
+            .store
+            .text_for_test(
+                "SELECT json_object('health',health,'last_error',last_error,
+                   'last_success',last_success IS NOT NULL)
+                 FROM source WHERE id='source.prices'",
+            )
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+// Given an approved source with a workflow subscribed to its event kind
+// When an event payload with an id is admitted at the source's generation
+// Then one event and one run are stored and health is checked; the same id again is a duplicate
+//   even with another payload and no conflict is recorded; a stale generation is superseded; a
+//   stopped source admits nothing
+#[test]
+fn source_admission_dedupes_by_id_and_checks_generation_state_and_health() {
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    let Proposal::Proposed { card: reader, .. } = home.propose(bytes(&prices_reader())) else {
+        panic!("the reader workflow was refused");
+    };
+    assert!(matches!(
+        home.answer(&reader, "approve"),
+        CardAnswered::Answered(_)
+    ));
+
+    let admitted = home
+        .rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            1,
+            json!({"id": "item-1", "amount": 2}),
+            "item-1",
+        ))
+        .unwrap();
+    assert_eq!(
+        admitted,
+        crate::SourceAdmission::Admitted { admission_id: 1 }
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM event
+             WHERE source_id='source.prices' AND event_id='item-1' AND kind='source.prices' AND kind_version=1"
+        ),
+        1
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='prices-reader'"),
+        1
+    );
+    assert_eq!(
+        source_health(&home),
+        json!({"health": "checked", "last_error": null, "last_success": 1})
+    );
+
+    let duplicate = home
+        .rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            1,
+            json!({"id": "item-1", "amount": 9}),
+            "item-1",
+        ))
+        .unwrap();
+    assert_eq!(
+        duplicate,
+        crate::SourceAdmission::Duplicate { admission_id: 1 }
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
+        1
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event_conflict"),
+        0
+    );
+
+    let stale = home
+        .rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            0,
+            json!({"id": "item-2", "amount": 3}),
+            "item-2",
+        ))
+        .unwrap();
+    assert_eq!(stale, crate::SourceAdmission::Superseded);
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
+        1
+    );
+
+    home.rt
+        .block_on(home.engine.store.execute_batch_for_test(
+            "UPDATE source SET configuration='{\"active_version\":1,\"generation\":1,\"state\":\"stopped\"}'
+             WHERE id='source.prices';"
+                .into(),
+        ));
+    let stopped = home
+        .rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            1,
+            json!({"id": "item-3", "amount": 4}),
+            "item-3",
+        ))
+        .unwrap();
+    assert_eq!(stopped, crate::SourceAdmission::Stopped);
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
+        1
+    );
+    assert_eq!(home.engine.active_source("source.prices").unwrap(), None);
+}
+
+// Given an approved source
+// When a failure is recorded for a stale generation and then for the active one
+// Then only the active generation's health turns could_not_check with its short reason, and the
+//   active definition is readable at its generation
+#[test]
+fn source_health_failure_is_recorded_only_for_the_active_generation() {
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    home.rt
+        .block_on(
+            home.engine
+                .record_source_unhealthy("source.prices", 0, "payload_invalid"),
+        )
+        .unwrap();
+    assert_eq!(
+        source_health(&home),
+        json!({"health": "unknown", "last_error": null, "last_success": 0})
+    );
+    home.rt
+        .block_on(
+            home.engine
+                .record_source_unhealthy("source.prices", 1, "payload_invalid"),
+        )
+        .unwrap();
+    assert_eq!(
+        source_health(&home),
+        json!({"health": "could_not_check", "last_error": "payload_invalid", "last_success": 0})
+    );
+    let active = home
+        .engine
+        .active_source("source.prices")
+        .unwrap()
+        .expect("an active source");
+    assert_eq!(active.id, "source.prices");
+    assert_eq!(active.version, 1);
+    assert_eq!(active.generation, 1);
+    assert_eq!(active.definition["program"], "source['body']");
 }

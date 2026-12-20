@@ -408,6 +408,12 @@ pub struct SourceItem {
     pub state: String,
     /// `unknown`, `checked` or `could_not_check`.
     pub health: String,
+    /// When the last successful fetch was recorded, RFC 3339 in UTC; absent until one succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success: Option<String>,
+    /// The short fixed reason of the last failed fetch or run; absent after a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// `GET /api/v1/sources`.

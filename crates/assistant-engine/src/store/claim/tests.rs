@@ -461,7 +461,7 @@ async fn expired_claims_are_listed_by_source() {
     let clock = Arc::new(Time(AtomicI64::new(10)));
     assert_eq!(
         store
-            .expired_runs(1, Some("demo"), clock.clone())
+            .expired_runs(1, Some("demo".to_owned()), clock.clone())
             .await
             .unwrap(),
         ["r2"]

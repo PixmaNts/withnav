@@ -107,14 +107,14 @@ pub(crate) type BeforeStep = dyn Fn(&str, &str) -> bool + Send + Sync;
 
 /// The runs a drain claims: those an event from one of its sources started, one at a time per
 /// workflow. Every other run stays queued for its own worker.
-struct DemoWork(&'static [&'static str]);
+struct DemoWork(Vec<String>);
 
 impl Limits for DemoWork {
     fn parallel_limit(&self, _: &str) -> Option<u32> {
         Some(1)
     }
     fn claims_source(&self, source: Option<&str>) -> bool {
-        source.is_some_and(|source| self.0.contains(&source))
+        source.is_some_and(|source| self.0.iter().any(|allowed| allowed == source))
     }
 }
 
@@ -149,6 +149,41 @@ pub(crate) async fn drain(
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
+    let ids: Vec<String> = sources.iter().map(|source| (*source).to_owned()).collect();
+    drain_ids(store, clock, ports, ids, rules, before_finish, before_step).await
+}
+
+/// Drive the queued runs of one installed source whose id is dynamic (an HTTP input source).
+pub(crate) async fn drain_source(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    source_id: String,
+    rules: &CardRules,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<u64, EngineError> {
+    drain_ids(
+        store,
+        clock,
+        ports,
+        vec![source_id],
+        rules,
+        before_finish,
+        before_step,
+    )
+    .await
+}
+
+async fn drain_ids(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    sources: Vec<String>,
+    rules: &CardRules,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<u64, EngineError> {
     // An expired ask card counts as a refusal: mark it so and requeue its run, so a run that
     // waited for an owner who never answered resumes on its own route, without the owner.
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
@@ -156,11 +191,11 @@ pub(crate) async fn drain(
         tracing::error!(%error, "expiring overdue step cards failed; they are retried next drain");
     }
     let mut expired = Vec::new();
-    for source in sources {
+    for source in &sources {
         // Another source's expired claim belongs to its own recovery.
         expired.extend(
             store
-                .expired_runs(EXPIRED_BATCH, Some(*source), clock.clone())
+                .expired_runs(EXPIRED_BATCH, Some(source.clone()), clock.clone())
                 .await
                 .map_err(run_error)?,
         );
@@ -194,13 +229,9 @@ pub(crate) async fn drain(
         }
     }
     let mut finished = 0;
+    let work = Arc::new(DemoWork(sources));
     while let Some(claimed) = store
-        .claim_next(
-            OWNER.into(),
-            LEASE_MS,
-            clock.clone(),
-            Arc::new(DemoWork(sources)),
-        )
+        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
         .await
         .map_err(run_error)?
     {
@@ -386,7 +417,9 @@ fn json_value(json: &Value) -> Option<value::Value> {
 /// Read `context`'s event: its time, and its payload decoded against the approved kind's payload
 /// schema when the kind has one. `None` when the event is not one this driver runs.
 fn reading(context: &StepContext) -> Option<Reading> {
-    if !SOURCES.contains(&context.source_id.as_str()) {
+    if !SOURCES.contains(&context.source_id.as_str())
+        && !context.source_id.starts_with(crate::source::ID_PREFIX)
+    {
         return None;
     }
     let occurred = OffsetDateTime::parse(&context.occurred, &Rfc3339).ok()?;

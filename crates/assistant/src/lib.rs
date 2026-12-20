@@ -48,6 +48,7 @@ pub mod profile;
 pub mod secrets;
 pub mod settings;
 pub(crate) mod source_fetch;
+pub(crate) mod source_run;
 pub mod telegram;
 pub mod web;
 pub mod webhook;

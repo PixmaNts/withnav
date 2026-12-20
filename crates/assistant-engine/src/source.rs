@@ -21,9 +21,35 @@ pub(crate) const SOURCE_KIND: &str = "http_input";
 /// The one version of a source's event kind: `source.<id>@1`.
 pub(crate) const EVENT_KIND_VERSION: i64 = 1;
 
+/// The prefix of every installed source's id.
+pub(crate) const ID_PREFIX: &str = "source.";
+
 /// The target id and source row id of a source with definition id `id`: `source.<id>`.
 pub(crate) fn target_id(id: &str) -> String {
-    format!("source.{id}")
+    format!("{ID_PREFIX}{id}")
+}
+
+/// The active definition of an installed source, read for one scheduled run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveSource {
+    pub id: String,
+    pub version: i64,
+    /// The approval generation the run is bound to; an approval advances it.
+    pub generation: i64,
+    pub definition: Value,
+}
+
+/// What admitting one source event did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceAdmission {
+    /// A new event was stored; its admission id.
+    Admitted { admission_id: i64 },
+    /// An event with that id was already admitted for this source: the first admission's id.
+    Duplicate { admission_id: i64 },
+    /// The source is stopped: nothing was admitted.
+    Stopped,
+    /// Another approval advanced the generation: nothing was admitted.
+    Superseded,
 }
 
 /// The object payload schema a validated source definition declares.

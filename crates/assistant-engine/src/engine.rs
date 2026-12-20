@@ -42,6 +42,7 @@ mod mail_intake;
 mod missions;
 mod owner_done_wake;
 mod runs;
+mod source;
 mod tasks;
 mod timers;
 mod webhook;

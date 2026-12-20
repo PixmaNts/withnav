@@ -104,7 +104,7 @@ impl Store {
     pub(crate) async fn expired_runs(
         &self,
         limit: u32,
-        source: Option<&'static str>,
+        source: Option<String>,
         clock: Arc<dyn Clock>,
     ) -> Result<Vec<String>, RunError> {
         self.write(move |tx| {

@@ -19,7 +19,7 @@ pub mod owner_done;
 pub mod ports;
 pub mod run;
 pub mod settings;
-pub(crate) mod source;
+pub mod source;
 pub mod steps;
 mod store;
 pub mod webhook;
@@ -36,6 +36,7 @@ pub use engine::{
     WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
+pub use source::{ActiveSource, SourceAdmission};
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.

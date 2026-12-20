@@ -2448,3 +2448,79 @@ async fn sample_invoices_do_not_exist_outside_a_demo_home() {
             .is_empty()
     );
 }
+
+// Given an approved HTTP input source
+// When its health is checked and then fails through the engine
+// Then GET /api/v1/sources shows its active version, generation, state and health with the time
+//   of the last success and the short failure reason
+#[tokio::test]
+async fn the_sources_list_shows_http_input_health_through_the_web_api() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let document = json!({
+        "lang": 1, "kind": "source", "id": "prices",
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "amount": {"type": "integer"}},
+                "required": ["id", "amount"]
+            },
+            "id_field": "id"
+        }
+    });
+    let assistant_engine::Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_source(serde_json::to_vec(&document).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the source was refused");
+    };
+    let assistant_engine::CardAnswered::Answered(_) = host
+        .engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the source was not approved");
+    };
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["id"], "source.prices");
+    assert_eq!(listed["sources"][0]["active_version"], 1);
+    assert_eq!(listed["sources"][0]["generation"], 1);
+    assert_eq!(listed["sources"][0]["state"], "active");
+    assert_eq!(listed["sources"][0]["health"], "unknown");
+
+    host.engine
+        .admit_source_event("source.prices", 1, json!({"id": "i1", "amount": 2}), "i1")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["health"], "checked");
+    assert!(
+        listed["sources"][0]["last_success"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    assert!(listed["sources"][0].get("last_error").is_none());
+
+    host.engine
+        .record_source_unhealthy("source.prices", 1, "program_failed")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["id"], "source.prices");
+    assert_eq!(listed["sources"][0]["health"], "could_not_check");
+    assert_eq!(listed["sources"][0]["last_error"], "program_failed");
+}

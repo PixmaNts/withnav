@@ -306,9 +306,57 @@ async fn exchange(
 }
 
 #[cfg(test)]
+pub(crate) struct LoopbackHttp {
+    pub(crate) addr: SocketAddr,
+}
+
+#[cfg(test)]
+impl Transport for LoopbackHttp {
+    fn get<'a>(&'a self, target: &'a FetchTarget) -> ResponseFuture<'a> {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| {
+                    FetchRefusal::Transport("the test client could not be built".into())
+                })?;
+            let mut path = target.url.path().to_owned();
+            if let Some(query) = target.url.query() {
+                path.push('?');
+                path.push_str(query);
+            }
+            let response = client
+                .get(format!("http://{}{}", self.addr, path))
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::USER_AGENT, "WithNav-source/1")
+                .send()
+                .await
+                .map_err(|_| FetchRefusal::Transport("the test request failed".into()))?;
+            let status = response.status().as_u16();
+            Ok(TransportResponse {
+                status,
+                body: Box::new(ReqwestBody(response)),
+            })
+        })
+    }
+}
+
+/// Spawns `router` on a loopback port the OS picks and returns its address (unit tests only).
+#[cfg(test)]
+pub(crate) async fn serve_loopback(router: axum::Router) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    addr
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, SocketAddr};
+    use std::net::IpAddr;
     use std::time::Duration;
     use time::OffsetDateTime;
     use time::format_description::well_known::Rfc3339;
@@ -398,48 +446,12 @@ mod tests {
         }
     }
 
-    /// The unit-test transport: the validated URL's path is sent to a loopback HTTP server.
-    struct LoopbackHttp {
-        addr: SocketAddr,
-    }
-
-    impl Transport for LoopbackHttp {
-        fn get<'a>(&'a self, target: &'a FetchTarget) -> ResponseFuture<'a> {
-            Box::pin(async move {
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|_| {
-                        FetchRefusal::Transport("the test client could not be built".into())
-                    })?;
-                let mut path = target.url.path().to_owned();
-                if let Some(query) = target.url.query() {
-                    path.push('?');
-                    path.push_str(query);
-                }
-                let response = client
-                    .get(format!("http://{}{}", self.addr, path))
-                    .header(reqwest::header::ACCEPT, "application/json")
-                    .header(reqwest::header::USER_AGENT, "WithNav-source/1")
-                    .send()
-                    .await
-                    .map_err(|_| FetchRefusal::Transport("the test request failed".into()))?;
-                let status = response.status().as_u16();
-                Ok(TransportResponse {
-                    status,
-                    body: Box::new(ReqwestBody(response)),
-                })
-            })
-        }
-    }
-
     // Given a loopback HTTP fake
     // When the broker fetches a 200 JSON body
     // Then the status, parsed body and RFC 3339 fetch instant come back
     #[tokio::test]
     async fn a_json_response_is_fetched_through_the_test_transport() {
-        let addr = serve(axum::Router::new().route("/ok", axum::routing::get(ok))).await;
+        let addr = serve_loopback(axum::Router::new().route("/ok", axum::routing::get(ok))).await;
         let fake = LoopbackHttp { addr };
         let fetched = fetch_once("https://example.test/ok", &fake).await.unwrap();
         assert_eq!(fetched.status, 200);
@@ -452,7 +464,7 @@ mod tests {
     // Then each is refused with its stable code and the redirect is not followed
     #[tokio::test]
     async fn redirect_oversize_and_non_json_are_refused() {
-        let addr = serve(
+        let addr = serve_loopback(
             axum::Router::new()
                 .route("/redirect", axum::routing::get(moved))
                 .route("/large", axum::routing::get(large))
@@ -525,15 +537,6 @@ mod tests {
                 .is_err(),
             "a connection was attempted"
         );
-    }
-
-    async fn serve(router: axum::Router) -> SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
-        });
-        addr
     }
 
     async fn ok() -> axum::response::Response {

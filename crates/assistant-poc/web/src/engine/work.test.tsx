@@ -71,14 +71,16 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
       tasks.unshift(created)
       return json({ status: 201, body: detailOf(created) })
     }
-    const one = c.path.match(/^\/api\/v1\/tasks\/([^/]+)(\/(?:done|start))?$/)
+    const one = c.path.match(/^\/api\/v1\/tasks\/([^/]+)(\/(?:done|start|relaunch))?$/)
     const found = one && tasks.find((x) => x.id === decodeURIComponent(one[1]))
     if (one && !found) return json({ status: 404, body: { code: "not_found" } })
     if (found && c.method === "GET") return json({ status: 200, body: detailOf(found) })
     if (found && (c.method === "PATCH" || c.method === "POST")) {
       if (c.headers["if-match"] !== `"${found.revision}"`) return json({ status: 412, body: { code: "task_changed", errors: [] } })
-      if (one[2] === "/start") {
+      if (one[2] === "/start" || one[2] === "/relaunch") {
         if (c.body !== null) return json({ status: 400, body: { code: "malformed" } })
+        if (one[2] === "/relaunch" && found.state !== "failure") return json({ status: 409, body: { code: "transition_refused", errors: [] } })
+        if (one[2] === "/start" && found.state !== "todo") return json({ status: 409, body: { code: "transition_refused", errors: [] } })
         Object.assign(found, { state: "running", revision: found.revision + 1 })
         return json({ status: 202, body: detailOf(found), etag: `"${found.revision}"` })
       }
@@ -734,6 +736,7 @@ describe("Automatic task reporting", () => {
 describe("Explicit task launch", () => {
   const assigned = { kind: "persona", id: "budget" }
   const startCalls = () => writes().filter((c) => c.path.endsWith("/start"))
+  const relaunchCalls = () => writes().filter((c) => c.path.endsWith("/relaunch"))
   const launchBox = () => within(screen.getByRole("dialog", { name: /Lancer avec/ }))
   const confirm = () => launchBox().getByRole<HTMLButtonElement>("button", { name: "Lancer" })
   const detailStart = () => screen.findByRole("button", { name: "Lancer" })
@@ -827,11 +830,76 @@ describe("Explicit task launch", () => {
     expect(await screen.findByText("Modèle inaccessible.")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
     await settle()
-    expect(task.state).toBe("todo")
-    expect(startCalls()).toHaveLength(0)
-    fireEvent.click(confirm())
+    expect(task.state).toBe("failure")
+    expect(task.revision).toBe(5)
+    expect(writes()).toEqual([])
+    const button = confirm()
+    expect(button.disabled).toBe(false)
+    act(() => { fireEvent.click(button); fireEvent.click(button) })
     await settle()
-    expect(startCalls()).toHaveLength(1)
+    expect(relaunchCalls()).toHaveLength(1)
+    expect(relaunchCalls()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/t-mine/relaunch", body: null, headers: { "if-match": '"5"', "x-assistant-request": "1" } })
+    expect(startCalls()).toHaveLength(0)
+    expect(task.state).toBe("running")
+    expect(task.revision).toBe(6)
+    expect(screen.getByText(/Budget travaille en arrière-plan/)).toBeTruthy()
+    Object.assign(task, { state: "done", revision: 7, result: { answer: "Relancée." }, evidence: ["conversation:budget/01ARZ3NDEKTSV4RRFFQ69G5FAX"] })
+    expect(await screen.findByText("Relancée.", {}, { timeout: 2500 })).toBeTruthy()
+    expect(relaunchCalls()).toHaveLength(1)
+  })
+
+  it("cancels a relaunch without writing and leaves the failed card, reason and revision unchanged", async () => {
+    const task = host().find((x) => x.id === "t-mine")!
+    Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
+    await open("taches/t-mine")
+    expect(await screen.findByText("Modèle inaccessible.")).toBeTruthy()
+    const before = JSON.stringify(task)
+    fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+    await settle()
+    expect(confirm()).toBeTruthy()
+    fireEvent.click(launchBox().getByRole("button", { name: "Annuler" }))
+    await settle()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(writes()).toEqual([])
+    expect(JSON.stringify(task)).toBe(before)
+    expect(screen.getByText("Modèle inaccessible.")).toBeTruthy()
+    expect(screen.getByRole("region", { name: "Échec" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
+  })
+
+  it("offers Relancer only for an eligible failed persona task and keeps Rouvrir otherwise", async () => {
+    const tasks = host()
+    const eligible = t("relaunch-ok", { title: "À relancer", assignee: assigned, state: "failure", revision: 4, result: { error: "Échec réseau." },
+      after: [{ id: "t-done", title: "Classer les relevés", state: "done" }] })
+    const pending = t("relaunch-dep", { title: "Dépend d’une tâche", assignee: assigned, state: "failure", revision: 2, result: { error: "Échec." },
+      after: [{ id: "t-failed", title: "Synchroniser les photos", state: "failure" }] })
+    const rights = t("relaunch-rights", { title: "Avec droits", assignee: assigned, state: "failure", revision: 2, required_rights: ["send_mail"] })
+    const away = t("relaunch-away", { title: "Persona absent", assignee: { kind: "persona", id: "away" }, state: "failure", revision: 2, result: { error: "Échec." } })
+    const mine = t("relaunch-owner", { title: "Tâche à moi", state: "failure", revision: 2 })
+    const incident = t("relaunch-incident", { title: "Incident", kind: "incident", assignee: assigned, state: "failure", revision: 2 })
+    const done = t("relaunch-done", { title: "Terminée", assignee: assigned, state: "done", revision: 2 })
+    tasks.push(eligible, pending, rights, away, mine, incident, done)
+    await open("taches/relaunch-ok")
+    expect(await screen.findByRole("heading", { level: 1, name: "À relancer" })).toBeTruthy()
+    expect(screen.getByText("Échouée")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
+    for (const [id, title] of [["relaunch-dep", "Dépend d’une tâche"], ["relaunch-rights", "Avec droits"],
+      ["relaunch-away", "Persona absent"], ["relaunch-owner", "Tâche à moi"]] as const) {
+      await go(`taches/${id}`)
+      expect(await screen.findByRole("heading", { level: 1, name: title })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+      expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
+    }
+    await go("taches/relaunch-incident")
+    expect(await screen.findByRole("heading", { level: 1, name: "Incident" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
+    expect(screen.getByText(/ne se modifie pas d’ici/)).toBeTruthy()
+    await go("taches/relaunch-done")
+    expect(await screen.findByRole("heading", { level: 1, name: "Terminée" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
   })
 
   it.each([
@@ -855,6 +923,40 @@ describe("Explicit task launch", () => {
       await waitFor(async () => expect((await detailStart() as HTMLButtonElement).disabled).toBe(false))
     }
     expect(startCalls()).toHaveLength(1)
+  })
+
+  it.each([
+    [412, "task_changed", /La tâche a changé/, true],
+    [503, "conversations_unavailable", /Les conversations sont indisponibles/, false],
+    [409, "persona_unavailable", /persona n’est pas disponible/, false],
+    [409, "transition_refused", /plus éligible|en pause/, true],
+    [202, null, /Résultat inconnu/, true],
+    [null, null, /Résultat inconnu/, true],
+  ] as const)("does not retry a %s relaunch response (%s)", async (status, code, text, verify) => {
+    const task = host((c) => {
+      if (!c.path.endsWith("/relaunch")) return undefined
+      if (status === null) throw new TypeError("network unavailable")
+      return { status, body: code ? { code } : { accepted: true } }
+    }).find((x) => x.id === "t-mine")!
+    Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
+    await open("taches/t-mine")
+    fireEvent.click(await screen.findByRole("button", { name: "Relancer" }))
+    await settle()
+    const button = confirm()
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    expect((await launchBox().findByRole("alert")).textContent).toMatch(text)
+    expect(confirm().disabled).toBe(true)
+    fireEvent.click(launchBox().getByRole("button", { name: "Fermer" }))
+    const relaunch = async () => (await screen.findByRole("button", { name: "Relancer" })) as HTMLButtonElement
+    if (verify) {
+      expect((await relaunch()).disabled).toBe(true)
+      fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+      await waitFor(async () => expect((await relaunch()).disabled).toBe(false))
+    }
+    expect(relaunchCalls()).toHaveLength(1)
+    expect(startCalls()).toHaveLength(0)
+    expect(writes()).toHaveLength(1)
   })
 })
 

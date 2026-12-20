@@ -523,6 +523,15 @@ pub(super) async fn edit_task(
     }
 }
 
+/// Which explicit owner claim a task route takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskClaim {
+    /// A fresh start of an ordinary `todo` task.
+    Start,
+    /// A confirmed relaunch of a failed task, claimed directly from failure to running.
+    Relaunch,
+}
+
 /// `POST /api/v1/tasks/{id}/start`: claim one existing ordinary `todo` task, whoever created
 /// it, assigned to a served, unpaused persona with no required rights, before opening a
 /// conversation.
@@ -531,6 +540,29 @@ pub(super) async fn start_task(
     id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
+) -> Response {
+    claim_task_route(state, id, headers, body, TaskClaim::Start).await
+}
+
+/// `POST /api/v1/tasks/{id}/relaunch`: claim one existing ordinary failed task, assigned to a
+/// served, unpaused persona with no required rights and every predecessor done, directly into
+/// a running owner turn before opening a conversation. The failed task is never reopened to
+/// `todo`, so the automatic dispatcher cannot claim it before confirmation or after a cancel.
+pub(super) async fn relaunch_task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    claim_task_route(state, id, headers, body, TaskClaim::Relaunch).await
+}
+
+async fn claim_task_route(
+    state: HostState,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    claim: TaskClaim,
 ) -> Response {
     let Ok(Path(id)) = id else {
         return problem::not_found();
@@ -543,7 +575,7 @@ pub(super) async fn start_task(
         return problem::malformed();
     }
     // Keep the claim and launch together even if the browser drops the response.
-    match tokio::spawn(claim_task_turn(state, id, revision)).await {
+    match tokio::spawn(claim_task_turn(state, id, revision, claim)).await {
         Ok(response) => response,
         Err(error) => {
             tracing::error!(%error, "starting an owner task stopped");
@@ -552,7 +584,12 @@ pub(super) async fn start_task(
     }
 }
 
-async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Response {
+async fn claim_task_turn(
+    state: HostState,
+    id: String,
+    revision: u64,
+    claim: TaskClaim,
+) -> Response {
     use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT};
     let key = id.clone();
     let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
@@ -564,7 +601,11 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
     if task.item.revision != revision {
         return changed();
     }
-    if task.item.state != "todo"
+    let expected_state = match claim {
+        TaskClaim::Start => "todo",
+        TaskClaim::Relaunch => "failure",
+    };
+    if task.item.state != expected_state
         || task.item.kind != "task"
         || task.item.assignee.kind != "persona"
         || !task.required_rights.is_empty()
@@ -614,16 +655,31 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
     };
     let engine = state.engine;
     let attempt = ulid::Ulid::generate().to_string();
-    let (lock, started) = match engine
-        .claim_owner_task(
-            &id,
-            revision,
-            persona,
-            &attempt,
-            TURN_TIMEOUT + LEASE_MARGIN,
-        )
-        .await
-    {
+    let claimed = match claim {
+        TaskClaim::Start => {
+            engine
+                .claim_owner_task(
+                    &id,
+                    revision,
+                    persona,
+                    &attempt,
+                    TURN_TIMEOUT + LEASE_MARGIN,
+                )
+                .await
+        }
+        TaskClaim::Relaunch => {
+            engine
+                .relaunch_owner_task(
+                    &id,
+                    revision,
+                    persona,
+                    &attempt,
+                    TURN_TIMEOUT + LEASE_MARGIN,
+                )
+                .await
+        }
+    };
+    let (lock, started) = match claimed {
         Ok(Some(started)) => started,
         Ok(None) => {
             return match engine_read(engine, move |engine| engine.task(&id)).await {

@@ -912,6 +912,357 @@ async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_rest
     host.personas.close().await;
 }
 
+// Given Budget with automatic tasks on and a task the dispatcher starts and fails
+// When another task runs, then the owner cancels (no request) and later confirms a relaunch
+// Then the dispatcher never retries the failed task; the failed detail, reason and revision stay
+//   unchanged before the confirmation; one explicit owner request starts the turn once as an
+//   owner launch with a single revision bump, and no automatic retry follows the new failure
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enabled() {
+    let provider = MockServer::start().await;
+    let quota = "Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:relaunch)";
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(json!({"error": {"message": quota}})),
+        )
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let id = host
+        .new_task("Failed automatic task", "Handle it", "persona:budget")
+        .await;
+    let path = format!("/api/v1/tasks/{id}");
+    let worker = host.start_auto_tasks();
+    let failed = wait_task(&host, &path, Duration::from_secs(8), |task| {
+        task["state"] == "failure"
+    })
+    .await;
+    let reason = json!({"error": "The model provider's quota is exhausted."});
+    assert_eq!(failed["revision"], 2, "{failed}");
+    assert_eq!(failed["result"], reason, "{failed}");
+    assert_eq!(failed["evidence"][0], "start:board:1", "{failed}");
+    assert_eq!(support::model_requests(&host.provider).await.len(), 1);
+
+    // The live dispatcher runs for another task; the failed task keeps its card, reason and
+    // revision while no confirmation was ever requested.
+    let other = host
+        .new_task("Other automatic task", "Handle it too", "persona:budget")
+        .await;
+    let other_failed = wait_task(
+        &host,
+        &format!("/api/v1/tasks/{other}"),
+        Duration::from_secs(8),
+        |task| task["state"] == "failure",
+    )
+    .await;
+    assert_eq!(other_failed["state"], "failure");
+    assert_eq!(
+        host.task_detail(&id).await,
+        failed,
+        "the automatic dispatcher never retries a failed task"
+    );
+    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+
+    let owner = [
+        ("cookie", host.cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    assert_problem(
+        host.send("POST", &format!("{path}/start"), "", &at("\"2\""))
+            .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(host.task_detail(&id).await, failed);
+
+    let started = host
+        .send("POST", &format!("{path}/relaunch"), "", &at("\"2\""))
+        .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    assert_eq!(started.headers()[header::ETAG], "\"3\"");
+    let claimed = json_body(started).await;
+    assert_eq!(claimed["state"], "running", "{claimed}");
+    assert_eq!(claimed["revision"], 3, "{claimed}");
+    assert_eq!(claimed["started_by"], "owner", "{claimed}");
+    assert_eq!(claimed["stoppable"], true, "{claimed}");
+    assert_eq!(claimed["result"], reason, "{claimed}");
+    assert_problem(
+        host.send("POST", &format!("{path}/relaunch"), "", &at("\"2\""))
+            .await,
+        StatusCode::PRECONDITION_FAILED,
+        "task_changed",
+    )
+    .await;
+
+    let failed_again = wait_task(&host, &path, Duration::from_secs(8), |task| {
+        task["state"] == "failure" && task["revision"] == 4
+    })
+    .await;
+    assert_eq!(failed_again["revision"], 4, "{failed_again}");
+    assert!(failed_again.get("board_start").is_none(), "{failed_again}");
+    let requests = support::model_requests(&host.provider).await;
+    assert_eq!(
+        requests.len(),
+        3,
+        "one automatic failure, one other task, one confirmed relaunch"
+    );
+    assert!(
+        last_user_prompt(&requests[2]).starts_with("The owner explicitly started this board task."),
+        "{}",
+        last_user_prompt(&requests[2])
+    );
+    let evidence = failed_again["evidence"].as_array().unwrap();
+    assert!(
+        !evidence
+            .iter()
+            .any(|entry| entry.as_str() == Some("start:board:2")),
+        "{failed_again}"
+    );
+    let conversations: Vec<&str> = evidence
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|entry| entry.strip_prefix("conversation:budget/"))
+        .collect();
+    assert_eq!(conversations.len(), 2, "{failed_again}");
+    assert_eq!(
+        message_sources(&host, Persona::Budget, conversations[0]).await,
+        ["task:auto"]
+    );
+    assert_eq!(
+        message_sources(&host, Persona::Budget, conversations[1]).await,
+        ["task:owner"]
+    );
+
+    assert!(
+        !host.state.start_auto_task().await,
+        "the automatic dispatcher never retries a new failure"
+    );
+    assert_eq!(
+        host.task_detail(&id).await,
+        failed_again,
+        "no automatic retry after the manual turn failed"
+    );
+    assert_eq!(support::model_requests(&host.provider).await.len(), 3);
+    worker.abort();
+    let _ = worker.await;
+    host.personas.close().await;
+}
+
+// Given failed tasks for rights, pause, dependency, unserved persona and owner reasons
+// When the owner relaunches them, and concurrently relaunches one eligible failed task
+// Then every ineligible task is refused unchanged; exactly one confirmation claims the
+//   eligible task, runs one owner turn to done at revision + 2, and the old PATCH-then-start
+//   path still works for an existing client
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[
+            Persona::Coordinator,
+            Persona::Budget,
+            Persona::Ops,
+            Persona::Shopper,
+        ],
+        None,
+        None,
+        false,
+    )
+    .await;
+    let single = host
+        .new_task("Relance unique", "Retry once", "persona:shopper")
+        .await;
+    let rights = host.new_task("Droits", "", "persona:shopper").await;
+    let mine = host.new_task("À moi", "", "owner").await;
+    let todo = host.new_task("À faire", "", "persona:shopper").await;
+    let paused = host.new_task("En pause", "", "persona:ops").await;
+    let predecessor = host.new_task("Prédécesseur", "", "owner").await;
+    let dependent = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title": "Dépend",
+                "category": "test",
+                "assignee": "persona:shopper",
+                "after": [predecessor]
+            }),
+        )
+        .await;
+    assert_eq!(dependent.status(), StatusCode::CREATED);
+    let dependent = json_body(dependent).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    engine_sql(
+        &host,
+        &format!(
+            "UPDATE task SET state='failure', ever_terminal=1, revision=2,
+                result='{{\"error\":\"Earlier failure.\"}}'
+             WHERE id IN ('{single}','{dependent}','{mine}','{paused}');
+             UPDATE task SET state='failure', ever_terminal=1, revision=2,
+                required_rights='[\"send_mail\"]', result='{{\"error\":\"Earlier failure.\"}}'
+             WHERE id='{rights}';
+             UPDATE task SET revision=2 WHERE id='{todo}';
+             INSERT INTO persona(id,state) VALUES ('ops','paused')
+                ON CONFLICT(id) DO UPDATE SET state='paused';
+             INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,ever_terminal,revision)
+                VALUES ('relaunch-away','Absent','', 'task','test','failure','persona','away','owner','[]','[]',1,2);"
+        ),
+    );
+    let owner = [
+        ("cookie", host.cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let cases = [
+        (rights, "transition_refused"),
+        (mine, "transition_refused"),
+        (todo, "transition_refused"),
+        (paused, "transition_refused"),
+        (dependent, "waiting_dependency"),
+    ];
+    for (id, code) in cases {
+        let before = host.task_detail(&id).await;
+        let response = host
+            .send(
+                "POST",
+                &format!("/api/v1/tasks/{id}/relaunch"),
+                "",
+                &at("\"2\""),
+            )
+            .await;
+        assert_problem(response, StatusCode::CONFLICT, code).await;
+        assert_eq!(host.task_detail(&id).await, before, "{id}: {code}");
+    }
+    let before_away = host.task_detail("relaunch-away").await;
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/tasks/relaunch-away/relaunch",
+            "",
+            &at("\"2\""),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "persona_unavailable",
+    )
+    .await;
+    assert_eq!(host.task_detail("relaunch-away").await, before_away);
+    assert_problem(
+        host.send(
+            "POST",
+            &format!("/api/v1/tasks/{single}/relaunch"),
+            "",
+            &at("\"1\""),
+        )
+        .await,
+        StatusCode::PRECONDITION_FAILED,
+        "task_changed",
+    )
+    .await;
+
+    let single_path = format!("/api/v1/tasks/{single}");
+    let relaunch_path = format!("{single_path}/relaunch");
+    let confirm_headers = at("\"2\"");
+    let (first, second) = tokio::join!(
+        host.send("POST", &relaunch_path, "", &confirm_headers),
+        host.send("POST", &relaunch_path, "", &confirm_headers),
+    );
+    let (accepted, stale) = if first.status() == StatusCode::ACCEPTED {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(json_body(stale).await["code"], "task_changed");
+    assert_eq!(accepted.headers()[header::ETAG], "\"3\"");
+    let claimed = json_body(accepted).await;
+    assert_eq!(claimed["state"], "running");
+    assert_eq!(claimed["revision"], 3);
+    assert_eq!(claimed["started_by"], "owner");
+    let done = wait_task(&host, &single_path, Duration::from_secs(8), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["revision"], 4, "{done}");
+    assert_eq!(done["result"]["answer"], "done");
+    assert_eq!(done["creator"]["kind"], "owner");
+    assert_eq!(support::model_requests(&host.provider).await.len(), 1);
+    let evidence = done["evidence"].as_array().unwrap();
+    assert!(
+        !evidence
+            .iter()
+            .any(|entry| entry.as_str() == Some("start:board:1"))
+    );
+    let conversation = evidence
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|entry| entry.strip_prefix("conversation:shopper/"))
+        .unwrap();
+    assert_eq!(
+        message_sources(&host, Persona::Shopper, conversation).await,
+        ["task:owner"]
+    );
+
+    // Existing clients still reopen a failed task to do with PATCH, then start it.
+    let legacy = host
+        .new_task("Ancien chemin", "Do it", "persona:coordinator")
+        .await;
+    engine_sql(
+        &host,
+        &format!(
+            "UPDATE task SET state='failure', ever_terminal=1, revision=2 WHERE id='{legacy}'"
+        ),
+    );
+    let legacy_path = format!("/api/v1/tasks/{legacy}");
+    let reopened = host
+        .send(
+            "PATCH",
+            &legacy_path,
+            &json!({"state": "todo"}).to_string(),
+            &[
+                owner[0],
+                owner[1],
+                owner[2],
+                ("content-type", "application/json"),
+                ("if-match", "\"2\""),
+            ],
+        )
+        .await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
+    let started = host
+        .send("POST", &format!("{legacy_path}/start"), "", &at("\"3\""))
+        .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    assert_eq!(started.headers()[header::ETAG], "\"4\"");
+    let done = wait_task(&host, &legacy_path, Duration::from_secs(8), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["revision"], 5, "{done}");
+    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
+    host.personas.close().await;
+}
+
 /// The texts of the last user message in a model request body.
 fn last_user_prompt(request: &Value) -> String {
     let messages = request["messages"].as_array().unwrap();

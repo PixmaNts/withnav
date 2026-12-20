@@ -222,6 +222,19 @@ pub fn may_transition(actor: Actor, from: TaskState, to: TaskState) -> bool {
     }
 }
 
+/// Whether `actor` may claim a task in `from` to run it under a lock: a `todo` task by the
+/// normal dispatcher start, or a `failure` task directly by the owner's confirmed relaunch.
+/// The failed task never passes through `todo`, where the automatic dispatcher could claim it
+/// before confirmation or after a cancel (observed 2026-12-20). Every other state stays out
+/// of reach of a claim.
+pub fn may_claim(actor: Actor, from: TaskState) -> bool {
+    match from {
+        TaskState::Todo => may_transition(actor, TaskState::Todo, TaskState::Running),
+        TaskState::Failure => actor == Actor::Dispatcher,
+        _ => false,
+    }
+}
+
 /// [`may_transition`], widened by the one move a workflow needs to close a task it opened itself:
 /// *todo* to *done*, and only when the task's creator is that same workflow acting for the
 /// persona it recorded at creation. A task the owner, a persona or another workflow created stays
@@ -313,12 +326,25 @@ mod tests {
             Actor::SuggestionExpiry,
         ] {
             assert!(!may_transition(actor, TaskState::Todo, TaskState::Running));
+            assert!(!may_claim(actor, TaskState::Todo));
+            assert!(!may_claim(actor, TaskState::Failure));
         }
         assert!(may_transition(
             Actor::Dispatcher,
             TaskState::Todo,
             TaskState::Running
         ));
+        assert!(may_claim(Actor::Dispatcher, TaskState::Todo));
+        assert!(may_claim(Actor::Dispatcher, TaskState::Failure));
+        for state in [
+            TaskState::Running,
+            TaskState::Waiting,
+            TaskState::Blocked,
+            TaskState::Done,
+            TaskState::Cancelled,
+        ] {
+            assert!(!may_claim(Actor::Dispatcher, state), "{state:?}");
+        }
         assert!(!may_transition(
             Actor::Workflow,
             TaskState::Failure,

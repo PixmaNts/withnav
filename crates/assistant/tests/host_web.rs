@@ -171,6 +171,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
@@ -1345,6 +1346,211 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
             &owner(&[("if-match", "\"0\"")]),
         )
         .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given failed tasks in several configurations and a paired browser
+// When the owner calls POST .../relaunch with each refusal and with an eligible task
+// Then relaunch is owner-only at the revision, checks failure state, rights, dependencies and
+//   kind before claiming, is unavailable without conversations, and leaves /start and PATCH
+//   reopening as they were
+#[tokio::test]
+async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_preconditions() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
+               ('relaunch-failed','Essayée','', 'task','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-rights','Droits','', 'task','test','failure','persona','budget','owner','["send_mail"]','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-owner','À moi','', 'task','test','failure','owner',NULL,'owner','[]','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-todo','À faire','', 'task','test','todo','persona','budget','owner','[]','[]',NULL,0,2,0),
+               ('relaunch-suggestion','Suggestion','', 'suggestion','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-source','Source','', 'task','test','todo','owner',NULL,'owner','[]','[]',NULL,0,1,1),
+               ('relaunch-dep','Dépend','', 'task','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-pre','Prédécesseur','', 'task','test','todo','owner',NULL,'owner','[]','[]',NULL,0,0,0);
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,result,ever_terminal,revision,last_lock_generation,interrupted_task_id,interrupted_generation)
+               VALUES ('relaunch-incident','Incident','', 'incident','test','failure','persona','budget','watchdog','[]','[]','{"error":"previous failure"}',1,2,1,'relaunch-source',1);
+           INSERT INTO task_dependency(task_id,depends_on) VALUES ('relaunch-dep','relaunch-pre');"#,
+    )
+    .unwrap();
+    drop(db);
+    let path = "/api/v1/tasks/relaunch-failed/relaunch";
+    let bearer = format!("Bearer {TOKEN}");
+    for (headers, body, status, code) in [
+        (
+            vec![("if-match", "\"2\"")],
+            "",
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        ),
+        (
+            vec![
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("origin", ORIGIN),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "csrf",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "origin",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2]],
+            "",
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "2")],
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "\"2\"")],
+            r#"{"state":"todo"}"#,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "\"1\"")],
+            "",
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+    ] {
+        assert_problem(host.send("POST", path, body, &headers).await, status, code).await;
+        assert_eq!(
+            task_row(&host, "relaunch-failed"),
+            Some(("failure".into(), 2)),
+            "{code}"
+        );
+    }
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    for (id, expected_status, expected_code) in [
+        ("relaunch-todo", StatusCode::CONFLICT, "transition_refused"),
+        (
+            "relaunch-rights",
+            StatusCode::CONFLICT,
+            "transition_refused",
+        ),
+        ("relaunch-owner", StatusCode::CONFLICT, "transition_refused"),
+        (
+            "relaunch-suggestion",
+            StatusCode::CONFLICT,
+            "transition_refused",
+        ),
+        (
+            "relaunch-incident",
+            StatusCode::CONFLICT,
+            "transition_refused",
+        ),
+        ("relaunch-dep", StatusCode::CONFLICT, "waiting_dependency"),
+    ] {
+        let response = host
+            .send(
+                "POST",
+                &format!("/api/v1/tasks/{id}/relaunch"),
+                "",
+                &at("\"2\""),
+            )
+            .await;
+        let problem = assert_problem(response, expected_status, expected_code).await;
+        if expected_code == "waiting_dependency" {
+            assert_eq!(problem["errors"][0]["path"], "after");
+            assert!(
+                problem["errors"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("relaunch-pre")
+                    || problem["errors"][0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Prédécesseur"),
+                "{problem}"
+            );
+        }
+    }
+    // The failed task keeps its reason and revision; chat start does not accept a failure.
+    let detail = json_body(
+        host.get(
+            "/api/v1/tasks/relaunch-failed",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(detail["state"], "failure");
+    assert_eq!(detail["revision"], 2);
+    assert_eq!(detail["result"], json!({"error": "previous failure"}));
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/tasks/relaunch-failed/start",
+            "",
+            &at("\"2\""),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    // Eligible without conversations: refused before any claim and nothing written.
+    let unavailable = host.send("POST", path, "", &at("\"2\"")).await;
+    assert_problem(
+        unavailable,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "conversations_unavailable",
+    )
+    .await;
+    assert_eq!(
+        task_row(&host, "relaunch-failed"),
+        Some(("failure".into(), 2))
+    );
+    // The previous reopen-then-start path stays available for existing clients.
+    let reopened = host
+        .send(
+            "PATCH",
+            "/api/v1/tasks/relaunch-failed",
+            r#"{"state":"todo"}"#,
+            &at("\"2\""),
+        )
+        .await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    assert_eq!(reopened.headers()[header::ETAG], "\"3\"");
+    assert_eq!(task_row(&host, "relaunch-failed"), Some(("todo".into(), 3)));
+    assert_problem(
+        host.send("POST", "/api/v1/tasks/missing/relaunch", "", &at("\"0\""))
+            .await,
         StatusCode::NOT_FOUND,
         "not_found",
     )

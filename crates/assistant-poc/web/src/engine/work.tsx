@@ -26,7 +26,7 @@ import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, afterWords, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canStartWait, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
+  canLaunch, canRelaunch, canStartWait, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -444,13 +444,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     if (ok) { setEdits({}); setEditing(false) }
   }
   const move = (state: "todo" | "done" | "cancelled") => write({ state }, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`)
-  // A failed persona task is relaunched by the owner only: it goes back to do, then the usual
-  // start confirmation opens on the reopened task. Nothing restarts it by itself (owner decision,
-  // 2026-12-20: a failed attempt may already have called an outside tool).
-  const relaunch = async () => {
-    const reopened = await write({ state: "todo" }, (t) => `« ${t.title} » remise à faire : confirmez le lancement.`)
-    if (reopened && canLaunch(reopened, personas)) setStart(reopened)
-  }
   const reload = async () => {
     if (inFlight.current) return
     inFlight.current = true
@@ -505,6 +498,11 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const startedBy = startedByWords(task)
   const after = afterWords(task)
   const holdWords = autoHoldWords(task)
+  // A failed persona task is relaunched only by the owner's confirmation in one request, which
+  // claims it directly from failure. It is never reopened to todo first: the board dispatcher
+  // could claim that todo before confirmation or after a cancel, and a failed attempt may
+  // already have called an outside tool (owner decision, 2026-12-20).
+  const relaunchable = task.state === "failure" && canRelaunch(task, personas)
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -569,8 +567,8 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 {canLaunch(task, personas) && <Button variant="outline" className="min-h-11 sm:min-h-8" data-action="task-start" disabled={unavailable || editing}
                   onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Lancer</Button>}
                 {(task.state === "todo" || task.state === "blocked" || held || !!pairs) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
-                {task.state === "failure" && personaTask(task) && task.required_rights.length === 0
-                  ? <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable || editing} data-action="task-relaunch" onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); void relaunch() } }}><PlayIcon aria-hidden />Relancer</Button>
+                {relaunchable
+                  ? <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable || editing} data-action="task-relaunch" onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Relancer</Button>
                   : task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
                 {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}

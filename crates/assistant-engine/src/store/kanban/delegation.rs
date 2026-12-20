@@ -6,6 +6,7 @@ use super::*;
 use crate::kanban::{CreateResult, CreateTask};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
+use assistant_core::kanban::may_claim;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -146,17 +147,33 @@ pub(in crate::store) fn start_locked(
     now: i64,
     lease_ms: i64,
 ) -> rusqlite::Result<Option<u64>> {
+    start_from_locked(tx, task_id, TaskState::Todo, session_id, now, lease_ms)
+}
+
+/// The shared start write: moves `task_id` from `from` to running under `session_id`'s lock,
+/// bumping the revision and lock generation once. A manual relaunch uses `Failure` so a failed
+/// task never passes through `todo`, where the automatic dispatcher could claim it before the
+/// owner confirms or after a cancel (observed 2026-12-20). Returns the lock's generation, or
+/// `None` when the row no longer matches; nothing is written then.
+fn start_from_locked(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    from: TaskState,
+    session_id: &str,
+    now: i64,
+    lease_ms: i64,
+) -> rusqlite::Result<Option<u64>> {
     let expiry = now
         .checked_add(lease_ms)
         .filter(|_| lease_ms > 0 && !session_id.is_empty())
         .ok_or(rusqlite::Error::InvalidQuery)?;
-    if !may_transition(Actor::Dispatcher, TaskState::Todo, TaskState::Running) {
+    if !may_claim(Actor::Dispatcher, from) {
         return Ok(None);
     }
     let row: Option<(i64, i64)> = tx
         .query_row(
-            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state='todo' AND kind='task' AND assignee_kind='persona'",
-            [task_id],
+            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'",
+            params![task_id, state_name(from)],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -172,10 +189,54 @@ pub(in crate::store) fn start_locked(
         .checked_add(1)
         .ok_or(rusqlite::Error::InvalidQuery)?;
     let changed = tx.execute(
-        "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state='todo' AND revision=?6",
-        params![lock_owner(session_id), expiry, stored, next, task_id, revision],
+        "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state=?6 AND revision=?7",
+        params![
+            lock_owner(session_id),
+            expiry,
+            stored,
+            next,
+            task_id,
+            state_name(from),
+            revision
+        ],
     )?;
     Ok((changed == 1).then_some(generation))
+}
+
+/// Checks the owner's manual claim preconditions in `tx` and takes the task from `from` to
+/// running under `lock`. The revision, state, kind, persona assignment, declared rights,
+/// unfinished predecessors and paused persona are all read in the same transaction that writes
+/// the lock, so a concurrent edit cannot slip between the check and the claim.
+#[allow(clippy::too_many_arguments)]
+fn claim_owner_task_from(
+    tx: &Transaction<'_>,
+    id: &str,
+    revision: u64,
+    persona: &str,
+    lock: &str,
+    lease_ms: i64,
+    from: TaskState,
+    now: i64,
+) -> rusqlite::Result<Option<u64>> {
+    let eligible: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
+          AND t.state=?3 AND t.assignee_kind='persona'
+          AND t.assignee_id=?4 AND t.required_rights='[]' AND t.lock_owner IS NULL
+          AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
+                         WHERE d.task_id=t.id AND p.state<>'done')
+          AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?4 AND p.state='paused'))",
+        params![
+            id,
+            i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            state_name(from),
+            persona
+        ],
+        |row| row.get(0),
+    )?;
+    if !eligible {
+        return Ok(None);
+    }
+    start_from_locked(tx, id, from, lock, now, lease_ms)
 }
 
 impl Store {
@@ -384,22 +445,49 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Option<u64>, StoreError> {
         self.write(move |tx| {
-            let eligible: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
-                  AND t.state='todo' AND t.assignee_kind='persona'
-                  AND t.assignee_id=?3 AND t.required_rights='[]' AND t.lock_owner IS NULL
-                  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
-                                 WHERE d.task_id=t.id AND p.state<>'done')
-                  AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?3 AND p.state='paused'))",
-                params![id, i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?, persona],
-                |row| row.get(0),
-            )?;
-            if !eligible {
-                return Ok(None);
-            }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            start_locked(tx, &id, &lock, now, lease_ms)
-        }).await
+            claim_owner_task_from(
+                tx,
+                &id,
+                revision,
+                &persona,
+                &lock,
+                lease_ms,
+                TaskState::Todo,
+                now,
+            )
+        })
+        .await
+    }
+
+    /// Claims the failed ordinary task `id` at `revision` for an owner's confirmed relaunch,
+    /// assigned to `persona` (not paused), with no required rights and every predecessor done,
+    /// under `lock` for `lease_ms`. Identity, failure state, revision, rights, predecessors,
+    /// pause state and the lock write are checked and written in one transaction. Returns the
+    /// lock's generation, or `None` when the task is not eligible (nothing written).
+    pub(crate) async fn claim_owner_relaunch(
+        &self,
+        id: String,
+        revision: u64,
+        persona: String,
+        lock: String,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            claim_owner_task_from(
+                tx,
+                &id,
+                revision,
+                &persona,
+                &lock,
+                lease_ms,
+                TaskState::Failure,
+                now,
+            )
+        })
+        .await
     }
 
     /// Inserts `input`, checked as at creation, as a `todo` task and starts it under

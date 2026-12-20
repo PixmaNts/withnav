@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
 import { PlayIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
-import { EngineError, getTask, startTask, type EngineTask, type EngineTaskDetail } from "./api"
-import { canLaunch, partyFr, stateFr } from "./task-words"
+import { EngineError, getTask, relaunchTask, startTask, type EngineTask, type EngineTaskDetail } from "./api"
+import { canLaunch, canRelaunch, partyFr, stateFr } from "./task-words"
 
 type Props = {
   task: EngineTask
@@ -26,7 +26,7 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
   const [verify, setVerify] = useState(false)
   const [error, setError] = useState("")
   const current = latest ?? task
-  const ready = latest && canLaunch(latest, personas) && !submitted.current
+  const ready = latest && (canLaunch(latest, personas) || canRelaunch(latest, personas)) && !submitted.current
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal()
@@ -42,7 +42,7 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
       setLatest(fresh)
       if (!fresh) setError("Cette tâche n’existe plus.")
       else if (fresh.required_rights.length) setError("Cette tâche exige des droits et ne peut pas être lancée en arrière-plan.")
-      else if (!canLaunch(fresh, personas)) setError(`Cette tâche ne peut plus être lancée. État actuel : ${stateFr(fresh.state)}.`)
+      else if (!canLaunch(fresh, personas) && !canRelaunch(fresh, personas)) setError(`Cette tâche ne peut plus être lancée. État actuel : ${stateFr(fresh.state)}.`)
     } catch (e) {
       if (signal.aborted) return
       if (e instanceof EngineError && e.status === 401) onSignedOut()
@@ -57,12 +57,13 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
   }, [detail])
 
   const launch = async () => {
-    if (!latest || !canLaunch(latest, personas) || reading || submitted.current) return
+    if (!latest || !(canLaunch(latest, personas) || canRelaunch(latest, personas)) || reading || submitted.current) return
+    const relaunch = latest.state === "failure"
     submitted.current = true
     inFlight.current = true
     setStarting(true)
     try {
-      const running = await startTask(latest)
+      const running = relaunch ? await relaunchTask(latest) : await startTask(latest)
       accepted.current = true
       dialog.current?.close()
       onStarted(running)

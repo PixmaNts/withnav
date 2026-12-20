@@ -674,3 +674,133 @@ fn serve_starts_locked_with_the_migration_hint() {
     assert!(config.join("secrets.json").is_file());
     assert!(!config.join(vault::FILE).exists());
 }
+#[test]
+fn failed_init_can_be_retried_without_deleting_the_new_key_by_hand() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let config = home.join("config");
+    let key = root.path().join("keys/vault.key");
+    let scratch = root.path().join("scratch");
+    legacy_store(
+        &config,
+        &[("retry_token", "retry-value", "2026-12-19T10:00:00Z")],
+    );
+    let before = std::fs::read(legacy_file(&config)).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let failed = cli(&home, &scratch)
+        .arg("vault")
+        .arg("init")
+        .env(assistant::vault::KEY_FILE_ENV, &key)
+        .output()
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(!failed.status.success());
+    assert_eq!(std::fs::read(legacy_file(&config)).unwrap(), before);
+    assert!(!config.join(vault::FILE).exists());
+
+    let retried = cli(&home, &scratch)
+        .arg("vault")
+        .arg("init")
+        .env(assistant::vault::KEY_FILE_ENV, &key)
+        .output()
+        .unwrap();
+    assert!(
+        retried.status.success(),
+        "retry refused: {}",
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    assert!(!legacy_file(&config).exists());
+    vault::set_key_file_for(&config, Some(&key));
+    assert_eq!(
+        secrets::get(&config, "retry_token").unwrap().as_deref(),
+        Some("retry-value")
+    );
+}
+#[test]
+fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let config = home.join("config");
+    let scratch = root.path().join("scratch");
+    legacy_store(
+        &config,
+        &[("named_token", "locked-value", "2026-12-19T10:00:00Z")],
+    );
+    // Initialize the ordinary persona files before adding the declaration.
+    let mut initial = cli(&home, &scratch)
+        .arg("serve")
+        .arg("--listen")
+        .arg("127.0.0.1:0")
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = initial.kill();
+    let _ = initial.wait();
+
+    let budget = config.join("personas/budget.md");
+    let text = std::fs::read_to_string(&budget).unwrap();
+    let mut parts = text.splitn(3, "---");
+    let _ = parts.next();
+    let header = parts.next().unwrap().to_owned();
+    let body = parts.next().unwrap_or("");
+    std::fs::write(
+        &budget,
+        format!("---{header}mcp:\n  - server: plain\n    tool: browse\n---{body}"),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("persona-mcp.json"),
+        r#"{"plain":{"type":"http","url":"http://127.0.0.1:9/mcp"}}"#,
+    )
+    .unwrap();
+
+    let mut child = cli(&home, &scratch)
+        .arg("serve")
+        .arg("--listen")
+        .arg("127.0.0.1:0")
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .env(
+            assistant::vault::KEY_FILE_ENV,
+            root.path().join("missing-key"),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (sender, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut listening = false;
+    let mut lines = Vec::new();
+    while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
+        if line.starts_with("assistant listening on") {
+            listening = true;
+            break;
+        }
+        lines.push(line);
+    }
+    let alive = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive && listening, "serve did not start: {lines:?}");
+    assert!(lines.iter().any(|line| line.contains("locked:key_missing")));
+    assert!(lines.iter().all(|line| !line.contains("locked-value")));
+}

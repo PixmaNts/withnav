@@ -957,13 +957,14 @@ pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
         }
     }
     let (target, source) = init_target(config_dir)?;
-    if std::fs::symlink_metadata(&target).is_ok() {
-        return Err(VaultError::KeyExists { path: target });
-    }
     if key_in_home(&target, config_dir) {
         return Err(VaultError::KeyInHome { path: target });
     }
     let vault_file = path(config_dir);
+    let key_exists = std::fs::symlink_metadata(&target).is_ok();
+    if key_exists && std::fs::symlink_metadata(&vault_file).is_ok() {
+        return Err(VaultError::KeyExists { path: target });
+    }
     if std::fs::symlink_metadata(&vault_file).is_ok() {
         return Err(VaultError::VaultExists { path: vault_file });
     }
@@ -972,11 +973,21 @@ pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
     } else {
         None
     };
-    let mut key_bytes = [0_u8; KEY_BYTES];
-    SystemRandom::new()
-        .fill(&mut key_bytes)
-        .map_err(|_| VaultError::Store("cannot draw the vault key".into()))?;
-    write_key_file(&target, &key_bytes)?;
+    if key_exists {
+        // A key without a vault is what an interrupted first init leaves behind (for example the
+        // config folder was not writable): the plaintext store is still there, so finishing the
+        // migration with that same key is the documented retry. A new key is never drawn over an
+        // existing file, and the existing one must pass the usual key-file checks.
+        if load_key(&target, config_dir)?.is_none() {
+            return Err(VaultError::KeyExists { path: target });
+        }
+    } else {
+        let mut key_bytes = zeroize::Zeroizing::new([0_u8; KEY_BYTES]);
+        SystemRandom::new()
+            .fill(key_bytes.as_mut())
+            .map_err(|_| VaultError::Store("cannot draw the vault key".into()))?;
+        write_key_file(&target, &key_bytes)?;
+    }
     let migrated = seal_save_and_verify(config_dir, legacy_entries.as_ref())?;
     let status = status(config_dir)?;
     Ok(InitReport {

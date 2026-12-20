@@ -1900,6 +1900,48 @@ async fn finish(
     }
 }
 
+/// How one private replay run ended under the production driver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReplayDriven {
+    /// The driver finished the run (its final state is read from the store).
+    Finished,
+    /// The driver stopped before the step the hook declined, leaving the run claimed.
+    Stopped,
+    /// The claim was lost under the driver.
+    Lost,
+    /// The run parked on a card (the replay hook blocks ask steps before this).
+    Waited,
+}
+
+/// Run one private replay run through the production driver with no host ports: the hook can
+/// stop before steps the replay will not execute, and no tool, persona, model or transform is
+/// ever called.
+pub(crate) async fn replay_drive(
+    store: &Store,
+    claimed: ClaimedRun,
+    clock: Arc<dyn Clock>,
+    rules: &CardRules,
+    before_step: &BeforeStep,
+) -> Result<ReplayDriven, EngineError> {
+    let ports = HostPorts::default();
+    match drive(
+        store,
+        claimed,
+        clock,
+        &ports,
+        rules,
+        None,
+        Some(before_step),
+    )
+    .await?
+    {
+        Driven::Finished => Ok(ReplayDriven::Finished),
+        Driven::Stopped => Ok(ReplayDriven::Stopped),
+        Driven::Lost => Ok(ReplayDriven::Lost),
+        Driven::Waited => Ok(ReplayDriven::Waited),
+    }
+}
+
 /// What a tool step needs besides the run: the step's `tool` object, where the run goes after
 /// it (node and iteration), the workflow's persona and when the claim expires.
 struct ToolCall<'a> {

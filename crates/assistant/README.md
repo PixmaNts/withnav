@@ -703,6 +703,18 @@ Allowing a workflow proposal never activates it: only the owner's Activer on its
 Aujourd'hui does (`POST /api/v1/cards/{id}/answer`), and an activated workflow runs nothing
 automatically yet.
 
+A pending workflow modification card also offers **Prévisualiser sur les derniers événements**
+(`POST /api/v1/cards/{id}/preview`). The proposed version is replayed offline over the most recent
+retained events that reached the workflow, in a private in-memory copy taken from one snapshot of
+current tasks and memory, so the panel « Simulé sur l'état du <date> » lists each event in order
+with what it would write, create or check. Nothing is activated, stored or sent: a step that would
+call a tool, a model, a persona or a transform stops the preview before it (« non simulé »), an
+`ask` step says it would ask, and each event's own time is the replay clock. When the candidate
+starts on a clock or changes the trigger, the panel says it replays past events to test the
+actions, not the new schedule or trigger. Only one preview runs at a time on a host; the preview
+never replaces or blocks the card's approval. See [`API.md`](API.md) for the body and the refusal
+codes.
+
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
 service; there is no per-session composition. A persona service starts only the declared MCP servers its grants

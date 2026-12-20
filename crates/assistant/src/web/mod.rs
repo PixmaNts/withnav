@@ -31,6 +31,7 @@ mod problem;
 mod rollback;
 mod serve;
 mod settings;
+mod simulation;
 mod timers;
 
 pub use conversations::Conversations;
@@ -104,6 +105,7 @@ const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
+const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -125,6 +127,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
+    route("POST", CARD_PREVIEW, Class::Owner),
     route("POST", "/api/v1/demo/invoices", Class::Owner),
     route("GET", "/api/v1/timers", Class::Read),
     route("POST", "/api/v1/timers", Class::Owner),
@@ -250,6 +253,8 @@ pub struct HostState {
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
+    /// At most one offline preview runs at a time per host, bounding the private copy's memory.
+    previews: Arc<tokio::sync::Semaphore>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
@@ -284,6 +289,7 @@ impl HostState {
             auto_turns: Default::default(),
             mail_intake: None,
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
+            previews: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
         })
@@ -350,6 +356,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
+        ("POST", CARD_PREVIEW) => post(simulation::preview),
         ("POST", "/api/v1/demo/invoices") => post(handlers::submit_demo_invoice),
         ("GET", "/api/v1/timers") => get(timers::list),
         ("POST", "/api/v1/timers") => post(timers::create),

@@ -7,6 +7,7 @@ import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clo
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
+import { WorkflowPreview } from "./workflow-simulation"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -632,6 +633,9 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
             <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
           </div>
         ) : <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
+        {change && change.target_kind === "workflow" && change.base_version !== undefined && (
+          <WorkflowPreview key={`${card.id}:${card.binding}`} card={card} />
+        )}
         </>
       )}
     </article>

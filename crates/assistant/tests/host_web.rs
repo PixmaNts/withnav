@@ -175,6 +175,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
         ("POST", "/api/v1/cards/{id}/answer", Class::Owner),
+        ("POST", "/api/v1/cards/{id}/preview", Class::Owner),
         ("POST", "/api/v1/demo/invoices", Class::Owner),
         ("GET", "/api/v1/timers", Class::Read),
         ("POST", "/api/v1/timers", Class::Owner),
@@ -2634,4 +2635,617 @@ async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_confl
         )
         .await;
     assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
+}
+
+/// A note workflow with the given outputs and steps, for the preview route tests.
+fn note_preview_workflow(id: &str, outputs: Value, steps: Value) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": outputs, "steps": steps
+    })
+}
+
+/// Propose `definition` through the engine and return its pending card.
+async fn propose_engine_workflow(host: &Host, definition: &Value) -> assistant_api::web::CardItem {
+    match host
+        .engine
+        .propose_workflow(serde_json::to_vec(definition).unwrap())
+        .await
+        .unwrap()
+    {
+        assistant_engine::Proposal::Proposed { card, .. } => *card,
+        other => panic!("refused: {other:?}"),
+    }
+}
+
+/// Propose `definition` and approve its card as the owner, activating version 1.
+async fn activate_engine_workflow(host: &Host, definition: &Value) -> assistant_api::web::CardItem {
+    let card = propose_engine_workflow(host, definition).await;
+    match host
+        .engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap()
+    {
+        assistant_engine::CardAnswered::Answered(_) => card,
+        other => panic!("not approved: {other:?}"),
+    }
+}
+
+// Given a pending workflow modification and two retained owner notes for its active version
+// When the paired owner asks for a preview, then repeats it, then limits it to one event
+// Then 200 lists the bound workflow, base and proposed versions and hashes, the snapshot time,
+//   one entry per event in admission order with its outputs, task effects and seen effects, and
+//   no event payload text or task title or data; live state is unchanged, the repeat answers the
+//   same report, and the limited preview keeps only the latest event and flags truncated history
+#[tokio::test]
+async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let active = note_preview_workflow(
+        "notes",
+        json!({"text": {"type": "string"}}),
+        json!([{"id": "emit", "output": {"text": "'ok'"}}]),
+    );
+    activate_engine_workflow(&host, &active).await;
+    for reference in ["R-1", "R-2"] {
+        let assistant_engine::NoteSubmitted::Started(run) = host
+            .engine
+            .run_owner_note("notes", reference, "private-note-text-42", None)
+            .await
+            .unwrap()
+        else {
+            panic!("note refused");
+        };
+        assert_eq!(run.state.as_deref(), Some("succeeded"));
+    }
+    let candidate = note_preview_workflow(
+        "notes",
+        json!({"saved": {"type": "string"}}),
+        json!([
+            {"id": "made", "task": {"create": {
+                "assignee": "owner", "title": "event.payload.text", "category": "notes",
+                "data": {"text": "event.payload.text"}
+            }}},
+            {"id": "add", "seen": {"set": "notes", "key": "event.payload.text", "mode": "add"}},
+            {"id": "out", "output": {"saved": "'ok'"}}
+        ]),
+    );
+    let card = propose_engine_workflow(&host, &candidate).await;
+    let path = format!("/api/v1/cards/{}/preview", card.id);
+    let body = json!({"binding": card.binding}).to_string();
+    let tasks_before: Vec<String> = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    let response = host.send("POST", &path, &body, &owner).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let preview: Value = serde_json::from_str(&text).unwrap();
+    let change = card.change.as_ref().unwrap();
+    let active_hash = host
+        .engine
+        .workflow("notes")
+        .unwrap()
+        .unwrap()
+        .definition_hash
+        .unwrap();
+    assert_eq!(preview["card_id"], card.id.as_str());
+    assert_eq!(preview["binding"], card.binding.as_str());
+    assert_eq!(preview["workflow"], "notes");
+    assert_eq!(preview["base_version"], 1);
+    assert_eq!(preview["base_hash"], active_hash.as_str());
+    assert_eq!(preview["proposed_version"], 2);
+    assert_eq!(preview["proposed_hash"], change.proposed_hash.as_str());
+    let snapshot_at = preview["snapshot_at"].as_str().unwrap();
+    assert!(
+        snapshot_at.contains('T') && snapshot_at.ends_with('Z'),
+        "{snapshot_at}"
+    );
+    assert_eq!(preview["history_truncated"], false);
+    assert_eq!(preview["partial"], false);
+    assert_eq!(preview["truncated"], false);
+    let events = preview["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events[0]["admission_sequence"].as_i64().unwrap()
+            < events[1]["admission_sequence"].as_i64().unwrap()
+    );
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event["kind"], "owner.note");
+        assert_eq!(event["outcome"], json!({"state": "completed"}));
+        assert_eq!(event["outputs"], json!([{"name": "saved", "value": "ok"}]));
+        assert_eq!(event["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(event["tasks"][0]["action"], "created");
+        assert_eq!(event["tasks"][0]["state"], "todo");
+        assert!(
+            event["tasks"][0]["id"]
+                .as_str()
+                .unwrap()
+                .starts_with("run:")
+        );
+        assert_eq!(
+            event["seen"],
+            json!([{"set": "notes", "mode": "add", "result": index == 0}])
+        );
+        assert_eq!(event["truncated"], false);
+        assert!(event["occurred"].as_str().unwrap().ends_with('Z'));
+    }
+    assert!(!text.contains("private-note-text-42"), "{text}");
+    assert!(!text.contains("\"title\""), "{text}");
+    assert!(!text.contains("\"data\""), "{text}");
+    let tasks_after: Vec<String> = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    assert_eq!(tasks_after, tasks_before);
+    assert_eq!(card_row(&host, &card.id), pending());
+    let again = host.send("POST", &path, &body, &owner).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    let mut repeat = json_body(again).await;
+    assert!(repeat["snapshot_at"].as_str().unwrap().ends_with('Z'));
+    let mut first = preview.clone();
+    first.as_object_mut().unwrap().remove("snapshot_at");
+    repeat.as_object_mut().unwrap().remove("snapshot_at");
+    assert_eq!(repeat, first);
+    let limited = host
+        .send(
+            "POST",
+            &path,
+            &json!({"binding": card.binding, "limit": 1}).to_string(),
+            &owner,
+        )
+        .await;
+    assert_eq!(limited.status(), StatusCode::OK);
+    let limited = json_body(limited).await;
+    assert_eq!(limited["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        limited["events"][0]["admission_sequence"],
+        events[1]["admission_sequence"]
+    );
+    assert_eq!(limited["history_truncated"], true);
+    assert_eq!(limited["truncated"], false);
+}
+
+// Given a pending workflow modification, a creation card, an answered card and an expired card
+// When the paired owner previews them with wrong credentials, a missing CSRF header or Origin,
+//   a malformed body, an unknown field or duplicate field, a short or uppercase binding, a wrong
+//   binding, an out-of-bounds limit or an unknown card
+// Then each refusal has its status and stable code, the owner-only checks hold, and every card
+//   stays in its state
+#[tokio::test]
+async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = |value: &str| {
+        note_preview_workflow(
+            "notes",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": value}}]),
+        )
+    };
+    activate_engine_workflow(&host, &definition("True")).await;
+    host.engine
+        .run_owner_note("notes", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let card = propose_engine_workflow(&host, &definition("False")).await;
+    let path = format!("/api/v1/cards/{}/preview", card.id);
+    let body = json!({"binding": card.binding}).to_string();
+    let bearer = format!("Bearer {TOKEN}");
+    let with_bearer = vec![
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let unknown = json!({"binding": card.binding, "surface": "web"}).to_string();
+    let duplicate = format!(
+        r#"{{"binding":"{}","binding":"{}"}}"#,
+        card.binding, card.binding
+    );
+    let positional = json!([card.binding]).to_string();
+    let short = json!({"binding": &card.binding[..8]}).to_string();
+    let upper = json!({"binding": card.binding.to_uppercase()}).to_string();
+    let huge = json!({"binding": card.binding, "pad": "x".repeat(2000)}).to_string();
+    let wrong = json!({"binding": "0".repeat(64)}).to_string();
+    let negative = json!({"binding": card.binding, "limit": -1}).to_string();
+    let fractional = json!({"binding": card.binding, "limit": 1.5}).to_string();
+    type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (vec![], &body, StatusCode::UNAUTHORIZED, "unauthenticated"),
+        (with_bearer, &body, StatusCode::FORBIDDEN, "owner_only"),
+        (no_csrf, &body, StatusCode::FORBIDDEN, "csrf"),
+        (no_origin, &body, StatusCode::FORBIDDEN, "origin"),
+        (owner.clone(), "", StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &unknown,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &duplicate,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &positional,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &negative,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &fractional,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (owner.clone(), &wrong, StatusCode::CONFLICT, "card_changed"),
+    ];
+    for (headers, payload, status, code) in refusals {
+        assert_problem(
+            host.send("POST", &path, payload, &headers).await,
+            status,
+            code,
+        )
+        .await;
+        assert_eq!(card_row(&host, &card.id), pending(), "{code}");
+    }
+    for limit in [0, 51] {
+        let invalid = assert_problem(
+            host.send(
+                "POST",
+                &path,
+                &json!({"binding": card.binding, "limit": limit}).to_string(),
+                &owner,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        )
+        .await;
+        assert_eq!(invalid["errors"][0]["path"], "limit");
+        assert_eq!(card_row(&host, &card.id), pending());
+    }
+    assert_problem(
+        host.send("POST", "/api/v1/cards/missing/preview", &body, &owner)
+            .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+
+    let creation = propose_engine_workflow(
+        &host,
+        &note_preview_workflow(
+            "fresh",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": "True"}}]),
+        ),
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            &format!("/api/v1/cards/{}/preview", creation.id),
+            &json!({"binding": creation.binding}).to_string(),
+            &owner,
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_modification",
+    )
+    .await;
+
+    // An answered card is no longer pending.
+    activate_engine_workflow(&host, &definition("True")).await;
+    let answered = propose_engine_workflow(&host, &definition("False")).await;
+    let assistant_engine::CardAnswered::Answered(_) = host
+        .engine
+        .answer_card(
+            &answered.id,
+            &answered.binding,
+            "refuse",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the card was not refused");
+    };
+    assert_problem(
+        host.send(
+            "POST",
+            &format!("/api/v1/cards/{}/preview", answered.id),
+            &json!({"binding": answered.binding}).to_string(),
+            &owner,
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "card_not_pending",
+    )
+    .await;
+
+    // A pending card past its deadline is refused as expired without being expired.
+    activate_engine_workflow(&host, &definition("True")).await;
+    let late = propose_engine_workflow(&host, &definition("False")).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute(
+        "UPDATE card SET created_at=0, expires_at=1 WHERE id=?1",
+        [&late.id],
+    )
+    .unwrap();
+    drop(db);
+    assert_problem(
+        host.send(
+            "POST",
+            &format!("/api/v1/cards/{}/preview", late.id),
+            &json!({"binding": late.binding}).to_string(),
+            &owner,
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "card_expired",
+    )
+    .await;
+    assert_eq!(card_row(&host, &late.id), pending());
+}
+
+// Given a pending modification whose base moved, then another whose proposed version was
+//   altered, then one whose selected event lost its payload, then one over oversized task state,
+//   and a modification with no retained event at all
+// When each is previewed
+// Then stale_base and change_invalid are 409, unavailable input is 422 input_unavailable naming
+//   its closed reason, oversized state is 422 state_too_large, and no history answers 200 with
+//   no events and no flags
+#[tokio::test]
+async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = |id: &str, value: &str| {
+        note_preview_workflow(
+            id,
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": value}}]),
+        )
+    };
+    let preview = |id: String, binding: String| {
+        (
+            format!("/api/v1/cards/{id}/preview"),
+            json!({"binding": binding}).to_string(),
+        )
+    };
+
+    activate_engine_workflow(&host, &definition("quiet", "True")).await;
+    let quiet = propose_engine_workflow(&host, &definition("quiet", "False")).await;
+    let (path, body) = preview(quiet.id.clone(), quiet.binding.clone());
+    let response = host.send("POST", &path, &body, &owner).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let no_history = json_body(response).await;
+    assert_eq!(no_history["workflow"], "quiet");
+    assert_eq!(no_history["events"], json!([]));
+    assert_eq!(no_history["history_truncated"], false);
+    assert_eq!(no_history["partial"], false);
+    assert_eq!(no_history["truncated"], false);
+
+    // A moved base: another version became active.
+    activate_engine_workflow(&host, &definition("moved", "True")).await;
+    host.engine
+        .run_owner_note("moved", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let moved = propose_engine_workflow(&host, &definition("moved", "False")).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow','moved',3,'h3','{}');
+         UPDATE workflow SET active_version=3 WHERE id='moved';",
+    )
+    .unwrap();
+    drop(db);
+    let (path, body) = preview(moved.id.clone(), moved.binding.clone());
+    assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::CONFLICT,
+        "stale_base",
+    )
+    .await;
+
+    // The stored proposed version no longer matches its card.
+    activate_engine_workflow(&host, &definition("altered", "True")).await;
+    let altered = propose_engine_workflow(&host, &definition("altered", "False")).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute(
+        "UPDATE definition_version SET definition=replace(definition, 'False', 'True')
+         WHERE target_kind='workflow' AND target_id='altered' AND version=2",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let (path, body) = preview(altered.id.clone(), altered.binding.clone());
+    assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::CONFLICT,
+        "change_invalid",
+    )
+    .await;
+
+    // The retained event's payload was removed.
+    activate_engine_workflow(&host, &definition("lossy", "True")).await;
+    host.engine
+        .run_owner_note("lossy", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let lossy = propose_engine_workflow(&host, &definition("lossy", "False")).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute("UPDATE event SET payload=NULL WHERE kind='owner.note'", [])
+        .unwrap();
+    drop(db);
+    let (path, body) = preview(lossy.id.clone(), lossy.binding.clone());
+    let unavailable = assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "input_unavailable",
+    )
+    .await;
+    assert_eq!(unavailable["errors"][0]["code"], "missing_payload");
+
+    // A candidate that reads tasks when the live task state is above the replay bound.
+    activate_engine_workflow(&host, &definition("bulky", "True")).await;
+    host.engine
+        .run_owner_note("bulky", "R-1", "hello", None)
+        .await
+        .unwrap();
+    let bulky_candidate = note_preview_workflow(
+        "bulky",
+        json!({"ok": {"type": "boolean"}}),
+        json!([{"id": "match", "find_tasks": {
+            "category": "'factures'",
+            "waiting_for": {"reference": "event.payload.text"},
+            "none": [{"id": "none_out", "output": {"ok": "True"}}],
+            "one": [{"id": "one_out", "output": {"ok": "False"}}],
+            "several": [{"id": "several_out", "output": {"ok": "False"}}]
+        }}]),
+    );
+    let bulky = propose_engine_workflow(&host, &bulky_candidate).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 20001)
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
+                          required_rights,evidence)
+         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]','[]' FROM n;",
+    )
+    .unwrap();
+    drop(db);
+    let (path, body) = preview(bulky.id.clone(), bulky.binding.clone());
+    assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "state_too_large",
+    )
+    .await;
+}
+
+// Given a pending modification with enough retained events and effects that one preview keeps the
+//   host busy for a while
+// When a second preview for the same host arrives while the first is still running
+// Then exactly one answers 200, the other is refused with 409 preview_in_progress, and the card
+//   stays pending with no live effects
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_concurrent_preview_is_refused() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let active = note_preview_workflow(
+        "busy",
+        json!({"text": {"type": "string"}}),
+        json!([{"id": "emit", "output": {"text": "'ok'"}}]),
+    );
+    activate_engine_workflow(&host, &active).await;
+    let items: Vec<String> = (0..20).map(|i| format!("line{i}")).collect();
+    for index in 0..50 {
+        host.engine
+            .run_owner_note("busy", &format!("R-{index}"), "order", Some(items.clone()))
+            .await
+            .unwrap();
+    }
+    let candidate = note_preview_workflow(
+        "busy",
+        json!({"ok": {"type": "boolean"}}),
+        json!([
+            {"id": "guard", "if": "is_set(event.payload.items)", "then": [
+                {"id": "each", "loop": {
+                    "over": "event.payload.items", "as": "item", "max": 20, "do": [
+                        {"id": "made", "task": {"create": {
+                            "assignee": "owner", "title": "item", "category": "memo", "data": {}
+                        }}},
+                        {"id": "marked", "seen": {"set": "notes", "key": "item", "mode": "add"}}
+                    ]
+                }}
+            ], "else": []},
+            {"id": "out", "output": {"ok": "True"}}
+        ]),
+    );
+    let card = propose_engine_workflow(&host, &candidate).await;
+    let path = format!("/api/v1/cards/{}/preview", card.id);
+    let body = json!({"binding": card.binding, "limit": 50}).to_string();
+    let app = host.app.clone();
+    let first_path = path.clone();
+    let first_body = body.clone();
+    let first_cookie = cookie.clone();
+    let first = tokio::spawn(async move {
+        let request = Request::builder()
+            .method("POST")
+            .uri(first_path)
+            .header(header::COOKIE, first_cookie)
+            .header("x-assistant-request", "1")
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::from(first_body))
+            .unwrap();
+        app.oneshot(request).await.unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let second = host
+        .send(
+            "POST",
+            &path,
+            &body,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    let first = first.await.unwrap();
+    let (ok, busy) = if first.status() == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_problem(busy, StatusCode::CONFLICT, "preview_in_progress").await;
+    assert_eq!(card_row(&host, &card.id), pending());
 }

@@ -88,6 +88,40 @@ export type EngineCard = {
   change?: CardChange
 }
 
+/** One event's outcome in an offline preview of a pending workflow modification. */
+export type PreviewOutcome =
+  | { state: "completed" }
+  | { state: "failed"; step?: string; code?: string }
+  | { state: "would_ask"; step: string; options: string[] }
+  | { state: "partial"; step: string; reason: string }
+
+export type PreviewEvent = {
+  admission_sequence: number
+  occurred: string
+  kind: string
+  outcome: PreviewOutcome
+  outputs: { name: string; value?: unknown }[]
+  tasks: { id: string; action: string; state: string }[]
+  seen: { set: string; mode: string; result: boolean }[]
+  truncated: boolean
+}
+
+/** The offline report `POST /api/v1/cards/{id}/preview` answers for a pending workflow modification. */
+export type CardPreview = {
+  card_id: string
+  binding: string
+  workflow: string
+  base_version: number
+  base_hash: string
+  proposed_version: number
+  proposed_hash: string
+  snapshot_at: string
+  history_truncated: boolean
+  partial: boolean
+  truncated: boolean
+  events: PreviewEvent[]
+}
+
 export type WebhookStatus = {
   status: "unprovisioned" | "stopped" | "awaiting_approval" | "listener_ineligible" | "accepting" | string
   configured: boolean
@@ -1415,6 +1449,70 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
 export const createTimer = (timer: NewTimer) => ownerPost("/api/v1/timers", timer, timerOf)
 /** Stops an active timer; its unread notice stays. 409 `timer_not_active` once it fired or was stopped. */
 export const cancelTimer = (id: string) => ownerPost(`/api/v1/timers/${encodeURIComponent(id)}/cancel`, undefined, timerOf)
+
+function previewOutcome(v: unknown): PreviewOutcome | null {
+  if (!isObject(v) || typeof v.state !== "string") return null
+  if (v.state === "completed") return { state: "completed" }
+  if (v.state === "failed") {
+    if ((v.step !== undefined && typeof v.step !== "string") || (v.code !== undefined && typeof v.code !== "string")) return null
+    return { state: "failed", step: str(v.step), code: str(v.code) }
+  }
+  if (v.state === "would_ask") {
+    if (typeof v.step !== "string" || !Array.isArray(v.options)) return null
+    return { state: "would_ask", step: v.step, options: strings(v.options) }
+  }
+  if (v.state === "partial") {
+    if (typeof v.step !== "string" || typeof v.reason !== "string") return null
+    return { state: "partial", step: v.step, reason: v.reason }
+  }
+  return null
+}
+function previewOutput(v: unknown): { name: string; value?: unknown } | null {
+  if (!isObject(v) || typeof v.name !== "string") return null
+  return "value" in v ? { name: v.name, value: v.value } : { name: v.name }
+}
+function previewTask(v: unknown): PreviewEvent["tasks"][number] | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.action !== "string" || typeof v.state !== "string") return null
+  return { id: v.id, action: v.action, state: v.state }
+}
+function previewSeen(v: unknown): PreviewEvent["seen"][number] | null {
+  if (!isObject(v) || typeof v.set !== "string" || typeof v.mode !== "string" || typeof v.result !== "boolean") return null
+  return { set: v.set, mode: v.mode, result: v.result }
+}
+function previewEvent(v: unknown): PreviewEvent | null {
+  if (!isObject(v) || typeof v.admission_sequence !== "number" || !Number.isSafeInteger(v.admission_sequence)
+    || typeof v.occurred !== "string" || typeof v.kind !== "string" || typeof v.truncated !== "boolean"
+    || !Array.isArray(v.outputs) || !Array.isArray(v.tasks) || !Array.isArray(v.seen)) return null
+  const outcome = previewOutcome(v.outcome)
+  const outputs = v.outputs.map(previewOutput)
+  const tasks = v.tasks.map(previewTask)
+  const seen = v.seen.map(previewSeen)
+  if (!outcome || outputs.some((o) => o === null) || tasks.some((t) => t === null) || seen.some((s) => s === null)) return null
+  return {
+    admission_sequence: v.admission_sequence, occurred: v.occurred, kind: v.kind, outcome,
+    outputs: outputs as PreviewEvent["outputs"], tasks: tasks as PreviewEvent["tasks"], seen: seen as PreviewEvent["seen"],
+    truncated: v.truncated,
+  }
+}
+function previewOf(v: unknown): CardPreview | null {
+  if (!isObject(v) || typeof v.card_id !== "string" || typeof v.binding !== "string" || typeof v.workflow !== "string"
+    || typeof v.base_version !== "number" || typeof v.base_hash !== "string" || typeof v.proposed_version !== "number"
+    || typeof v.proposed_hash !== "string" || typeof v.snapshot_at !== "string" || typeof v.history_truncated !== "boolean"
+    || typeof v.partial !== "boolean" || typeof v.truncated !== "boolean" || !Array.isArray(v.events)) return null
+  const events = v.events.map(previewEvent)
+  if (events.some((e) => e === null)) return null
+  return {
+    card_id: v.card_id, binding: v.binding, workflow: v.workflow, base_version: v.base_version, base_hash: v.base_hash,
+    proposed_version: v.proposed_version, proposed_hash: v.proposed_hash, snapshot_at: v.snapshot_at,
+    history_truncated: v.history_truncated, partial: v.partial, truncated: v.truncated, events: events as PreviewEvent[],
+  }
+}
+/** Replays `card` on its most recent retained events offline; never activates or persists it. */
+export const previewCard = (card: EngineCard, limit?: number) => ownerPost(
+  `/api/v1/cards/${encodeURIComponent(card.id)}/preview`,
+  limit === undefined ? { binding: card.binding } : { binding: card.binding, limit },
+  previewOf,
+)
 /** Marks a notice read; the timer itself is untouched. */
 export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)
 

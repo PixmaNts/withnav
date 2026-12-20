@@ -309,6 +309,130 @@ pub struct CardAnswer {
     pub binding: String,
 }
 
+/// `POST /api/v1/cards/{id}/preview` body: the binding of the pending workflow modification card
+/// to preview and how many of its most recent retained events to replay (default 10, 1 to 50).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPreviewRequest {
+    pub binding: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// What asking for an offline preview found: the bound candidate and, per replayed event, only
+/// its outcome and bounded effects. Never an event payload, task title or data, or internal error
+/// text; nothing is persisted and no live step runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardPreview {
+    pub card_id: String,
+    pub binding: String,
+    pub workflow: String,
+    pub base_version: i64,
+    pub base_hash: String,
+    pub proposed_version: i64,
+    pub proposed_hash: String,
+    /// When the current state was snapshotted, RFC 3339 UTC.
+    pub snapshot_at: String,
+    /// More matching retained events existed before the oldest included event.
+    pub history_truncated: bool,
+    /// At least one event stopped before the end of the proposed definition.
+    pub partial: bool,
+    /// At least one event's effect list or output value was cut by the bounds.
+    pub truncated: bool,
+    /// The replayed events in ascending admission order.
+    pub events: Vec<CardPreviewEvent>,
+}
+
+/// One replayed event, in admission order, with only its outcome and bounded effects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardPreviewEvent {
+    pub admission_sequence: i64,
+    /// The event's own time, as admitted, RFC 3339: the clock of its replay.
+    pub occurred: String,
+    /// The event kind name, never its payload.
+    pub kind: String,
+    pub outcome: CardPreviewOutcome,
+    pub outputs: Vec<CardPreviewOutput>,
+    pub tasks: Vec<CardPreviewTaskEffect>,
+    pub seen: Vec<CardPreviewSeenEffect>,
+    /// This event's effect list or output value was cut by the bounds.
+    pub truncated: bool,
+}
+
+/// How one replayed event ended on the proposed definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CardPreviewOutcome {
+    /// The production driver finished the run on the proposed definition.
+    Completed,
+    /// A deterministic step failed; `code` is a closed stable code when one was recorded.
+    Failed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
+    /// The run reached an `ask` step: it would ask the owner; no card was created.
+    WouldAsk { step: String, options: Vec<String> },
+    /// The run stopped before external or unsupported work; earlier effects were kept.
+    Partial {
+        step: String,
+        reason: CardPreviewPartialReason,
+    },
+}
+
+/// What a replayed event stopped before, when it did not reach the end of the definition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPreviewPartialReason {
+    Tool,
+    Model,
+    Persona,
+    Transform,
+    Unsupported,
+}
+
+/// One declared output written by a replayed event; `value` is absent when its JSON exceeded the
+/// bound.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardPreviewOutput {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+/// What a task step did on the private copy: identity, action and state only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardPreviewTaskEffect {
+    pub id: String,
+    pub action: CardPreviewTaskAction,
+    pub state: String,
+}
+
+/// The task write a replayed step made on the private copy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPreviewTaskAction {
+    Created,
+    Updated,
+}
+
+/// One seen-key check or add on the private copy: set, mode and boolean result, never the key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardPreviewSeenEffect {
+    pub set: String,
+    pub mode: CardPreviewSeenMode,
+    pub result: bool,
+}
+
+/// Whether the seen step checked the key or added it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPreviewSeenMode {
+    Check,
+    Add,
+}
+
 /// `POST /api/v1/demo/invoices` body: one synthetic sample invoice, in a demo home only. Exactly
 /// these fields: the server sets the kind, the source, the event id and the synthetic mark.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

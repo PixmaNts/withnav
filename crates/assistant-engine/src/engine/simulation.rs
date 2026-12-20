@@ -1,17 +1,28 @@
-//! Read-only replay inputs and the inert private preview of a pending workflow modification,
-//! internal until the owner-only host API exists. The engine validates the limit, snapshots the
-//! candidate and the retained inputs, then hands them to the private worker once the read
-//! transaction is released.
+//! Read-only replay inputs and the inert private preview of a pending workflow modification. The
+//! engine validates the limit, snapshots the candidate and the retained inputs, then hands them to
+//! the private worker once the read transaction is released; the owner-only host route consumes
+//! the report here. Nothing is activated, persisted or executed outside the private copy.
 
 use serde_json::Value;
 
 use super::{Engine, EngineError, diagnostic};
 use crate::store::seen::SeenMode;
-use crate::store::simulation::{MAX_REPLAY_INPUTS, ReplayInputUnavailable, ReplaySnapshotOutcome};
+use crate::store::simulation::{MAX_REPLAY_INPUTS, ReplaySnapshotOutcome};
+
+/// What a selected retained input cannot supply to a replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayInputUnavailable {
+    /// Retention removed the event payload; its identity and content digest remain.
+    MissingPayload,
+    /// The stored event time is not an RFC 3339 instant a replay clock can use.
+    InvalidEventTime,
+    /// The stored event fields no longer match the retained content digest.
+    ChangedContent,
+}
 
 /// Why a replayed run stopped before reaching the end of the proposed definition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplayPartialReason {
+pub enum ReplayPartialReason {
     Tool,
     Model,
     Persona,
@@ -21,7 +32,7 @@ pub(crate) enum ReplayPartialReason {
 
 /// How one replayed event ended.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ReplayEventOutcome {
+pub enum ReplayEventOutcome {
     /// The production driver finished the run on the proposed definition.
     Completed,
     /// A deterministic step failed; `code` is a closed stable code when the driver recorded one.
@@ -51,75 +62,82 @@ impl ReplayEventOutcome {
 /// One declared output written by a replayed event. `value` is absent when its JSON exceeded the
 /// bounded preview size.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReplayOutputEffect {
-    pub(crate) name: String,
-    pub(crate) value: Option<Value>,
+pub struct ReplayOutputEffect {
+    pub name: String,
+    pub value: Option<Value>,
 }
 
 /// What a task step did in the private state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplayTaskEffectKind {
+pub enum ReplayTaskEffectKind {
     Created,
     Updated,
 }
 
 /// One simulated task write: identity, state and action only, never the task's title or data.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReplayTaskEffect {
-    pub(crate) id: String,
-    pub(crate) action: ReplayTaskEffectKind,
-    pub(crate) state: String,
+pub struct ReplayTaskEffect {
+    pub id: String,
+    pub action: ReplayTaskEffectKind,
+    pub state: String,
 }
 
 /// One simulated seen-key check or add: the set, mode and boolean result, never the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReplaySeenEffect {
-    pub(crate) set: String,
+pub struct ReplaySeenEffect {
+    pub set: String,
     pub(crate) mode: SeenMode,
-    pub(crate) result: bool,
+    pub result: bool,
+}
+
+impl ReplaySeenEffect {
+    /// Whether the step added the key rather than only checking it.
+    pub fn adds_key(&self) -> bool {
+        matches!(self.mode, SeenMode::Add)
+    }
 }
 
 /// One replayed event and the effects its run would have on the private state.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReplayEventReport {
+pub struct ReplayEventReport {
     pub(crate) admission_id: i64,
-    pub(crate) admission_sequence: i64,
-    pub(crate) kind: String,
+    pub admission_sequence: i64,
+    pub kind: String,
     pub(crate) kind_version: i64,
     /// The sender's event time, exactly as admitted: the clock of this event's replay.
-    pub(crate) occurred: String,
-    pub(crate) outcome: ReplayEventOutcome,
-    pub(crate) outputs: Vec<ReplayOutputEffect>,
-    pub(crate) tasks: Vec<ReplayTaskEffect>,
-    pub(crate) seen: Vec<ReplaySeenEffect>,
+    pub occurred: String,
+    pub outcome: ReplayEventOutcome,
+    pub outputs: Vec<ReplayOutputEffect>,
+    pub tasks: Vec<ReplayTaskEffect>,
+    pub seen: Vec<ReplaySeenEffect>,
     /// The effects list or a value was cut by the bounded preview.
-    pub(crate) truncated: bool,
+    pub truncated: bool,
 }
 
 /// An inert preview of the pending modification over its retained inputs.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReplayReport {
-    pub(crate) card_id: String,
-    pub(crate) binding: String,
-    pub(crate) workflow_id: String,
-    pub(crate) base_version: i64,
-    pub(crate) base_hash: String,
-    pub(crate) proposed_version: i64,
-    pub(crate) proposed_hash: String,
+pub struct ReplayReport {
+    pub card_id: String,
+    pub binding: String,
+    pub workflow_id: String,
+    pub base_version: i64,
+    pub base_hash: String,
+    pub proposed_version: i64,
+    pub proposed_hash: String,
     /// When the read snapshot was taken, Unix milliseconds.
-    pub(crate) snapshot_ms: i64,
-    pub(crate) events: Vec<ReplayEventReport>,
+    pub snapshot_ms: i64,
+    pub events: Vec<ReplayEventReport>,
     /// At least one event stopped on an unsupported step or would ask the owner.
-    pub(crate) partial: bool,
+    pub partial: bool,
     /// Some event summary was cut by the bounded preview.
-    pub(crate) truncated: bool,
+    pub truncated: bool,
     /// More matching retained events existed before the oldest included event.
-    pub(crate) history_truncated: bool,
+    pub history_truncated: bool,
 }
 
 /// What asking for an offline preview found.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ReplayOutcome {
+pub enum ReplayOutcome {
     /// The candidate has retained inputs and was replayed over them in admission order.
     Preview(Box<ReplayReport>),
     /// The candidate is a valid pending modification, but no retained input matches it.
@@ -192,8 +210,7 @@ impl Engine {
     /// retained inputs, privately and sequentially in admission order. The candidate, inputs and
     /// relevant current state are read in one snapshot, released before a private in-memory
     /// store executes them; no live state or external port is touched.
-    #[allow(dead_code)] // The owner-only host API consumes this in the next slice.
-    pub(crate) async fn replay_pending_modification(
+    pub async fn replay_pending_modification(
         &self,
         card_id: &str,
         binding: &str,
@@ -222,7 +239,17 @@ impl Engine {
                 reason,
             } => Ok(ReplayOutcome::InputUnavailable {
                 admission_id,
-                reason,
+                reason: match reason {
+                    crate::store::simulation::ReplayInputUnavailable::MissingPayload => {
+                        ReplayInputUnavailable::MissingPayload
+                    }
+                    crate::store::simulation::ReplayInputUnavailable::InvalidEventTime => {
+                        ReplayInputUnavailable::InvalidEventTime
+                    }
+                    crate::store::simulation::ReplayInputUnavailable::ChangedContent => {
+                        ReplayInputUnavailable::ChangedContent
+                    }
+                },
             }),
             ReplaySnapshotOutcome::MissingCard => Ok(ReplayOutcome::MissingCard),
             ReplaySnapshotOutcome::NotChangeCard => Ok(ReplayOutcome::NotChangeCard),

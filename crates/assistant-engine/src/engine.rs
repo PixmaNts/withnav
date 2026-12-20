@@ -59,6 +59,11 @@ pub use mail_intake::{
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
+pub use simulation::{
+    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
+    ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
+    ReplayTaskEffectKind,
+};
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
 pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,

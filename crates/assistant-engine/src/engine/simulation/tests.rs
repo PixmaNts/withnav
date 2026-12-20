@@ -1,6 +1,7 @@
 use crate::cards::Surface;
 use crate::engine::simulation::{
-    ReplayEventOutcome, ReplayOutcome, ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
+    ReplayEventOutcome, ReplayInputUnavailable as ReplayOutcomeInputUnavailable, ReplayOutcome,
+    ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
 };
 use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
@@ -1452,11 +1453,11 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
     for (mutation, reason) in [
         (
             "UPDATE event SET payload=NULL WHERE admission_id=",
-            ReplayInputUnavailable::MissingPayload,
+            ReplayOutcomeInputUnavailable::MissingPayload,
         ),
         (
             "UPDATE event SET payload='{\"tampered\":true}' WHERE admission_id=",
-            ReplayInputUnavailable::ChangedContent,
+            ReplayOutcomeInputUnavailable::ChangedContent,
         ),
     ] {
         let home = home();
@@ -1708,13 +1709,16 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
     let recent = preview(home.replay(&card, 1));
     assert_eq!(recent.events.len(), 1);
     assert_eq!(recent.events[0].outputs[0].value, Some(json!(6)));
+    assert!(recent.history_truncated && !recent.truncated);
     assert_eq!(
         home.replay(&card, 2),
         ReplayOutcome::InputUnavailable {
             admission_id: early.unwrap(),
-            reason: ReplayInputUnavailable::InvalidEventTime,
+            reason: ReplayOutcomeInputUnavailable::InvalidEventTime,
         }
     );
+    // Refusing the older input leaves the recent preview reproducibly intact.
+    assert_eq!(preview(home.replay(&card, 1)), recent);
     assert_eq!(home.live("archive"), before);
 }
 
@@ -1860,6 +1864,280 @@ fn simulation_snapshot_skips_unused_current_state() {
     assert!(snapshot.waiting_keys.is_empty());
     assert!(snapshot.seen_keys.is_empty());
     assert!(snapshot.kind_definitions.is_empty());
+}
+
+// Given a loop workflow with 15, 16 and 17 retained items and an output step after the loop
+// When the modification is previewed over all three events
+// Then each event's own effect list is bounded independently: 31 effects stay whole while 32
+//   listed effects with an output left over truncate only the truncated event, and every event
+//   still completes
+#[test]
+fn simulation_replay_truncates_each_event_independently() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("loopcap"));
+    for n in [15, 16, 17] {
+        let items = (0..n).map(|i| format!("line{i}")).collect();
+        home.run_note_items("loopcap", &format!("r{n}"), "order", Some(items));
+    }
+    let card = home.proposed(&note_workflow(
+        "loopcap",
+        json!({"ok": {"type": "boolean"}}),
+        json!([
+            {"id": "guard", "if": "is_set(event.payload.items)", "then": [
+                {"id": "each", "loop": {
+                    "over": "event.payload.items", "as": "item", "max": 20, "do": [
+                        {"id": "made", "task": {"create": {
+                            "assignee": "owner", "title": "item", "category": "memo", "data": {}
+                        }}},
+                        {"id": "marked", "seen": {"set": "notes", "key": "item", "mode": "add"}}
+                    ]
+                }}
+            ], "else": []},
+            {"id": "out", "output": {"ok": "True"}}
+        ]),
+    ));
+    let report = preview(home.replay(&card, 3));
+    assert!(report.truncated);
+    assert_eq!(report.events.len(), 3);
+    for (event, (effects, truncated)) in
+        report
+            .events
+            .iter()
+            .zip([(31, false), (32, true), (32, true)])
+    {
+        assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+        assert_eq!(
+            (
+                event.outputs.len() + event.seen.len() + event.tasks.len(),
+                event.truncated
+            ),
+            (effects, truncated)
+        );
+    }
+}
+
+// Given a home with 19,999 live tasks and one event kind schema, then one more task, and
+//   modifications whose steps both do and do not read tasks
+// When each snapshot is taken, then replayed
+// Then exactly 20,000 relevant rows load and the next row is refused as StateTooLarge; unused
+//   task, waiting and seen state is never loaded; the task-free previews still run or report no
+//   history with the live state unchanged
+#[test]
+fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
+    let home = home();
+    home.install_note();
+    for id in ["empty", "echo", "read"] {
+        home.activate(&note_echo(id));
+    }
+    for id in ["echo", "read"] {
+        home.run_note(id, "ref", "invoice");
+    }
+    let empty = home.proposed(&note_close_workflow("empty"));
+    let read = home.proposed(&note_close_workflow("read"));
+    let echo = home.proposed(&note_workflow(
+        "echo",
+        json!({"value": {"type": "string"}}),
+        json!([{"id": "label", "output": {"value": "event.payload.text"}}]),
+    ));
+    let max = crate::store::simulation::MAX_REPLAY_STATE_ROWS;
+    home.execute(format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{})
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
+                          required_rights,evidence)
+         SELECT 'memo:'||i,'Other','Description','task','memo','todo','owner','owner','[]','[]' FROM n;",
+        max - 1
+    ));
+    let exact = ready(home.snapshot(&read, 1));
+    assert_eq!(
+        (exact.tasks.len(), exact.kind_definitions.len()),
+        (max - 1, 1)
+    );
+    drop(exact);
+    home.owner_task("over the limit");
+    assert_eq!(home.replay(&read, 1), ReplayOutcome::StateTooLarge);
+    for card in [&empty, &echo] {
+        let snapshot = ready(home.snapshot(card, 1));
+        assert!(
+            snapshot.tasks.is_empty()
+                && snapshot.waiting_keys.is_empty()
+                && snapshot.seen_keys.is_empty()
+        );
+    }
+    assert!(matches!(
+        home.replay(&empty, 1),
+        ReplayOutcome::NoHistory { .. }
+    ));
+    assert_eq!(
+        preview(home.replay(&echo, 1)).events[0].outputs[0].value,
+        Some(json!("invoice"))
+    );
+}
+
+// Given candidates with a tool, decision model, persona turn and transform step, and host ports
+//   whose availability can be switched off
+// When each candidate is proposed while its port is unavailable, then with it available, then
+//   previewed while it is unavailable again, then approved while it stays unavailable
+// Then proposal refuses the unavailable port with its diagnostic, the preview stops as a partial
+//   step without probing any port, and approval refuses the candidate while probing it again
+#[test]
+fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
+    use crate::ports::models::{CompleteRequest, DecideRequest, Decision, ModelFuture, Models};
+    use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
+    use std::sync::atomic::AtomicBool;
+
+    #[derive(Default)]
+    struct Gate {
+        calls: AtomicUsize,
+        enabled: AtomicBool,
+    }
+
+    impl Gate {
+        fn available_now(&self) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.enabled.load(Ordering::SeqCst)
+        }
+    }
+
+    impl TransformRunner for Gate {
+        fn available(&self) -> Result<(), String> {
+            self.available_now()
+                .then_some(())
+                .ok_or_else(|| "offline".into())
+        }
+
+        fn run(&self, _: TransformRequest) -> TransformReply {
+            panic!("a preview must never execute a transform")
+        }
+    }
+
+    impl Models for Gate {
+        fn supports(&self, _: &str) -> bool {
+            self.available_now()
+        }
+
+        fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
+            panic!("a preview must never run a decision model")
+        }
+
+        fn complete(&self, _: CompleteRequest) -> ModelFuture<'_, Value> {
+            panic!("a preview must never run a model")
+        }
+    }
+
+    impl PersonaAgents for Gate {
+        fn serves(&self, _: &str) -> bool {
+            self.available_now()
+        }
+
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            panic!("a preview must never run a persona turn")
+        }
+    }
+
+    impl Actuator for Gate {
+        type Request = ToolRequest;
+        type Response = ToolAnswer;
+        type Error = ToolFailure;
+
+        fn effect_class(&self, _: &ToolRequest) -> EffectClass {
+            panic!("a preview must never classify a tool call")
+        }
+
+        fn perform(
+            &self,
+            _: Permit,
+            _: ToolRequest,
+        ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+            panic!("a preview must never call a tool")
+        }
+    }
+
+    impl PersonaTools for Gate {
+        fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+            self.available_now()
+                .then_some(ToolDescription { input_schema: None })
+        }
+    }
+
+    for (step, reason, code) in [
+        (
+            json!({"id": "remote", "tool": {
+                "server": "s", "name": "t", "arguments": {},
+                "result": {"ok": {"type": "boolean"}}
+            }}),
+            ReplayPartialReason::Tool,
+            "unavailable_tool",
+        ),
+        (
+            json!({"id": "remote", "agent": {
+                "goal": "Classify", "arguments": {}, "tools": [],
+                "max_turns": 1, "max_output_tokens": 16, "timeout_s": 5
+            }}),
+            ReplayPartialReason::Persona,
+            "unavailable_persona",
+        ),
+        (
+            json!({"id": "remote", "transform": {
+                "program": "1", "arguments": {}, "result": {"n": {"type": "integer"}}
+            }}),
+            ReplayPartialReason::Transform,
+            "transform_unavailable",
+        ),
+        (
+            json!({"id": "remote", "decide": {
+                "question": "Publish?",
+                "answers": {"allow": [], "deny": [], "unsure": []}
+            }}),
+            ReplayPartialReason::Model,
+            "unavailable_model",
+        ),
+    ] {
+        let home = home();
+        home.install_note();
+        home.activate(&note_echo("gate"));
+        home.run_note("gate", "r", "x");
+        let gate = Arc::new(Gate::default());
+        home.engine.set_transform_runner(gate.clone());
+        home.engine.set_models(gate.clone());
+        home.engine.set_tools(gate.clone());
+        home.engine.set_agents(gate.clone());
+        let candidate = note_workflow("gate", json!({}), json!([step]));
+        let Proposal::Invalid(errors) = home.propose(&candidate) else {
+            panic!("unavailable {reason:?} proposed");
+        };
+        assert!(
+            errors.iter().any(|error| error.code == code),
+            "{reason:?} {errors:?}"
+        );
+        gate.enabled.store(true, Ordering::SeqCst);
+        let card = home.proposed(&candidate);
+        gate.enabled.store(false, Ordering::SeqCst);
+        assert!(gate.calls.swap(0, Ordering::SeqCst) > 0);
+        let report = preview(home.replay(&card, 1));
+        assert_eq!(
+            report.events[0].outcome,
+            ReplayEventOutcome::Partial {
+                step_id: "remote".into(),
+                reason
+            }
+        );
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 0, "{reason:?}");
+        assert!(
+            matches!(home.answer(&card, "approve"), CardAnswered::Invalidated(_)),
+            "{reason:?}"
+        );
+        assert!(gate.calls.load(Ordering::SeqCst) > 0, "{reason:?}");
+        assert_eq!(
+            home.engine
+                .workflow("gate")
+                .unwrap()
+                .unwrap()
+                .item
+                .active_version,
+            Some(1)
+        );
+    }
 }
 
 // Given a home whose relevant task state exceeds the snapshot bound

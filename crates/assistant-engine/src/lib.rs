@@ -31,7 +31,9 @@ pub use engine::{
     Edit, Engine, EngineError, Finish, ImportOutcome, IntakeCounts, IntakeEntry, IntakeState,
     InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
     MAX_TIMER_MINUTES, NOT_FOUND, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted,
-    PersonaAutoTaskCounts, Proposal, Quarantined, Recorded, Screened, StopMission, TaskEdit,
+    PersonaAutoTaskCounts, Proposal, Quarantined, Recorded, ReplayEventOutcome, ReplayEventReport,
+    ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
+    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, Screened, StopMission, TaskEdit,
     TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
     WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };

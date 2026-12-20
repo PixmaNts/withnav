@@ -72,17 +72,31 @@ fn health(user: &FakeUser, home: Option<&Path>) -> (std::process::Output, Value)
     (output, report)
 }
 
-// Given a fresh machine
+/// Creates an empty engine schema at `path` as `serve` would before `health` reads it.
+fn create_engine(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assistant_engine::Engine::open(path).unwrap().close();
+}
+
+// Given a fresh machine with an engine database
 // When `assistant --home <dir> health` runs
-// Then the service starts, its database is under that folder and no WithNav directory exists
+// Then it reports the schema and counts without starting the service, and no WithNav directory
+//   exists
 #[test]
-fn health_starts_the_service_in_its_own_home() {
+fn health_reports_the_engine_in_its_own_home() {
     let user = FakeUser::new();
     let home = user.home.join("assistant-home");
+    create_engine(&home.join("data/engine.db"));
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(report["status"], "ok");
     assert_eq!(report["product"], "assistant");
+    assert_eq!(
+        report["engine_schema"],
+        assistant_engine::latest_schema_version()
+    );
+    assert_eq!(report["quick_check"], "ok");
+    assert_eq!(report["pending_cards"], 0);
     assert_eq!(report["agents"], json!([profile::AGENT]));
     assert_eq!(report["tools"], json!([]));
     assert_eq!(report["local_instructions"], false);
@@ -96,7 +110,10 @@ fn health_starts_the_service_in_its_own_home() {
     );
     let history = PathBuf::from(report["history_db"].as_str().unwrap());
     assert_eq!(history, home.join("data").join("assistant.db"));
-    assert!(history.is_file());
+    assert!(
+        !history.exists(),
+        "health does not start the session service"
+    );
     assert_eq!(report["config_dir"], json!(home.join("config")));
     user.assert_no_withnav_dir();
 }
@@ -108,6 +125,7 @@ fn health_starts_the_service_in_its_own_home() {
 #[test]
 fn default_directories_are_the_assistants_own() {
     let user = FakeUser::new();
+    create_engine(&user.home.join(".local/share/assistant/engine.db"));
     let (output, report) = health(&user, None);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -124,9 +142,11 @@ fn default_directories_are_the_assistants_own() {
         json!(user.home.join(".local/share/assistant"))
     );
     assert!(
-        user.home
+        !user
+            .home
             .join(".local/share/assistant/assistant.db")
-            .is_file()
+            .exists(),
+        "health does not start the session service"
     );
     user.assert_no_withnav_dir();
 }
@@ -401,69 +421,29 @@ fn a_home_aliasing_withnav_is_refused() {
     }
 }
 
-/// The bytes of every file under `dir`, by path.
-fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
-    let mut files = std::collections::BTreeMap::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                files.insert(path.clone(), std::fs::read(&path).unwrap());
-            }
-        }
-    }
-    files
-}
-
-// Given a fresh home
-// When `health` runs twice, then after the owner edits a definition
-// Then the four built-in definitions are written under config/personas, the second start leaves
-//   them byte for byte, every persona has a private root under personas/, and the edit is kept
+// Given a fresh home with an engine database
+// When `health` runs
+// Then it does not start the personas, seed definitions or create their roots
 #[test]
-fn health_seeds_the_definitions_once_and_keeps_the_owners_edits() {
+fn health_does_not_start_personas_or_seed_definitions() {
     let user = FakeUser::new();
     let home = user.home.join("assistant-home");
+    create_engine(&home.join("data/engine.db"));
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
-    let definitions = home.join("config/personas");
-    let seeded = tree(&definitions);
-    let names: Vec<_> = seeded.keys().map(|p| p.file_name().unwrap()).collect();
-    assert_eq!(names.len(), 4, "{names:?}");
-    for id in ["coordinator", "budget", "ops", "shopper"] {
-        assert_eq!(
-            report["personas"][id],
-            json!({"definition": definitions.join(format!("{id}.md")), "root": home.join("personas").join(id)})
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(home.join("personas").join(id))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o700, "{id}");
-        }
-    }
+    assert!(report.get("personas").is_none(), "{report}");
+    assert!(!home.join("config/personas").exists());
+    assert!(!home.join("personas").exists());
     let (output, _) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(tree(&definitions), seeded);
-    let ops = definitions.join("ops.md");
-    let edited = "---\ndescription: Plans\n---\nPlan the week.\n";
-    std::fs::write(&ops, edited).unwrap();
-    let (output, _) = health(&user, Some(&home));
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(std::fs::read_to_string(&ops).unwrap(), edited);
+    assert!(!home.join("config/personas").exists());
 }
 
-// Given an assistant.json moving the definitions and the working folders, and a definition
-//   giving one persona its own root
+// Given an assistant.json moving the definitions and the working folders
 // When `health` runs
-// Then the definitions are seeded in the moved folder, the roots follow, the override wins
+// Then the report keeps the moved folders, and health still seeds nothing there
 #[test]
-fn assistant_json_and_a_definition_move_the_persona_folders() {
+fn assistant_json_moves_the_reported_folders_without_starting_personas() {
     let user = FakeUser::new();
     let home = user.home.join("assistant-home");
     let moved = user.home.join("moved");
@@ -475,62 +455,35 @@ fn assistant_json_and_a_definition_move_the_persona_folders() {
     )
     .unwrap();
     std::fs::create_dir_all(moved.join("defs")).unwrap();
-    let own = user.home.join("budget-notes");
     std::fs::write(
         moved.join("defs/budget.md"),
-        format!("---\nroot: {}\n---\nCount.\n", own.display()),
+        "---\ndescription: Budget\n---\nCount.\n",
     )
     .unwrap();
+    create_engine(&home.join("data/engine.db"));
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(report["personas_dir"], json!(moved.join("defs")));
-    assert_eq!(report["personas"]["budget"]["root"], json!(own));
-    assert_eq!(
-        report["personas"]["ops"]["root"],
-        json!(moved.join("work/ops"))
-    );
-    assert!(moved.join("defs/coordinator.md").is_file());
+    assert_eq!(report["persona_roots"], json!(moved.join("work")));
+    assert!(report.get("personas").is_none(), "{report}");
+    assert!(!moved.join("defs/coordinator.md").exists());
+    assert!(!moved.join("work").exists());
     assert!(!home.join("config/personas").exists());
     assert!(!home.join("personas").exists());
 }
 
-// Given a definition granting an excluded tool, a root overlapping another persona's, a root in a
-//   Git checkout, and an assistant.json with an unknown field
+// Given an assistant.json with an unknown field
 // When `health` runs
-// Then each refuses the start, naming the file at fault
+// Then it refuses naming the file
 #[test]
-fn an_invalid_definition_or_root_refuses_the_start_naming_its_file() {
+fn invalid_assistant_json_refuses_health_naming_the_file() {
     let user = FakeUser::new();
-    let checkout = user.home.join("project");
-    std::fs::create_dir_all(checkout.join(".git")).unwrap();
-    for (file, text) in [
-        (
-            "config/personas/ops.md",
-            "---\ntools:\n  request_secret: true\n---\nPlan.".to_owned(),
-        ),
-        (
-            "config/personas/ops.md",
-            "---\nroot: HOME/personas/budget/ops\n---\nPlan.".to_owned(),
-        ),
-        (
-            "config/personas/ops.md",
-            format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
-        ),
-        (
-            "config/assistant.json",
-            json!({"personas": "/elsewhere"}).to_string(),
-        ),
-    ] {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let text = text
-            .to_string()
-            .replace("HOME", home.path().to_str().unwrap());
-        std::fs::write(&path, &text).unwrap();
-        let (output, _) = health(&user, Some(home.path()));
-        assert!(!output.status.success(), "{text}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(path.to_str().unwrap()), "{text}: {stderr}");
-    }
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config/assistant.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json!({"personas": "/elsewhere"}).to_string()).unwrap();
+    let (output, _) = health(&user, Some(home.path()));
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(path.to_str().unwrap()), "{stderr}");
 }

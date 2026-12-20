@@ -106,6 +106,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/", Class::Public),
     route("GET", "/assets/{*path}", Class::Public),
     route("GET", "/api/v1/health", Class::Public),
+    route("GET", "/api/v1/health/detail", Class::Read),
     route("POST", "/api/v1/pair/exchange", Class::Public),
     route("GET", "/api/v1/session", Class::Read),
     route("POST", "/api/v1/logout", Class::Owner),
@@ -218,6 +219,8 @@ impl HostConfig {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
+    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
@@ -255,6 +258,8 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
+            config_dir: None,
+            data_dir: None,
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
@@ -280,6 +285,13 @@ impl HostState {
         self
     }
 
+    /// The assistant's real directories, for diagnostics that read `config/` and `data/`.
+    pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
+        self.config_dir = Some(dirs.config_dir.clone());
+        self.data_dir = Some(dirs.data_dir.clone());
+        self
+    }
+
     /// Replace the public request budget (tests).
     pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
         self.public_limit = Arc::new(limit::RateLimit::new(budget, window));
@@ -300,6 +312,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/") => get(page::page),
         ("GET", "/assets/{*path}") => get(page::asset),
         ("GET", "/api/v1/health") => get(handlers::health),
+        ("GET", "/api/v1/health/detail") => get(handlers::health_detail),
         ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
         ("GET", "/api/v1/session") => get(handlers::session),
         ("POST", "/api/v1/logout") => post(handlers::logout),

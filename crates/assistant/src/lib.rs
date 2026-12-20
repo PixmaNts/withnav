@@ -8,6 +8,7 @@
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`service`]: write the systemd user unit and private env template.
+//! - [`health`]: engine counts, schema and quick check for the owner and the CLI.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -29,6 +30,7 @@ pub mod demo_home;
 pub mod dirs;
 pub mod engine_tools;
 pub mod grants;
+pub mod health;
 pub mod host;
 pub mod introspection;
 pub mod mail;

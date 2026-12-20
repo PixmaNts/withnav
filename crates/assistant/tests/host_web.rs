@@ -160,6 +160,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/", Class::Public),
         ("GET", "/assets/{*path}", Class::Public),
         ("GET", "/api/v1/health", Class::Public),
+        ("GET", "/api/v1/health/detail", Class::Read),
         ("POST", "/api/v1/pair/exchange", Class::Public),
         ("GET", "/api/v1/session", Class::Read),
         ("POST", "/api/v1/logout", Class::Owner),

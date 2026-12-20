@@ -302,6 +302,16 @@ impl Engine {
     }
 
     /// What a definition is checked against of the host now.
+    /// The `engine.db` path this handle opened.
+    pub fn database_path(&self) -> &std::path::Path {
+        self.store.path()
+    }
+
+    /// The engine clock's current time in Unix milliseconds (0 before 1970).
+    pub fn current_time_ms(&self) -> i64 {
+        self.now_ms()
+    }
+
     /// The engine clock's time in Unix milliseconds (0 before 1970).
     fn now_ms(&self) -> i64 {
         crate::run::clock_ms(self.clock.as_ref()).unwrap_or(0)

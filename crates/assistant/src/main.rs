@@ -169,13 +169,21 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Health => {
-            let assistant = Assistant::start(dirs(cli.home)?)?;
-            let personas = assistant.personas();
-            let mut report = assistant.health();
-            assistant.close().await;
-            report["personas"] = personas?;
+            let dirs = dirs(cli.home)?;
+            dirs.check_apart_from_withnav()?;
+            let detail = assistant::health::detail(
+                &dirs.engine_db(),
+                &dirs.config_dir,
+                &dirs.data_dir,
+                assistant::health::now_ms(),
+            );
+            let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(ExitCode::SUCCESS)
+            Ok(if assistant::health::healthy(&detail) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         Commands::Backup { dir } => {
             let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;

@@ -1,8 +1,11 @@
 //! `assistant install-service`: write the systemd user unit and a private environment template.
 //!
 //! Nothing here runs `systemctl` or touches the owner's running unit: the command only writes
-//! `$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service` and, when absent,
-//! `$XDG_CONFIG_HOME/withnav-assistant/env` with commented variable names and no values.
+//! `$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`, creates the private credentials
+//! folder `$XDG_CONFIG_HOME/withnav-assistant/credentials` and, when absent, the environment file
+//! `$XDG_CONFIG_HOME/withnav-assistant/env` with commented variable names and no values. Every
+//! sealed `.cred` file already in the credentials folder is wired into the unit with
+//! `LoadCredentialEncrypted=`; nothing is sealed here.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -21,6 +24,7 @@ use crate::telegram;
 const UNIT_NAME: &str = "withnav-assistant.service";
 const ENV_DIR: &str = "withnav-assistant";
 const ENV_FILE: &str = "env";
+const CREDENTIALS_DIR: &str = "credentials";
 const BEARER_ENV: &str = "ASSISTANT_TOKEN";
 
 /// Where `install-service` wrote its files.
@@ -29,6 +33,11 @@ pub struct InstallReport {
     pub unit: PathBuf,
     pub env: PathBuf,
     pub env_created: bool,
+    pub credentials_dir: PathBuf,
+    /// Seal commands for credentials that have no `.cred` file yet.
+    pub seal_commands: Vec<String>,
+    /// Environment variable names set on uncommented lines of the env file; never their values.
+    pub uncommented_env_names: Vec<String>,
 }
 
 /// Installs the user unit and env template for the home whose configuration lives in `dirs`.
@@ -41,12 +50,15 @@ pub fn install(
     let (config_home, canonical_home) = ensure_config_home()?;
     let unit_relative = Path::new("systemd").join("user");
     let env_relative = Path::new(ENV_DIR);
+    let credentials_relative = Path::new(ENV_DIR).join(CREDENTIALS_DIR);
     check_contained_components(&config_home, &unit_relative)?;
     check_contained_components(&config_home, env_relative)?;
+    check_contained_components(&config_home, &credentials_relative)?;
 
     let unit_path = config_home.join(&unit_relative).join(UNIT_NAME);
     let env_dir = config_home.join(env_relative);
     let env_path = env_dir.join(ENV_FILE);
+    let credentials_dir = config_home.join(&credentials_relative);
 
     match fs::symlink_metadata(&unit_path) {
         Ok(metadata) => {
@@ -87,7 +99,15 @@ pub fn install(
     let binary =
         std::path::absolute(std::env::current_exe().context("resolve the assistant binary path")?)?;
     let home = std::path::absolute(home)?;
-    let unit = render_unit(&binary, &home, &env_path, listen);
+    let credential_names = credential_names(&dirs.config_dir);
+    let unit = render_unit(
+        &binary,
+        &home,
+        &env_path,
+        listen,
+        &credentials_dir,
+        &credential_names,
+    );
 
     ensure_contained_dir(&config_home, &canonical_home, &unit_relative)?;
     write_unit(&unit_path, unit.as_bytes())?;
@@ -100,11 +120,104 @@ pub fn install(
         write_new_private(&env_path, env_template(&dirs.config_dir).as_bytes())?;
         true
     };
+    let credentials_dir =
+        ensure_contained_dir(&config_home, &canonical_home, &credentials_relative)?;
+    set_dir_mode(&credentials_dir, 0o700)?;
+    let missing: Vec<&String> = credential_names
+        .iter()
+        .filter(|name| !is_regular_file(&credentials_dir.join(format!("{name}.cred"))))
+        .collect();
+    let vault_key = config_home.join(ENV_DIR).join("vault.key");
+    let seal_commands = missing
+        .iter()
+        .flat_map(|name| seal_commands(name.as_str(), &credentials_dir, &vault_key))
+        .collect();
+    let uncommented_env_names = uncommented_env_names(&env_path);
     Ok(InstallReport {
         unit: unit_path,
         env: env_path,
         env_created,
+        credentials_dir,
+        seal_commands,
+        uncommented_env_names,
     })
+}
+
+/// Every credential the service reads, in unit order.
+fn credential_names(config_dir: &Path) -> Vec<String> {
+    let mut names = vec![
+        crate::vault::CREDENTIAL_NAME.to_owned(),
+        crate::credentials::HOST_TOKEN_CREDENTIAL.to_owned(),
+    ];
+    for name in provider_env_names(config_dir) {
+        if name != crate::credentials::HOST_TOKEN_CREDENTIAL
+            && name != crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    names.push(crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL.to_owned());
+    names
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// The commands that seal one missing credential, naming the credential and its output file
+/// (never a value). The vault key is sealed from its plaintext key file and the file deleted
+/// only after the service reports the vault unlocked.
+fn seal_commands(name: &str, credentials_dir: &Path, vault_key: &Path) -> Vec<String> {
+    let output = credentials_dir.join(format!("{name}.cred"));
+    if name == crate::vault::CREDENTIAL_NAME {
+        vec![
+            format!(
+                "umask 077; systemd-creds encrypt --user --name={name} {} {}",
+                shell_path(vault_key),
+                shell_path(&output)
+            ),
+            format!(
+                "  # once `assistant vault status` under the service reports unlocked, delete the plaintext key: rm {}",
+                shell_path(vault_key)
+            ),
+        ]
+    } else {
+        vec![format!(
+            "umask 077; read -rs v; printf '%s' \"$v\" | systemd-creds encrypt --user --name={name} - {}; unset v",
+            shell_path(&output)
+        )]
+    }
+}
+
+/// A path as a single shell word, quoted only when it holds anything but safe characters.
+fn shell_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'))
+    {
+        return text.into_owned();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The variable names set on uncommented lines of the env file, never their values.
+fn uncommented_env_names(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn ensure_config_home() -> anyhow::Result<(PathBuf, PathBuf)> {
@@ -216,7 +329,14 @@ fn config_home() -> anyhow::Result<PathBuf> {
     Ok(base.home_dir().join(".config"))
 }
 
-fn render_unit(binary: &Path, home: &Path, env_path: &Path, listen: SocketAddr) -> String {
+fn render_unit(
+    binary: &Path,
+    home: &Path,
+    env_path: &Path,
+    listen: SocketAddr,
+    credentials_dir: &Path,
+    credential_names: &[String],
+) -> String {
     let home_display = home.to_string_lossy().replace('%', "%%");
     let binary = systemd_argument(&binary.to_string_lossy(), true);
     let home_argument = systemd_argument(&home.to_string_lossy(), true);
@@ -233,6 +353,14 @@ fn render_unit(binary: &Path, home: &Path, env_path: &Path, listen: SocketAddr) 
         "ExecStart={binary} --home {home_argument} serve --listen {listen}"
     );
     let _ = writeln!(unit, "EnvironmentFile={env_setting}");
+    for name in credential_names {
+        let file = credentials_dir.join(format!("{name}.cred"));
+        if !is_regular_file(&file) {
+            continue;
+        }
+        let argument = systemd_argument(&format!("{name}:{}", file.to_string_lossy()), false);
+        let _ = writeln!(unit, "LoadCredentialEncrypted={argument}");
+    }
     let _ = writeln!(unit, "Restart=on-failure");
     let _ = writeln!(unit, "RestartSec=5");
     let _ = writeln!(unit);
@@ -276,7 +404,8 @@ fn env_template(config_dir: &Path) -> String {
     env
 }
 
-fn provider_env_names(config_dir: &Path) -> BTreeSet<String> {
+/// The environment variable names the configured providers read their keys from.
+pub fn provider_env_names(config_dir: &Path) -> BTreeSet<String> {
     let Ok(bytes) = fs::read(config_dir.join("models.json")) else {
         return BTreeSet::new();
     };

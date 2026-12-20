@@ -6,10 +6,10 @@
 //! key-check value (a fixed known plaintext sealed with the key) tells a missing key from a
 //! wrong one. The key is delivered by `$CREDENTIALS_DIRECTORY/vault-key` (a systemd
 //! credential), else the file `$ASSISTANT_VAULT_KEY_FILE` names, else the user's
-//! `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file, mode 0600,
-//! owned by the user and outside the assistant home backups copy. A key file that cannot be
-//! read, has other permissions or lives in the home is refused, naming the path and never the
-//! bytes.
+//! `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file in an owner-only
+//! mode (0400 or 0600: systemd credentials are 0400), owned by the user and outside the
+//! assistant home backups copy. A key file that cannot be read, has other permissions or lives
+//! in the home is refused, naming the path and never the bytes.
 //!
 //! A missing or wrong key does not stop the host: [`status`] and [`startup`] report
 //! `locked:key_missing` / `locked:key_wrong`, reads and writes of values refuse until it
@@ -36,9 +36,9 @@ pub const LEGACY_FILE: &str = "secrets.json";
 /// The environment variable naming a key file, after the service credential directory.
 pub const KEY_FILE_ENV: &str = "ASSISTANT_VAULT_KEY_FILE";
 /// systemd sets this to the directory holding its credentials.
-pub const CREDENTIALS_ENV: &str = "CREDENTIALS_DIRECTORY";
+pub const CREDENTIALS_ENV: &str = crate::credentials::CREDENTIALS_ENV;
 /// The credential name looked up inside [`CREDENTIALS_ENV`].
-pub const CREDENTIAL_NAME: &str = "vault-key";
+pub const CREDENTIAL_NAME: &str = crate::credentials::VAULT_KEY_CREDENTIAL;
 /// The key's length in bytes.
 pub const KEY_BYTES: usize = 32;
 
@@ -133,7 +133,9 @@ pub struct VaultStatus {
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
-    #[error("the vault key file {path} has insecure permissions {mode:o}; it must be 0600")]
+    #[error(
+        "the vault key file {path} has insecure permissions {mode:o}; it must be readable by its owner alone (0400 or 0600)"
+    )]
     KeyPermissions { path: PathBuf, mode: u32 },
     #[error("the vault key file {path} is not owned by this user")]
     KeyOwner { path: PathBuf },
@@ -493,7 +495,8 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let mode = metadata.permissions().mode() & 0o777;
-        if mode != 0o600 {
+        // Owner-only, not exactly 0600: a systemd credential is delivered 0400.
+        if mode & 0o077 != 0 {
             return Err(VaultError::KeyPermissions {
                 path: path.to_path_buf(),
                 mode,
@@ -522,7 +525,7 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
 }
 
 #[cfg(target_os = "linux")]
-fn current_uid() -> Option<u32> {
+pub(crate) fn current_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self")
         .ok()
@@ -530,7 +533,7 @@ fn current_uid() -> Option<u32> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn current_uid() -> Option<u32> {
+pub(crate) fn current_uid() -> Option<u32> {
     None
 }
 

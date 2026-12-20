@@ -53,11 +53,14 @@ assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
 assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
-- `serve` requires `ASSISTANT_TOKEN` (the read-only bearer, at least 32 visible ASCII
-  characters) and serves the web app and the engine API on `data/engine.db`, creating or
-  upgrading it, until Ctrl-C or SIGTERM. It recovers unfinished runs at startup and wakes
-  approved clock workflows while it serves. See [`API.md`](API.md) for the routes, their
-  classes and the wire contract.
+- `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
+  systemd credential `host-token` or, when that credential is absent, from `ASSISTANT_TOKEN`;
+  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating or
+  upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
+  provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
+  in the process environment, overriding any value already there. It recovers unfinished runs at
+  startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
+  routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
@@ -115,10 +118,18 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   reports `locked:key_missing`; with another key, `locked:key_wrong`.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
-  --listen`, `Restart=on-failure`) and, if absent, an environment file
+  --listen`, `Restart=on-failure`), creates the private credentials folder
+  (`$XDG_CONFIG_HOME/withnav-assistant/credentials`, 0700) and, if absent, an environment file
   (`$XDG_CONFIG_HOME/withnav-assistant/env`, 0600; the unit names its absolute path) with
-  commented placeholders for the variables the host reads, never a value. It refuses to write
-  through a symbolic link out of `$XDG_CONFIG_HOME`, and never runs `systemctl`; it prints the next steps: fill the env file,
+  commented placeholders for the variables the host reads, never a value. For every
+  `<name>.cred` already in the credentials folder (the vault key, the host token, the provider
+  keys named in `config/models.json`, the Telegram bot token) the unit gains one
+  `LoadCredentialEncrypted=<name>:<path>` line; the env placeholders stay commented. It never
+  seals a value: the next steps print the exact `systemd-creds encrypt --user` command for each
+  missing credential (the vault key from `vault.key`, deleted only after `assistant vault
+  status` under the service reports it unlocked), and warn, naming only the variable, when the
+  env file holds an uncommented secret line. It refuses to write through a symbolic link out of
+  `$XDG_CONFIG_HOME`, and never runs `systemctl`; it also prints
   `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
   withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
@@ -817,9 +828,10 @@ assistant serve                 # adopts the files on the first start, then serv
   key-check value that tells a missing key (`locked:key_missing`) from a wrong one
   (`locked:key_wrong`). The key is read from `$CREDENTIALS_DIRECTORY/vault-key` when present
   (systemd encrypted credential), else the file named by `ASSISTANT_VAULT_KEY_FILE`, else
-  `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file, mode 0600, owned by
-  the service's user and outside the assistant home backups copy (any other permission, owner or
-  an in-home path is refused, naming the path, never the bytes). `assistant vault init` creates
+  `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file in an owner-only mode
+  (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside the
+  assistant home backups copy (any other permission, owner or an in-home path is refused, naming
+  the path, never the bytes). `assistant vault init` creates
   that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
   each value is encrypted, the vault is written atomically, re-read and every value decrypted and
   compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
@@ -828,11 +840,16 @@ assistant serve                 # adopts the files on the first start, then serv
   shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
   disables edits, and storing or deleting a secret answers `409 vault_locked`. A configuration
   names a secret instead of holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts
-  `{env:NAME}`, and the Telegram bot token is read from the secret `telegram_bot_token` when
-  `ASSISTANT_TELEGRAM_BOT_TOKEN` is unset; a missing or unreadable secret refuses what names it,
-  naming the secret and (while locked) the vault, never a value. The Coordinator never asks for a
-  secret in the conversation; it points to this screen. Provider keys (`config/auth.json`) and
-  launcher files are not in the vault yet.
+  `{env:NAME}`, and the Telegram bot token is read from the credential `telegram-bot-token`,
+  then `ASSISTANT_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
+  unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
+  a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
+  `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
+  owned by the service's user in an owner-only mode (0400 or 0600); one trailing newline is
+  trimmed and values are never logged. A credential wins over the environment variable of the
+  same name. The Coordinator never asks for a secret in the conversation; it points to this
+  screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
+  yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
@@ -895,8 +912,10 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   late. It does not count against `max_per_hour`.
 
 Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
-token comes from `ASSISTANT_TELEGRAM_BOT_TOKEN`, or else from the named secret `telegram_bot_token`
-(Administration › Secrets), never from `telegram.json`. For a test's local fake Bot API,
+token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
+then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+Keeping the token outside the vault lets the channel still tell the owner while the vault is
+locked. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
 (`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
 anything else refuses to start. While `serve` runs, it

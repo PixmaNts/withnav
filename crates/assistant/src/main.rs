@@ -23,7 +23,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Serve the web app and the owner's API on engine.db, until interrupted. The read-only
-    /// bearer token comes from `ASSISTANT_TOKEN`; browsers pair with `assistant pair`.
+    /// bearer token comes from the systemd credential `host-token` or `ASSISTANT_TOKEN`; browsers
+    /// pair with `assistant pair`.
     Serve {
         /// Address to listen on. Use a private interface for remote access.
         #[arg(long, default_value = "127.0.0.1:8711")]
@@ -69,8 +70,10 @@ enum Commands {
         /// The backup directory holding `manifest.json`.
         dir: PathBuf,
     },
-    /// Write a systemd user unit and an env template for running `serve` as a user service.
-    /// Never runs `systemctl`; refuses to replace an existing unit unless `--force`.
+    /// Write a systemd user unit, a private credentials folder and a commented env template for
+    /// running `serve` as a user service, wiring in any sealed `.cred` file already present and
+    /// printing the sealing command for each missing credential. Never runs `systemctl`; refuses
+    /// to replace an existing unit unless `--force`.
     InstallService {
         /// Listen address for the unit's `serve --listen`.
         #[arg(long, default_value = "127.0.0.1:8711")]
@@ -269,8 +272,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     "existing, untouched"
                 }
             );
+            println!("credentials: {}", report.credentials_dir.display());
+            for name in &report.uncommented_env_names {
+                eprintln!(
+                    "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
+                     credential and remove the line (its value is never printed)",
+                    report.env.display()
+                );
+            }
             println!("next steps:");
             println!("  edit {}", report.env.display());
+            if !report.seal_commands.is_empty() {
+                println!("  seal the missing credentials (one systemd encrypted credential each):");
+                for command in &report.seal_commands {
+                    println!("  {command}");
+                }
+            }
             println!("  systemctl --user daemon-reload");
             println!("  systemctl --user enable --now withnav-assistant");
             println!("  loginctl enable-linger $USER  # keep the service after logout");
@@ -343,6 +360,24 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// Puts each provider key delivered by a systemd credential into the process environment the
+/// provider crate reads its keys from. A credential overrides any value the environment held.
+/// Only `serve` loads them, at the start of `main` before any thread exists.
+fn load_provider_credentials(home: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let dirs = dirs(home.map(std::path::Path::to_path_buf))?;
+    for name in assistant::service::provider_env_names(&dirs.config_dir) {
+        let Some(value) = assistant::credentials::read_credential(&name)? else {
+            continue;
+        };
+        // SAFETY: called at the very start of `main`, after `Cli::parse` and before the Tokio
+        // runtime or any other thread is created. The tracing subscriber installed above writes
+        // to stderr synchronously and spawns no thread, so no other thread reads or writes the
+        // process environment concurrently.
+        unsafe { std::env::set_var(&name, value) };
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -360,6 +395,12 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    if matches!(&cli.command, Commands::Serve { .. })
+        && let Err(error) = load_provider_credentials(cli.home.as_deref())
+    {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

@@ -148,6 +148,153 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
         );
     }
     assert!(!root.path().join("user-home/.config").exists());
+    let credentials = config_home.join("withnav-assistant/credentials");
+    assert!(credentials.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&credentials)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "the credentials folder is private");
+    }
+}
+
+// Given some sealed `.cred` files already in the credentials folder (one unrelated file too)
+// When `install-service` runs
+// Then the unit carries one LoadCredentialEncrypted line per known existing credential and none
+//   for the missing ones or the unrelated file
+#[test]
+fn install_service_loads_only_existing_credential_files() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let credentials = config_home.join("withnav-assistant/credentials");
+    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    write_file(
+        &credentials.join("ASSISTANT_OMNIROUTE_KEY.cred"),
+        b"sealed",
+        0o600,
+    );
+    write_file(&credentials.join("unrelated.cred"), b"sealed", 0o600);
+    let home = home_with_provider(root.path(), "assistant-home");
+
+    let output = install(&home, &config_home, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
+        .unwrap();
+    let host = format!(
+        "LoadCredentialEncrypted=host-token:{}",
+        credentials.join("host-token.cred").display()
+    );
+    let provider = format!(
+        "LoadCredentialEncrypted=ASSISTANT_OMNIROUTE_KEY:{}",
+        credentials.join("ASSISTANT_OMNIROUTE_KEY.cred").display()
+    );
+    assert!(unit.contains(&host), "{unit}");
+    assert!(unit.contains(&provider), "{unit}");
+    for absent in ["vault-key", "telegram-bot-token", "unrelated"] {
+        assert!(
+            !unit.contains(&format!("LoadCredentialEncrypted={absent}:")),
+            "{absent} must not be loaded: {unit}"
+        );
+    }
+    let lines: Vec<&str> = unit
+        .lines()
+        .filter(|line| line.starts_with("LoadCredentialEncrypted="))
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+}
+
+// Given a credentials folder that already holds host-token.cred and nothing else
+// When `install-service` runs
+// Then the next steps print the exact sealing command for each missing credential (and the vault
+//   key's plaintext deletion after checking `vault status`), and none for host-token
+#[test]
+fn install_service_prints_a_sealing_command_per_missing_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let credentials = config_home.join("withnav-assistant/credentials");
+    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    let home = home_with_provider(root.path(), "assistant-home");
+
+    let output = install(&home, &config_home, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let vault_credential = credentials.join("vault-key.cred");
+    let vault_key = config_home.join("withnav-assistant/vault.key");
+    assert!(
+        stdout.contains(&format!(
+            "systemd-creds encrypt --user --name=vault-key {} {}",
+            vault_key.display(),
+            vault_credential.display()
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("assistant vault status"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("rm {}", vault_key.display())),
+        "the plaintext vault key deletion is explained: {stdout}"
+    );
+    for name in ["ASSISTANT_OMNIROUTE_KEY", "telegram-bot-token"] {
+        let path = credentials.join(format!("{name}.cred"));
+        let expected = format!(
+            "umask 077; read -rs v; printf '%s' \"$v\" | systemd-creds encrypt --user --name={name} - {}; unset v",
+            path.display()
+        );
+        assert!(stdout.contains(&expected), "{expected}\n{stdout}");
+    }
+    assert!(
+        !stdout.contains("--name=host-token"),
+        "an existing credential is not asked again: {stdout}"
+    );
+}
+
+// Given an env file holding an uncommented ASSISTANT_TOKEN line
+// When `install-service` runs
+// Then it warns naming the variable and never prints its value
+#[test]
+fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
+    const VALUE: &str = "super-secret-bearer-value-0123456789";
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let env_path = config_home.join("withnav-assistant/env");
+    write_file(
+        &env_path,
+        format!("# ASSISTANT_TELEGRAM_BOT_TOKEN=\nASSISTANT_TOKEN={VALUE}\n").as_bytes(),
+        0o600,
+    );
+    let home = home_with_provider(root.path(), "assistant-home");
+
+    let output = install(&home, &config_home, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(combined.contains("ASSISTANT_TOKEN"), "{combined}");
+    assert!(
+        combined.to_lowercase().contains("uncommented"),
+        "{combined}"
+    );
+    assert!(
+        !combined.contains(VALUE),
+        "the value is never printed: {combined}"
+    );
 }
 
 #[test]

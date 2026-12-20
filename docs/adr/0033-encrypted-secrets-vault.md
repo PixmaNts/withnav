@@ -3,7 +3,8 @@
 Date: 2026-12-20
 
 Status: Accepted. Related: [0031](0031-named-secrets.md),
-[0027](0027-administration-providers-models.md). Implemented on `feat/secrets-vault`.
+[0027](0027-administration-providers-models.md). Implemented on `feat/secrets-vault` and
+`feat/service-credentials`.
 
 ## Context
 
@@ -33,9 +34,34 @@ outside the backed-up home as the fallback), never stored beside the vault.
 - **Key delivery.** The key is 32 raw random bytes. It is read from
   `$CREDENTIALS_DIRECTORY/vault-key` when that systemd credential exists, otherwise from the
   file named by `ASSISTANT_VAULT_KEY_FILE`, otherwise from
-  `~/.config/withnav-assistant/vault.key`. A key file must be a regular file of mode 0600 owned
-  by the service's user and outside the assistant home that backups copy; any other
-  permissions, owner, length or location is refused, naming the path and never the bytes.
+  `~/.config/withnav-assistant/vault.key`. A key file must be a regular file owned by the
+  service's user in an owner-only mode (0400 or 0600; systemd delivers credentials as 0400) and
+  outside the assistant home that backups copy; any other permissions, owner, length or location
+  is refused, naming the path and never the bytes.
+- **Service credentials.** The host bearer token, the Telegram bot token and the provider keys
+  are delivered to the service as systemd encrypted credentials (`LoadCredentialEncrypted=`) in
+  `$CREDENTIALS_DIRECTORY`, named `host-token`, `telegram-bot-token` and each provider's
+  `api_key_env`; the vault key is the `vault-key` credential above. A credential file must be a
+  regular file (never a symlink), owned by the service's user, owner-only (0400 or 0600), and
+  reads with one trailing newline trimmed; any other shape, permission or owner is refused,
+  naming the path and never the value, and no value is logged. A credential wins over the
+  environment variable of the same name, which stays as a fallback: `serve` reads `host-token`
+  before `ASSISTANT_TOKEN` (still validated), `telegram-bot-token` before
+  `ASSISTANT_TELEGRAM_BOT_TOKEN` (the vault secret `telegram_bot_token` stays the last fallback,
+  so Telegram still reaches the owner while the vault is locked). For `serve` only, and before
+  the Tokio runtime or any other thread exists, each provider key credential is placed in the
+  process environment under its `api_key_env` name, overriding an existing value; no other
+  command loads them.
+- **install-service.** `assistant install-service` creates the private credentials folder
+  `$XDG_CONFIG_HOME/withnav-assistant/credentials` (0700) and adds one
+  `LoadCredentialEncrypted=<name>:<absolute path>` line to the unit for each known `<name>.cred`
+  file already present there (vault key, host token, each provider key, Telegram bot token),
+  escaped like the rest of the unit. The env file stays a commented template. For every
+  credential without a `.cred` file the next steps print the exact `systemd-creds encrypt --user`
+  sealing command (the vault key is sealed from its plaintext key file, which the owner deletes
+  only after `assistant vault status` under the service reports it unlocked). When the env file
+  holds an uncommented secret line, `install-service` warns naming the variable and never the
+  value. Sealing itself is an owner command, not a subcommand of the assistant.
 - **States and failure mode.** The vault is `unlocked`, `locked:key_missing` or
   `locked:key_wrong`. A missing or wrong key does not stop `serve`: reads and writes of values
   refuse with an error saying the vault is locked, while names and set times remain listable
@@ -59,11 +85,17 @@ outside the backed-up home as the fallback), never stored beside the vault.
   the ciphertext with mode 0600 and its next steps tell the owner to provide the same key file
   or systemd credential; a restored vault on another machine with a different key reports
   `locked:key_wrong`.
-- **Out of this decision for now.** Provider keys in `config/auth.json` (shared with
-  WithNav's `withnav-provider`, a later slice), launcher files (`omniroute.key`, `telegram.key`,
-  `host-token`), the Telegram bot token's move into the systemd credential
-  (`install-service` credential wiring), rotation with both keys at start, and the one-time
-  secret entry link remain on their current plans.
+- **What stays plaintext until the owner seals it.** `install-service` never seals a value
+  itself: an env file an owner filled in, and the plaintext `~/.config/withnav-assistant/vault.key`
+  created by `vault init`, remain as they are (0600) until the owner runs the printed
+  `systemd-creds encrypt --user` commands, installs the unit and deletes the vault key file after
+  checking the service. `config/auth.json` keys stored from the Administration screen stay
+  plaintext 0600 until provider keys move into the vault; a sealed provider credential overrides
+  its environment variable but not a key stored in `auth.json`.
+- **Out of this decision for now.** Provider keys moving from `config/auth.json` into the vault
+  (shared with WithNav's `withnav-provider`, a later slice), launcher files (`omniroute.key`,
+  `telegram.key`), rotation of the vault key with both keys at start, and the one-time secret
+  entry link remain on their current plans.
 
 ## Consequences
 
@@ -78,3 +110,7 @@ outside the backed-up home as the fallback), never stored beside the vault.
   supply the right key, or read why from the error naming the key path.
 - Named secrets move out of `secrets.json`; until the provider keys and launcher files follow,
   `auth.json` remains plain-text 0600 and its compromise is still a full provider-key compromise.
+- The Telegram bot token stays outside the vault so a locked vault does not silence Telegram;
+  sealing it, the host token and the provider keys as systemd encrypted credentials means the
+  home and its backups hold no copy of them, while an unsealed env file or vault key file still
+  does until the owner completes the printed commands.

@@ -11,16 +11,21 @@ use crate::grants::Presence;
 use crate::persona_host::PersonaHost;
 
 /// Open engine.db (creating or upgrading it), start one session service per conversational
-/// persona, and serve the web app and API on `listen`. The read-only bearer token comes from
-/// `ASSISTANT_TOKEN`. On a signal, the personas' sessions are closed first (each ends its event
-/// stream), then the listener drains.
+/// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
+/// systemd credential `host-token` or, when it is absent, `ASSISTANT_TOKEN`. On a signal, the
+/// personas' sessions are closed first (each ends its event stream), then the listener drains.
 pub async fn serve(
     dirs: AssistantDirs,
     listen: SocketAddr,
     public_origin: Option<String>,
 ) -> anyhow::Result<()> {
-    let token = std::env::var("ASSISTANT_TOKEN")
-        .map_err(|_| anyhow::anyhow!("ASSISTANT_TOKEN must be set before serving"))?;
+    let token = crate::credentials::credential_or_env(
+        crate::credentials::HOST_TOKEN_CREDENTIAL,
+        "ASSISTANT_TOKEN",
+    )?
+    .ok_or_else(|| {
+        anyhow::anyhow!("the host-token credential or ASSISTANT_TOKEN must be set before serving")
+    })?;
     crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
     dirs.check_apart_from_withnav()?;
     dirs.create()?;
@@ -87,11 +92,18 @@ pub async fn serve(
     // The engine is given to it only to read failures from, when the file turns notifications on.
     // A channel that names a secret refuses only its own start (for example a locked vault);
     // the host keeps serving so the owner can diagnose it from the screen and health.
-    let telegram = match personas.telegram(
-        std::env::var(crate::telegram::TOKEN_ENV).ok(),
-        std::env::var_os(crate::telegram::API_ENV),
-    ) {
-        Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
+    let telegram_token = crate::credentials::credential_or_env(
+        crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL,
+        crate::telegram::TOKEN_ENV,
+    );
+    let telegram = match telegram_token {
+        Ok(token) => match personas.telegram(token, std::env::var_os(crate::telegram::API_ENV)) {
+            Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
+            Err(error) => {
+                eprintln!("Telegram: not started: {error}");
+                None
+            }
+        },
         Err(error) => {
             eprintln!("Telegram: not started: {error}");
             None

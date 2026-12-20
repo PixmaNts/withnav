@@ -23,6 +23,7 @@ pub mod admin;
 pub mod assets;
 pub mod auth;
 pub mod backup;
+pub mod credentials;
 pub mod decision_flows;
 pub(crate) mod decision_models;
 pub mod delegation;

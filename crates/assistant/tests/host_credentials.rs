@@ -489,3 +489,27 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
         "{lines:?}"
     );
 }
+
+// Given no CREDENTIALS_DIRECTORY and no ASSISTANT_TOKEN
+// When the host is asked to serve
+// Then it exits 1 and names both places the bearer can come from
+#[test]
+fn serving_without_a_token_names_both_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let output = Command::new(BIN)
+        .arg("--home")
+        .arg(root.path().join("assistant-home"))
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .env_remove("ASSISTANT_TOKEN")
+        .env("HOME", root.path().join("home"))
+        .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+        .env("TMPDIR", root.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "error: the host-token credential or ASSISTANT_TOKEN must be set before serving\n"
+    );
+}

@@ -76,6 +76,15 @@ fn api_outcome(outcome: &Outcome) -> Option<Admission<String>> {
     }
 }
 
+/// The next admission sequence, shared by event admission and targeted call admission so both
+/// orders are one monotone sequence across events and runs.
+pub(super) fn next_admission_sequence(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
+    let previous: i64 = tx.query_row("SELECT max(COALESCE((SELECT seq FROM sqlite_sequence WHERE name='event'),0), COALESCE((SELECT max(admission_sequence) FROM event),0), COALESCE((SELECT max(admission_sequence) FROM run),0))", [], |r| r.get(0))?;
+    previous
+        .checked_add(1)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, previous))
+}
+
 /// Stores `event` and one run per workflow it routes to. A paused persona holds its workflow's
 /// run unless `persona_pause_holds` is false: a paused webhook workflow keeps its new event as a
 /// run pinned to the active version, which its claim barrier keeps from starting.
@@ -91,10 +100,7 @@ pub(super) fn persist_new(
     let payload = serde_json::to_string(&event.envelope().payload)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let evidence = event.envelope().evidence.as_ref().and_then(|e| e.as_ref());
-    let previous: i64 = tx.query_row("SELECT max(COALESCE((SELECT seq FROM sqlite_sequence WHERE name='event'),0), COALESCE((SELECT max(admission_sequence) FROM event),0), COALESCE((SELECT max(admission_sequence) FROM run),0))", [], |r| r.get(0))?;
-    let sequence = previous
-        .checked_add(1)
-        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, previous))?;
+    let sequence = next_admission_sequence(tx)?;
     tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload,evidence) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9,?10)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload,evidence])?;
     let id = sequence;
     let mut query = tx.prepare("SELECT w.id,w.state,w.active_version,p.state FROM subscription s JOIN workflow w ON w.id=s.workflow_id LEFT JOIN persona p ON p.id=w.persona_id WHERE s.kind=?1 AND s.kind_version=?2 ORDER BY w.id")?;

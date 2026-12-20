@@ -251,8 +251,8 @@ pub fn validate_deciding_on(
     errors.extend(cron_subscription(&document));
     errors.extend(owner_done_subscription(&document));
     errors.extend(webhook_subscription(&document));
-    errors.extend(callable::validate(&document));
-    let initial_scope = event_scope(&subscriptions, context);
+    errors.extend(callable::validate(&document, context));
+    let initial_scope = event_scope(&document, &subscriptions, context);
     let mut ids = HashSet::new();
     let steps = blocks::all(&document["steps"]);
     if steps
@@ -339,17 +339,25 @@ pub fn validate_deciding_on(
 }
 
 /// `event` as expressions see it: an object whose `payload` has the subscribed kind's approved
-/// schema, or nothing when that schema is missing or ambiguous.
-fn event_scope(subscriptions: &[(&str, String)], context: &Context<'_>) -> scope::Scope {
+/// schema, or the callable input schema for a call-only workflow, or nothing when that schema is
+/// missing or ambiguous.
+fn event_scope(
+    document: &Value,
+    subscriptions: &[(&str, String)],
+    context: &Context<'_>,
+) -> scope::Scope {
     let mut visible = scope::Scope::new();
-    let [(kind, _)] = subscriptions else {
-        return visible;
+    let payload = match subscriptions {
+        [] => document
+            .pointer("/callable/input")
+            .and_then(|schema| schema::from_schema(schema).ok()),
+        [(kind, _)] => context
+            .event_schemas
+            .iter()
+            .find(|(approved, _)| approved == kind)
+            .and_then(|(_, schema)| schema::from_schema(schema).ok()),
+        _ => None,
     };
-    let payload = context
-        .event_schemas
-        .iter()
-        .find(|(approved, _)| approved == kind)
-        .and_then(|(_, schema)| schema::from_schema(schema).ok());
     if let Some(payload) = payload {
         let event = schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload)]));
         visible.insert("event".into(), scope::Type::N0(event));
@@ -370,7 +378,7 @@ fn checked(
             "event_schema_unavailable",
             expression.path,
             (!expression.step_id.is_empty()).then_some(expression.step_id),
-            "the event can be read only by a workflow subscribed to exactly one approved kind with a payload schema",
+            "the event can be read only by a workflow subscribed to exactly one approved kind with a payload schema, or by a call-only workflow whose callable input declares its payload",
         ));
     }
     walker.checker.check_typed(expression, walker.scope)

@@ -3480,3 +3480,106 @@ fn a_task_step_waits_for_a_bounded_list_of_text_expressions() {
         );
     }
 }
+
+/// A callable workflow on `subscriptions` whose steps read `event.payload.reference`.
+fn callable_subscribed_document(subscriptions: &str, input: serde_json::Value) -> Vec<u8> {
+    let mut doc: serde_json::Value = serde_json::from_slice(&document(
+        r#"[{"id":"reply","output":{"reference":"event.payload.reference"}}]"#,
+        r#"{"reference":{"type":"string"}}"#,
+        subscriptions,
+    ))
+    .unwrap();
+    doc["callable"] = serde_json::json!({
+        "description": "Classe un document.",
+        "input": input,
+        "allow": ["coordinator"]
+    });
+    serde_json::to_vec(&doc).unwrap()
+}
+
+// Given a callable workflow with no event subscription whose input declares reference and count
+// When its steps read event.payload fields
+// Then event.payload is typed from the callable input: valid reads pass, wrong output types are
+//   refused, and an undeclared field is refused by the N0 checker
+#[test]
+fn callable_workflow_types_event_payload_from_its_input_schema() {
+    let mut doc: serde_json::Value = serde_json::from_slice(&document(
+        r#"[{"id":"first","output":{"label":"event.payload.reference","next":"event.payload.count + 1"}}]"#,
+        r#"{"label":{"type":"string"},"next":{"type":"integer"}}"#,
+        "[]",
+    ))
+    .unwrap();
+    doc["callable"] = serde_json::json!({
+        "description": "Classe un document.",
+        "input": {
+            "type": "object",
+            "properties": {"reference": {"type": "string"}, "count": {"type": "integer"}},
+            "required": ["reference", "count"]
+        },
+        "allow": ["coordinator"]
+    });
+    assert_eq!(
+        validate(&serde_json::to_vec(&doc).unwrap(), &context()),
+        vec![]
+    );
+    let mut wrong = doc.clone();
+    wrong["steps"][0]["output"]["label"] = serde_json::json!("event.payload.count");
+    assert!(
+        validate(&serde_json::to_vec(&wrong).unwrap(), &context())
+            .iter()
+            .any(|e| e.code == "output_type_mismatch" && e.path == "/steps/0/output/label")
+    );
+    let mut unknown = doc;
+    unknown["steps"][0]["output"]["label"] = serde_json::json!("event.payload.missing");
+    assert!(
+        validate(&serde_json::to_vec(&unknown).unwrap(), &context())
+            .iter()
+            .any(|e| e.code.starts_with("n0.") && e.path == "/steps/0/output/label")
+    );
+}
+
+// Given a callable workflow that also subscribes to events
+// When its callable input matches its one subscribed kind's payload schema, then differs, or the
+//   subscription carries no payload schema or more than one kind is subscribed
+// Then only the matching case validates; each other is refused at /callable/input
+#[test]
+fn callable_mixed_event_input_must_match_the_subscribed_payload_schema() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = context();
+    ctx.approved_kinds = &["invoice.received@1", "mail.received@1", "other.received@1"];
+    ctx.event_schemas = &schemas;
+    let same = serde_json::json!({
+        "type": "object",
+        "properties": {"reference": {"type": "string"}},
+        "required": ["reference"]
+    });
+    assert_eq!(
+        validate(
+            &callable_subscribed_document(r#"[{"event":"invoice.received@1"}]"#, same.clone()),
+            &ctx
+        ),
+        vec![]
+    );
+    let different = serde_json::json!({
+        "type": "object",
+        "properties": {"reference": {"type": "integer"}},
+        "required": ["reference"]
+    });
+    for (subscriptions, input) in [
+        (r#"[{"event":"invoice.received@1"}]"#, different),
+        (r#"[{"event":"mail.received@1"}]"#, same.clone()),
+        (
+            r#"[{"event":"invoice.received@1"},{"event":"other.received@1"}]"#,
+            same,
+        ),
+    ] {
+        let errors = validate(&callable_subscribed_document(subscriptions, input), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "callable_input_event_mismatch" && e.path == "/callable/input"),
+            "{subscriptions}: {errors:?}"
+        );
+    }
+}

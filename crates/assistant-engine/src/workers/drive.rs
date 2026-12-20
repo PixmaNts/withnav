@@ -70,9 +70,10 @@ const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
 /// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
-pub(crate) const SOURCES: [&str; 6] = [
+pub(crate) const SOURCES: [&str; 7] = [
     DEMO_SOURCE,
     crate::notes::SOURCE,
+    crate::store::calls::SOURCE,
     crate::clock::SOURCE,
     crate::cron::SOURCE,
     crate::owner_done::SOURCE,
@@ -428,14 +429,23 @@ fn reading(context: &StepContext) -> Option<Reading> {
         .kind
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok());
-    let event = match kind.as_ref().and_then(|kind| kind.get("payload")) {
-        None => None,
-        Some(payload_schema) => {
-            let payload_type = schema::from_schema(payload_schema).ok()?;
-            let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
-            let event_type =
-                schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
-            Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
+    let event = if context.source_id == crate::store::calls::SOURCE {
+        let definition: Value = serde_json::from_str(&context.definition).ok()?;
+        let payload_type = schema::from_schema(definition.pointer("/callable/input")?).ok()?;
+        let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
+        let event_type =
+            schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
+        Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
+    } else {
+        match kind.as_ref().and_then(|kind| kind.get("payload")) {
+            None => None,
+            Some(payload_schema) => {
+                let payload_type = schema::from_schema(payload_schema).ok()?;
+                let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
+                let event_type =
+                    schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
+                Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
+            }
         }
     };
     Some(Reading {

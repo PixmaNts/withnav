@@ -36,7 +36,7 @@ pub use engine::{
     ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect,
     ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits, Screened, StopMission,
     TaskEdit, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
-    WorkflowPauseAction, WorkflowPauseOutcome, local_today,
+    WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

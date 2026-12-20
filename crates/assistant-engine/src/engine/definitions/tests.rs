@@ -1869,6 +1869,52 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     );
 }
 
+// Given a callable workflow allowed and pinned for coordinator and budget
+// When the owner revokes budget's execute grant, then a new version is approved that still lists
+//   budget in its allowlist
+// Then the new version's budget row keeps the revocation, budget stays absent from the catalogue,
+//   and coordinator remains effective
+#[test]
+fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &["coordinator", "budget"],
+    )));
+    home.answer(&card1, "approve");
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "UPDATE grant_right SET revoked_at=1000
+             WHERE holder_kind='persona' AND holder_id='budget' AND target_kind='workflow'
+               AND target_id='classeur' AND right_name='execute';"
+                .into(),
+        ),
+    );
+    let (card2, version, _) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &["coordinator"],
+    )));
+    assert_eq!(version, 2);
+    home.answer(&card2, "approve");
+    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.allow, ["coordinator", "budget"]);
+    assert_eq!(view.effective, ["coordinator"]);
+    assert!(
+        home.engine.callable_workflows("budget").unwrap().is_empty(),
+        "a new version listing a revoked persona must not restore its right"
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE holder_kind='persona' AND holder_id='budget' AND target_id='classeur'
+               AND right_name='execute' AND definition_version=2 AND revoked_at IS NOT NULL"
+        ),
+        1
+    );
+}
+
 // Given a pending callable modification card
 // When another version becomes active before the answer, then when a stored proposed version is
 //   altered before the answer

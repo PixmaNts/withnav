@@ -14,11 +14,12 @@ pub const MAX_CALLABLE_DESCRIPTION: usize = 500;
 pub const MAX_CALLABLE_PERSONAS: usize = 32;
 
 /// Check the optional `callable` object the schema already shaped. An absent contract passes.
-pub(super) fn validate(document: &Value) -> Vec<Diagnostic> {
+pub(super) fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnostic> {
     let Some(callable) = document.get("callable") else {
         return Vec::new();
     };
     let mut errors = Vec::new();
+    let mut input_type = None;
     let description = callable["description"].as_str().unwrap_or_default();
     if description.trim().is_empty() || description.chars().count() > MAX_CALLABLE_DESCRIPTION {
         errors.push(diag(
@@ -32,6 +33,7 @@ pub(super) fn validate(document: &Value) -> Vec<Diagnostic> {
     }
     match schema::from_schema(&callable["input"]) {
         Ok(ty @ schema::Type::Object(_)) => {
+            input_type = Some(ty.clone());
             if result_containers(&ty) > MAX_RESULT_CONTAINERS {
                 errors.push(diag(
                     "callable_input_containers",
@@ -86,6 +88,34 @@ pub(super) fn validate(document: &Value) -> Vec<Diagnostic> {
                 None,
                 &format!("persona {persona:?} is listed twice in allow"),
             ));
+        }
+    }
+    if let Some(input_type) = input_type.as_ref() {
+        let subscriptions = document["subscribe"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !subscriptions.is_empty() {
+            let compatible = match subscriptions {
+                [subscription] => {
+                    let kind = subscription["event"].as_str().unwrap_or_default();
+                    context
+                        .event_schemas
+                        .iter()
+                        .find(|(approved, _)| *approved == kind)
+                        .and_then(|(_, schema)| schema::from_schema(schema).ok())
+                        .is_some_and(|payload| &payload == input_type)
+                }
+                _ => false,
+            };
+            if !compatible {
+                errors.push(diag(
+                    "callable_input_event_mismatch",
+                    "/callable/input",
+                    None,
+                    "a callable workflow that also subscribes to events types event.payload from its one subscribed kind; its callable input must match that payload schema",
+                ));
+            }
         }
     }
     let pin = callable["pin"]

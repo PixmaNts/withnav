@@ -2,6 +2,7 @@ use super::*;
 use crate::store::{Store, StoreError, open_writer};
 
 mod pause_candidate_tests;
+mod workflow_call;
 
 const V1: Migration = Migration {
     version: 1,
@@ -318,12 +319,13 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 24);
+    assert_eq!(latest, 25);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
         "definition_version",
         "workflow",
+        "workflow_call",
         "setting",
         "event",
         "run",

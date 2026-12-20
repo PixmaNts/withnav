@@ -636,6 +636,7 @@ mod agent;
 mod ask;
 mod autostart;
 mod branch;
+mod callable;
 mod clock;
 mod compose;
 mod cron;

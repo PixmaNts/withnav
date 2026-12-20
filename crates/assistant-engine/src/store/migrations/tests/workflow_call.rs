@@ -1,0 +1,100 @@
+use super::*;
+
+// Given a database at version 24 holding a workflow and two stopped runs
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 25 adds only the empty call identity table, every earlier row is byte-identical,
+//   the backup reads as version 24, the new table refuses an absent run, empty identifiers and
+//   duplicates of the caller/request key or run id, and two callers may share a request id
+#[test]
+fn version_25_adds_callable_call_identity_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let twenty_four = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 24)
+        .expect("migration 24 is registered");
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_four]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'classeur', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version)
+           VALUES ('classeur', 'parallel', 'enabled', 1);
+         INSERT INTO run (id, workflow_id, state, admission_sequence)
+           VALUES ('run-a', 'classeur', 'stopped', 1), ('run-b', 'classeur', 'stopped', 2);",
+    )
+    .unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            rows(
+                db,
+                "SELECT * FROM definition_version ORDER BY target_kind, target_id, version",
+            ),
+            rows(db, "SELECT * FROM workflow ORDER BY id"),
+            rows(db, "SELECT * FROM run ORDER BY id"),
+        ]
+    };
+    let before = snapshot(&db);
+    let twenty_five = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 25)
+        .expect("migration 25 is registered");
+    assert_eq!(MIGRATIONS[twenty_five].version, 25);
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_five]).unwrap();
+    assert_eq!(version(&db), 25);
+    assert_eq!(snapshot(&db), before);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM workflow_call", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let backup_path = sidecar(&path, ".pre-migration-24-to-25.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 24);
+    assert_eq!(snapshot(&backup), before);
+    assert!(backup.prepare("SELECT 1 FROM workflow_call").is_err());
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=twenty_five]).unwrap();
+    assert_eq!(version(&reopened), 25);
+    assert_eq!(snapshot(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    for refused in [
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','r','absent','hash',1)",
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('','r','run-a','hash',1)",
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','','run-a','hash',1)",
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','r','run-a','',1)",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+    reopened
+        .execute(
+            "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','r','run-a','hash',1)",
+            [],
+        )
+        .unwrap();
+    for refused in [
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','r','run-b','hash',2)",
+        "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('coordinator','r2','run-a','hash',2)",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+    reopened
+        .execute(
+            "INSERT INTO workflow_call(caller_persona,request_id,run_id,arguments_hash,created_at) VALUES ('budget','r','run-b','hash',2)",
+            [],
+        )
+        .unwrap();
+}

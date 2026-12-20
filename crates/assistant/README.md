@@ -88,7 +88,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the
   files back with their modes (persona folders moved elsewhere by `assistant.json` come back under
-  the new home's defaults) and prints the environment the host needs. A restored home started
+  the new home's defaults), points permission rules written for a persona's folder in the old
+  home at the same folder in the new one, and prints the environment the host needs. A restored home started
   with `serve` does not redo what was done: cron occurrences already received are not admitted
   again, keys a workflow remembered stay remembered, pending questions stay answerable, the
   Telegram channel resumes after the last update it handled.

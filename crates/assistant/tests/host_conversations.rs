@@ -1084,6 +1084,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         false,
     )
     .await;
+    host.set_auto_tasks("shopper", true).await;
     let single = host
         .new_task("Relance unique", "Retry once", "persona:shopper")
         .await;
@@ -1114,10 +1115,11 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         &format!(
             "UPDATE task SET state='failure', ever_terminal=1, revision=2,
                 result='{{\"error\":\"Earlier failure.\"}}'
-             WHERE id IN ('{single}','{dependent}','{mine}','{paused}');
+             WHERE id IN ('{single}','{dependent}','{mine}','{paused}','{predecessor}');
              UPDATE task SET state='failure', ever_terminal=1, revision=2,
                 required_rights='[\"send_mail\"]', result='{{\"error\":\"Earlier failure.\"}}'
              WHERE id='{rights}';
+             UPDATE task SET evidence='[\"original-evidence\"]' WHERE id='{single}';
              UPDATE task SET revision=2 WHERE id='{todo}';
              INSERT INTO persona(id,state) VALUES ('ops','paused')
                 ON CONFLICT(id) DO UPDATE SET state='paused';
@@ -1136,7 +1138,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         (mine, "transition_refused"),
         (todo, "transition_refused"),
         (paused, "transition_refused"),
-        (dependent, "waiting_dependency"),
+        (dependent.clone(), "waiting_dependency"),
     ];
     for (id, code) in cases {
         let before = host.task_detail(&id).await;
@@ -1165,6 +1167,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     )
     .await;
     assert_eq!(host.task_detail("relaunch-away").await, before_away);
+    let single_before = host.task_detail(&single).await;
     assert_problem(
         host.send(
             "POST",
@@ -1177,14 +1180,49 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
         "task_changed",
     )
     .await;
+    assert_eq!(host.task_detail(&single).await, single_before);
+    engine_sql(
+        &host,
+        "UPDATE task SET state='cancelled', ever_terminal=1, revision=revision+1 WHERE state='todo'",
+    );
+    let dependent_before = host.task_detail(&dependent).await;
+    let calls = support::model_requests(&host.provider).await.len();
+    let auto_personas = vec!["shopper".to_owned()];
+    assert!(
+        host.engine
+            .claim_auto_task(
+                &auto_personas,
+                4,
+                4,
+                20,
+                "before-relaunch",
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the automatic dispatcher claimed a failed task before confirmation"
+    );
+    assert_eq!(host.task_detail(&single).await, single_before);
+    assert_eq!(host.task_detail(&dependent).await, dependent_before);
+    assert_eq!(support::model_requests(&host.provider).await.len(), calls);
 
     let single_path = format!("/api/v1/tasks/{single}");
     let relaunch_path = format!("{single_path}/relaunch");
     let confirm_headers = at("\"2\"");
-    let (first, second) = tokio::join!(
+    let (first, second, automatic) = tokio::join!(
         host.send("POST", &relaunch_path, "", &confirm_headers),
         host.send("POST", &relaunch_path, "", &confirm_headers),
+        host.engine.claim_auto_task(
+            &auto_personas,
+            4,
+            4,
+            20,
+            "relaunch-race",
+            Duration::from_secs(60)
+        ),
     );
+    let automatic = automatic.unwrap();
     let (accepted, stale) = if first.status() == StatusCode::ACCEPTED {
         (first, second)
     } else {
@@ -1193,11 +1231,27 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     assert_eq!(accepted.status(), StatusCode::ACCEPTED);
     assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
     assert_eq!(json_body(stale).await["code"], "task_changed");
+    assert!(
+        automatic.is_none(),
+        "the automatic dispatcher raced the manual relaunch: {automatic:?}"
+    );
     assert_eq!(accepted.headers()[header::ETAG], "\"3\"");
     let claimed = json_body(accepted).await;
     assert_eq!(claimed["state"], "running");
     assert_eq!(claimed["revision"], 3);
     assert_eq!(claimed["started_by"], "owner");
+    assert_eq!(claimed["result"], json!({"error": "Earlier failure."}));
+    let claimed_evidence = claimed["evidence"].as_array().unwrap();
+    assert!(
+        claimed_evidence
+            .iter()
+            .any(|entry| entry == "original-evidence")
+    );
+    assert!(!claimed_evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|entry| entry.starts_with("start:board:"))
+    }));
     let done = wait_task(&host, &single_path, Duration::from_secs(8), |task| {
         task["state"] == "done"
     })
@@ -1205,12 +1259,31 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     assert_eq!(done["revision"], 4, "{done}");
     assert_eq!(done["result"]["answer"], "done");
     assert_eq!(done["creator"]["kind"], "owner");
-    assert_eq!(support::model_requests(&host.provider).await.len(), 1);
+    assert_eq!(
+        support::model_requests(&host.provider).await.len(),
+        calls + 1
+    );
     let evidence = done["evidence"].as_array().unwrap();
+    assert!(evidence.iter().any(|entry| entry == "original-evidence"));
+    assert!(!evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|entry| entry.starts_with("start:board:"))
+    }));
     assert!(
-        !evidence
-            .iter()
-            .any(|entry| entry.as_str() == Some("start:board:1"))
+        host.engine
+            .claim_auto_task(
+                &auto_personas,
+                4,
+                4,
+                20,
+                "after-relaunch",
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the automatic dispatcher claimed the relaunched task"
     );
     let conversation = evidence
         .iter()

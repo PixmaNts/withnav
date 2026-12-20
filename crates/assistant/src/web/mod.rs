@@ -30,6 +30,7 @@ mod persona_memory;
 mod problem;
 mod rollback;
 mod serve;
+mod settings;
 mod timers;
 
 pub use conversations::Conversations;
@@ -98,6 +99,7 @@ const ADMIN_KEY: &str = "/api/v1/admin/providers/{id}/key";
 const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
+const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
@@ -153,6 +155,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_SECRETS, Class::Owner),
     route("PUT", ADMIN_SECRET, Class::Owner),
     route("DELETE", ADMIN_SECRET, Class::Owner),
+    route("GET", ADMIN_SETTINGS, Class::Owner),
+    route("PUT", ADMIN_SETTINGS, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
@@ -239,6 +243,8 @@ pub struct HostState {
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// The assistant's configuration directory, where the owner's named secrets live.
     config_dir: Option<PathBuf>,
+    /// Serialises settings writes so two saves cannot both read one revision.
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
@@ -271,6 +277,7 @@ impl HostState {
             auto_turns: Default::default(),
             mail_intake: None,
             config_dir: None,
+            settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
         })
@@ -355,6 +362,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", ADMIN_SECRETS) => get(admin::list_secrets),
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
+        ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("PUT", ADMIN_SETTINGS) => put(settings::put),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),

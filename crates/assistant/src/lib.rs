@@ -46,6 +46,7 @@ pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
 pub mod secrets;
+pub mod settings;
 pub mod telegram;
 pub mod web;
 pub mod webhook;

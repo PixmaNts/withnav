@@ -167,6 +167,10 @@ const RESULT_CHARS: usize = 1500;
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
+/// The default quiet hours and morning digest time, on the Europe/Paris wall clock.
+const DEFAULT_QUIET_START: &str = "22:00";
+const DEFAULT_QUIET_END: &str = "08:00";
+const DEFAULT_DIGEST_AT: &str = "08:00";
 /// How many announced events the state remembers, newest last.
 const NOTIFIED_KEPT: usize = 500;
 /// How many finished runs one engine batch reads.
@@ -192,8 +196,9 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
     \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>, \
-    \"results\": <true|false>}, \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and \
-    web_url are optional";
+    \"results\": <true|false>}, \"web_url\": \"<http(s) URL>\", \"quiet_start\": \"HH:MM\", \
+    \"quiet_end\": \"HH:MM\", \"digest_at\": \"HH:MM\" | null}; chat_id, forum, notify, \
+    web_url, quiet_start, quiet_end and digest_at are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -208,6 +213,24 @@ struct RawConfig {
     notify: Option<RawNotify>,
     #[serde(default)]
     web_url: Option<String>,
+    #[serde(default = "default_quiet_start")]
+    quiet_start: String,
+    #[serde(default = "default_quiet_end")]
+    quiet_end: String,
+    #[serde(default = "default_digest_at")]
+    digest_at: Option<String>,
+}
+
+fn default_quiet_start() -> String {
+    DEFAULT_QUIET_START.to_owned()
+}
+
+fn default_quiet_end() -> String {
+    DEFAULT_QUIET_END.to_owned()
+}
+
+fn default_digest_at() -> Option<String> {
+    Some(DEFAULT_DIGEST_AT.to_owned())
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +268,11 @@ pub struct TelegramConfig {
     pub notify: NotifyConfig,
     /// The web app's address, for task links in notifications; absent keeps the generic hint.
     pub web_url: Option<String>,
+    /// Quiet hours on the Europe/Paris wall clock, start included and end excluded.
+    pub quiet_start: String,
+    pub quiet_end: String,
+    /// The morning digest time, or `None` when the digest is off.
+    pub digest_at: Option<String>,
 }
 
 /// The owner's forum supergroup and the persona each of its topics talks to.
@@ -366,6 +394,9 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
             ));
         }
     };
+    check_quiet_hours(&raw.quiet_start, &raw.quiet_end)
+        .map_err(|error| format!("{shown}: {error}"))?;
+    check_digest_at(raw.digest_at.as_deref()).map_err(|error| format!("{shown}: {error}"))?;
     let web_url = raw
         .web_url
         .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
@@ -376,13 +407,57 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         forum,
         notify,
         web_url,
+        quiet_start: raw.quiet_start,
+        quiet_end: raw.quiet_end,
+        digest_at: raw.digest_at,
     }))
+}
+
+/// One `HH:MM` wall-clock time on the Europe/Paris clock.
+pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
+    let invalid = || format!("{field} is HH:MM (Europe/Paris), from 00:00 to 23:59");
+    let bytes = value.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return Err(invalid());
+    }
+    let digits = [bytes[0], bytes[1], bytes[3], bytes[4]];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return Err(invalid());
+    }
+    let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+    let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+    if hour > 23 || minute > 59 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Quiet hours must be two valid times and start different from end.
+pub(crate) fn check_quiet_hours(start: &str, end: &str) -> Result<(), String> {
+    check_hh_mm("quiet_start", start)?;
+    check_hh_mm("quiet_end", end)?;
+    if start == end {
+        return Err("quiet_end must differ from quiet_start".to_owned());
+    }
+    Ok(())
+}
+
+/// An optional digest time: absent means off, present must be `HH:MM`.
+pub(crate) fn check_digest_at(value: Option<&str>) -> Result<(), String> {
+    value
+        .map(|value| check_hh_mm("digest_at", value))
+        .unwrap_or(Ok(()))
+}
+
+/// The largest notification budget per hour the opt-in file accepts.
+pub(crate) const fn max_per_hour_limit() -> u32 {
+    NOTIFY_MAX_PER_HOUR
 }
 
 /// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
 /// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
 /// appended directly.
-fn web_app_url(value: &str) -> Result<String, String> {
+pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
     let refused = || {
         format!(
             "web_url is an absolute http or https URL with a host, without query or fragment, \
@@ -2278,6 +2353,46 @@ mod tests {
     }
 
     #[test]
+    fn quiet_hours_and_digest_default_and_are_validated() {
+        let config = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.quiet_start, "22:00");
+        assert_eq!(config.quiet_end, "08:00");
+        assert_eq!(config.digest_at.as_deref(), Some("08:00"));
+        let configured = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30",
+                "quiet_end": "07:15", "digest_at": null}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(configured.quiet_start, "21:30");
+        assert_eq!(configured.quiet_end, "07:15");
+        assert_eq!(configured.digest_at, None);
+        for (bad, field) in [
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "25:00"}"#,
+                "quiet_start",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30", "quiet_end": "21:30"}"#,
+                "quiet_end",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "8:00"}"#,
+                "digest_at",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "24:00"}"#,
+                "digest_at",
+            ),
+        ] {
+            let error = written(bad).unwrap_err();
+            assert!(error.contains(field), "{bad}: {error}");
+        }
+    }
+
+    #[test]
     fn a_forum_names_its_topics_and_notifications_are_opt_in() {
         let config = written(
             r#"{"owner_user_id": 7, "forum": {"chat_id": -1005, "topics": {"3": "budget"}},
@@ -2400,6 +2515,9 @@ mod tests {
                 forum: None,
                 notify: NotifyConfig::default(),
                 web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -2518,6 +2636,9 @@ mod tests {
                 forum: None,
                 notify: NotifyConfig::default(),
                 web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -2636,6 +2757,9 @@ mod tests {
                 forum: None,
                 notify: NotifyConfig::default(),
                 web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),

@@ -8,8 +8,9 @@ import { Callout, Facts, H1, H2, Loading, Pill, StatusLine, plural } from "../ui
 import type { Note } from "../store"
 import { EngineError } from "./api"
 import {
-  clearAdminKey, discoverModels, getAdmin, modelUsage, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
-  type AdminAssignment, type AdminConnectionTest, type AdminDiscoveredModel, type AdminDiscovery, type AdminModel, type AdminModelUsage, type AdminProvider, type AdminState, type AssignmentsDocument, type CatalogueDocument, type ModelDraft, type ProviderDraft,
+  clearAdminKey, deleteAdminSecret, discoverModels, getAdmin, getAdminSettings, listAdminSecrets, modelUsage, storeAdminKey, storeAdminSecret,
+  testConnection, writeAdminSettings, writeAssignments, writeCatalogue,
+  type AdminAssignment, type AdminAutoTaskSettings, type AdminConnectionTest, type AdminDiscoveredModel, type AdminDiscovery, type AdminModel, type AdminModelUsage, type AdminProvider, type AdminSecretItem, type AdminSettingsState, type AdminState, type AdminTelegramSettings, type AssignmentsDocument, type CatalogueDocument, type ModelDraft, type ProviderDraft,
 } from "./admin-api"
 
 /**
@@ -32,7 +33,7 @@ function refusal(e: unknown): string {
   if (e.status === 409 && e.code === "settings_changed") return "Les réglages ont changé depuis votre lecture : lisez-les à nouveau avant d’enregistrer. Rien n’a été écrit."
   if (e.code === "redirect_unconfirmed") return "Une clé utilisable (enregistrée ou dans une variable d’environnement) serait envoyée à une adresse ou par une variable qu’elle ne servait pas : cochez la confirmation avant d’enregistrer."
   if (e.code === "import_unconfirmed") return "Les fichiers existants du service n’ont pas pu être importés et cet enregistrement les remplacerait : cochez la confirmation de remplacement des fichiers avant d’enregistrer."
-  if (e.status === 422) {
+  if ((e.status === 422 || e.status === 400) && e.fields.length > 0) {
     const details = e.fields.slice(0, 6).map((field) => `${field.path || "document"} : ${field.message}`).join(" · ")
     return `Refusé${details ? ` — ${details}` : ""}. Rien n’a été écrit.`
   }
@@ -339,6 +340,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           <TabsTrigger value="providers">Fournisseurs</TabsTrigger>
           <TabsTrigger value="models">Modèles</TabsTrigger>
           <TabsTrigger value="assignments">Affectations</TabsTrigger>
+          <TabsTrigger value="secrets">Secrets</TabsTrigger>
+          <TabsTrigger value="limits">Telegram et limites</TabsTrigger>
           <TabsTrigger value="diagnostics">Diagnostic</TabsTrigger>
         </TabsList>
 
@@ -398,6 +401,14 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             que nomme la définition du persona, puis le rôle par défaut. Un workflow garde le modèle de décision de sa version
             approuvée : changer le modèle de décision des workflows ne modifie que les nouvelles versions.
           </Callout>
+        </TabsContent>
+
+        <TabsContent value="secrets" className="flex flex-col gap-4 pt-4">
+          {tab === "secrets" && <SecretsPanel onSignedOut={onSignedOut} />}
+        </TabsContent>
+
+        <TabsContent value="limits" className="flex flex-col gap-4 pt-4">
+          {tab === "limits" && <LimitsPanel onSignedOut={onSignedOut} />}
         </TabsContent>
 
         <TabsContent value="diagnostics" className="flex flex-col gap-4 pt-4">
@@ -995,6 +1006,371 @@ function AssignmentList({ agents, layers, aliases, layerAliases, defaultAgent, r
         </p>
       </section>
     </div>
+  )
+}
+
+const secretDate = (raw: string) => {
+  const date = new Date(raw)
+  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+}
+
+/**
+ * The owner's named secrets: list names and when each was set, store one value once behind a
+ * password field that is cleared afterwards, and delete with confirmation. A value is never
+ * shown again, and the page says where else a secret may be referenced by name.
+ */
+function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [items, setItems] = useState<AdminSecretItem[]>([])
+  const [name, setName] = useState("")
+  const [value, setValue] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [note, setNote] = useState<Note | null>(null)
+
+  const read = useCallback(async () => {
+    setLoadError(null)
+    try {
+      setItems(await listAdminSecrets())
+      setStatus("ready")
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      setLoadError(describe(error))
+      setStatus("error")
+    }
+  }, [onSignedOut])
+
+  useEffect(() => { void read() }, [read])
+
+  const store = async () => {
+    if (busy) return
+    setBusy(true)
+    setNote(null)
+    try {
+      await storeAdminSecret(name.trim(), value)
+      setName("")
+      setValue("")
+      setItems(await listAdminSecrets())
+      setNote({ tone: "ok", text: "Secret enregistré : sa valeur ne sera plus jamais affichée." })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      setNote({ tone: "bad", text: refusal(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (target: string) => {
+    if (busy) return
+    setBusy(true)
+    setNote(null)
+    try {
+      await deleteAdminSecret(target)
+      setConfirming(null)
+      setItems(await listAdminSecrets())
+      setNote({ tone: "ok", text: `Secret ${target} supprimé.` })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      setNote({ tone: "bad", text: refusal(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section data-section="admin-secrets" className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3">
+      <H2>Secrets</H2>
+      <p className="m-0 text-meta text-muted-foreground">
+        {"Ne collez jamais un secret dans la conversation : enregistrez-le ici, puis nommez-le dans une configuration ({secret:nom})."}
+      </p>
+      <StatusLine note={note} />
+      {status === "loading" && <Loading rows={2} label="Secrets" />}
+      {status === "error" && (
+        <>
+          <Callout tone="bad" title="Lecture impossible">{loadError ?? "Les secrets n’ont pas pu être lus."}</Callout>
+          <Button size="sm" variant="outline" onClick={() => void read()}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+        </>
+      )}
+      {status === "ready" && (
+        <>
+          {items.length === 0
+            ? <p className="m-0 text-meta text-muted-foreground">Aucun secret enregistré.</p>
+            : (
+              <ul className="m-0 flex list-none flex-col gap-2 p-0" data-secret-list>
+                {items.map((item) => (
+                  <li key={item.name} data-secret={item.name} className="flex flex-col gap-2 rounded-lg border bg-background px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="font-mono text-sm [overflow-wrap:anywhere]">{item.name}</code>
+                      <span className="text-meta text-muted-foreground">défini le {secretDate(item.set_at)}</span>
+                      <Button size="sm" variant="ghost" className="ml-auto" disabled={busy}
+                        aria-label={`Supprimer le secret ${item.name}`} data-action="delete-secret"
+                        onClick={() => setConfirming(item.name)}>
+                        <TrashIcon aria-hidden />Supprimer
+                      </Button>
+                    </div>
+                    {confirming === item.name && (
+                      <Callout tone="warn" title={`Supprimer le secret ${item.name} ?`}>
+                        <p className="m-0">La valeur enregistrée sera effacée ; une configuration qui la nomme ne pourra plus lire ce secret.</p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button size="sm" variant="destructive" disabled={busy} data-action="confirm-delete-secret"
+                            onClick={() => void remove(item.name)}>
+                            <TrashIcon aria-hidden />Confirmer la suppression
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={busy} data-action="cancel-delete-secret"
+                            onClick={() => setConfirming(null)}>
+                            Annuler
+                          </Button>
+                        </div>
+                      </Callout>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="min-w-44 flex-1">
+              <FieldLabel htmlFor="secret-name">Nom du secret</FieldLabel>
+              <Input id="secret-name" data-secret-name value={name} placeholder="telegram_bot_token"
+                onChange={(event: { target: { value: string } }) => setName(event.target.value)} />
+            </Field>
+            <Field className="min-w-64 flex-[2_1_18rem]">
+              <FieldLabel htmlFor="secret-value">Valeur</FieldLabel>
+              <Input id="secret-value" type="password" data-secret-value autoComplete="off" value={value}
+                placeholder="coller la valeur une fois"
+                onChange={(event: { target: { value: string } }) => setValue(event.target.value)} />
+            </Field>
+            <Button size="sm" disabled={busy} data-action="store-secret" onClick={() => void store()}>
+              <KeyIcon aria-hidden />Enregistrer le secret
+            </Button>
+          </div>
+          <p className="m-0 text-meta text-muted-foreground">
+            Un nom accepte les lettres minuscules, les chiffres et « _ » (40 caractères au plus) ; une valeur fait de 1 à 4096 octets.
+            La valeur n’est jamais réaffichée ni journalisée.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
+type LimitsDraft = {
+  quiet_start: string
+  quiet_end: string
+  notify_enabled: boolean
+  max_per_hour: string
+  web_url: string
+  digest_at: string
+  digest_off: boolean
+  auto_per_persona: string
+  auto_total: string
+  auto_per_hour: string
+}
+
+function draftFromSettings(settings: AdminSettingsState): LimitsDraft {
+  const telegram = settings.telegram
+  return {
+    quiet_start: telegram?.quiet_start ?? "22:00",
+    quiet_end: telegram?.quiet_end ?? "08:00",
+    notify_enabled: telegram?.notify_enabled ?? false,
+    max_per_hour: String(telegram?.max_per_hour ?? 6),
+    web_url: telegram?.web_url ?? "",
+    digest_at: telegram?.digest_at ?? "08:00",
+    digest_off: telegram !== null && telegram.digest_at === null,
+    auto_per_persona: String(settings.auto_tasks.per_persona),
+    auto_total: String(settings.auto_tasks.total),
+    auto_per_hour: String(settings.auto_tasks.per_hour),
+  }
+}
+
+/**
+ * Telegram et limites: quiet hours, notifications, web link and morning digest, beside the
+ * automatic-task bounds. A save names the revision read and replaces both files; the answer
+ * says when it applies, and the screen tells the owner it waits for the next start.
+ */
+function LimitsPanel({ onSignedOut }: { onSignedOut: () => void }) {
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [settings, setSettings] = useState<AdminSettingsState | null>(null)
+  const [draft, setDraft] = useState<LimitsDraft | null>(null)
+  const [applies, setApplies] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<Note | null>(null)
+
+  const read = useCallback(async () => {
+    setLoadError(null)
+    try {
+      const next = await getAdminSettings()
+      setSettings(next)
+      setDraft(draftFromSettings(next))
+      setApplies(null)
+      setStatus("ready")
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      setLoadError(describe(error))
+      setStatus("error")
+    }
+  }, [onSignedOut])
+
+  useEffect(() => { void read() }, [read])
+
+  const update = (patch: Partial<LimitsDraft>) => setDraft((current) => (current ? { ...current, ...patch } : current))
+
+  const save = async () => {
+    if (!settings || !draft || busy) return
+    const telegram: AdminTelegramSettings | null = settings.telegram === null ? null : {
+      quiet_start: draft.quiet_start,
+      quiet_end: draft.quiet_end,
+      notify_enabled: draft.notify_enabled,
+      max_per_hour: Number(draft.max_per_hour) || 0,
+      web_url: draft.web_url.trim() ? draft.web_url.trim() : null,
+      digest_at: draft.digest_off ? null : draft.digest_at,
+    }
+    const auto_tasks: AdminAutoTaskSettings = {
+      per_persona: Number(draft.auto_per_persona) || 0,
+      total: Number(draft.auto_total) || 0,
+      per_hour: Number(draft.auto_per_hour) || 0,
+    }
+    setBusy(true)
+    setNote(null)
+    try {
+      const next = await writeAdminSettings(settings.revision, telegram, auto_tasks)
+      setSettings(next)
+      setDraft(draftFromSettings(next))
+      setApplies(next.applies)
+      setNote({ tone: "ok", text: "Réglages enregistrés." })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
+        await read()
+      }
+      setNote({ tone: "bad", text: refusal(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (status === "loading") return <div className="p-2"><Loading rows={3} label="Réglages" /></div>
+  if (status === "error" || !settings || !draft) {
+    return (
+      <section data-section="admin-limits" className="flex flex-col gap-3">
+        <Callout tone="bad" title="Lecture impossible">{loadError ?? "Les réglages n’ont pas pu être lus."}</Callout>
+        <Button size="sm" variant="outline" onClick={() => void read()}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+      </section>
+    )
+  }
+
+  return (
+    <section data-section="admin-limits" className="flex flex-col gap-4">
+      <H2>Telegram et limites</H2>
+      <StatusLine note={note} />
+      {settings.telegram === null && (
+        <Callout tone="muted" title="Telegram n’est pas configuré">
+          Aucun fichier <code className="font-mono">config/telegram.json</code> : les réglages Telegram (heures calmes, notifications,
+          lien et résumé du matin) ne sont pas disponibles. Créez ce fichier pour les régler ici ; les limites des tâches
+          automatiques restent réglables.
+        </Callout>
+      )}
+      {settings.telegram !== null && (
+        <div className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3">
+          <H2>Heures calmes et notifications</H2>
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="min-w-36">
+              <FieldLabel htmlFor="settings-quiet-start">Début des heures calmes (HH:MM, Europe/Paris)</FieldLabel>
+              <Input id="settings-quiet-start" data-setting="quiet_start" value={draft.quiet_start} placeholder="22:00"
+                onChange={(event: { target: { value: string } }) => update({ quiet_start: event.target.value })} />
+            </Field>
+            <Field className="min-w-36">
+              <FieldLabel htmlFor="settings-quiet-end">Fin des heures calmes (HH:MM, Europe/Paris)</FieldLabel>
+              <Input id="settings-quiet-end" data-setting="quiet_end" value={draft.quiet_end} placeholder="08:00"
+                onChange={(event: { target: { value: string } }) => update({ quiet_end: event.target.value })} />
+            </Field>
+            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+              <input type="checkbox" data-setting="notify_enabled" checked={draft.notify_enabled}
+                onChange={(event) => update({ notify_enabled: event.target.checked })} />
+              Notifications activées
+            </label>
+            <Field className="min-w-32">
+              <FieldLabel htmlFor="settings-max-per-hour">Notifications par heure (1 à 60)</FieldLabel>
+              <Input id="settings-max-per-hour" type="number" data-setting="max_per_hour" value={draft.max_per_hour}
+                onChange={(event: { target: { value: string } }) => update({ max_per_hour: event.target.value })} />
+            </Field>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="min-w-64 flex-[2_1_20rem]">
+              <FieldLabel htmlFor="settings-web-url">URL de l’application web (facultative)</FieldLabel>
+              <Input id="settings-web-url" data-setting="web_url" value={draft.web_url} placeholder="https://assistant.example"
+                onChange={(event: { target: { value: string } }) => update({ web_url: event.target.value })} />
+            </Field>
+            <Field className="min-w-36">
+              <FieldLabel htmlFor="settings-digest-at">Heure du résumé du matin (HH:MM)</FieldLabel>
+              <Input id="settings-digest-at" data-setting="digest_at" value={draft.digest_at} placeholder="08:00"
+                disabled={draft.digest_off}
+                onChange={(event: { target: { value: string } }) => update({ digest_at: event.target.value })} />
+            </Field>
+            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+              <input type="checkbox" data-setting="digest_off" checked={draft.digest_off}
+                onChange={(event) => update({ digest_off: event.target.checked })} />
+              Pas de résumé du matin
+            </label>
+          </div>
+          <p className="m-0 text-meta text-muted-foreground">
+            Pendant les heures calmes, un message automatique part tout de suite sans son ; un message du propriétaire n’est jamais
+            retardé.
+          </p>
+        </div>
+      )}
+      <div className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3">
+        <H2>Limites des tâches automatiques</H2>
+        <div className="flex flex-wrap items-end gap-2">
+          <Field className="min-w-40">
+            <FieldLabel htmlFor="settings-auto-per-persona">Par persona à la fois (1 à 100)</FieldLabel>
+            <Input id="settings-auto-per-persona" type="number" data-setting="auto_per_persona" value={draft.auto_per_persona}
+              onChange={(event: { target: { value: string } }) => update({ auto_per_persona: event.target.value })} />
+          </Field>
+          <Field className="min-w-40">
+            <FieldLabel htmlFor="settings-auto-total">Au total à la fois (1 à 100)</FieldLabel>
+            <Input id="settings-auto-total" type="number" data-setting="auto_total" value={draft.auto_total}
+              onChange={(event: { target: { value: string } }) => update({ auto_total: event.target.value })} />
+          </Field>
+          <Field className="min-w-44">
+            <FieldLabel htmlFor="settings-auto-per-hour">Par persona et par heure (1 à 100)</FieldLabel>
+            <Input id="settings-auto-per-hour" type="number" data-setting="auto_per_hour" value={draft.auto_per_hour}
+              onChange={(event: { target: { value: string } }) => update({ auto_per_hour: event.target.value })} />
+          </Field>
+        </div>
+        <p className="m-0 text-meta text-muted-foreground">
+          Ces bornes limitent les démarrages automatiques des personas dont le réglage est activé dans leur définition.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} data-action="save-settings" onClick={() => void save()}>
+          <CheckIcon aria-hidden />Enregistrer les réglages
+        </Button>
+        <span className="text-meta text-muted-foreground">Révision {settings.revision}</span>
+      </div>
+      {applies === "restart" && (
+        <p className="m-0 text-meta" data-applies="restart">Le changement sera appliqué au prochain démarrage de l’assistant.</p>
+      )}
+      {applies === "now" && (
+        <p className="m-0 text-meta" data-applies="now">Appliqué immédiatement.</p>
+      )}
+    </section>
   )
 }
 

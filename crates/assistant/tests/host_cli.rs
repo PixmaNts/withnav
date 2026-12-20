@@ -355,7 +355,20 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("telegram.json"),
-        json!({"owner_user_id": 7, "chat_id": 7}).to_string(),
+        json!({
+            "owner_user_id": 7,
+            "chat_id": 7,
+            "notify": {"enabled": true, "max_per_hour": 4},
+            "quiet_start": "21:30",
+            "quiet_end": "07:15",
+            "digest_at": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("assistant.json"),
+        json!({"auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}}).to_string(),
     )
     .unwrap();
     let mut secrets = serde_json::Map::new();

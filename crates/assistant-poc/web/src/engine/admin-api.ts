@@ -98,6 +98,27 @@ export type AdminModelUsage = {
   conversations: number
 }
 
+/** One named secret, never its value. */
+export type AdminSecretItem = { name: string; set_at: string }
+
+export type AdminTelegramSettings = {
+  quiet_start: string
+  quiet_end: string
+  notify_enabled: boolean
+  max_per_hour: number
+  web_url: string | null
+  digest_at: string | null
+}
+
+export type AdminAutoTaskSettings = { per_persona: number; total: number; per_hour: number }
+
+export type AdminSettingsState = {
+  revision: string
+  telegram: AdminTelegramSettings | null
+  auto_tasks: AdminAutoTaskSettings
+  applies: string
+}
+
 /** One connection as the screen edits it: the document's own shape, plus what the runtime does not keep. */
 export type ProviderDraft = {
   id: string
@@ -238,6 +259,55 @@ export function adminUsage(v: unknown): AdminModelUsage | null {
   return { alias: o.alias, roles: strings(o.roles), personas: strings(o.personas), workflows: strings(o.workflows), conversations: num(o.conversations) ?? 0 }
 }
 
+export function adminSecrets(v: unknown): AdminSecretItem[] | null {
+  const o = objectValue(v)
+  if (!o || !Array.isArray(o.items)) return null
+  const items: AdminSecretItem[] = []
+  for (const entry of o.items) {
+    const item = objectValue(entry)
+    if (!item || typeof item.name !== "string" || typeof item.set_at !== "string") return null
+    items.push({ name: item.name, set_at: item.set_at })
+  }
+  return items
+}
+
+function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {
+  if (v === null) return null
+  const o = objectValue(v)
+  if (!o || typeof o.quiet_start !== "string" || typeof o.quiet_end !== "string"
+    || typeof o.notify_enabled !== "boolean" || typeof o.max_per_hour !== "number"
+    || (o.web_url !== null && typeof o.web_url !== "string")
+    || (o.digest_at !== null && typeof o.digest_at !== "string")) return undefined
+  return {
+    quiet_start: o.quiet_start,
+    quiet_end: o.quiet_end,
+    notify_enabled: o.notify_enabled,
+    max_per_hour: o.max_per_hour,
+    web_url: o.web_url as string | null,
+    digest_at: o.digest_at as string | null,
+  }
+}
+
+function autoTaskSettings(v: unknown): AdminAutoTaskSettings | null {
+  const o = objectValue(v)
+  if (!o) return null
+  const per = num(o.per_persona)
+  const total = num(o.total)
+  const perHour = num(o.per_hour)
+  if (per === undefined || total === undefined || perHour === undefined) return null
+  return { per_persona: per, total, per_hour: perHour }
+}
+
+export function adminSettingsState(v: unknown): AdminSettingsState | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "string") return null
+  const telegram = telegramSettings(o.telegram)
+  if (telegram === undefined) return null
+  const auto_tasks = autoTaskSettings(o.auto_tasks)
+  if (!auto_tasks) return null
+  return { revision: o.revision, telegram, auto_tasks, applies: str(o.applies) ?? "restart" }
+}
+
 /** A refused administration write: the problem's code and one message per diagnostic. */
 function adminError(status: number, code: string | undefined, problem: Record<string, unknown> | undefined | null, body: unknown, ok: boolean): EngineError {
   const error = new EngineError(status, code ?? (ok ? "réponse illisible" : null))
@@ -372,6 +442,84 @@ export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   const usage = adminUsage(await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)))
   if (usage) return usage
   throw new EngineError(200, "réponse illisible")
+}
+
+/** The owner's named secrets, never their values. */
+export async function listAdminSecrets(): Promise<AdminSecretItem[]> {
+  const secrets = adminSecrets(await readAdmin("/api/v1/admin/secrets"))
+  if (secrets) return secrets
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Store one named secret once; its value is never read back. */
+export async function storeAdminSecret(name: string, value: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ value }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  if (response.ok) return
+  const body: unknown = await response.json().catch(() => null)
+  const problem = objectValue(body)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** Forget one named secret. */
+export async function deleteAdminSecret(name: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
+      method: "DELETE", credentials: "same-origin", headers: { "x-assistant-request": "1" },
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  if (response.ok) return
+  const body: unknown = await response.json().catch(() => null)
+  const problem = objectValue(body)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** The Telegram settings (when `telegram.json` exists), the automatic-task bounds and their revision. */
+export async function getAdminSettings(): Promise<AdminSettingsState> {
+  const settings = adminSettingsState(await readAdmin("/api/v1/admin/settings"))
+  if (settings) return settings
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Replace both settings sections at the revision read. */
+export async function writeAdminSettings(
+  revision: string, telegram: AdminTelegramSettings | null, auto_tasks: AdminAutoTaskSettings,
+): Promise<AdminSettingsState> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/settings", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, telegram, auto_tasks }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const settings = adminSettingsState(body)
+    if (settings) return settings
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
 async function writeRaw(path: string): Promise<unknown> {

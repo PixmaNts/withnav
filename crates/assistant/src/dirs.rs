@@ -87,30 +87,37 @@ fn auto_task_settings(
     value: Option<serde_json::Value>,
     invalid: &impl Fn(String) -> DirsError,
 ) -> Result<AutoTaskSettings, DirsError> {
+    parse_auto_tasks(value).map_err(invalid)
+}
+
+/// [`auto_task_settings`] without the file's error type, for the settings route.
+pub(crate) fn parse_auto_tasks(
+    value: Option<serde_json::Value>,
+) -> Result<AutoTaskSettings, String> {
     const KEYS: [&str; 3] = ["per_persona", "total", "per_hour"];
     let defaults = AutoTaskSettings::default();
     let Some(value) = value else {
         return Ok(defaults);
     };
     let serde_json::Value::Object(map) = value else {
-        return Err(invalid(format!(
+        return Err(format!(
             "auto_tasks must be an object with {}",
             KEYS.join(", ")
-        )));
+        ));
     };
     for key in map.keys() {
         if !KEYS.contains(&key.as_str()) {
-            return Err(invalid(format!(
+            return Err(format!(
                 "auto_tasks: unknown field {key:?}; the fields are {}",
                 KEYS.join(", ")
-            )));
+            ));
         }
     }
-    let bound = |key: &str, default: usize| -> Result<usize, DirsError> {
+    let bound = |key: &str, default: usize| -> Result<usize, String> {
         let Some(value) = map.get(key) else {
             return Ok(default);
         };
-        let message = || invalid(format!("auto_tasks.{key} must be an integer from 1 to 100"));
+        let message = || format!("auto_tasks.{key} must be an integer from 1 to 100");
         match value.as_u64() {
             Some(value @ 1..=100) => usize::try_from(value).map_err(|_| message()),
             _ => Err(message()),

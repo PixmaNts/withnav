@@ -294,8 +294,14 @@ impl ToolGate for GrantGate {
         };
         // The workflow tools are in no persona definition: the engine's execute grant, read at
         // each call, decides, and a session registers them only for a persona holding one. The
-        // gate hands the model's tool-call id to the tool, which the harness does not.
+        // session rules still apply (a delegated turn cannot yield to the owner), but a call is
+        // allowed with the owner absent: an approved chain's rights are not asked again per
+        // step, and the call writes as the persona. The gate hands the model's tool-call id to
+        // the tool, which the harness does not.
         if crate::workflow_tools::is_workflow_tool(query.tool) {
+            if let Some(reason) = session_refusal(files.as_deref(), query) {
+                return GateVerdict::Refuse(reason);
+            }
             if query.point == GatePoint::Dispatch {
                 crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
             }
@@ -852,5 +858,45 @@ mod tests {
             }
         }
         assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
+    }
+
+    // Given an owner's host where a session is marked unattended (a delegated turn)
+    // When the gate is asked about the workflow tools at a dispatch and at a yield to the owner
+    // Then the calls run, since the engine's execute grant is their authorization, and the yield
+    //   is refused as for every other tool, and a dispatch leaves the call's id for its tool
+    #[test]
+    fn an_unattended_session_may_call_workflows_but_not_yield_to_the_owner() {
+        let p = place();
+        let files = Arc::new(
+            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
+        );
+        let gate = GrantGate::persona(
+            Persona::Budget,
+            Arc::new(crate::personas::Roster::builtin()),
+            Some(Arc::clone(&files)),
+        );
+        files.mark_unattended("delegated");
+        let check = |point: GatePoint, tool: &str| {
+            gate.check(&GateQuery {
+                session: "delegated",
+                agent: None,
+                point,
+                call_id: Some("noted-id"),
+                tool,
+                args: &json!({}),
+                target: None,
+            })
+        };
+        for tool in [
+            "workflow_search",
+            "workflow_call",
+            "mcp__Workflow__classeur",
+        ] {
+            assert_eq!(check(GatePoint::Dispatch, tool), GateVerdict::Run, "{tool}");
+            assert!(
+                matches!(check(GatePoint::Yield, tool), GateVerdict::Refuse(_)),
+                "{tool} yielded to an absent owner"
+            );
+        }
     }
 }

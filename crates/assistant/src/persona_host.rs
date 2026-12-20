@@ -775,6 +775,23 @@ impl std::fmt::Debug for PersonaHooks {
 impl SessionHooks for PersonaHooks {
     fn configure_actor(&self, _editor: bool, _actor: &mut AgentActor) {}
 
+    /// The call ids the gate noted for a root session are dropped when it ends. A child session
+    /// is configured and gated under its own id, and a call takes its noted id at once, so a
+    /// child leaves nothing behind.
+    fn started(
+        &self,
+        info: StartedSession,
+        _sender: withnav_harness::session::SessionSender,
+        _subscription: withnav_harness::session::Subscription,
+        cancel: tokio_util::sync::CancellationToken,
+    ) {
+        let session = info.id.to_string();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            crate::workflow_tools::forget_session(&session);
+        });
+    }
+
     fn configure_session_actor(&self, session: &StartedSession, actor: &mut AgentActor) {
         actor.tool_context.writable_roots = vec![self.root.clone()];
         actor.scratch_roots.clear();

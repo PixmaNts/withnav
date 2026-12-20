@@ -162,6 +162,25 @@ pub fn call_tool(name: &str, arguments: &Value) -> ResponseTemplate {
     )
 }
 
+/// One model reply asking for several tool calls at once, each `(call id, tool, arguments)`.
+pub fn call_tools(calls: &[(&str, &str, Value)]) -> ResponseTemplate {
+    let tool_calls: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name, arguments))| {
+            json!({"index": index, "id": id, "type": "function", "function": {
+                "name": name,
+                "arguments": arguments.to_string()
+            }})
+        })
+        .collect();
+    sse(
+        json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
+            "tool_calls": tool_calls
+        }}]}),
+    )
+}
+
 /// A model that, for an owner message `call <tool> <argument>`, calls `<tool>` once with
 /// `{"text": <argument>}` (`{"command": ...}` for bash, `{"name": ...}` for skill, the argument
 /// itself when it is a JSON object), then answers `done` once the call's result is back. Any

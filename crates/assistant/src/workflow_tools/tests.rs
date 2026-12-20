@@ -61,3 +61,43 @@ fn widening_adds_only_the_workflow_tools() {
         assert!(!widened.permits(name), "{name}");
     }
 }
+
+// Given a call id noted for a tool of a session
+// When a later dispatch of the same tool carries no id, and the session ends
+// Then the old id is never read as the later call's identity, and an ended session keeps none
+#[test]
+fn a_dispatch_without_an_id_never_reuses_an_earlier_one() {
+    note_dispatch("s-reuse", WORKFLOW_CALL, Some("first"));
+    note_dispatch("s-reuse", WORKFLOW_CALL, None);
+    assert_eq!(take_dispatch("s-reuse", WORKFLOW_CALL), None);
+
+    note_dispatch("s-ended", WORKFLOW_CALL, Some("a"));
+    note_dispatch("s-ended", WORKFLOW_SEARCH, Some("b"));
+    note_dispatch("s-other", WORKFLOW_CALL, Some("c"));
+    forget_session("s-ended");
+    assert_eq!(take_dispatch("s-ended", WORKFLOW_CALL), None);
+    assert_eq!(take_dispatch("s-ended", WORKFLOW_SEARCH), None);
+    assert_eq!(
+        take_dispatch("s-other", WORKFLOW_CALL).as_deref(),
+        Some("c")
+    );
+}
+
+// Given workflow ids long enough to leave little room for their base, and a pair where one id
+//   is written like the other's digest-suffixed name
+// When their names are derived
+// Then no name overflows the wire limit and the two stay distinct whichever is named first
+#[test]
+fn pinned_names_survive_the_longest_ids_and_look_alikes() {
+    let long = "x".repeat(200);
+    let name = pinned_name(&long, &BTreeSet::new());
+    assert!(name.len() <= MAX_NAME, "{name}");
+    let changed = pinned_name("pay invoice", &BTreeSet::new());
+    let crafted = changed.strip_prefix(PINNED_PREFIX).unwrap().to_owned();
+    assert!(needs_no_change(&crafted));
+    let mut taken = BTreeSet::new();
+    let plain = pinned_name(&crafted, &taken);
+    taken.insert(plain.clone());
+    let other = pinned_name("pay invoice", &taken);
+    assert_ne!(plain, other);
+}

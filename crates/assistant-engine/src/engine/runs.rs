@@ -114,6 +114,8 @@ impl Engine {
     /// Drives the runs of the persona calls ([`Engine::call_workflow`]): admitted by a host tool,
     /// they belong to no other worker. Wakes the callers waiting on them; returns how many
     /// finished.
+    /// [`Engine::run_event_runs`] runs it right after [`Engine::drive_event_runs`] in the same
+    /// tick, so a call waits for that drive of notes and invoices to end before its own run starts.
     pub async fn drive_call_runs(&self) -> Result<u64, EngineError> {
         let finished = drive::drain(
             &self.store,

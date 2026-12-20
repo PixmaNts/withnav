@@ -330,7 +330,7 @@ impl Store {
         self.read(move |tx| {
             Ok(tx
                 .query_row(
-                    "SELECT json_extract(d.definition,'$.limits.allowance_s') * 1000
+                    "SELECT CAST(json_extract(d.definition,'$.limits.allowance_s') * 1000 AS INTEGER)
                      FROM workflow_call wc
                      JOIN run r ON r.id=wc.run_id
                      LEFT JOIN definition_version d ON d.target_kind='workflow'

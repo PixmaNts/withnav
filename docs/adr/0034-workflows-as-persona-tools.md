@@ -45,6 +45,13 @@ Invocation, visibility and scheduling are independent. Events remain valid entry
 Changing a workflow's position in a chain does not require duplicating its definition.
 Approval must make the proposed call surface and affected personas understandable.
 
+A persona may call an authorized workflow in a turn the owner is not part of (a delegated task,
+an automatic task): the call needs no question to the owner, because the version's execute
+grant, the workflow's and persona's pause state and the daily run cap are the authorization,
+and the run writes as the persona, not for the owner. An owner's "Always" allow rule on
+`workflow_call` (or on a pinned tool) only skips the permission question; each workflow still
+needs its own execute grant, so the rule never widens what a persona may call.
+
 This decision refines the [product model](../architecture/assistant-engine.md) and
 [call semantics](../architecture/assistant-tech/01-execution-core.md). It supersedes the
 proposal to run a full agent inside a workflow. It neither removes the existing one-shot

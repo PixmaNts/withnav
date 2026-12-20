@@ -135,7 +135,8 @@ Only earlier steps in the current or enclosing sequence are visible. A step insi
 ## Let other personas call it
 
 A workflow with a `callable` block can be called by personas, with typed arguments, and returns its
-declared `outputs`. Ask the owner which personas need it, then decide two things per persona:
+declared `outputs`. Decide from the personas' roles which of them need it, and ask the owner only
+when their roles leave that unclear. Then decide two things per persona:
 
 - `allow` lists the personas that may call it. Approval gives each of them the right to call; nothing
   else does.

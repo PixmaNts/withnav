@@ -86,12 +86,28 @@ static DISPATCHED: std::sync::LazyLock<Dispatched> = std::sync::LazyLock::new(Mu
 
 /// Records the id the model gave the call of `tool` that the harness dispatches next in
 /// `session`. Called by the persona gate at the dispatch point, for a workflow tool only.
+/// A dispatch that carries no id clears the key: an earlier call's id must never be read as the
+/// identity of a later one, or two different calls would share one request id and the second
+/// would return the first's run.
 pub(crate) fn note_dispatch(session: &str, tool: &str, call_id: Option<&str>) {
-    let Some(call_id) = call_id else { return };
+    let mut dispatched = DISPATCHED.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (session.to_owned(), tool.to_owned());
+    match call_id {
+        Some(call_id) => {
+            dispatched.insert(key, call_id.to_owned());
+        }
+        None => {
+            dispatched.remove(&key);
+        }
+    }
+}
+
+/// Drops every id still noted for `session`: it ended, so no call of it is left to read them.
+pub(crate) fn forget_session(session: &str) {
     DISPATCHED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert((session.to_owned(), tool.to_owned()), call_id.to_owned());
+        .retain(|(noted, _), _| noted != session);
 }
 
 fn take_dispatch(session: &str, tool: &str) -> Option<String> {
@@ -122,15 +138,25 @@ fn pinned_name(id: &str, taken: &BTreeSet<String>) -> String {
     }
     let digest = Sha256::digest(id.as_bytes());
     let digest = hex::encode(digest);
-    for width in [8, 12, 16, 24, 64] {
-        let base = &clean[..clean.len().min(room - width - 1)];
-        let name = format!("{PINNED_PREFIX}{base}-{}", &digest[..width]);
+    // Widest first reached is 32 hex digits (128 bits): two different ids never share it, so the
+    // last name is returned whether or not it was taken. `clean` is ASCII, so cutting is safe.
+    let mut name = String::new();
+    for width in [8, 12, 16, 24, 32] {
+        let base = &clean[..clean.len().min(room.saturating_sub(width + 1))];
+        name = format!("{PINNED_PREFIX}{base}-{}", &digest[..width]);
         if !taken.contains(&name) {
-            return name;
+            break;
         }
     }
-    // A full SHA-256 of two different ids is never equal; the loop above always returns.
-    unreachable!("a full digest names the workflow uniquely")
+    name
+}
+
+/// Whether `id` is its own model-facing name, with no change or cut.
+fn needs_no_change(id: &str) -> bool {
+    id.len() <= MAX_NAME - PINNED_PREFIX.len()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Installs the workflow tools `persona` holds in `session`: none unless it may call at least
@@ -159,7 +185,13 @@ pub(crate) fn install(
         session: session.id.to_string(),
     };
     let mut taken = BTreeSet::new();
-    for item in callable.iter().filter(|item| item.pinned) {
+    // Ids that are their own name are named first, so an id crafted to look like another's
+    // digest-suffixed name cannot take it: a workflow's tool name never depends on which other
+    // workflows are pinned, except in that one case.
+    let mut pinned: Vec<&CallableWorkflowItem> =
+        callable.iter().filter(|item| item.pinned).collect();
+    pinned.sort_by_key(|item| (!needs_no_change(&item.id), item.id.as_str()));
+    for item in pinned {
         let name = pinned_name(&item.id, &taken);
         taken.insert(name.clone());
         actor.registry.register(Box::new(WorkflowTool {
@@ -230,7 +262,7 @@ impl Tool for WorkflowTool {
     fn schema(&self) -> Value {
         match &self.kind {
             Kind::Search => json!({
-                "description": "List the workflows you may call and are not already given as tools: each with its id, a short description and its input schema, best matches for `query` (matched case-insensitively against id and description) when you give one. Then call one with workflow_call.",
+                "description": "List the workflows you may call and are not already given as tools: each with its id, a short description and its input schema, only those whose id or description contains `query` (case-insensitive) when you give one. Then call one with workflow_call.",
                 "parameters": {
                     "type": "object",
                     "properties": {"query": {"type": "string", "description": "words of the workflow's id or description"}},
@@ -265,6 +297,9 @@ impl Tool for WorkflowTool {
         _cx: &'a ToolContext,
     ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
         Box::pin(async move {
+            // The call id is taken before anything can return early (a cancel, malformed
+            // arguments): an id left noted would be read by a later call of the same tool.
+            let call_id = take_dispatch(&self.caller.session, &self.name);
             if cancel.is_cancelled() {
                 return Err(ToolError::Canceled);
             }
@@ -276,13 +311,13 @@ impl Tool for WorkflowTool {
                         arguments,
                     }) => {
                         self.caller
-                            .call(&self.name, &workflow, arguments, &cancel)
+                            .call(call_id, &workflow, arguments, &cancel)
                             .await
                     }
                     Err(error) => Ok(ToolResult::error("invalid_arguments", error.to_string())),
                 },
                 Kind::Pinned { workflow, .. } => {
-                    self.caller.call(&self.name, workflow, args, &cancel).await
+                    self.caller.call(call_id, workflow, args, &cancel).await
                 }
             }
         })
@@ -314,8 +349,10 @@ impl Caller {
             .map(str::trim)
             .filter(|query| !query.is_empty())
             .map(str::to_lowercase);
+        // Pinned workflows are already tools of this persona; the search lists the others.
         let found: Vec<&CallableWorkflowItem> = callable
             .iter()
+            .filter(|item| !item.pinned)
             .filter(|item| {
                 needle.as_ref().is_none_or(|needle| {
                     item.id.to_lowercase().contains(needle)
@@ -346,7 +383,7 @@ impl Caller {
 
     async fn call(
         &self,
-        tool: &str,
+        call_id: Option<String>,
         workflow: &str,
         arguments: Value,
         cancel: &CancellationToken,
@@ -357,7 +394,7 @@ impl Caller {
                 "the workflow's arguments are one JSON object",
             ));
         }
-        let Some(call_id) = take_dispatch(&self.session, tool) else {
+        let Some(call_id) = call_id else {
             // Without the model's call id a replay could not be told from a new call.
             return Ok(ToolResult::error(
                 "no_call_identity",

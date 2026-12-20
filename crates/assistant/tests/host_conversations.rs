@@ -36,6 +36,8 @@ struct ServingSettings {
     global_mcp: Option<Value>,
     judged: bool,
     assistant_json: Option<Value>,
+    /// The engine's clock, when a test moves time by hand.
+    clock: Option<Arc<dyn assistant_engine::ports::clock::Clock>>,
 }
 
 struct Host {
@@ -152,6 +154,7 @@ impl Host {
             global_mcp,
             judged,
             assistant_json,
+            clock,
         } = settings;
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
@@ -179,7 +182,10 @@ impl Host {
         let engine_db = dirs.data_dir.join("engine.db");
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
-        let engine = Engine::open(&engine_db).unwrap();
+        let engine = match clock {
+            Some(clock) => Engine::open_with_clock(&engine_db, clock).unwrap(),
+            None => Engine::open(&engine_db).unwrap(),
+        };
         let personas =
             PersonaHost::start_with(&dirs, None, personas, &engine, Presence::Owner, grants)
                 .unwrap();
@@ -6753,7 +6759,7 @@ async fn a_workflow_is_pinned_for_one_persona_found_by_another_and_absent_for_a_
         &["budget"],
     ))
     .await;
-    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL, "workflow_search"]);
     host.allow_tools(Persona::Ops, &["workflow_search", "workflow_call"]);
     let mut seen = 0;
 
@@ -6776,6 +6782,15 @@ async fn a_workflow_is_pinned_for_one_persona_found_by_another_and_absent_for_a_
         &[CLASSEUR_TOOL, "workflow_search", "workflow_call"],
         &[],
     );
+    // A workflow pinned as a tool is not listed again by the search.
+    let listed = single_result(
+        &host
+            .turn("budget", &budget, "call workflow_search {}")
+            .await,
+    )
+    .to_string();
+    assert!(!listed.contains("classeur"), "{listed}");
+    seen = support::model_requests(&host.provider).await.len();
 
     let ops = host.create_for("ops").await;
     let found = single_result(
@@ -6934,5 +6949,383 @@ async fn a_persona_with_no_callable_workflow_gets_no_workflow_search() {
         &["read"],
         &["workflow_search", "workflow_call", CLASSEUR_TOOL],
     );
+    worker.abort();
+}
+
+// Given a callable workflow allowed and pinned for Budget, with the owner's allow rule on its
+//   tool, and an owner's task assigned to Budget that asks for the call
+// When the owner starts the task, so Budget's turn runs with nobody there to answer a question
+// Then the call is made as Budget and runs by the host's own loop: one run, one call row, and
+//   the run succeeded with the declared output
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let task = host
+        .new_task(
+            "Classify D-9",
+            &format!(r#"call {CLASSEUR_TOOL} {{"reference": "D-9"}}"#),
+            "persona:budget",
+        )
+        .await;
+    let path = format!("/api/v1/tasks/{task}");
+    let started = host
+        .send(
+            "POST",
+            &format!("{path}/start"),
+            "",
+            &[
+                ("cookie", host.cookie.as_str()),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let detail = host.task_detail(&task).await;
+            if detail["state"] != "running" && detail["state"] != "todo" {
+                break detail;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(host.call_rows("classeur"), (1, 1));
+    let run = host
+        .engine
+        .runs(&assistant_api::web::RunQuery {
+            workflow: Some("classeur".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(run[0].state, "succeeded");
+    // What the model read back as the tool's result carries the declared output.
+    let requests = support::model_requests(&host.provider).await;
+    let result = requests
+        .iter()
+        .flat_map(|request| request["messages"].as_array().cloned().unwrap_or_default())
+        .find(|message| message["role"] == "tool")
+        .expect("the model was given a tool result")
+        .to_string();
+    assert!(
+        result.contains("succeeded") && result.contains("D-9"),
+        "{result}"
+    );
+    worker.abort();
+}
+
+#[path = "support/clock.rs"]
+mod clock;
+
+impl Host {
+    /// The tool results the model was given in the last turn: the content of every `tool`
+    /// message of its last request that follows the owner's last message.
+    async fn tool_messages(&self) -> Vec<String> {
+        let requests = support::model_requests(&self.provider).await;
+        let messages = requests
+            .last()
+            .and_then(|request| request["messages"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let from = messages
+            .iter()
+            .rposition(|message| message["role"] == "user")
+            .unwrap_or(0);
+        messages[from..]
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].to_string())
+            .collect()
+    }
+
+    /// The request ids of every workflow call row, oldest first.
+    fn call_request_ids(&self) -> Vec<String> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.dirs.data_dir.join("engine.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut query = db
+            .prepare("SELECT request_id FROM workflow_call ORDER BY created_at, request_id")
+            .unwrap();
+        query
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Revokes `persona`'s execute grant on `workflow` with a connection of its own, as the
+    /// owner's revocation does.
+    fn revoke_execute_grant(&self, persona: &str, workflow: &str) {
+        let db = rusqlite::Connection::open(self.dirs.data_dir.join("engine.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let revoked = db
+            .execute(
+                "UPDATE grant_right SET revoked_at=1
+                 WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
+                   AND target_id=?2 AND right_name='execute'",
+                [persona, workflow],
+            )
+            .unwrap();
+        assert!(revoked > 0, "the grant exists");
+    }
+}
+
+/// A model that asks for every `(id, tool, arguments)` of `calls` in its first reply of a turn,
+/// then answers `done` once the results are back.
+async fn model_calling_together(calls: Vec<(&'static str, &'static str, Value)>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let after_user = messages
+                .iter()
+                .rposition(|message| message["role"] == "user")
+                .map_or(&messages[..], |at| &messages[at..]);
+            if after_user.iter().any(|message| message["role"] == "tool") {
+                return support::text("done");
+            }
+            support::call_tools(&calls)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+// Given a callable workflow allowed and pinned for Budget, and the owner's deny rules on
+//   `workflow_call` and on the pinned tool
+// When Budget's model calls the workflow through each
+// Then each call is denied by the rule and the model reads the denial; no run and no call row is written;
+//   and once the deny rules are replaced by allow rules the same two calls run, so the refusal
+//   came from the rules
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_deny_rule_blocks_both_ways_of_calling_a_workflow() {
+    use withnav_harness::permission::rules::Effect;
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    let denied = [
+        host.persona_rule(Persona::Budget, "workflow_call", Effect::Deny),
+        host.persona_rule(Persona::Budget, CLASSEUR_TOOL, Effect::Deny),
+    ];
+    let budget = host.create_for("budget").await;
+    let calls = [
+        r#"call workflow_call {"workflow": "classeur", "arguments": {"reference": "N-1"}}"#
+            .to_owned(),
+        format!(r#"call {CLASSEUR_TOOL} {{"reference": "N-2"}}"#),
+    ];
+    for said in &calls {
+        let result = single_result(&host.turn("budget", &budget, said).await);
+        assert_eq!(result["status"], "denied", "{said}: {result}");
+        let told = host.tool_messages().await.join("\n");
+        assert!(
+            !told.contains("succeeded") && !told.contains("N-"),
+            "{said}: {told}"
+        );
+    }
+    assert_eq!(
+        host.call_rows("classeur"),
+        (0, 0),
+        "the refusals wrote nothing"
+    );
+
+    for id in denied {
+        host.revoke_rule(id);
+    }
+    host.allow_tools(Persona::Budget, &["workflow_call", CLASSEUR_TOOL]);
+    for said in &calls {
+        // The scripted model names every call `c1`: a conversation of its own keeps the request
+        // ids apart, as a real model's distinct call ids would.
+        let fresh = host.create_for("budget").await;
+        let result = single_result(&host.turn("budget", &fresh, said).await);
+        assert_eq!(result["status"], "ok", "{said}: {result}");
+    }
+    assert_eq!(host.call_rows("classeur"), (2, 2));
+    worker.abort();
+}
+
+// Given a callable workflow pinned and allowed for Budget, and a model that asks for the pinned
+//   tool twice in one reply, with two different tool-call ids and arguments
+// When the turn runs
+// Then the model reads two results, each the declared output of its own arguments; two runs and
+//   two call rows exist, under two distinct request ids made of the session and each call id
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_workflow_calls_in_one_turn_make_two_runs_under_two_request_ids() {
+    let model = model_calling_together(vec![
+        ("c1", CLASSEUR_TOOL, json!({"reference": "F-1"})),
+        ("c2", CLASSEUR_TOOL, json!({"reference": "F-2"})),
+    ])
+    .await;
+    let (host, worker) = workflow_host(model).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let budget = host.create_for("budget").await;
+    let frames = host.turn("budget", &budget, "classify both").await;
+    let results = payloads(&frames, "tool.post_call");
+    assert_eq!(results.len(), 2, "{frames:?}");
+    assert!(results.iter().all(|result| result["status"] == "ok"));
+
+    let told = host.tool_messages().await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    for reference in ["F-1", "F-2"] {
+        let own: Vec<&String> = told.iter().filter(|m| m.contains(reference)).collect();
+        assert_eq!(own.len(), 1, "{reference} in {told:?}");
+        assert!(own[0].contains("succeeded"), "{}", own[0]);
+    }
+    assert_eq!(host.call_rows("classeur"), (2, 2));
+    assert_eq!(
+        host.call_request_ids(),
+        [format!("{budget}:c1"), format!("{budget}:c2")]
+    );
+    worker.abort();
+}
+
+// Given Budget's live conversation in which a pinned workflow already ran once
+// When the owner revokes Budget's execute grant on it, and the model then calls it by its pinned
+//   tool and through `workflow_call`
+// Then both calls are refused as errors the model reads, the tool may still be offered, and no
+//   run or call row is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_revoked_in_a_live_session_refuses_the_next_call() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL, "workflow_call"]);
+    let budget = host.create_for("budget").await;
+    let first = single_result(
+        &host
+            .turn(
+                "budget",
+                &budget,
+                &format!(r#"call {CLASSEUR_TOOL} {{"reference": "G-1"}}"#),
+            )
+            .await,
+    );
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(host.call_rows("classeur"), (1, 1));
+
+    host.revoke_execute_grant("budget", "classeur");
+    for said in [
+        format!(r#"call {CLASSEUR_TOOL} {{"reference": "G-2"}}"#),
+        r#"call workflow_call {"workflow": "classeur", "arguments": {"reference": "G-3"}}"#
+            .to_owned(),
+    ] {
+        let result = single_result(&host.turn("budget", &budget, &said).await);
+        assert_eq!(result["status"], "error", "{said}: {result}");
+        let told = host.tool_messages().await.join("\n");
+        assert!(
+            !told.contains("succeeded") && !told.contains("G-"),
+            "{said}: {told}"
+        );
+    }
+    assert_eq!(
+        host.call_rows("classeur"),
+        (1, 1),
+        "the refusals wrote nothing"
+    );
+    worker.abort();
+}
+
+// Given a workflow with a sixty second allowance, an engine on a hand clock, and no loop
+//   driving the run
+// When Budget calls it and the clock moves past the allowance
+// Then the model reads `{"state": "running", "run_id": ...}` naming the one run that exists, and
+//   that run has not finished
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_still_running_at_its_allowance_answers_running_with_its_run_id() {
+    let clock = Arc::new(clock::HandClock::new(SystemTime::now()));
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let host = Host::serving_with(
+        model,
+        &base,
+        &[Persona::Budget],
+        ServingSettings {
+            clock: Some(clock.clone()),
+            ..ServingSettings::default()
+        },
+        |roster| roster,
+    )
+    .await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let budget = host.create_for("budget").await;
+
+    let said = format!(r#"call {CLASSEUR_TOOL} {{"reference": "H-1"}}"#);
+    let turn = host.turn("budget", &budget, &said);
+    let ticker = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            clock.advance(Duration::from_secs(61));
+        }
+    };
+    let frames = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            frames = turn => frames,
+            () = ticker => unreachable!(),
+        }
+    })
+    .await
+    .expect("the call returns once its allowance is spent");
+    let result = single_result(&frames);
+    assert_eq!(result["status"], "ok", "{result}");
+    let runs = host
+        .engine
+        .runs(&assistant_api::web::RunQuery {
+            workflow: Some("classeur".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(runs.len(), 1);
+    let told = host.tool_messages().await.join("\n");
+    assert!(told.contains(r#"\"state\":\"running\""#), "{told}");
+    assert!(told.contains(&runs[0].id), "{told} / {}", runs[0].id);
+    assert!(!told.contains(r#"\"outputs\""#), "{told}");
+    assert!(
+        !matches!(runs[0].state.as_str(), "succeeded" | "failed"),
+        "{}",
+        runs[0].state
+    );
+    assert_eq!(host.call_rows("classeur"), (1, 1));
+    host.personas.close().await;
+}
+
+// Given a persona that holds the pinned tool of one workflow
+// When its model calls pinned names that no workflow owns: another id, and a different case of
+//   the prefix
+// Then each is refused as an error the model reads and nothing is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unregistered_pinned_tool_name_is_refused_and_writes_nothing() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let budget = host.create_for("budget").await;
+    for name in ["mcp__Workflow__x", "mcp__workflow__classeur"] {
+        let said = format!(r#"call {name} {{"reference": "U-1"}}"#);
+        let frames = host.turn("budget", &budget, &said).await;
+        let results = payloads(&frames, "tool.post_call");
+        assert_eq!(results.len(), 1, "{name}: {frames:?}");
+        assert_eq!(results[0]["status"], "error", "{name}: {}", results[0]);
+        let told = host.tool_messages().await.join("\n");
+        assert!(
+            !told.contains("succeeded") && !told.contains("U-1\\\""),
+            "{name}: {told}"
+        );
+    }
+    assert_eq!(host.call_rows("classeur"), (0, 0));
     worker.abort();
 }

@@ -40,7 +40,10 @@
 //! with one reminder after six hours and one line when the workflow works again; an effect's
 //! outcome unknown or a workflow disabled after three failures is an incident to resolve in the
 //! web app, a stopped webhook source is told once per stop, a running run whose claim expired
-//! long ago with no taker is told once, and board-started task endings are told too. Lines carry no message text and no data, only ids, counts and causes; events are
+//! long ago with no taker is told once, and terminal task notices are told too: a board-started
+//! task's ending line, and the result of any task whose creation asked for it on Telegram, sent
+//! as its own message when the task ends done with a text answer (its ending line is omitted
+//! then). Lines carry no message text and no data, only ids, counts and causes; events are
 //! grouped into one message, and at most `max_per_hour` messages go out per hour (the rest wait
 //! for the next one). What already existed when notifications were first switched on is never
 //! announced.
@@ -184,9 +187,8 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>, \
-    \"results\": <true|false>}, \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and \
-    web_url are optional";
+    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \"web_url\": \
+    \"<http(s) URL>\"}; chat_id, forum, notify and web_url are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -218,8 +220,6 @@ struct RawNotify {
     enabled: bool,
     #[serde(default = "default_per_hour")]
     max_per_hour: u32,
-    #[serde(default)]
-    results: bool,
 }
 
 fn default_per_hour() -> u32 {
@@ -249,16 +249,13 @@ pub struct ForumConfig {
     pub topics: BTreeMap<i64, String>,
 }
 
-/// Whether, and how often, the channel tells the owner's private chat about failures, and
-/// whether a board-started task's result is sent there too.
+/// Whether, and how often, the channel tells the owner's private chat about failures and
+/// requested task results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotifyConfig {
     pub enabled: bool,
     /// The most notification messages per hour.
     pub max_per_hour: u32,
-    /// Whether a board-started task ending done with a text answer sends that answer as its own
-    /// message; off by default, and only meaningful with `enabled`.
-    pub results: bool,
 }
 
 impl Default for NotifyConfig {
@@ -266,7 +263,6 @@ impl Default for NotifyConfig {
         Self {
             enabled: false,
             max_per_hour: NOTIFY_PER_HOUR,
-            results: false,
         }
     }
 }
@@ -287,17 +283,32 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
+    let shown = path.display();
+    // A file still carrying the removed notify.results switch is refused by name: a task's
+    // result is requested per task now, never by a global switch.
+    if serde_json::from_str::<Value>(&text)
+        .ok()
+        .is_some_and(|raw| {
+            raw.get("notify")
+                .and_then(|notify| notify.get("results"))
+                .is_some()
+        })
+    {
+        return Err(format!(
+            "{shown}: notify.results has been removed: a task's result is sent to the owner on \
+             Telegram only when the task's creation asked for it (send_result); remove \
+             notify.results"
+        ));
+    }
     // The parse error names where it stopped, never what it read: a misplaced token must not
     // come back out in a message.
     let raw: RawConfig = serde_json::from_str(&text).map_err(|error| {
         format!(
-            "{}: {SHAPE} (line {}, column {})",
-            path.display(),
+            "{shown}: {SHAPE} (line {}, column {})",
             error.line(),
             error.column()
         )
     })?;
-    let shown = path.display();
     if raw.owner_user_id <= 0 {
         return Err(format!(
             "{shown}: owner_user_id is a positive number, the owner's Telegram user id"
@@ -351,7 +362,6 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Some(notify) if (1..=NOTIFY_MAX_PER_HOUR).contains(&notify.max_per_hour) => NotifyConfig {
             enabled: notify.enabled,
             max_per_hour: notify.max_per_hour,
-            results: notify.results,
         },
         Some(_) => {
             return Err(format!(
@@ -521,9 +531,8 @@ struct Alerts {
     results: Vec<Alert>,
 }
 
-/// The other key a board-started task attempt can be announced under: its finished line
-/// (`task-end:…`) or its result (`task-result:…`). Once either is announced the attempt is
-/// told, and switching `notify.results` must not tell it again under the other key.
+/// The other key a task attempt can be announced under: its finished line (`task-end:…`) or
+/// its result (`task-result:…`). Once either is announced the attempt is told once.
 fn sibling_attempt_key(key: &str) -> Option<String> {
     if let Some(rest) = key.strip_prefix("task-end:") {
         Some(format!("task-result:{rest}"))
@@ -1004,12 +1013,11 @@ impl Inner {
             return Ok(());
         };
         let web_url = self.config.web_url.clone();
-        let results = notify.results;
         let snapshot = self.snapshot_state()?;
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
         let (found, latest, runs) = tokio::task::spawn_blocking(move || {
-            let found = alerts(&engine, web_url.as_deref(), results)?;
+            let found = alerts(&engine, web_url.as_deref())?;
             let latest = if first_time {
                 engine
                     .latest_finished_sequence()
@@ -1030,8 +1038,8 @@ impl Inner {
         let outgoing = self.update_state(|state| {
             if state.notified.is_none() {
                 // First time on: what already exists is the owner's to find in the web app, not
-                // a burst of old news. Both keys of a task attempt are seeded so switching
-                // results later neither exports an old answer nor repeats its line.
+                // a burst of old news. Both keys of a task attempt are seeded so an old attempt's
+                // result is never exported and its ending line is never repeated.
                 let mut seeded = Vec::new();
                 for alert in found.lines.iter().chain(found.results.iter()) {
                     mark_seen(&mut seeded, &alert.key);
@@ -1599,16 +1607,18 @@ fn workflow_failure_line(
     format!("{subject} désactivé après trois échecs ; {reference}")
 }
 
-/// The incidents, stopped webhook source, capped workflows, stalled runs and task endings the
+/// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
 /// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
 /// workflows disabled after three failures, a webhook source the owner stopped, each workflow
 /// whose daily cap stopped something on a Paris day, running runs whose claim expired long ago
-/// with no taker, and the terminal tasks whose last attempt the board started.
+/// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
+/// tasks whose last attempt the board started.
 /// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
 /// a result, a description or a block reason. With `web_url` set, a task's line ends at its page
-/// in the web app. With `results` on, a board-started task ended done with a text answer becomes
-/// a result of its own instead of a line.
-fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
+/// in the web app. A task whose creation asked for its result and ended done with a text answer
+/// becomes a result message of its own instead of a line, whoever started it; an unmarked task
+/// never becomes a result, and a board-started one keeps its line.
+fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
     for category in ["effect_recovery", "workflow_failure"] {
@@ -1673,33 +1683,34 @@ fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alert
             ),
         });
     }
-    let tasks = engine.terminal_board_tasks(ALERT_SCAN).map_err(failed)?;
-    for task in tasks.into_iter().rev() {
-        if let Some(generation) = task.board_start {
-            let persona = task
-                .assignee
-                .id
-                .as_deref()
-                .unwrap_or(task.assignee.kind.as_str());
-            if results && task.state == "done" {
-                let answer = engine
-                    .task(&task.id)
-                    .map_err(failed)?
-                    .and_then(|detail| detail.result)
-                    .and_then(|result| {
-                        result
-                            .get("answer")
-                            .and_then(|answer| answer.as_str().map(str::to_owned))
-                    })
-                    .filter(|answer| !answer.trim().is_empty());
-                if let Some(answer) = answer {
-                    found.results.push(Alert {
-                        key: format!("task-result:{}:{}", task.id, generation),
-                        line: result_message(persona, &task.title, &answer, &task.id, web_url),
-                    });
-                    continue;
-                }
+    let tasks = engine.terminal_notice_tasks(ALERT_SCAN).map_err(failed)?;
+    for (task, generation) in tasks.into_iter().rev() {
+        let persona = task
+            .assignee
+            .id
+            .as_deref()
+            .unwrap_or(task.assignee.kind.as_str());
+        let board_started = task.board_start.is_some();
+        if task.result_request && task.state == "done" {
+            let answer = engine
+                .task(&task.id)
+                .map_err(failed)?
+                .and_then(|detail| detail.result)
+                .and_then(|result| {
+                    result
+                        .get("answer")
+                        .and_then(|answer| answer.as_str().map(str::to_owned))
+                })
+                .filter(|answer| !answer.trim().is_empty());
+            if let Some(answer) = answer {
+                found.results.push(Alert {
+                    key: format!("task-result:{}:{}", task.id, generation),
+                    line: result_message(persona, &task.title, &answer, &task.id, web_url),
+                });
+                continue;
             }
+        }
+        if board_started {
             found.lines.push(Alert {
                 key: format!("task-end:{}:{}", task.id, generation),
                 line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
@@ -2117,24 +2128,23 @@ mod tests {
             NotifyConfig {
                 enabled: false,
                 max_per_hour: 2,
-                results: false,
             }
         );
     }
 
     #[test]
-    fn results_are_off_unless_the_file_asks_for_them() {
-        let default = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
-            .unwrap()
-            .unwrap();
-        assert!(!default.notify.results);
-        let asking = written(
+    fn a_file_with_the_removed_notify_results_switch_is_refused_naming_it() {
+        let error = written(
             r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": true}}"#,
         )
-        .unwrap()
-        .unwrap();
-        assert!(asking.notify.enabled);
-        assert!(asking.notify.results);
+        .unwrap_err();
+        assert!(error.contains("notify.results"), "{error}");
+        assert!(error.contains("send_result"), "{error}");
+        let off = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": false}}"#,
+        )
+        .unwrap_err();
+        assert!(off.contains("notify.results"), "{off}");
     }
 
     #[test]

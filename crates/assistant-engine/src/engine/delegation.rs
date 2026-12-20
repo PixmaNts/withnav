@@ -136,11 +136,12 @@ impl Engine {
         })
     }
 
-    /// Terminal tasks whose last attempt the board started, at most `limit`, newest created
-    /// first: the tasks a Telegram ending notice may announce, with `board_start` carrying the
-    /// generation to key the notice by.
-    pub fn terminal_board_tasks(&self, limit: u32) -> Result<Vec<TaskItem>, EngineError> {
-        Ok(self.store.terminal_board_tasks(limit)?)
+    /// Terminal tasks a Telegram notification may tell the owner about, at most `limit`, newest
+    /// created first, each with the lock generation of its last attempt: the tasks whose last
+    /// attempt the board started (with `board_start` carrying that generation) and the tasks
+    /// whose creation asked for their result on Telegram.
+    pub fn terminal_notice_tasks(&self, limit: u32) -> Result<Vec<(TaskItem, u64)>, EngineError> {
+        Ok(self.store.terminal_notice_tasks(limit)?)
     }
 
     /// Starts at most one automatic task among `personas` within the bounds `per_persona`,

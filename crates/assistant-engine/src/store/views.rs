@@ -63,21 +63,31 @@ pub(crate) struct CardRecord {
 }
 
 impl Store {
-    /// Terminal tasks whose last attempt was started by the board (its evidence holds
-    /// `start:board:<last_lock_generation>`), newest created first, at most `limit`. The state
-    /// and mark filters run before the limit, so a task created long ago that ends now is not
-    /// pushed out by newer tasks; the table records no ended instant, so creation order is the
-    /// only available order.
-    pub(crate) fn terminal_board_tasks(&self, limit: u32) -> Result<Vec<TaskItem>, StoreError> {
+    /// Terminal tasks a Telegram notification may tell the owner about: the tasks whose last
+    /// attempt was started by the board (its evidence holds `start:board:<last_lock_generation>`)
+    /// and the tasks whose creation asked for their result on Telegram, newest created first,
+    /// at most `limit`, each with the lock generation of its last attempt. The state and mark
+    /// filters run before the limit, so a task created long ago that ends now is not pushed out
+    /// by newer tasks; the table records no ended instant, so creation order is the only
+    /// available order.
+    pub(crate) fn terminal_notice_tasks(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
             tx.prepare(&format!(
                 "SELECT {TASK_COLUMNS} FROM task
                  WHERE state IN ('done','blocked','failure','cancelled')
-                   AND EXISTS(SELECT 1 FROM json_each(task.evidence) entry
-                              WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                   AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
+                               WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                        OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id))
                  ORDER BY rowid DESC LIMIT ?1"
             ))?
-            .query_map([i64::from(limit)], task_item)?
+            .query_map([i64::from(limit)], |row| {
+                let generation = u64::try_from(row.get::<_, i64>(27)?)
+                    .map_err(|_| invalid(27, "negative lock generation"))?;
+                Ok((task_item(row)?, generation))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })
     }

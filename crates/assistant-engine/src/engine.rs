@@ -19,7 +19,10 @@ use assistant_api::web::{
     WorkflowQuery,
 };
 use assistant_core::execution::RunState;
-use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
+use assistant_core::time::{
+    quiet::{DEFAULT, QuietHours},
+    zone::PARIS,
+};
 
 use crate::cards::CardRules;
 use crate::history::projection;
@@ -124,8 +127,7 @@ pub struct Engine {
     store: Store,
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
-    /// Card deadlines: one hour, later when created in quiet hours. Paris and 22:00-08:00 until
-    /// the owner's settings carry them.
+    /// Card deadlines: one hour, later when created in quiet hours on the Europe/Paris clock.
     rules: CardRules,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
@@ -178,7 +180,15 @@ impl Engine {
     /// Open `path`, creating it or upgrading it to the latest schema first (with a backup of the
     /// previous version). A database from a newer engine is refused.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
-        Self::open_with_clock(path, Arc::new(SystemClock))
+        Self::open_with_quiet_hours(path, DEFAULT)
+    }
+
+    /// [`Engine::open`] with the configured quiet hours card deadlines follow.
+    pub fn open_with_quiet_hours(
+        path: impl AsRef<Path>,
+        quiet: QuietHours,
+    ) -> Result<Self, EngineError> {
+        Self::open_with_clock_and_quiet(path, Arc::new(SystemClock), quiet)
     }
 
     /// [`Engine::open`] with the clock card deadlines and answers are timed by (tests).
@@ -189,10 +199,29 @@ impl Engine {
         Self::open_with_random(path, clock, getrandom::getrandom)
     }
 
+    /// [`Engine::open`] with the clock and the quiet hours card deadlines follow (tests).
+    pub fn open_with_clock_and_quiet(
+        path: impl AsRef<Path>,
+        clock: Arc<dyn Clock>,
+        quiet: QuietHours,
+    ) -> Result<Self, EngineError> {
+        Self::open_with_quiet_random(path, clock, quiet, getrandom::getrandom)
+    }
+
     /// [`Engine::open_with_clock`] drawing the pause key from `random`, a failing source in tests.
     fn open_with_random(
         path: impl AsRef<Path>,
         clock: Arc<dyn Clock>,
+        random: crate::store::webhook::pause::Random,
+    ) -> Result<Self, EngineError> {
+        Self::open_with_quiet_random(path, clock, DEFAULT, random)
+    }
+
+    /// Opens with the rules and draws the pause key from `random`.
+    fn open_with_quiet_random(
+        path: impl AsRef<Path>,
+        clock: Arc<dyn Clock>,
+        quiet: QuietHours,
         random: crate::store::webhook::pause::Random,
     ) -> Result<Self, EngineError> {
         let pause_key = crate::store::webhook::pause::PauseKey::generate(random).map(Arc::new);
@@ -203,7 +232,7 @@ impl Engine {
             store: Store::open(path)?,
             clock,
             rules: CardRules {
-                quiet: DEFAULT,
+                quiet,
                 zone: Arc::new(PARIS),
             },
             personas: Arc::new(RwLock::new(Vec::new())),

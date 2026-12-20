@@ -81,8 +81,9 @@ impl Home {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state =
-            HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config).unwrap();
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+            .unwrap()
+            .with_config_dir(dirs.config_dir.clone());
         Self {
             root,
             app: router(state),
@@ -151,6 +152,25 @@ impl Home {
                     .uri(path)
                     .header(header::COOKIE, cookie)
                     .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn bearer(&self, method: &str, path: &str, body: Option<Value>) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        self.app
+            .clone()
+            .oneshot(
+                request
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
                     .unwrap(),
             )
             .await
@@ -625,6 +645,525 @@ async fn two_homes_keep_their_own_files() {
     }
 }
 
+// Given an owner's paired browser on an imported home
+// When a named secret is stored, listed, replaced and deleted, and a bearer asks the same routes
+// Then the list shows its name and set time and never its value, the file is private, the
+//   replacement replaces it, deleting removes it (a second delete is 404), and the bearer gets
+//   403 owner_only
+#[tokio::test]
+async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_returned() {
+    const FIRST: &str = "sk-host-secret-never-echoed";
+    const SECOND: &str = "sk-host-secret-replacement";
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let put = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": FIRST})),
+        )
+        .await;
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+    assert!(
+        put.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty(),
+        "a stored secret answers an empty 204"
+    );
+    let listed = home.read(&cookie, "/api/v1/admin/secrets").await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let answer = body(listed).await;
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["items"][0]["name"], json!("gateway_token"));
+    assert!(
+        answer["items"][0]["set_at"]
+            .as_str()
+            .is_some_and(|at| !at.is_empty()),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains(FIRST));
+
+    let path = home.dirs().config_dir.join("secrets.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the secret store is readable by its owner alone"
+        );
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().contains(FIRST));
+
+    let replaced = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": SECOND})),
+        )
+        .await;
+    assert_eq!(replaced.status(), StatusCode::NO_CONTENT);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert!(!answer.to_string().contains(SECOND));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(stored.contains(SECOND) && !stored.contains(FIRST));
+
+    let deleted = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let again = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"], json!([]));
+
+    for (method, path, payload) in [
+        ("GET", "/api/v1/admin/secrets", None),
+        (
+            "PUT",
+            "/api/v1/admin/secrets/other_name",
+            Some(json!({"value": "sk-bearer-must-not-store"})),
+        ),
+        ("DELETE", "/api/v1/admin/secrets/other_name", None),
+    ] {
+        let response = home.bearer(method, path, payload).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let refused = body(response).await;
+        assert_eq!(refused["code"], json!("owner_only"), "{method} {path}");
+    }
+}
+
+// Given an owner's paired browser
+// When a secret name holding a slash or a parent segment is sent, or an empty or too-long value
+// Then each is refused 400 naming its field, and the refused value never appears in the answer
+#[tokio::test]
+async fn a_malformed_secret_name_or_value_names_the_field_without_echoing_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for name in ["a%2Fb", "..", "UPPER_CASE"] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("/api/v1/admin/secrets/{name}"),
+                Some(json!({"value": "ok"})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        let problem = body(response).await;
+        assert_eq!(
+            problem["errors"][0]["path"],
+            json!("name"),
+            "{name}: {problem}"
+        );
+    }
+    for value in [String::new(), format!("{}MARKER", "x".repeat(4097))] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                "/api/v1/admin/secrets/valid_name",
+                Some(json!({"value": value})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = body(response).await;
+        assert_eq!(problem["errors"][0]["path"], json!("value"), "{problem}");
+        assert!(!problem.to_string().contains("MARKER"), "{problem}");
+        assert!(!problem.to_string().contains(&"x".repeat(64)), "{problem}");
+    }
+    let at_limit = "x".repeat(4096);
+    let accepted = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/valid_name",
+            Some(json!({"value": at_limit})),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert!(!listed.to_string().contains(&at_limit[..64]));
+}
+
+// Given an imported home with no settings files
+// When the owner reads the settings, then saves new automatic-task bounds and no Telegram settings
+// Then defaults are returned, the write creates only assistant.json, the bounds round-trip in a
+//   fresh read, and the revision moves
+#[tokio::test]
+async fn settings_round_trip_writes_assistant_json_without_creating_telegram_json() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let first = home.read(&cookie, "/api/v1/admin/settings").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body(first).await;
+    let revision = first["revision"]
+        .as_str()
+        .expect("a revision string")
+        .to_owned();
+    assert_eq!(first["telegram"], json!(null));
+    assert_eq!(
+        first["auto_tasks"],
+        json!({"per_persona": 1, "total": 4, "per_hour": 6})
+    );
+    assert_eq!(first["applies"], json!("restart"));
+
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(saved["telegram"], json!(null));
+    assert_eq!(
+        saved["auto_tasks"],
+        json!({"per_persona": 2, "total": 5, "per_hour": 9})
+    );
+    assert_eq!(saved["applies"], json!("restart"));
+    let new_revision = saved["revision"].as_str().unwrap().to_owned();
+    assert_ne!(new_revision, revision);
+    assert!(
+        !home.dirs().config_dir.join("telegram.json").exists(),
+        "telegram.json is never created when absent"
+    );
+    let assistant: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        assistant["auto_tasks"],
+        json!({"per_persona": 2, "total": 5, "per_hour": 9})
+    );
+    assert_eq!(
+        home.dirs().configured().unwrap().auto_tasks,
+        assistant::dirs::AutoTaskSettings {
+            per_persona: 2,
+            total: 5,
+            per_hour: 9,
+        }
+    );
+    let second = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_eq!(second["revision"], json!(new_revision));
+    assert_eq!(second["auto_tasks"], saved["auto_tasks"]);
+}
+
+// Given a home whose telegram.json sets notify and a web_url, and whose
+//   assistant.json moves the persona roots
+// When the owner reads the settings, then writes new Telegram settings and bounds
+// Then the defaults show first, the write updates only the fields it owns, keeps the other
+//   fields, the files parse for the next start, and the result carries the new values
+#[tokio::test]
+async fn settings_update_telegram_json_and_assistant_json_preserving_other_fields() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let roots = home.root.path().join("persona-roots");
+    std::fs::write(
+        home.dirs().config_dir.join("assistant.json"),
+        serde_json::to_vec_pretty(&json!({"persona_roots": roots})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.dirs().config_dir.join("telegram.json"),
+        serde_json::to_vec_pretty(&json!({
+            "owner_user_id": 7,
+            "chat_id": 7,
+            "notify": {"enabled": false, "max_per_hour": 3},
+            "web_url": "https://old.example/"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_eq!(
+        first["telegram"],
+        json!({
+            "quiet_start": "22:00",
+            "quiet_end": "08:00",
+            "notify_enabled": false,
+            "max_per_hour": 3,
+            "web_url": "https://old.example",
+            "digest_at": "08:00"
+        })
+    );
+    assert_eq!(
+        first["auto_tasks"],
+        json!({"per_persona": 1, "total": 4, "per_hour": 6})
+    );
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": {
+                    "quiet_start": "21:30",
+                    "quiet_end": "07:15",
+                    "notify_enabled": true,
+                    "max_per_hour": 12,
+                    "web_url": "https://assistant.example/",
+                    "digest_at": null
+                },
+                "auto_tasks": {"per_persona": 3, "total": 6, "per_hour": 10}
+            })),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(
+        saved["telegram"],
+        json!({
+            "quiet_start": "21:30",
+            "quiet_end": "07:15",
+            "notify_enabled": true,
+            "max_per_hour": 12,
+            "web_url": "https://assistant.example",
+            "digest_at": null
+        })
+    );
+    assert_eq!(saved["applies"], json!("restart"));
+    let telegram: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(telegram["owner_user_id"], json!(7));
+    assert_eq!(telegram["chat_id"], json!(7));
+    assert_eq!(telegram["notify"]["enabled"], json!(true));
+    assert_eq!(telegram["notify"]["max_per_hour"], json!(12));
+    assert_eq!(telegram["web_url"], json!("https://assistant.example"));
+    assert_eq!(telegram["quiet_start"], json!("21:30"));
+    assert_eq!(telegram["quiet_end"], json!("07:15"));
+    assert_eq!(telegram["digest_at"], json!(null));
+    let assistant: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(assistant["persona_roots"], json!(roots));
+    assert_eq!(
+        assistant["auto_tasks"],
+        json!({"per_persona": 3, "total": 6, "per_hour": 10})
+    );
+    let parsed = assistant::telegram::config(&home.dirs().config_dir)
+        .unwrap()
+        .unwrap();
+    assert!(parsed.notify.enabled);
+    assert_eq!(parsed.notify.max_per_hour, 12);
+    assert_eq!(parsed.web_url.as_deref(), Some("https://assistant.example"));
+    let configured = home.dirs().configured().unwrap();
+    assert_eq!(configured.persona_roots, roots);
+    assert_eq!(
+        configured.auto_tasks,
+        assistant::dirs::AutoTaskSettings {
+            per_persona: 3,
+            total: 6,
+            per_hour: 10,
+        }
+    );
+}
+
+// Given an owner's paired browser and a home with telegram.json
+// When a settings write names a bad HH:MM time, equal quiet bounds, a bad bound, web address or
+//   automatic-task value, or sends the wrong telegram shape
+// Then each is refused 400 naming its field and nothing is written
+#[tokio::test]
+async fn settings_refuse_an_invalid_value_naming_its_field() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    std::fs::write(
+        home.dirs().config_dir.join("telegram.json"),
+        serde_json::to_vec_pretty(&json!({"owner_user_id": 7, "chat_id": 7})).unwrap(),
+    )
+    .unwrap();
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let telegram = |patch: Value| {
+        let mut telegram = first["telegram"].clone();
+        for (key, value) in patch.as_object().unwrap() {
+            telegram[key] = value.clone();
+        }
+        telegram
+    };
+    let auto = json!({"per_persona": 1, "total": 4, "per_hour": 6});
+    for (telegram, auto, path, field) in [
+        (
+            telegram(json!({"quiet_start": "25:00"})),
+            auto.clone(),
+            "/telegram/quiet_start",
+            "quiet_start",
+        ),
+        (
+            telegram(json!({"quiet_start": "21:30", "quiet_end": "21:30"})),
+            auto.clone(),
+            "/telegram/quiet_end",
+            "quiet_end",
+        ),
+        (
+            telegram(json!({"quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "8:00"})),
+            auto.clone(),
+            "/telegram/digest_at",
+            "digest_at",
+        ),
+        (
+            telegram(json!({"max_per_hour": 0})),
+            auto.clone(),
+            "/telegram/max_per_hour",
+            "max_per_hour",
+        ),
+        (
+            telegram(json!({"web_url": "ftp://elsewhere"})),
+            auto.clone(),
+            "/telegram/web_url",
+            "web_url",
+        ),
+        (
+            first["telegram"].clone(),
+            json!({"per_persona": 0, "total": 4, "per_hour": 6}),
+            "/auto_tasks/per_persona",
+            "per_persona",
+        ),
+        (json!(null), auto.clone(), "/telegram", "telegram"),
+    ] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                "/api/v1/admin/settings",
+                Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let problem = body(response).await;
+        assert_eq!(problem["code"], json!("invalid"), "{problem}");
+        let finding = problem["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == json!(path))
+            .unwrap_or_else(|| panic!("no diagnostic at {path}: {problem}"));
+        assert!(
+            finding["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(field)),
+            "{path}: {finding}"
+        );
+    }
+    assert!(!home.dirs().config_dir.join("assistant.json").exists());
+    let telegram: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(telegram, json!({"owner_user_id": 7, "chat_id": 7}));
+}
+
+// Given an owner's paired browser and a home without telegram.json
+// When a settings write names a Telegram object, the bearer reads or writes settings, or a second
+//   write names the revision the first one replaced
+// Then the object is refused 400, the bearer gets 403 owner_only, and the stale write gets 409
+//   settings_changed with the files unchanged
+#[tokio::test]
+async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_stale_revision() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let auto = json!({"per_persona": 1, "total": 4, "per_hour": 6});
+    let telegram = json!({
+        "quiet_start": "22:00",
+        "quiet_end": "08:00",
+        "notify_enabled": false,
+        "max_per_hour": 6,
+        "web_url": null,
+        "digest_at": "08:00"
+    });
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let problem = body(refused).await;
+    assert_eq!(problem["errors"][0]["path"], json!("/telegram"));
+
+    for (method, payload) in [
+        ("GET", None),
+        (
+            "PUT",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}
+            })),
+        ),
+    ] {
+        let response = home.bearer(method, "/api/v1/admin/settings", payload).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
+        assert_eq!(body(response).await["code"], json!("owner_only"));
+    }
+
+    let written = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(written.status(), StatusCode::OK);
+    let before = std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap();
+    let stale = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 9, "total": 9, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(body(stale).await["code"], json!("settings_changed"));
+    assert_eq!(
+        std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+        before
+    );
+}
+
 // A write that names no revision is malformed rather than a silent zero, so a client cannot wipe
 // a document by forgetting a field.
 #[tokio::test]
@@ -645,4 +1184,105 @@ async fn a_write_without_a_revision_is_malformed() {
         !write.models.is_empty(),
         "the imported catalogue holds the file's models"
     );
+}
+
+// Given an owner's home with a stored named secret, invalid secret writes, bearer calls, and a
+//   Telegram file whose settings are read then written at the revision read
+// When the owner tries each route
+// Then invalid names and values change nothing and echo no value, the bearer gets 403, the
+//   settings write at the old revision gets 409 leaving the file as saved, and the other fields
+//   of telegram.json survive
+#[tokio::test]
+async fn secret_and_settings_writes_hold_their_files_and_revisions() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let config = home.dirs().config_dir.clone();
+    let store = config.join("secrets.json");
+    let secrets = "/api/v1/admin/secrets";
+    let name = format!("{secrets}/{}", "a".repeat(40));
+    let secret = "é".repeat(2048);
+    let stored = home
+        .owner(&cookie, "PUT", &name, Some(json!({"value": secret})))
+        .await;
+    assert_eq!(stored.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let before = std::fs::read(&store).unwrap();
+    for (path, invalid) in [
+        ("..", "a".to_owned()),
+        ("x%2Fy", "a".to_owned()),
+        ("%EF%BC%8F", "a".to_owned()),
+        ("a", String::new()),
+        ("a", format!("{secret}x")),
+    ] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("{secrets}/{path}"),
+                Some(json!({"value": invalid})),
+            )
+            .await;
+        assert!(response.status().is_client_error(), "{path}");
+        let answer = body(response).await;
+        assert!(!answer.to_string().contains(&secret), "{answer}");
+        assert_eq!(std::fs::read(&store).unwrap(), before, "{path}");
+    }
+    assert_eq!(
+        home.bearer("GET", secrets, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.bearer("DELETE", &name, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+
+    let settings = "/api/v1/admin/settings";
+    let telegram = config.join("telegram.json");
+    std::fs::write(&telegram, r#"{"owner_user_id":7,"chat_id":7}"#).unwrap();
+    let mut document = body(home.read(&cookie, settings).await).await;
+    assert!(!document.to_string().contains(&secret));
+    document.as_object_mut().unwrap().remove("applies");
+    document["telegram"]["quiet_start"] = json!("00:01");
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document.clone()))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let saved = std::fs::read(&telegram).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["chat_id"],
+        json!(7)
+    );
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read(&telegram).unwrap(), saved);
+}
+
+// Given a home and a settings document read from the route
+// When the read document is written back as is, then written with an invalid bound
+// Then the read document is accepted and the invalid write is refused as 400
+#[tokio::test]
+async fn settings_accept_the_document_read_and_refuse_invalid_fields_as_bad_request() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let settings = "/api/v1/admin/settings";
+    let mut document = body(home.read(&cookie, settings).await).await;
+    let same = home
+        .owner(&cookie, "PUT", settings, Some(document.clone()))
+        .await;
+    assert_eq!(same.status(), StatusCode::OK);
+    document.as_object_mut().unwrap().remove("applies");
+    document["auto_tasks"]["per_hour"] = json!(0);
+    let bad = home.owner(&cookie, "PUT", settings, Some(document)).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }

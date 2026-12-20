@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -300,4 +300,138 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(reported);
+}
+
+// Given a home whose config/telegram.json opts the owner in and whose secret store holds
+//   telegram_bot_token, with ASSISTANT_TELEGRAM_BOT_TOKEN unset and ASSISTANT_TELEGRAM_API
+//   pointing at a loopback fake Bot API
+// When the owner starts serve
+// Then the channel starts with the stored token (the fake Bot API sees it on getUpdates) and no
+//   line the server writes on stderr carries it
+#[test]
+fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const STORED: &str = "123456:fake-stored-token-NEVER-SHOWN";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bot = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<String>();
+    let thread = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let read = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..read]);
+                    if let Some(line) = request.lines().next()
+                        && line.contains("/getUpdates")
+                    {
+                        let _ = seen_tx.send(line.to_owned());
+                    }
+                    let payload = r#"{"ok":true,"result":[]}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("telegram");
+    let config = home.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("telegram.json"),
+        json!({
+            "owner_user_id": 7,
+            "chat_id": 7,
+            "notify": {"enabled": true, "max_per_hour": 4},
+            "quiet_start": "21:30",
+            "quiet_end": "07:15",
+            "digest_at": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("assistant.json"),
+        json!({"auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}}).to_string(),
+    )
+    .unwrap();
+    let mut secrets = serde_json::Map::new();
+    secrets.insert(
+        "telegram_bot_token".to_owned(),
+        json!({"value": STORED, "set_at": "2026-12-20T00:00:00Z"}),
+    );
+    let store = config.join("secrets.json");
+    std::fs::write(
+        &store,
+        json!({"version": 1, "secrets": secrets}).to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let mut child = assistant(&home)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("ASSISTANT_TELEGRAM_API", format!("http://{bot}"))
+        .env_remove("ASSISTANT_TELEGRAM_BOT_TOKEN")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Vec::new();
+    let mut channel_started = false;
+    while !channel_started {
+        let line = received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("serve did not report Telegram; saw: {lines:?}"));
+        if line.starts_with("Telegram: ") {
+            channel_started = true;
+        }
+        lines.push(line);
+    }
+    let request = seen_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap_or_else(|_| panic!("the fake Bot API was not called; stderr: {lines:?}"));
+    assert!(
+        request.contains(&format!("/bot{STORED}/getUpdates")),
+        "the stored token is the bot token: {request}"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    let _ = thread.join();
+    for line in received.try_iter() {
+        lines.push(line);
+    }
+    assert!(
+        lines.iter().all(|line| !line.contains(STORED)),
+        "the token never appears in the server's output"
+    );
 }

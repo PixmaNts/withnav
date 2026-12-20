@@ -221,6 +221,70 @@ pub struct AdminKeyRequest {
     pub api_key: String,
 }
 
+/// One named secret as the owner's screen lists it: never its value.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminSecret {
+    pub name: String,
+    pub set_at: String,
+}
+
+/// The owner's named secrets, never their values.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminSecrets {
+    pub items: Vec<AdminSecret>,
+}
+
+/// Storing one named secret's value once; the value is never echoed back or returned.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminSecretRequest {
+    pub value: String,
+}
+
+/// The Telegram settings as the owner's screen reads and writes them: never the bot token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramSettings {
+    pub quiet_start: String,
+    pub quiet_end: String,
+    pub notify_enabled: bool,
+    pub max_per_hour: u32,
+    pub web_url: Option<String>,
+    pub digest_at: Option<String>,
+}
+
+/// The automatic-task bounds as the screen reads and writes them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminAutoTaskSettings {
+    pub per_persona: u64,
+    pub total: u64,
+    pub per_hour: u64,
+}
+
+/// The settings state: its file revision, the two sections and when a save applies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSettingsState {
+    pub revision: String,
+    pub telegram: Option<AdminTelegramSettings>,
+    pub auto_tasks: AdminAutoTaskSettings,
+    pub applies: String,
+}
+
+/// A settings write: the revision read and both sections. The Telegram part is `null` until
+/// `config/telegram.json` exists. `applies` may be sent back when the document read from
+/// [`AdminSettingsState`] is written as is; it is ignored since a save always applies at the
+/// next start.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminSettingsWrite {
+    pub revision: String,
+    pub telegram: Option<AdminTelegramSettings>,
+    pub auto_tasks: AdminAutoTaskSettings,
+    #[serde(default)]
+    pub applies: Option<String>,
+}
+
 /// The outcome of a key write: the new state, never the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {

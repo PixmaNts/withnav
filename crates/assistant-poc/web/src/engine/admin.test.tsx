@@ -642,6 +642,124 @@ describe("the administration screen", () => {
     })
   })
 
+  describe("named secrets", () => {
+    it("lists, stores and deletes secrets, and never shows a value again", async () => {
+      const SECRET = "sk-secret-never-in-the-dom-0009"
+      let items = [{ name: "telegram_bot_token", set_at: "2026-12-20T09:00:00Z" }]
+      serve((call) => {
+        if (call.path === "/api/v1/admin/secrets" && call.method === "GET") return { status: 200, body: { items } }
+        if (call.path === "/api/v1/admin/secrets/gateway_token" && call.method === "PUT") {
+          items = [...items, { name: "gateway_token", set_at: "2026-12-20T10:00:00Z" }]
+          return { status: 204 }
+        }
+        if (call.path === "/api/v1/admin/secrets/telegram_bot_token" && call.method === "DELETE") {
+          items = items.filter((item) => item.name !== "telegram_bot_token")
+          return { status: 204 }
+        }
+        return readState(call)
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Secrets" }))
+      expect(await screen.findByText("telegram_bot_token")).toBeTruthy()
+      expect(screen.getByText(/défini le/)).toBeTruthy()
+      expect(screen.getByText(/Ne collez jamais un secret dans la conversation/)).toBeTruthy()
+      const name = document.querySelector("[data-secret-name]") as HTMLInputElement
+      const value = document.querySelector("[data-secret-value]") as HTMLInputElement
+      expect(value.type).toBe("password")
+      fireEvent.change(name, { target: { value: "gateway_token" } })
+      fireEvent.change(value, { target: { value: SECRET } })
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer le secret/ }))
+      await waitFor(() => expect(calls.some((call) => call.method === "PUT" && call.path === "/api/v1/admin/secrets/gateway_token")).toBe(true))
+      const write = calls.find((call) => call.method === "PUT" && call.path === "/api/v1/admin/secrets/gateway_token")!
+      expect(write.body).toEqual({ value: SECRET })
+      expect(write.headers["x-assistant-request"]).toBe("1")
+      await waitFor(() => expect((document.querySelector("[data-secret-value]") as HTMLInputElement).value).toBe(""))
+      expect(await screen.findByText("gateway_token")).toBeTruthy()
+      expect(document.body.textContent).not.toContain(SECRET)
+      fireEvent.click(screen.getByRole("button", { name: /Supprimer le secret telegram_bot_token/ }))
+      fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
+      await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/admin/secrets/telegram_bot_token")).toBe(true))
+      await waitFor(() => expect(screen.queryByText("telegram_bot_token")).toBeNull())
+    })
+  })
+
+  describe("Telegram et limites", () => {
+    const SETTINGS = {
+      revision: "sha256:settings-one",
+      telegram: {
+        quiet_start: "22:00",
+        quiet_end: "08:00",
+        notify_enabled: false,
+        max_per_hour: 6,
+        web_url: null,
+        digest_at: "08:00",
+      },
+      auto_tasks: { per_persona: 1, total: 4, per_hour: 6 },
+      applies: "restart",
+    }
+
+    it("saves the settings with their revision and says a restart applies them", async () => {
+      serve((call) => {
+        if (call.path === "/api/v1/admin/settings" && call.method === "GET") return { status: 200, body: SETTINGS }
+        if (call.path === "/api/v1/admin/settings" && call.method === "PUT") {
+          const body = call.body as { telegram: unknown; auto_tasks: unknown }
+          return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "restart" } }
+        }
+        return readState(call)
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Telegram et limites" }))
+      await waitFor(() => expect(document.querySelector('[data-setting="quiet_start"]')).toBeTruthy())
+      expect((document.querySelector('[data-setting="quiet_start"]') as HTMLInputElement).value).toBe("22:00")
+      fireEvent.change(document.querySelector('[data-setting="quiet_start"]')!, { target: { value: "21:30" } })
+      fireEvent.change(document.querySelector('[data-setting="quiet_end"]')!, { target: { value: "07:15" } })
+      fireEvent.click(document.querySelector('[data-setting="notify_enabled"]')!)
+      fireEvent.change(document.querySelector('[data-setting="max_per_hour"]')!, { target: { value: "12" } })
+      fireEvent.change(document.querySelector('[data-setting="web_url"]')!, { target: { value: "https://assistant.example/" } })
+      fireEvent.click(document.querySelector('[data-setting="digest_off"]')!)
+      fireEvent.change(document.querySelector('[data-setting="auto_total"]')!, { target: { value: "8" } })
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
+      await waitFor(() => expect(calls.some((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")).toBe(true))
+      const write = calls.find((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")!
+      expect(write.headers["x-assistant-request"]).toBe("1")
+      expect(write.body).toMatchObject({
+        revision: "sha256:settings-one",
+        telegram: {
+          quiet_start: "21:30",
+          quiet_end: "07:15",
+          notify_enabled: true,
+          max_per_hour: 12,
+          web_url: "https://assistant.example/",
+          digest_at: null,
+        },
+        auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
+      })
+      expect(await screen.findByText(/appliqué au prochain démarrage/)).toBeTruthy()
+    })
+
+    it("says Telegram is not configured and still saves the automatic-task bounds", async () => {
+      serve((call) => {
+        if (call.path === "/api/v1/admin/settings" && call.method === "GET") return { status: 200, body: { ...SETTINGS, telegram: null } }
+        if (call.path === "/api/v1/admin/settings" && call.method === "PUT") {
+          return { status: 200, body: { ...SETTINGS, telegram: null, revision: "sha256:settings-two", auto_tasks: (call.body as { auto_tasks: unknown }).auto_tasks } }
+        }
+        return readState(call)
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Telegram et limites" }))
+      expect(await screen.findByText(/Telegram n’est pas configuré/)).toBeTruthy()
+      expect(document.querySelector('[data-setting="quiet_start"]')).toBeNull()
+      fireEvent.change(document.querySelector('[data-setting="auto_per_persona"]')!, { target: { value: "3" } })
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
+      await waitFor(() => expect(calls.some((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")).toBe(true))
+      const write = calls.find((call) => call.method === "PUT" && call.path === "/api/v1/admin/settings")!
+      expect(write.body).toMatchObject({ telegram: null, auto_tasks: { per_persona: 3, total: 4, per_hour: 6 } })
+    })
+  })
+
   it("signs the browser out when the session is gone", async () => {
     serve(() => ({ status: 401, problem: true, body: { code: "unauthenticated" } }))
     render(<Admin onSignedOut={signedOut} />)

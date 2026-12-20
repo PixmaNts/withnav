@@ -3639,6 +3639,79 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     host.personas.close().await;
 }
 
+fn store_secret(dirs: &AssistantDirs, name: &str, value: &str) {
+    let mut secrets = serde_json::Map::new();
+    secrets.insert(
+        name.to_owned(),
+        json!({"value": value, "set_at": "2026-12-20T00:00:00Z"}),
+    );
+    let path = dirs.config_dir.join("secrets.json");
+    std::fs::write(&path, json!({"version": 1, "secrets": secrets}).to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+// Given a named secret in the assistant home and a wrapped HTTP MCP declaration whose
+// Authorization header names it, with Shopper granted that server's search tool
+// When the host restarts and connects Shopper's MCP server
+// Then every request to the HTTP server carries the stored value in its header, and no view
+//   handed to the owner or the model ever shows it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_header_reads_a_named_secret_from_the_store() {
+    const SECRET_VALUE: &str = "mcp-secret-value-never-shown-0004";
+    let http = support::mcp_server_changing(&[support::SEARCH, support::SIBLING], None).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    store_secret(&host.dirs, "camofox_token", SECRET_VALUE);
+    std::fs::write(
+        host.dirs.config_dir.join("persona-mcp.json"),
+        json!({
+            "camofox": {
+                "withnav": {
+                    "type": "http",
+                    "url": format!("{}/mcp", http.uri()),
+                    "headers": {"Authorization": "Bearer {secret:camofox_token}"}
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut edit = edit_of(&host.definition_of("shopper").await);
+    edit["mcp"] = json!([{"server": "camofox", "tools": [support::SEARCH]}]);
+    host.save("shopper", &edit).await;
+    let host = host.restart().await;
+    let shopper = host.personas.roster().persona("shopper").cloned().unwrap();
+    host.personas
+        .service(&shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let view = host.definition_of("shopper").await;
+    assert!(
+        !view.to_string().contains(SECRET_VALUE),
+        "the definition view never shows the stored value"
+    );
+    let received = http.received_requests().await.unwrap();
+    assert!(!received.is_empty(), "Shopper's MCP server was contacted");
+    assert!(
+        received.iter().all(|r| r
+            .headers
+            .get("authorization")
+            .is_some_and(|v| v.to_str().unwrap() == format!("Bearer {SECRET_VALUE}"))),
+        "every request to the HTTP server carries the stored secret"
+    );
+    let all = host.provider.received_requests().await.unwrap();
+    for request in &all {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains(SECRET_VALUE));
+    }
+    host.personas.close().await;
+}
+
 /// The result of `persona`'s `memory_remember` call of `text` in conversation `id`, and the
 /// first request of the turn.
 async fn remember(host: &Host, persona: &str, id: &str, text: &str) -> (Value, Value) {
@@ -3854,6 +3927,18 @@ impl FakeBot {
         *self.throttled.lock().unwrap() = waits.iter().copied().collect();
     }
 
+    /// Every `sendMessage` body, in order, the throttled ones too.
+    async fn send_bodies(&self) -> Vec<Value> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect()
+    }
+
     /// Every `sendMessage` received (chat, topic, text), in order, the throttled ones too.
     async fn deliveries(&self) -> Vec<(i64, Option<i64>, String)> {
         self.server
@@ -3998,6 +4083,14 @@ impl Host {
     }
 
     fn telegram_file(&self, config: &Value) {
+        // Tests that poll at an arbitrary clock keep the digest off unless they ask for it, so
+        // whether the suite runs before or after 08:00 Paris changes nothing.
+        let mut config = config.clone();
+        if let Some(object) = config.as_object_mut()
+            && !object.contains_key("digest_at")
+        {
+            object.insert("digest_at".into(), Value::Null);
+        }
         std::fs::write(
             self.dirs.config_dir.join("telegram.json"),
             config.to_string(),
@@ -4008,6 +4101,20 @@ impl Host {
     /// The channel, given the engine to announce failures from.
     fn notifying_channel(&self, bot: &FakeBot) -> assistant::telegram::TelegramChannel {
         self.channel(bot).with_engine(self.engine.clone())
+    }
+
+    /// The channel with quiet hours read at `time`, and the engine to announce asks and
+    /// failures from.
+    fn channel_at(&self, bot: &FakeBot, time: SystemTime) -> assistant::telegram::TelegramChannel {
+        self.channel(bot).with_clock(Arc::new(move || time))
+    }
+
+    fn notifying_channel_at(
+        &self,
+        bot: &FakeBot,
+        time: SystemTime,
+    ) -> assistant::telegram::TelegramChannel {
+        self.channel_at(bot, time).with_engine(self.engine.clone())
     }
 
     /// The conversations `persona` lists, as the web app reads them.
@@ -4070,6 +4177,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
         refused.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"),
         "{refused}"
     );
+    assert!(refused.contains("telegram_bot_token"), "{refused}");
     for bad in [
         json!({"owner_user_id": OWNER_ID}),
         json!({"owner_user_id": OWNER_ID, "forum": {"chat_id": 5}}),
@@ -4630,6 +4738,449 @@ fn dividing_workflow_named(id: &str) -> Value {
              "else": [{"id": "no", "output": {"matched": "False"}}]}
         ]
     })
+}
+
+/// An instant from RFC 3339.
+fn instant(iso: &str) -> SystemTime {
+    SystemTime::from(
+        time::OffsetDateTime::parse(iso, &time::format_description::well_known::Rfc3339).unwrap(),
+    )
+}
+
+/// A workflow whose `ask` step parks a run behind a card, `urgent` when asked.
+fn ask_workflow(id: &str, urgent: bool) -> Value {
+    let mut ask = json!({
+        "context": "event.payload.text",
+        "options": ["keep", "drop"],
+        "on_answer": {
+            "keep": [{"id": "kept", "output": {"chosen": "True"}}],
+            "drop": [{"id": "dropped", "output": {"chosen": "False"}}]
+        },
+        "on_refused": [{"id": "refused", "output": {"chosen": "False"}}]
+    });
+    if urgent {
+        ask["urgent"] = json!(true);
+    }
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {"chosen": {"type": "boolean"}},
+        "steps": [{"id": "which", "ask": ask}]
+    })
+}
+
+// Given notify on and a workflow that can fail, and the channel clock at 23:00 Paris then at
+//   10:00
+// When the owner's Telegram message is answered at 23:00; a failure is announced at 23:00; and
+//   another is announced at 10:00
+// Then the owner's reply has no silent flag; the night announcement goes out at once with
+//   disable_notification true; the day announcement has no flag; nothing is held
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_hours_silence_automatic_messages_but_leave_owner_replies_unchanged() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    let night = instant("2026-12-09T23:00:00+01:00");
+    let day = instant("2026-12-09T10:00:00+01:00");
+    host.notifying_channel_at(&bot, night)
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.sent().await.is_empty());
+
+    bot.queue(vec![owners(10, "Bonjour la nuit")]);
+    host.channel_at(&bot, night).poll_once().await.unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert_eq!(bodies[0]["text"], json!("done"));
+    assert!(
+        bodies[0].get("disable_notification").is_none(),
+        "{:?}",
+        bodies[0]
+    );
+
+    host.failing_run("N").await;
+    host.notifying_channel_at(&bot, night)
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let notice = bodies
+        .iter()
+        .find(|body| body["text"].as_str().unwrap_or("").contains("tri :"))
+        .expect("an episode line");
+    assert_eq!(notice["disable_notification"], json!(true));
+
+    host.succeeding_run("ok-day").await;
+    host.failing_run("D").await;
+    host.notifying_channel_at(&bot, day)
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    assert!(
+        bodies[2].get("disable_notification").is_none(),
+        "{:?}",
+        bodies[2]
+    );
+    host.personas.close().await;
+}
+
+// Given an approved ask workflow whose card is pending, at 23:00 Paris (ordinary and urgent),
+//   at 10:00, across midnight, on a DST change day, and with custom 13:00-14:00 quiet hours
+// When the channel sweeps pending ask cards at each time
+// Then a non-urgent card carries disable_notification true only inside quiet hours, an urgent
+//   card never carries it, and outside the hours no card carries it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_hours_make_non_urgent_ask_cards_silent_and_never_urgent_ones() {
+    let cases = [
+        (
+            "night-ordinary",
+            false,
+            "2026-12-09T23:00:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "night-urgent",
+            true,
+            "2026-12-09T23:00:00+01:00",
+            None,
+            false,
+        ),
+        (
+            "day-ordinary",
+            false,
+            "2026-12-09T10:00:00+01:00",
+            None,
+            false,
+        ),
+        (
+            "midnight-ordinary",
+            false,
+            "2026-12-09T00:30:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "dst-ordinary",
+            false,
+            "2026-10-25T02:30:00+01:00",
+            None,
+            true,
+        ),
+        (
+            "custom-quiet",
+            false,
+            "2026-12-09T13:30:00+01:00",
+            Some(("13:00", "14:00")),
+            true,
+        ),
+        (
+            "custom-awake",
+            false,
+            "2026-12-09T14:00:00+01:00",
+            Some(("13:00", "14:00")),
+            false,
+        ),
+    ];
+    for (tag, urgent, iso, quiet, silent) in cases {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(support::scripted_model().await, None).await;
+        let mut file = json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID});
+        if let Some((start, end)) = quiet {
+            file["quiet_start"] = json!(start);
+            file["quiet_end"] = json!(end);
+        }
+        host.telegram_file(&file);
+        let workflow = format!("choix-{tag}");
+        host.activate(&ask_workflow(&workflow, urgent)).await;
+        let (run_id, state) = host.note_state(&workflow, "R-1", "que faire ?").await;
+        assert_eq!(state, "waiting", "{tag}: {run_id}");
+        host.channel_at(&bot, instant(iso))
+            .with_engine(host.engine.clone())
+            .poll_once()
+            .await
+            .unwrap();
+        let bodies = bot.send_bodies().await;
+        assert_eq!(bodies.len(), 1, "{tag}: {bodies:?}");
+        assert!(
+            bodies[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Une exécution attend"),
+            "{tag}: {:?}",
+            bodies[0]
+        );
+        if silent {
+            assert_eq!(
+                bodies[0]["disable_notification"],
+                json!(true),
+                "{tag}: {:?}",
+                bodies[0]
+            );
+        } else {
+            assert!(
+                bodies[0].get("disable_notification").is_none(),
+                "{tag}: {:?}",
+                bodies[0]
+            );
+        }
+        host.personas.close().await;
+    }
+}
+
+// Given a home with the default digest at 08:00 whose previous day's digest recorded its
+//   baseline, the channel's clock at 07:00 with notify off, then one done task, one blocked task
+//   for Shopper, an automatically started task, one pending card and one failing run
+// When the channel polls at 08:00 the next day, then again later the same day
+// Then one digest is sent with every non-empty section and counts, no task result, description
+//   or block reason, the day recorded once, and the second poll sends nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_morning_digest_reports_done_blocked_pending_problems_and_automatic_tasks() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    host.activate(&dividing_workflow()).await;
+    host.channel_at(&bot, instant("2026-12-08T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "the baseline digest");
+    host.channel_at(&bot, instant("2026-12-09T07:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "nothing before 08:00");
+
+    let done = host.budget_todo("Pay the invoice").await;
+    host.finish_manual_task_with(&done, 0, "RESULT-SECRET")
+        .await;
+    let blocked = host
+        .engine
+        .create_owner_task(
+            assistant_engine::NewTask {
+                title: "Chase the order".into(),
+                description: "DESCRIPTION-SECRET".into(),
+                category: "test".into(),
+                due_at: None,
+                assignee: "persona:shopper".into(),
+                result_request: false,
+            },
+            SystemTime::now(),
+        )
+        .await
+        .unwrap()
+        .item
+        .id;
+    let (lock, started) = host
+        .engine
+        .claim_owner_task(&blocked, 0, "shopper", "manual", Duration::from_secs(60))
+        .await
+        .unwrap()
+        .expect("the blocked task starts");
+    let ended = host
+        .engine
+        .close_delegated_task(
+            &blocked,
+            &lock,
+            started.generation,
+            assistant_engine::DelegationEnd::Blocked {
+                reason: "BLOCK-REASON-SECRET".into(),
+                evidence: vec![],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.item.state, "blocked");
+    let _ = host.board_started_task("Automatic task").await;
+    let pending = ask_workflow("pending-choice", false);
+    let assistant_engine::Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&pending).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the pending workflow was refused");
+    };
+    assert_eq!(card.state, "pending");
+    host.failing_run("N").await;
+
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let text = bodies[1]["text"].as_str().unwrap();
+    assert!(text.starts_with("Résumé du 2026-12-09"), "{text}");
+    assert!(text.contains("Terminé : 1"), "{text}");
+    assert!(text.contains("- Pay the invoice"), "{text}");
+    assert!(text.contains("Bloqué : 1"), "{text}");
+    assert!(text.contains("- Chase the order (shopper)"), "{text}");
+    assert!(text.contains("En attente de votre décision : 1"), "{text}");
+    assert!(text.contains("pending-choice"), "{text}");
+    assert!(text.contains("Problèmes :"), "{text}");
+    assert!(
+        text.contains("tri : 1 exécution(s) en échec depuis"),
+        "{text}"
+    );
+    assert!(text.contains("Tâches automatiques lancées : 1"), "{text}");
+    for hidden in [
+        "RESULT-SECRET",
+        "DESCRIPTION-SECRET",
+        "BLOCK-REASON-SECRET",
+        "manual answer",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    let state = host.state();
+    assert_eq!(state["last_digest_day"], json!("2026-12-09"));
+    assert!(state["last_digest_at"].as_u64().is_some(), "{state}");
+
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 2, "at most once a day");
+    host.personas.close().await;
+}
+
+// Given a home with the default digest and nothing to report
+// When the channel's clock is at 10:00 (the host was down at 08:00)
+// Then the digest is sent at the first poll, headed by that day and saying nothing to report
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_catches_up_same_day_and_says_nothing_when_empty() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let text = bodies[0]["text"].as_str().unwrap();
+    assert_eq!(text, "Résumé du 2026-12-09\n\nRien à signaler depuis hier.");
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-09"));
+    host.personas.close().await;
+}
+
+// Given a state whose last digest was Sunday, the host being down all Monday, and the channel's
+//   clock on Tuesday before 08:00 then at 08:00
+// When the channel polls before 08:00 and then at 08:00
+// Then nothing is sent for the missed Monday, Tuesday's digest is sent once at 08:00, and the
+//   recorded day is Tuesday
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_day_missed_entirely_is_not_sent_late() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        json!({"last_digest_day": "2026-12-07"}).to_string(),
+    )
+    .unwrap();
+    host.channel_at(&bot, instant("2026-12-09T07:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.send_bodies().await.is_empty());
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-07"));
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(
+        bodies[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Résumé du 2026-12-09")
+    );
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-09"));
+    host.personas.close().await;
+}
+
+// Given telegram.json with digest_at null
+// When the channel polls at 10:00
+// Then no digest is ever sent and no digest day is recorded
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_null_digest_at_never_sends_a_digest() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": null}));
+    let done = host.budget_todo("Pay the invoice").await;
+    host.finish_manual_task(&done, 0).await;
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.send_bodies().await.is_empty());
+    assert!(host.state().get("last_digest_day").is_none());
+    host.personas.close().await;
+}
+
+// Given a previous day's digest and seven done tasks, the first titled with a control character
+//   and more than 80 characters
+// When the channel polls at 08:00 the next day
+// Then the digest shows five titles and « … et 2 autres », and the long title is clipped and
+//   control-free
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_lists_five_titles_then_counts_the_rest_and_clips_long_titles() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    host.channel_at(&bot, instant("2026-12-08T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "the baseline digest");
+    let long = format!("bad\ntitle\u{7}{}", "x".repeat(100));
+    let visible: String = long.chars().filter(|c| !c.is_control()).take(80).collect();
+    let first = host.budget_todo(&long).await;
+    host.finish_manual_task_with(&first, 0, "RESULT-SECRET")
+        .await;
+    for n in 1..7 {
+        let id = host.budget_todo(&format!("Tâche {n}")).await;
+        host.finish_manual_task_with(&id, 0, "RESULT-SECRET").await;
+    }
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let text = bodies[1]["text"].as_str().unwrap();
+    assert!(text.contains("Terminé : 7"), "{text}");
+    assert!(text.contains(&visible), "{text}");
+    assert!(text.contains("… et 2 autres"), "{text}");
+    assert!(!text.contains('\u{7}'), "{text}");
+    assert!(!text.contains("bad\n"), "{text}");
+    assert!(!text.contains(&"x".repeat(80)), "{text}");
+    assert!(!text.contains("RESULT-SECRET"), "{text}");
+    host.personas.close().await;
 }
 
 /// A one-shot agent workflow on the owner's notes, for Budget.
@@ -6973,5 +7524,94 @@ async fn a_one_shot_turn_is_held_to_the_models_own_output_limit() {
         requests.iter().all(|r| r["max_tokens"] == 20),
         "{requests:?}"
     );
+    host.personas.close().await;
+}
+
+// Given a home with no previous digest, a done task finished with a private answer, and the
+//   channel's clock three days later
+// When the channel polls at the digest time
+// Then the first digest carries neither the old task's title nor its answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_digest_does_not_report_old_work() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "00:00"}));
+    let id = host.budget_todo("Archive").await;
+    host.finish_manual_task_with(&id, 0, "FAKE_PRIVATE").await;
+    host.notifying_channel_at(&bot, SystemTime::now() + Duration::from_secs(3 * 86400))
+        .poll_once()
+        .await
+        .unwrap();
+    let messages = bot.sent().await;
+    assert!(!messages.join("").contains("FAKE_PRIVATE"));
+    assert!(!messages.join("").contains("Archive"));
+    host.personas.close().await;
+}
+
+// Given notify on and the digest at 23:00, a result-requesting task and an unmarked task both
+//   done with their own answers, and no finished-run cursor yet
+// When the channel polls twice at 23:00
+// Then two silent messages go out, the requested answer appears once and the unmarked one not
+//   at all
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_and_the_digest_are_silent_and_carry_only_the_requested_answer() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true}, "digest_at": "23:00"}));
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        r#"{"offset":4,"notified":[]}"#,
+    )
+    .unwrap();
+    for flagged in [true, false] {
+        let id = host.budget_todo_marked("Same", flagged).await;
+        host.finish_manual_task_with(&id, 0, if flagged { "PUBLIC" } else { "PRIVATE" })
+            .await;
+    }
+    for _ in 0..2 {
+        host.notifying_channel_at(&bot, instant("2026-12-20T23:00:00+01:00"))
+            .poll_once()
+            .await
+            .unwrap();
+    }
+    let messages = bot.send_bodies().await;
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["disable_notification"] == json!(true)),
+        "{messages:?}"
+    );
+    let text = json!(messages).to_string();
+    assert_eq!(text.matches("PUBLIC").count(), 1, "{text}");
+    assert!(!text.contains("PRIVATE"), "{text}");
+    host.personas.close().await;
+}
+
+// Given a forum-only telegram.json with notifications on and the token in the named secret, and
+//   a result-requesting task finished with an answer
+// When the channel polls before and after the task ends
+// Then nothing is sent, since automatic private messages need the private chat
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_private_messages_need_the_private_chat() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID,
+                               "forum": {"chat_id": -1005, "topics": {"3": "budget"}},
+                               "notify": {"enabled": true}}));
+    store_secret(&host.dirs, "telegram_bot_token", BOT_TOKEN);
+    let channel = host
+        .personas
+        .telegram_at(None, &bot.server.uri(), Duration::ZERO)
+        .unwrap()
+        .unwrap()
+        .with_engine(host.engine.clone());
+    channel.poll_once().await.unwrap();
+    let id = host.budget_todo_marked("Private only", true).await;
+    host.finish_manual_task_with(&id, 0, "FAKE_RESULT").await;
+    channel.poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
     host.personas.close().await;
 }

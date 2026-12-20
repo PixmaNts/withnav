@@ -38,6 +38,28 @@ impl QuietHours {
         (start != end).then_some(Self { start, end })
     }
 
+    /// Parses two `HH:MM` local wall-clock times, `start` included and `end` excluded. `None`
+    /// when either is not `HH:MM` or they are equal.
+    pub fn parse(start: &str, end: &str) -> Option<Self> {
+        let parse = |text: &str| -> Option<Time> {
+            let bytes = text.as_bytes();
+            if bytes.len() != 5 || bytes[2] != b':' {
+                return None;
+            }
+            if !bytes
+                .iter()
+                .enumerate()
+                .all(|(at, byte)| at == 2 || byte.is_ascii_digit())
+            {
+                return None;
+            }
+            let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+            let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+            Time::from_hms(hour, minute, 0).ok()
+        };
+        Self::new(parse(start)?, parse(end)?)
+    }
+
     fn contains(&self, wall: Time) -> bool {
         if self.start < self.end {
             self.start <= wall && wall < self.end

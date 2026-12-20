@@ -731,6 +731,19 @@ each role runs on.
 assistant serve                 # adopts the files on the first start, then serves the screen
 ```
 
+- **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
+  a value up to 4 096 bytes) in `config/secrets.json` (mode 0600, written atomically) and never
+  shows it again: the list gives names and when each was set. A configuration names it instead of
+  holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts `{env:NAME}`, and the Telegram
+  bot token is read from the secret `telegram_bot_token` when `ASSISTANT_TELEGRAM_BOT_TOKEN` is
+  unset. A missing secret refuses the server or the channel that names it, naming the secret, never
+  a value. The Coordinator never asks for a secret in the conversation; it points to this screen.
+- **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
+  (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
+  bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
+  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
+  part is shown as not configured.
+
 ## Telegram
 
 Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
@@ -746,7 +759,8 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
     "topics": {"3": "budget", "5": "ops", "7": "shopper"}
   },
   "notify": {"enabled": true, "max_per_hour": 6},
-  "web_url": "https://assistant.example"
+  "web_url": "https://assistant.example",
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
 }
 ```
 
@@ -766,9 +780,28 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
   characters), optional; when set,
   a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
+- `quiet_start`, `quiet_end` (`HH:MM`, Europe/Paris, default 22:00 and 08:00, start included, end
+  excluded): during quiet hours automatic messages (notifications, results, the digest) and
+  non-urgent questions are sent at once but **silently** (Telegram's `disable_notification`); urgent
+  questions still notify; replies to the owner's own messages are unchanged; nothing is held. The
+  engine's question deadline uses the same hours (a non-urgent question asked during quiet hours
+  expires one hour after they end).
+- `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per Paris day at that time the
+  private chat gets a digest built from the assistant's data, without a model: tasks done and
+  blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
+  problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
+  automatic tasks started, or « Rien à signaler depuis hier. ». The first digest after notifications
+  or the digest are switched on only records where things stand (tasks keep no end time, so it
+  cannot tell what ended since yesterday); the next ones report the differences. Each list holds
+  at most five lines (« … et <n> autres »), and the whole digest fits one message. Automatic
+  private messages (notifications, results, the digest) need `chat_id`; a forum-only file sends
+  none. Titles only, never results or data;
+  a time missed while the host was down is caught up the same day, a whole missed day is not sent
+  late. It does not count against `max_per_hour`.
 
 Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
-token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. For a test's local fake Bot API,
+token comes from `ASSISTANT_TELEGRAM_BOT_TOKEN`, or else from the named secret `telegram_bot_token`
+(Administration › Secrets), never from `telegram.json`. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
 (`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
 anything else refuses to start. While `serve` runs, it

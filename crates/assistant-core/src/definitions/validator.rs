@@ -1,7 +1,8 @@
-//! Provisional document-level validation for the workflow schema's supported subset.
+//! Provisional document-level validation for the workflow and source schema subsets.
 
 use super::{
     blocks, declarations, expressions::N0Checker, references, schema_validation, scope, shape,
+    source,
 };
 use crate::n0::{schema, syntax};
 use serde_json::Value;
@@ -75,7 +76,7 @@ pub const MAX_TASK_DATA_FIELDS: usize = 8;
 /// The longest name of a projected field.
 const MAX_TASK_DATA_NAME: usize = 32;
 /// The most containers (arrays or objects) a tool or transform result field may nest.
-const MAX_RESULT_CONTAINERS: usize = 3;
+pub(super) const MAX_RESULT_CONTAINERS: usize = 3;
 
 /// The longest `transform` program text accepted, in bytes. Matches the N1 worker's
 /// `MAX_PROGRAM_BYTES` (`crates/assistant-n1-worker/src/protocol.rs`): its parse and compile run
@@ -104,7 +105,12 @@ pub const DEFAULT_TRANSFORM_MEMORY_BYTES: i64 = 64 * 1024 * 1024;
 /// `DEFAULT_OUTPUT_BYTES` (1 MiB).
 pub const DEFAULT_TRANSFORM_OUTPUT_BYTES: i64 = 1024 * 1024;
 
-fn diag(code: &'static str, path: &str, step: Option<&str>, message: &str) -> shape::Diagnostic {
+pub(super) fn diag(
+    code: &'static str,
+    path: &str,
+    step: Option<&str>,
+    message: &str,
+) -> shape::Diagnostic {
     shape::Diagnostic {
         code,
         path: path.into(),
@@ -117,8 +123,9 @@ fn ptr(path: &str, key: &str) -> String {
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-/// Parse and validate a workflow document. The caller supplies the current approved catalogue and
-/// complete affected workflow graph; no definition hash or storage state is changed here.
+/// Parse and validate a workflow or source document. A workflow is checked against the supplied
+/// catalogue and complete affected workflow graph; a source against its own closed rules. No
+/// definition hash or storage state is changed here.
 pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     validate_deciding_on(bytes, context, super::DEFAULT_DECISION_MODEL)
 }
@@ -137,6 +144,9 @@ pub fn validate_deciding_on(
     let mut errors = schema_validation::validate(&document);
     if !errors.is_empty() {
         return errors;
+    }
+    if document["kind"] == source::KIND {
+        return source::validate(&document);
     }
     if let Some(runs) = document["limits"].get("runs_per_day")
         && !runs
@@ -1246,7 +1256,7 @@ fn task_update(
 
 /// Count the containers (arrays and objects) along a result field's deepest path. Primitives and
 /// optional wrappers add none.
-fn result_containers(ty: &schema::Type) -> usize {
+pub(super) fn result_containers(ty: &schema::Type) -> usize {
     match ty {
         schema::Type::List(item) => 1 + result_containers(item),
         schema::Type::Object(fields) => {

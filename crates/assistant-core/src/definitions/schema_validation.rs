@@ -5,10 +5,18 @@ use super::shape::Diagnostic;
 use serde_json::Value;
 
 const SCHEMA: &str = include_str!("../../schemas/workflow.json");
+const SOURCE_SCHEMA: &str = include_str!("../../schemas/source.json");
 
-/// Validate the bundled provisional schema. Root errors use the empty JSON Pointer.
+/// Validate a bundled provisional definition schema, chosen by the document's top-level `kind`:
+/// `source` documents are closed by the source schema and every other document (including an
+/// unknown kind) by the workflow schema, whose kind constant refuses it as before. Root errors use
+/// the empty JSON Pointer.
 pub fn validate(document: &Value) -> Vec<Diagnostic> {
-    let schema: Value = match serde_json::from_str(SCHEMA) {
+    let text = match document.get("kind").and_then(Value::as_str) {
+        Some("source") => SOURCE_SCHEMA,
+        _ => SCHEMA,
+    };
+    let schema: Value = match serde_json::from_str(text) {
         Ok(schema) => schema,
         Err(_) => return vec![error("", "bundled schema is invalid")],
     };

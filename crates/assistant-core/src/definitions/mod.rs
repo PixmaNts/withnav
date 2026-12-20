@@ -9,6 +9,7 @@ pub mod rights;
 pub mod schema_validation;
 pub mod scope;
 pub mod shape;
+pub mod source;
 pub mod validator;
 
 use crate::canonical::{self, Canonical};

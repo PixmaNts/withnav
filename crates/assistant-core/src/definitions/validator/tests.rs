@@ -3095,3 +3095,170 @@ fn runs_per_day_is_an_optional_bounded_integer() {
         "{errors:?}"
     );
 }
+
+/// A source document: one fixed https feed fetch on a cron schedule whose payload carries a
+/// required string id.
+fn source_document(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let mut document = serde_json::json!({
+        "lang": 1,
+        "kind": "source",
+        "id": "prices",
+        "description": "Reads the published price list",
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.org/feed.json"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "amount": {"type": "number"}
+                },
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    });
+    edit(&mut document);
+    serde_json::to_vec(&document).unwrap()
+}
+
+// Given a source document with a fixed https fetch, a cron schedule, a program and an object payload
+// When it is validated and each field is broken one way at a time
+// Then the valid document passes and each refusal names its own code and pointer
+#[test]
+fn a_source_validates_and_each_refusal_names_its_code_and_path() {
+    assert_eq!(validate(&source_document(|_| {}), &context()), vec![]);
+    type Edit = fn(&mut serde_json::Value);
+    let refusals: [(Edit, &str, &str); 12] = [
+        (
+            |document| document["fetch"]["url"] = serde_json::json!("http://example.org/feed.json"),
+            "source_url_scheme",
+            "/fetch/url",
+        ),
+        (
+            |document| {
+                document["fetch"]["url"] =
+                    serde_json::json!("https://user:secret@example.org/feed.json")
+            },
+            "source_url_userinfo",
+            "/fetch/url",
+        ),
+        (
+            |document| {
+                document["fetch"]["url"] =
+                    serde_json::json!("https://example.org/feed.json#section")
+            },
+            "source_url_fragment",
+            "/fetch/url",
+        ),
+        (
+            |document| document["fetch"]["url"] = serde_json::json!("https:///feed.json"),
+            "source_url",
+            "/fetch/url",
+        ),
+        (
+            |document| {
+                document["fetch"]["url"] =
+                    serde_json::json!(format!("https://example.org/{}", "a".repeat(2030)))
+            },
+            "source_url",
+            "/fetch/url",
+        ),
+        (
+            |document| document["program"] = serde_json::json!("  \n"),
+            "source_program_bounds",
+            "/program",
+        ),
+        (
+            |document| document["event"]["payload"] = serde_json::json!({"type": "string"}),
+            "invalid_event_payload",
+            "/event/payload",
+        ),
+        (
+            |document| document["event"]["id_field"] = serde_json::json!("missing"),
+            "invalid_event_id_field",
+            "/event/id_field",
+        ),
+        (
+            |document| document["event"]["payload"]["required"] = serde_json::json!([]),
+            "invalid_event_id_field",
+            "/event/id_field",
+        ),
+        (
+            |document| document["event"]["id_field"] = serde_json::json!("amount"),
+            "invalid_event_id_field",
+            "/event/id_field",
+        ),
+        (
+            |document| document["schedule"]["expression"] = serde_json::json!("every morning"),
+            "invalid_schedule",
+            "/schedule/expression",
+        ),
+        (
+            |document| document["schedule"]["timezone"] = serde_json::json!("Mars/Olympus"),
+            "invalid_schedule",
+            "/schedule/timezone",
+        ),
+    ];
+    for (edit, code, path) in refusals {
+        let errors = validate(&source_document(edit), &context());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == code && error.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    }
+}
+
+// Given an object event payload whose fields nest arrays and objects
+// When it reaches three containers it validates, and at four it is refused
+#[test]
+fn a_source_payload_nests_at_most_three_containers() {
+    let accepted = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "rows": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"value": {"type": "number"}}}
+            }
+        },
+        "required": ["id"]
+    });
+    assert_eq!(
+        validate(
+            &source_document(|document| document["event"]["payload"] = accepted.clone()),
+            &context()
+        ),
+        vec![]
+    );
+    let too_deep = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "rows": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "inner": {"type": "object", "properties": {}}
+                    }
+                }
+            }
+        },
+        "required": ["id"]
+    });
+    let errors = validate(
+        &source_document(|document| document["event"]["payload"] = too_deep),
+        &context(),
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "event_payload_containers"
+                && error.path == "/event/payload"),
+        "{errors:?}"
+    );
+}

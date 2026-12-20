@@ -10,12 +10,19 @@
 //! `mcp:<server>/<tool>` ([`tool_right`]): a server id never holds `/` (`[a-z0-9_-]`), so the
 //! first `/` after the prefix always ends it, and no declared input is accepted beside it. A
 //! client that does not know the form still sees a right asked for.
+//!
+//! A source holds one right instead: `net:<scheme>://<host>[:<port>]` for the canonical origin of
+//! its fixed fetch URL. The origin is lowercased with the default port omitted, so two spellings
+//! of one origin are one right, and the approval binds exactly that origin (`rights::NET_RIGHT`).
 
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// What starts the right to call one MCP tool.
 pub const TOOL_RIGHT: &str = "mcp:";
+
+/// What starts the right to fetch one source origin: `net:<scheme>://<host>[:<port>]`.
+pub const NET_RIGHT: &str = "net:";
 
 /// Rights the proposed version holds and the base does not (`added`), and the reverse
 /// (`removed`): its declared inputs and the MCP tools it calls. `base` is `None` for a new
@@ -67,8 +74,15 @@ pub fn inputs(definition: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// Every right `definition` holds: its inputs and its tool calls.
+/// Every right `definition` holds: its inputs and its tool calls, or for a source the canonical
+/// origin of its one fixed fetch URL.
 fn rights(definition: &Value) -> BTreeSet<String> {
+    if definition["kind"] == super::source::KIND {
+        return super::source::fetch_origin(definition)
+            .map(|origin| format!("{NET_RIGHT}{origin}"))
+            .into_iter()
+            .collect();
+    }
     let mut rights = inputs(definition);
     rights.extend(
         tools(definition)
@@ -119,6 +133,32 @@ mod tests {
         assert_eq!(
             delta(Some(&base), &new).to_value(),
             json!({"added": ["bank"], "removed": ["calendar"]})
+        );
+    }
+
+    #[test]
+    fn source_rights_name_the_canonical_origin() {
+        let source = |url: &str| json!({"kind": "source", "fetch": {"url": url}});
+        assert_eq!(
+            delta(None, &source("https://example.org/feed.json")).to_value(),
+            json!({"added": ["net:https://example.org"], "removed": []})
+        );
+        assert_eq!(
+            delta(None, &source("https://example.org:8443/feed.json")).to_value(),
+            json!({"added": ["net:https://example.org:8443"], "removed": []})
+        );
+        assert_eq!(
+            delta(None, &source("https://Example.ORG:443/feed.json")).to_value(),
+            json!({"added": ["net:https://example.org"], "removed": []})
+        );
+        let base = source("https://example.org/feed.json");
+        let moved = source("https://Example.org:8443/feed.json");
+        assert_eq!(
+            delta(Some(&base), &moved).to_value(),
+            json!({
+                "added": ["net:https://example.org:8443"],
+                "removed": ["net:https://example.org"]
+            })
         );
     }
 }

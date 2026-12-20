@@ -3223,10 +3223,10 @@ async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the
         "a root parked before publication has no runtime"
     );
     tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::timeout(Duration::from_secs(1), turn)
-        .await
-        .expect("the mission turn did not finish after its opening deadline")
-        .unwrap();
+    // Awaited without a timeout: with the clock paused, tokio jumps to the next timer whenever
+    // the runtime waits on a blocking database call, so any timeout here fired under machine load
+    // (seen twice on 2026-12-19/20 while other builds ran) although the turn was finishing.
+    turn.await.unwrap();
     let listed = json_body(host.read("/api/v1/tasks").await).await;
     let id = listed["items"][0]["id"].as_str().unwrap();
     let task = host.task_detail(id).await;
@@ -5382,6 +5382,197 @@ async fn a_daily_cap_stopping_runs_is_announced_once_per_workflow_and_paris_day(
     );
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await, [line, line]);
+    host.personas.close().await;
+}
+
+/// The line announcing unresolved unknown-outcome tool calls of `workflow`.
+fn unknown_line_text(workflow: &str, count: u64, since: u64) -> String {
+    format!(
+        "{workflow} : {count} appel(s) d'outil à l'issue inconnue depuis {} ; à vérifier dans l'application",
+        paris_minute(since)
+    )
+}
+
+/// Inserts one unresolved unknown-outcome incident of `workflow`, carrying its run in evidence.
+/// The run itself is inserted too so the channel resolves the workflow through the engine.
+fn insert_unknown_effect_incident(host: &Host, workflow: &str, index: usize) -> String {
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let run = format!("event:{index}:{workflow}");
+    db.execute(
+        "INSERT OR IGNORE INTO run(id,workflow_id,definition_version,state,admission_sequence)
+         VALUES (?1,?2,NULL,'stopped',?3)",
+        rusqlite::params![run, workflow, index as i64 + 1],
+    )
+    .unwrap();
+    let effect = format!("tool:{run}:call:0");
+    let id = format!("effect-recovery:{effect}");
+    let evidence = json!([format!("run={run} effect={effect}")]).to_string();
+    db.execute(
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,
+                          creator_kind,required_rights,evidence)
+         VALUES (?1,'Effect outcome unknown','Effect outcome unknown','incident','effect_recovery',
+                 'todo','persona','coordinator','effect_recovery','[]',?2)",
+        rusqlite::params![id, evidence],
+    )
+    .unwrap();
+    id
+}
+
+fn resolve_unknown_incidents(host: &Host, ids: &[String]) {
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    for id in ids {
+        db.execute(
+            "UPDATE task SET state='done', ever_terminal=1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    }
+}
+
+// Given notify already on and unresolved unknown-outcome incidents of two workflows, five for
+//   `veille` and two for `autre`
+// When the channel polls; a sixth `veille` incident appears; the last announcement is made six
+//   hours old; all `veille` incidents are resolved and a new one appears
+// Then the first poll sends one line per workflow with the counts five and two; the sixth sends
+//   nothing new; six hours later one reminder carries six; after resolution nothing is sent
+//   and a new incident opens a fresh line
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unresolved_unknown_effects_are_announced_per_workflow_once_and_reminded() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow_named("veille")).await;
+    host.activate(&dividing_workflow_named("autre")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let mut veille = Vec::new();
+    for index in 0..5 {
+        veille.push(insert_unknown_effect_incident(&host, "veille", index));
+    }
+    for index in 0..2 {
+        insert_unknown_effect_incident(&host, "autre", index);
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let state = host.state();
+    let group_since = |workflow: &str| {
+        state["unknown_incidents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["workflow"] == workflow)
+            .unwrap()["since"]
+            .as_u64()
+            .unwrap()
+    };
+    let veille_since = group_since("veille");
+    let autre_since = group_since("autre");
+    let lines = sent[0].split('\n').collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for expected in [
+        unknown_line_text("veille", 5, veille_since),
+        unknown_line_text("autre", 2, autre_since),
+    ] {
+        assert!(lines.contains(&expected.as_str()), "{lines:?}");
+    }
+
+    veille.push(insert_unknown_effect_incident(&host, "veille", 5));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(
+        bot.sent().await.len(),
+        1,
+        "a new incident of an already announced workflow says nothing"
+    );
+
+    let mut state = host.state();
+    for group in state["unknown_incidents"].as_array_mut().unwrap() {
+        if group["workflow"] == "veille" {
+            group["announced_at"] = json!(0);
+        }
+    }
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1], unknown_line_text("veille", 6, veille_since));
+
+    resolve_unknown_incidents(&host, &veille);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 2, "resolution says nothing");
+    insert_unknown_effect_incident(&host, "veille", 6);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let state = host.state();
+    let new_since = state["unknown_incidents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["workflow"] == "veille")
+        .unwrap()["since"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        sent[2],
+        unknown_line_text("veille", 1, new_since),
+        "a resolved group opens a fresh line when a new incident appears"
+    );
+    host.personas.close().await;
+}
+
+// Given notify on with existing unresolved unknown-outcome incidents before the first poll
+// When the channel first polls, then polls again
+// Then nothing is announced
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_unknown_incidents_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow_named("veille")).await;
+    insert_unknown_effect_incident(&host, "veille", 0);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
+// Given notify on with a web_url and two unresolved incidents of one workflow
+// When the channel polls
+// Then the opening line links to the oldest incident's page in the web app
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_effect_line_links_to_the_oldest_incident_when_web_url_is_set() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "web_url": "https://assistant.example/",
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow_named("veille")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let oldest = insert_unknown_effect_incident(&host, "veille", 0);
+    insert_unknown_effect_incident(&host, "veille", 1);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let since = host.state()["unknown_incidents"][0]["since"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        sent[0],
+        format!(
+            "veille : 2 appel(s) d'outil à l'issue inconnue depuis {} ; https://assistant.example/#taches/{}",
+            paris_minute(since),
+            oldest.replace(':', "%3A")
+        )
+    );
     host.personas.close().await;
 }
 

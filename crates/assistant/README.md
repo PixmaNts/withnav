@@ -773,7 +773,10 @@ It is also told when a workflow is disabled after three failures (`<workflow> d�
 trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
 (once per stop), when a run stays `running` with its claim expired for more than 5 minutes
 (`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
-runs list), when an effect's outcome is unknown (an incident to resolve in the web app), and when
+runs list), when tool calls of a workflow end with an unknown outcome (one line per workflow, `<workflow> :
+<n> appel(s) d'outil à l'issue inconnue depuis <HH:MM>`, a reminder after 6 hours while unresolved;
+an MCP server that refuses the connection counts instead as unavailable, so the run fails and joins
+the failure episode), and when
 a task the board started ends
 (`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
 characters, never its result or data; with `web_url`, the line ends with the task's link instead).

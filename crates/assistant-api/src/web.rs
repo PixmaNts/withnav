@@ -91,8 +91,8 @@ pub struct TaskItem {
     pub revision: u64,
 }
 
-/// `GET /api/v1/auto-tasks`: the configured automatic-start bounds, the live count running
-/// across personas, and one entry per persona the host knows.
+/// `GET /api/v1/auto-tasks`: the configured automatic-start defaults, the live count running
+/// across personas, and one entry per persona the host knows with its resolved limits.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AutoTasksStatus {
     pub per_persona: usize,
@@ -116,6 +116,12 @@ pub struct PersonaAutoTasksStatus {
     pub running: usize,
     /// Automatic starts recorded for it in the current UTC hour.
     pub started_this_hour: usize,
+    /// Concurrent automatic tasks resolved for this persona: its own override where set,
+    /// otherwise the global `per_persona` default.
+    pub concurrent: usize,
+    /// Automatic starts per UTC hour resolved for this persona: its own override where set,
+    /// otherwise the global `per_hour` default.
+    pub per_hour: usize,
 }
 
 /// A passive reminder: it fires once or every `every_minutes`, and each firing leaves a

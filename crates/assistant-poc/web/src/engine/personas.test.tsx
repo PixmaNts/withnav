@@ -60,6 +60,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
     // Shopper's memory is on, the Coordinator's off; automatic tasks start off.
     memory: persona === "shopper",
     auto_tasks: false,
+    auto_tasks_concurrent: null,
+    auto_tasks_per_hour: null,
     auto_tasks_note: "SERVER AUTO-TASKS NOTE IN ENGLISH",
     pending_restart: [],
     ...over,
@@ -95,12 +97,12 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     if (c.path.startsWith("/api/v1/tasks?") || c.path.startsWith("/api/v1/cards?")) return json(200, { items: [], watermark: 0 })
     if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
     if (c.path === "/api/v1/auto-tasks") {
-      const shopper = (saved.shopper ?? viewOf("shopper", revs.shopper)) as { auto_tasks?: boolean }
+      const shopper = (saved.shopper ?? viewOf("shopper", revs.shopper)) as { auto_tasks?: boolean; auto_tasks_concurrent?: number | null; auto_tasks_per_hour?: number | null }
       return json(200, {
         per_persona: 2, total: 4, per_hour: 6, total_running: 1,
         personas: [
-          { persona: "shopper", served: true, on: shopper.auto_tasks === true, paused: false, running: 1, started_this_hour: 2 },
-          { persona: "coordinator", served: false, on: false, paused: true, running: 0, started_this_hour: 0 },
+          { persona: "shopper", served: true, on: shopper.auto_tasks === true, paused: false, running: 1, started_this_hour: 2, concurrent: shopper.auto_tasks_concurrent ?? 2, per_hour: shopper.auto_tasks_per_hour ?? 6 },
+          { persona: "coordinator", served: false, on: false, paused: true, running: 0, started_this_hour: 0, concurrent: 2, per_hour: 6 },
         ],
       })
     }
@@ -144,6 +146,8 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
       }) },
       memory: edit.memory ?? previous.memory,
       auto_tasks: edit.auto_tasks ?? previous.auto_tasks,
+      auto_tasks_concurrent: "auto_tasks_concurrent" in edit ? edit.auto_tasks_concurrent : previous.auto_tasks_concurrent,
+      auto_tasks_per_hour: "auto_tasks_per_hour" in edit ? edit.auto_tasks_per_hour : previous.auto_tasks_per_hour,
       pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
     saved[persona] = view
     const mcpChanged = grants(previous) !== grants(view as ReturnType<typeof viewOf>)
@@ -238,6 +242,46 @@ describe("Personas", () => {
     expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6")
     await goTo("personas/coordinator")
     await waitFor(() => expect(status()?.textContent).toBe("En cours : 0 sur 2 · lancées cette heure : 0 sur 6 · en pause · non servi par cette instance"))
+  })
+
+  it("edits per-persona automatic task limits, clears them to inherit, and shows their resolved status", async () => {
+    host()
+    await open("personas/shopper")
+    const concurrent = await screen.findByLabelText("Tâches simultanées") as HTMLInputElement
+    const hourly = screen.getByLabelText("Tâches par heure") as HTMLInputElement
+    expect(concurrent.value).toBe("")
+    expect(hourly.value).toBe("")
+    const status = () => document.querySelector<HTMLElement>('[data-section="auto-tasks-status"]')
+    await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6"))
+    expect(concurrent.placeholder).toContain("2")
+    expect(hourly.placeholder).toContain("6")
+    fireEvent.change(concurrent, { target: { value: "4" } })
+    fireEvent.change(hourly, { target: { value: "3" } })
+    const bar = screen.getByRole("region", { name: "Modifications non enregistrées" })
+    expect(bar.textContent).toMatch(/tâches simultanées.*tâches par heure/i)
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().auto_tasks_concurrent).toBe(4)
+    expect(lastEdit().auto_tasks_per_hour).toBe(3)
+    await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 4 · lancées cette heure : 2 sur 3"))
+    fireEvent.change(concurrent, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const cleared = lastEdit()
+    expect(cleared.auto_tasks_concurrent).toBeNull()
+    expect("auto_tasks_per_hour" in cleared).toBe(false)
+    await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 3"))
+  })
+
+  it("marks the automatic-tasks section when a limit is refused by the server", async () => {
+    host({ override: (c) => (c.method === "PUT" ? { status: 422, body: { status: 422, code: "definition_invalid", title: "x", errors: [{ code: "definition_invalid", path: "/auto_tasks_per_hour", message: "auto_tasks_per_hour must be an integer from 1 to 100" }] } } : undefined) })
+    await open("personas/shopper")
+    const hourly = await screen.findByLabelText("Tâches par heure")
+    fireEvent.change(hourly, { target: { value: "101" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toMatch(/Modification refusée\/auto_tasks_per_hour : auto_tasks_per_hour must be an integer from 1 to 100/)
+    expect(screen.getByRole("heading", { name: "Tâches automatiques" }).closest("section")!.dataset.invalid).toBe("true")
   })
 
   it("edits the role with a preview, keeps the draft across personas, and saves it whole on its revision", async () => {

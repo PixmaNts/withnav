@@ -131,7 +131,7 @@ export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boole
  */
 export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[]; whole: boolean; offered: string[] | null }
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour"
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
@@ -152,6 +152,10 @@ export type DefinitionView = {
   memory?: boolean
   /** Whether the persona runs the ordinary tasks assigned to it by itself; absent from an older host. */
   auto_tasks?: boolean
+  /** The persona's own concurrent automatic-task limit; null inherits the global default. */
+  auto_tasks_concurrent?: number | null
+  /** The persona's own hourly automatic-start limit; null inherits the global default. */
+  auto_tasks_per_hour?: number | null
   /** The host's own note for the switch; the page shows its French wording instead. */
   auto_tasks_note?: string
   pending_restart: DefinitionField[]
@@ -172,6 +176,10 @@ export type DefinitionEdit = {
   memory?: boolean
   /** Turns automatic tasks on or off; left out, it stays as it is. */
   auto_tasks?: boolean
+  /** Sets the concurrent automatic-task limit; null inherits the default, left out it stays. */
+  auto_tasks_concurrent?: number | null
+  /** Sets the hourly automatic-start limit; null inherits the default, left out it stays. */
+  auto_tasks_per_hour?: number | null
 }
 
 /** One fact the owner asked a persona to remember. */

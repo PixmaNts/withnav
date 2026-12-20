@@ -40,6 +40,10 @@ pub enum DirsError {
     },
 }
 
+/// The largest automatic-task concurrent or hourly bound: settings and persona definitions
+/// accept integers from 1 to this value.
+pub(crate) const AUTO_TASK_BOUND_MAX: usize = 100;
+
 /// The limits on automatic task starts, from `assistant.json`'s optional `auto_tasks` object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AutoTaskSettings {
@@ -117,7 +121,8 @@ pub(crate) fn parse_auto_tasks(
         let Some(value) = map.get(key) else {
             return Ok(default);
         };
-        let message = || format!("auto_tasks.{key} must be an integer from 1 to 100");
+        let message =
+            || format!("auto_tasks.{key} must be an integer from 1 to {AUTO_TASK_BOUND_MAX}");
         match value.as_u64() {
             Some(value @ 1..=100) => usize::try_from(value).map_err(|_| message()),
             _ => Err(message()),

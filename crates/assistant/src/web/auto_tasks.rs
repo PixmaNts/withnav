@@ -34,26 +34,29 @@ pub(super) async fn status(State(state): State<HostState>) -> Response {
     };
     let host = &conversations.host;
     let roster = host.live.current();
+    let limits = host.auto_task_limits(&roster);
     let personas = roster
         .personas()
         .map(|persona| {
             let id = persona.id();
             let counts = counts.personas.get(id);
+            let resolved = limits.resolve(id);
             PersonaAutoTasksStatus {
                 persona: id.to_owned(),
-                served: host.serves(id),
+                served: host.serves_in(&roster, id),
                 on: roster.definition(persona).is_some_and(|d| d.auto_tasks),
                 paused: counts.is_some_and(|counts| counts.paused),
                 running: counts.map_or(0, |counts| counts.running),
                 started_this_hour: counts.map_or(0, |counts| counts.started_this_hour),
+                concurrent: resolved.concurrent,
+                per_hour: resolved.per_hour,
             }
         })
         .collect();
-    let bounds = host.dirs.auto_tasks;
     Json(AutoTasksStatus {
-        per_persona: bounds.per_persona,
-        total: bounds.total,
-        per_hour: bounds.per_hour,
+        per_persona: limits.per_persona,
+        total: limits.total,
+        per_hour: limits.per_hour,
         total_running: counts.total_running,
         personas,
     })
@@ -101,19 +104,13 @@ impl HostState {
             return false;
         };
         let host = Arc::clone(&conversations.host);
-        let bounds = host.dirs.auto_tasks;
-        let personas = host.auto_task_personas();
+        let roster = host.live.current();
+        let limits = host.auto_task_limits(&roster);
+        let personas = host.auto_task_personas_in(&roster);
         let attempt = ulid::Ulid::generate().to_string();
         let (lock, started) = match self
             .engine
-            .claim_auto_task(
-                &personas,
-                bounds.per_persona,
-                bounds.total,
-                bounds.per_hour,
-                &attempt,
-                TURN_TIMEOUT + LEASE_MARGIN,
-            )
+            .claim_auto_task_with_limits(&personas, &limits, &attempt, TURN_TIMEOUT + LEASE_MARGIN)
             .await
         {
             Ok(Some(claimed)) => claimed,

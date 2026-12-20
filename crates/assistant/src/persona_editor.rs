@@ -7,13 +7,13 @@
 //!
 //! When a saved edit takes effect:
 //!
-//! - `description`, `role`, `model`, `access`, the native `tools`, `memory` and `auto_tasks`: at
-//!   the persona's next session (a new conversation, a resumed one, a new child), through
-//!   [`withnav_harness::session::Service::replace_composition`], and for `auto_tasks` read from
-//!   the live definitions at once. A session already running keeps the contract, model and tools
-//!   it was built with, so a running turn never changes under it. A revoked grant still reaches
-//!   every session's next action: the gates read the definitions in effect
-//!   ([`crate::persona_host::LiveRoster`]).
+//! - `description`, `role`, `model`, `access`, the native `tools`, `memory` and `auto_tasks`:
+//!   at the persona's next session (a new conversation, a resumed one, a new child), through
+//!   [`withnav_harness::session::Service::replace_composition`], and for `auto_tasks`,
+//!   `auto_tasks_concurrent` and `auto_tasks_per_hour` read from the live definitions at once.
+//!   A session already running keeps the contract, model and tools it was built with, so a
+//!   running turn never changes under it. A revoked grant still reaches every session's next
+//!   action: the gates read the definitions in effect ([`crate::persona_host::LiveRoster`]).
 //! - `mcp` and `root`: at the next start of the assistant. The persona service's MCP servers
 //!   and its working folder are built once; the view lists such a field in `pending_restart`
 //!   until then. The engine tools read `access` when each session starts.
@@ -140,6 +140,10 @@ pub struct DefinitionView {
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Coordinator created; off by default.
     pub auto_tasks: bool,
+    /// The persona's own concurrent automatic-task limit; `null` inherits the global default.
+    pub auto_tasks_concurrent: Option<usize>,
+    /// The persona's own UTC-hour automatic-start limit; `null` inherits the global default.
+    pub auto_tasks_per_hour: Option<usize>,
     /// What turning automatic tasks on does, for the owner.
     pub auto_tasks_note: &'static str,
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
@@ -254,6 +258,22 @@ pub struct DefinitionEdit {
     /// Turns automatic tasks on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tasks: Option<bool>,
+    /// Sets the persona's concurrent automatic-task limit; `null` inherits the global default,
+    /// absent keeps it as it is.
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_tasks_concurrent: Option<Option<usize>>,
+    /// Sets the persona's UTC-hour automatic-start limit; `null` inherits the global default,
+    /// absent keeps it as it is.
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_tasks_per_hour: Option<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -304,6 +324,17 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer)
+}
+
+/// A field whose absence keeps the current setting while an explicit `null` clears it: the
+/// outer `Option` says `null` was written, the inner one holds the value. A number that does
+/// not fit the bound is still read and refused by the edit's own field check.
+fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// The revision a new persona's edit names: there is no file yet.
@@ -370,6 +401,8 @@ impl DefinitionView {
                 .collect(),
             memory: None,
             auto_tasks: None,
+            auto_tasks_concurrent: None,
+            auto_tasks_per_hour: None,
         }
     }
 }
@@ -394,11 +427,13 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
         mcp: Vec::new(),
         memory: None,
         auto_tasks: None,
+        auto_tasks_concurrent: None,
+        auto_tasks_per_hour: None,
     }
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 11] = [
     "description",
     "role",
     "model",
@@ -408,6 +443,8 @@ const FIELDS: [&str; 9] = [
     "root",
     "memory",
     "auto_tasks",
+    "auto_tasks_concurrent",
+    "auto_tasks_per_hour",
 ];
 
 impl PersonaEditor {
@@ -504,7 +541,10 @@ impl PersonaEditor {
                 }
             }
         }
-        if before.auto_tasks != after.auto_tasks {
+        if before.auto_tasks != after.auto_tasks
+            || before.auto_tasks_concurrent != after.auto_tasks_concurrent
+            || before.auto_tasks_per_hour != after.auto_tasks_per_hour
+        {
             self.core.engine.notify_board_changed();
         }
         Ok(self.render_view(
@@ -734,6 +774,17 @@ impl PersonaEditor {
         let (mcp, mcp_servers) = edit_mcp(before, &edit.mcp, &declared, offers)?;
         crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp, &mcp_servers)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        let auto_tasks = edit.auto_tasks.unwrap_or(before.auto_tasks);
+        let auto_tasks_concurrent = edit_auto_task_limit(
+            "auto_tasks_concurrent",
+            edit.auto_tasks_concurrent,
+            before.auto_tasks_concurrent,
+        )?;
+        let auto_tasks_per_hour = edit_auto_task_limit(
+            "auto_tasks_per_hour",
+            edit.auto_tasks_per_hour,
+            before.auto_tasks_per_hour,
+        )?;
         let mut header = String::new();
         let line = |header: &mut String, key: &str, value: &str| {
             header.push_str(&format!("{key}: {}\n", quoted(value)));
@@ -789,8 +840,14 @@ impl PersonaEditor {
         if edit.memory.unwrap_or(before.memory) {
             header.push_str("memory: true\n");
         }
-        if edit.auto_tasks.unwrap_or(before.auto_tasks) {
+        if auto_tasks {
             header.push_str("auto_tasks: true\n");
+        }
+        if let Some(limit) = auto_tasks_concurrent {
+            header.push_str(&format!("auto_tasks_concurrent: {limit}\n"));
+        }
+        if let Some(limit) = auto_tasks_per_hour {
+            header.push_str(&format!("auto_tasks_per_hour: {limit}\n"));
         }
         let text = format!("---\n{header}---\n{role}\n");
         if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
@@ -855,6 +912,8 @@ impl PersonaEditor {
             pending_restart,
             memory: definition.memory,
             auto_tasks: definition.auto_tasks,
+            auto_tasks_concurrent: definition.auto_tasks_concurrent,
+            auto_tasks_per_hour: definition.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
             applied,
         }
@@ -1158,6 +1217,31 @@ fn edit_mcp(
     Ok((grants, whole))
 }
 
+/// The automatic-task limit an edit writes: absent keeps `before`; `null` inherits the shared
+/// default; a number must be an integer from 1 to [`crate::dirs::AUTO_TASK_BOUND_MAX`].
+fn edit_auto_task_limit(
+    field: &str,
+    edit: Option<Option<usize>>,
+    before: Option<usize>,
+) -> Result<Option<usize>, EditError> {
+    let limit = match edit {
+        Some(limit) => limit,
+        None => before,
+    };
+    if let Some(value) = limit
+        && !(1..=crate::dirs::AUTO_TASK_BOUND_MAX).contains(&value)
+    {
+        return Err(EditError::invalid(
+            field,
+            format!(
+                "{field} must be an integer from 1 to {}",
+                crate::dirs::AUTO_TASK_BOUND_MAX
+            ),
+        ));
+    }
+    Ok(limit)
+}
+
 /// Refuses a written definition that does not read back as the edit asked: the file would say
 /// something else than what the owner saw.
 fn faithful(after: &Definition, edit: &DefinitionEdit) -> Result<(), EditError> {
@@ -1188,6 +1272,8 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
         "auto_tasks" => a.auto_tasks != b.auto_tasks,
+        "auto_tasks_concurrent" => a.auto_tasks_concurrent != b.auto_tasks_concurrent,
+        "auto_tasks_per_hour" => a.auto_tasks_per_hour != b.auto_tasks_per_hour,
         _ => false,
     }
 }

@@ -210,7 +210,10 @@ const ROLE_HINT = "Le contrat du persona : le premier message système de ses no
 const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
-const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""
+const sectionOf = (field: string) => {
+  const section = field.split("/").filter(Boolean)[0] ?? ""
+  return section.startsWith("auto_tasks") ? "auto_tasks" : section
+}
 
 function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRights?: boolean; onUnauthorized: () => void }) {
   useStoreVersion()
@@ -233,6 +236,8 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
   const [autoStatus, setAutoStatus] = useState<AutoTasksStatus | null>(null)
   const autoSwitch = useId()
+  const autoConcurrentId = useId()
+  const autoHourId = useId()
   const refreshAutoStatus = useCallback(async () => {
     try {
       setAutoStatus(await getAutoTasks())
@@ -264,9 +269,12 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
   const dirty = unsavedOf(persona)
   const invalid = notice?.kind === "invalid" ? sectionOf(notice.field) : null
   const autoEntry = autoStatus?.personas.find((entry) => entry.persona === persona)
+  const concurrentLimit = autoEntry?.concurrent ?? autoStatus?.per_persona
+  const hourlyLimit = autoEntry?.per_hour ?? autoStatus?.per_hour
   const autoStatusLine = autoStatus && autoEntry
-    ? `En cours : ${autoEntry.running} sur ${autoStatus.per_persona} · lancées cette heure : ${autoEntry.started_this_hour} sur ${autoStatus.per_hour}${autoEntry.paused ? " · en pause" : ""}${autoEntry.served ? "" : " · non servi par cette instance"}`
+    ? `En cours : ${autoEntry.running} sur ${concurrentLimit} · lancées cette heure : ${autoEntry.started_this_hour} sur ${hourlyLimit}${autoEntry.paused ? " · en pause" : ""}${autoEntry.served ? "" : " · non servi par cette instance"}`
     : null
+  const invalidField = notice?.kind === "invalid" ? notice.field.replace(/^\//, "") : null
 
   const save = async () => {
     store.update(persona, (x) => ({ ...x, saving: true }))
@@ -396,6 +404,25 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
           <label htmlFor={autoSwitch} className="font-medium">Tâches automatiques activées</label>
         </div>
         <p className="m-0 text-meta text-muted-foreground">{AUTO_TASKS_TEXT}</p>
+        <div className="grid max-w-xl gap-3.5 @min-[40rem]:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor={autoConcurrentId}>Tâches simultanées</FieldLabel>
+            <Input id={autoConcurrentId} data-limit="concurrent" type="number" min={1} max={100} step={1} inputMode="numeric"
+              value={draft.autoConcurrent === null ? "" : String(draft.autoConcurrent)} placeholder={autoStatus ? `Défaut : ${autoStatus.per_persona}` : "Défaut global"}
+              aria-invalid={invalidField === "auto_tasks_concurrent" || undefined}
+              onChange={(ev) => { const v = ev.currentTarget.value.trim(); edit((d) => ({ ...d, autoConcurrent: v === "" ? null : Number(v) })) }} />
+            <FieldDescription>Nombre de tâches automatiques de ce persona en cours en même temps (1 à 100). Vide : la limite globale.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={autoHourId}>Tâches par heure</FieldLabel>
+            <Input id={autoHourId} data-limit="hourly" type="number" min={1} max={100} step={1} inputMode="numeric"
+              value={draft.autoPerHour === null ? "" : String(draft.autoPerHour)} placeholder={autoStatus ? `Défaut : ${autoStatus.per_hour}` : "Défaut global"}
+              aria-invalid={invalidField === "auto_tasks_per_hour" || undefined}
+              onChange={(ev) => { const v = ev.currentTarget.value.trim(); edit((d) => ({ ...d, autoPerHour: v === "" ? null : Number(v) })) }} />
+            <FieldDescription>Nombre de démarrages automatiques de ce persona dans l’heure UTC (1 à 100). Vide : la limite globale.</FieldDescription>
+          </Field>
+        </div>
+        <p className="m-0 text-meta text-muted-foreground">Ces limites sont propres à ce persona ; la limite totale en cours reste commune à tous les personas.</p>
         {autoStatusLine && <p data-section="auto-tasks-status" className="m-0 text-meta text-accent-text">{autoStatusLine}</p>}
       </Section>
 

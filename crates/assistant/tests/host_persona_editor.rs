@@ -1951,6 +1951,148 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     host.personas.close().await;
 }
 
+// Given Budget's definition file with other header fields and no automatic-task limits
+// When the owner reads it, sets one limit then both, clears them, makes an unrelated edit and
+//   sends values outside 1 to 100
+// Then the view reports null for inherited limits and the saved numbers, the file gains and
+//   loses only the set lines keeping every other field, invalid values are refused naming their
+//   field without touching the file, and an unrelated edit keeps the limits
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
+    let provider = support::scripted_model().await;
+    let host = Host::with_definitions(provider, None, &[("budget.md", BUDGET_AUTO)]).await;
+    let file = definition_file(&host.dirs.personas_dir, Persona::Budget);
+    let baseline = std::fs::read(&file).unwrap();
+    let view = host.definition().await;
+    assert_eq!(view["auto_tasks_concurrent"], Value::Null, "{view}");
+    assert_eq!(view["auto_tasks_per_hour"], Value::Null, "{view}");
+    assert_eq!(std::fs::read(&file).unwrap(), baseline);
+
+    let mut concurrent = edit_of(&view);
+    concurrent["auto_tasks_concurrent"] = json!(2);
+    let saved = host.save("budget", &concurrent).await;
+    assert_eq!(saved["auto_tasks_concurrent"], json!(2), "{saved}");
+    assert_eq!(saved["auto_tasks_per_hour"], Value::Null, "{saved}");
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks_concurrent"], "restart": []}),
+        "{saved}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("auto_tasks_concurrent: 2\n") && !text.contains("auto_tasks_per_hour"),
+        "{text}"
+    );
+
+    let mut both = edit_of(&saved);
+    both["auto_tasks_per_hour"] = json!(3);
+    let saved = host.save("budget", &both).await;
+    assert_eq!(saved["auto_tasks_concurrent"], json!(2), "{saved}");
+    assert_eq!(saved["auto_tasks_per_hour"], json!(3), "{saved}");
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks_per_hour"], "restart": []}),
+        "{saved}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("auto_tasks_concurrent: 2\nauto_tasks_per_hour: 3\n"),
+        "{text}"
+    );
+
+    let mut clear = edit_of(&saved);
+    clear["auto_tasks_concurrent"] = Value::Null;
+    clear["auto_tasks_per_hour"] = Value::Null;
+    let saved = host.save("budget", &clear).await;
+    assert_eq!(saved["auto_tasks_concurrent"], Value::Null, "{saved}");
+    assert_eq!(saved["auto_tasks_per_hour"], Value::Null, "{saved}");
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks_concurrent", "auto_tasks_per_hour"], "restart": []}),
+        "{saved}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), baseline);
+
+    let mut set = edit_of(&saved);
+    set["auto_tasks_concurrent"] = json!(100);
+    set["auto_tasks_per_hour"] = json!(1);
+    let saved = host.save("budget", &set).await;
+    assert_eq!(saved["auto_tasks_concurrent"], json!(100), "{saved}");
+    assert_eq!(saved["auto_tasks_per_hour"], json!(1), "{saved}");
+
+    let mut unrelated = edit_of(&saved);
+    unrelated["description"] = json!("Budgets du mois");
+    let saved = host.save("budget", &unrelated).await;
+    assert_eq!(saved["auto_tasks_concurrent"], json!(100), "{saved}");
+    assert_eq!(saved["auto_tasks_per_hour"], json!(1), "{saved}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("auto_tasks_concurrent: 100\nauto_tasks_per_hour: 1\n")
+            && text.contains("\"Budgets du mois\""),
+        "{text}"
+    );
+
+    let before = std::fs::read(&file).unwrap();
+    for (field, value) in [
+        ("auto_tasks_concurrent", json!(0)),
+        ("auto_tasks_per_hour", json!(101)),
+        ("auto_tasks_concurrent", json!("2")),
+    ] {
+        let mut invalid = edit_of(&host.definition().await);
+        invalid[field] = value;
+        let response = host.owner("PUT", BUDGET, &invalid).await;
+        let status = response.status();
+        assert!(
+            matches!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+            ),
+            "{field}: {status}"
+        );
+        let body = json_body(response).await;
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            assert_eq!(body["code"], "definition_invalid", "{body}");
+            assert_eq!(
+                body["errors"][0]["path"],
+                json!(format!("/{field}")),
+                "{body}"
+            );
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{field}");
+    }
+    host.personas.close().await;
+}
+
+// Given Budget's definition file overwritten with an invalid automatic-task limit
+// When the owner reads its definition
+// Then the read is refused as unreadable naming the field and the running definition stays
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_definition_file_with_an_invalid_automatic_task_limit_is_unreadable() {
+    let provider = support::scripted_model().await;
+    let host = Host::with_definitions(provider, None, &[("budget.md", BUDGET_AUTO)]).await;
+    let file = definition_file(&host.dirs.personas_dir, Persona::Budget);
+    for line in [
+        "auto_tasks_concurrent: 0\n",
+        "auto_tasks_per_hour: 101\n",
+        "auto_tasks_concurrent: \"2\"\n",
+    ] {
+        let text = BUDGET_AUTO.replace("memory: true\n", &format!("memory: true\n{line}"));
+        std::fs::write(&file, &text).unwrap();
+        let response = host.read(BUDGET).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{line}");
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "definition_unreadable", "{body}");
+        assert!(
+            body["errors"][0]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("1 to 100"),
+            "{body}"
+        );
+    }
+    host.personas.close().await;
+}
+
 const LIBRARIAN: &str = "---\ndescription: Keeps the household's reading notes\ntools:\n  read: true\n  grep: true\n  glob: true\n  tasks_read: true\n---\nYou are the librarian: file and find the owner's reading notes. LIBRARIAN-CONTRACT\n";
 
 fn granted_names(view: &Value) -> Vec<String> {

@@ -365,6 +365,13 @@ when the board changes and at least every 30 seconds, under three bounds read fr
 `assistant.json` (`"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}`, each 1 to 100,
 those defaults when absent): automatic tasks running per persona, in total, and automatic starts
 per persona per UTC hour; a committed start counts even if its conversation then fails to open.
+
+In the persona editor, set « Tâches simultanées » or « Tâches par heure » to override either
+default for that persona (1 to 100). Leave a field blank to inherit its default. For example,
+setting « Tâches simultanées » to 2 lets the persona run two tasks at once, but both still count
+towards the shared `total`. Saving changes affects the next automatic start, not a running turn.
+Setting a limit does not switch automatic tasks on.
+
 Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
 question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
 `task:owner` or `task:auto`; the instruction gives the task's title, description and data, and
@@ -613,7 +620,9 @@ lists the saved fields under `new_conversations` or `restart`.
 
 The view's `auto_tasks` and a `PUT`'s optional `auto_tasks` (absent keeps it) are the persona's
 automatic-task switch, written `auto_tasks: true` in its file and off when absent; it applies at
-once, without a restart (see the board's two ways of running a task above).
+once, without a restart (see the board's two ways of running a task above). The optional
+`auto_tasks_concurrent` and `auto_tasks_per_hour` fields override `per_persona` and `per_hour`.
+Omitting a field in a `PUT` keeps its value; sending `null` restores inheritance.
 
 The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
 switch, written `memory: true` in its file and off when absent. On, the persona's new

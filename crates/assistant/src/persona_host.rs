@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistant_engine::Engine;
+use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::HostComposition;
@@ -631,25 +631,67 @@ impl PersonaHost {
 }
 
 impl HostCore {
-    /// Whether `persona` is served now: its definition is in effect and its service runs.
-    pub(crate) fn serves(&self, persona: &str) -> bool {
-        self.live
-            .current()
+    /// Whether `persona` is served in `roster`: its definition is in effect there and its
+    /// service runs.
+    pub(crate) fn serves_in(&self, roster: &Roster, persona: &str) -> bool {
+        roster
             .persona(persona)
             .is_some_and(|persona| self.services.contains_key(persona))
     }
 
-    /// The ids of the personas served now whose live definition has automatic tasks on.
-    pub(crate) fn auto_task_personas(&self) -> Vec<String> {
+    /// Whether `persona` is served now: its definition is in effect and its service runs.
+    pub(crate) fn serves(&self, persona: &str) -> bool {
         let live = self.live.current();
+        self.serves_in(&live, persona)
+    }
+
+    /// The ids of the personas served in `roster` whose definition has automatic tasks on.
+    pub(crate) fn auto_task_personas_in(&self, roster: &Roster) -> Vec<String> {
         self.services
             .keys()
             .filter(|persona| {
-                live.definition(*persona)
+                roster
+                    .definition(*persona)
                     .is_some_and(|definition| definition.auto_tasks)
             })
             .map(|persona| persona.id().to_owned())
             .collect()
+    }
+
+    /// The ids of the personas served now whose live definition has automatic tasks on.
+    #[cfg(test)]
+    pub(crate) fn auto_task_personas(&self) -> Vec<String> {
+        let live = self.live.current();
+        self.auto_task_personas_in(&live)
+    }
+
+    /// The automatic-task bounds from the shared settings and the per-persona limits in
+    /// `roster`: a persona without an override inherits the shared defaults.
+    pub(crate) fn auto_task_limits(&self, roster: &Roster) -> AutoTaskLimits {
+        let settings = self.dirs.auto_tasks;
+        let personas = roster
+            .personas()
+            .filter_map(|persona| {
+                let definition = roster.definition(persona)?;
+                (definition.auto_tasks_concurrent.is_some()
+                    || definition.auto_tasks_per_hour.is_some())
+                .then(|| {
+                    (
+                        persona.id().to_owned(),
+                        PersonaAutoTaskLimits {
+                            concurrent: definition.auto_tasks_concurrent,
+                            per_hour: definition.auto_tasks_per_hour,
+                        },
+                    )
+                })
+            })
+            .collect();
+        AutoTaskLimits {
+            per_persona: settings.per_persona,
+            total: settings.total,
+            per_hour: settings.per_hour,
+            personas,
+        }
     }
 
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.

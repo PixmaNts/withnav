@@ -454,6 +454,12 @@ pub struct Definition {
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
     /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
+    /// The persona's own concurrent automatic-task limit, from `auto_tasks_concurrent`; `None`
+    /// inherits the shared default from `assistant.json`.
+    pub auto_tasks_concurrent: Option<usize>,
+    /// The persona's own UTC-hour automatic-start limit, from `auto_tasks_per_hour`; `None`
+    /// inherits the shared default from `assistant.json`.
+    pub auto_tasks_per_hour: Option<usize>,
 }
 
 impl Definition {
@@ -888,6 +894,9 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .transpose()
         .map_err(|e| refused("auto_tasks", e.to_string()))?
         .unwrap_or(false);
+    let auto_tasks_concurrent =
+        persona_auto_task_limit(&mut extra, "auto_tasks_concurrent", &refused)?;
+    let auto_tasks_per_hour = persona_auto_task_limit(&mut extra, "auto_tasks_per_hour", &refused)?;
     let mcp_servers: Vec<String> = extra
         .remove("mcp_servers")
         .map(serde_json::from_value)
@@ -904,7 +913,8 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         return Err(refused(
             key,
             "not a persona header field; the fields are description, model, mode, access, \
-             tools, groups, mcp, mcp_servers, memory, auto_tasks and root"
+             tools, groups, mcp, mcp_servers, memory, auto_tasks, auto_tasks_concurrent, \
+             auto_tasks_per_hour and root"
                 .into(),
         ));
     }
@@ -1013,7 +1023,39 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         root,
         memory,
         auto_tasks,
+        auto_tasks_concurrent,
+        auto_tasks_per_hour,
     })
+}
+
+/// The optional positive automatic-task bound `key` in a persona header: absent or blank
+/// inherits the shared default; any other value must be an integer from 1 to
+/// [`crate::dirs::AUTO_TASK_BOUND_MAX`] and is refused naming `key`.
+fn persona_auto_task_limit(
+    extra: &mut BTreeMap<String, serde_json::Value>,
+    key: &str,
+    refused: &impl Fn(&str, String) -> DefinitionError,
+) -> Result<Option<usize>, DefinitionError> {
+    let Some(value) = extra.remove(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let message = || {
+        format!(
+            "{key} must be an integer from 1 to {}",
+            crate::dirs::AUTO_TASK_BOUND_MAX
+        )
+    };
+    let Some(number) = value.as_u64() else {
+        return Err(refused(key, message()));
+    };
+    let value = usize::try_from(number).map_err(|_| refused(key, message()))?;
+    if !(1..=crate::dirs::AUTO_TASK_BOUND_MAX).contains(&value) {
+        return Err(refused(key, message()));
+    }
+    Ok(Some(value))
 }
 
 /// How a conversational persona reports an action it may not take. Every persona of this
@@ -1176,6 +1218,61 @@ mod tests {
                 error.field.as_deref(),
                 Some("auto_tasks"),
                 "{value}: {error}"
+            );
+        }
+    }
+
+    // Given Ops definitions with absent, blank or null automatic-task limits and with valid and
+    //   invalid values at both limit keys
+    // When the roster loads each
+    // Then absent, blank and null inherit the shared defaults (None), 1 and 100 are read, and
+    //   zero, above 100, strings, booleans, fractions and negative numbers refuse their field
+    #[test]
+    fn automatic_task_limits_are_optional_positive_integers() {
+        let file = std::path::Path::new("ops.md");
+        let definition = |header: &str| {
+            parse(
+                &Persona::Ops,
+                file,
+                &format!("---\ndescription: Plans\n{header}---\nPlan.\n"),
+            )
+        };
+        let base = definition("").unwrap();
+        assert_eq!(
+            (base.auto_tasks_concurrent, base.auto_tasks_per_hour),
+            (None, None)
+        );
+        for header in [
+            "auto_tasks_concurrent:\n",
+            "auto_tasks_concurrent: null\n",
+            "auto_tasks_per_hour:\n",
+            "auto_tasks_per_hour: null\n",
+        ] {
+            let parsed = definition(header).unwrap();
+            assert_eq!(
+                (parsed.auto_tasks_concurrent, parsed.auto_tasks_per_hour),
+                (None, None),
+                "{header}"
+            );
+        }
+        let both = definition("auto_tasks_concurrent: 100\nauto_tasks_per_hour: 1\n").unwrap();
+        assert_eq!(both.auto_tasks_concurrent, Some(100));
+        assert_eq!(both.auto_tasks_per_hour, Some(1));
+        for (key, value) in [
+            ("auto_tasks_concurrent", "0"),
+            ("auto_tasks_concurrent", "101"),
+            ("auto_tasks_concurrent", "\"2\""),
+            ("auto_tasks_concurrent", "true"),
+            ("auto_tasks_concurrent", "1.5"),
+            ("auto_tasks_per_hour", "-1"),
+            ("auto_tasks_per_hour", "0"),
+            ("auto_tasks_per_hour", "101"),
+        ] {
+            let error = definition(&format!("{key}: {value}\n")).unwrap_err();
+            assert_eq!(error.field.as_deref(), Some(key), "{key}={value}: {error}");
+            assert!(
+                error.reason.contains("integer from 1 to 100"),
+                "{key}={value}: {error}"
             );
         }
     }

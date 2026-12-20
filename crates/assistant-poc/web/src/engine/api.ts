@@ -39,7 +39,7 @@ export type EngineTaskDetail = EngineTask & {
   wake_reason?: string
 }
 
-/** `GET /api/v1/auto-tasks`: automatic-start bounds and per-persona live counts. */
+/** `GET /api/v1/auto-tasks`: automatic-start defaults, per-persona resolved limits and live counts. */
 export type AutoTasksStatus = {
   per_persona: number
   total: number
@@ -52,6 +52,8 @@ export type AutoTasksStatus = {
     paused: boolean
     running: number
     started_this_hour: number
+    concurrent: number
+    per_hour: number
   }[]
 }
 /** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
@@ -1237,8 +1239,12 @@ export async function getAutoTasks(signal?: AbortSignal): Promise<AutoTasksStatu
     || !Array.isArray(body.personas)) throw new EngineError(200, "réponse illisible")
   const personas = body.personas.map((raw) => {
     if (!isObject(raw) || typeof raw.persona !== "string" || typeof raw.served !== "boolean" || typeof raw.on !== "boolean"
-      || typeof raw.paused !== "boolean" || !count(raw.running) || !count(raw.started_this_hour)) throw new EngineError(200, "réponse illisible")
-    return { persona: raw.persona, served: raw.served, on: raw.on, paused: raw.paused, running: raw.running, started_this_hour: raw.started_this_hour }
+      || typeof raw.paused !== "boolean" || !count(raw.running) || !count(raw.started_this_hour)
+      || !count(raw.concurrent) || !count(raw.per_hour)) throw new EngineError(200, "réponse illisible")
+    return {
+      persona: raw.persona, served: raw.served, on: raw.on, paused: raw.paused, running: raw.running, started_this_hour: raw.started_this_hour,
+      concurrent: raw.concurrent, per_hour: raw.per_hour,
+    }
   })
   return { per_persona: body.per_persona, total: body.total, per_hour: body.per_hour, total_running: body.total_running, personas }
 }

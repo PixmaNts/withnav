@@ -67,11 +67,12 @@ pub(crate) struct AutoTaskCountsRow {
 }
 
 /// The bounds of an automatic start: running automatic tasks across personas, and the
-/// resolved `(concurrent, per_hour)` limits for each persona the claim may take.
+/// resolved `(concurrent, per_hour)` limits by persona id, one entry per persona the claim
+/// may take.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AutoTaskBounds {
     pub total: usize,
-    pub personas: Vec<(String, usize, usize)>,
+    pub personas: BTreeMap<String, (usize, usize)>,
 }
 
 fn lock_owner(session_id: &str) -> String {
@@ -242,7 +243,7 @@ impl Store {
         })
     }
 
-    /// Starts at most one eligible task for the personas in `personas` in one transaction,
+    /// Starts at most one eligible task for the personas in `bounds` in one transaction,
     /// within the global `total` automatic starts running at once and each persona's resolved
     /// concurrent and UTC-hour bounds. A workflow-created task is eligible only when its
     /// workflow asked for an automatic start (`task_auto_start`); every other task carries its
@@ -251,14 +252,13 @@ impl Store {
     /// Nothing is written when no task starts.
     pub(crate) async fn claim_auto_task(
         &self,
-        personas: Vec<String>,
         bounds: AutoTaskBounds,
         attempt: String,
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<Option<AutoTaskClaim>, StoreError> {
         self.write(move |tx| {
-            if personas.is_empty() || attempt.is_empty() || bounds.personas.is_empty() {
+            if attempt.is_empty() || bounds.personas.is_empty() {
                 return Ok(None);
             }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -276,11 +276,8 @@ impl Store {
             if total_running >= total_limit {
                 return Ok(None);
             }
-            let mut unique: Vec<(String, i64, i64)> = Vec::new();
-            for (persona, concurrent, per_hour) in bounds.personas {
-                if unique.iter().any(|(id, _, _)| *id == persona) {
-                    continue;
-                }
+            let mut unique: Vec<(String, i64, i64)> = Vec::with_capacity(bounds.personas.len());
+            for (persona, (concurrent, per_hour)) in bounds.personas {
                 unique.push((
                     persona,
                     i64::try_from(concurrent).map_err(|_| rusqlite::Error::InvalidQuery)?,

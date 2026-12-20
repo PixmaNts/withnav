@@ -24,6 +24,8 @@ export type Draft = {
   mcp: Record<string, ServerDraft>
   memory: boolean
   autoTasks: boolean
+  autoConcurrent: number | null
+  autoPerHour: number | null
 }
 
 const available = (g: DefinitionGroup) => g.tools.filter((t) => t.available).map((t) => t.name)
@@ -36,7 +38,11 @@ export function draftOf(view: DefinitionView): Draft {
   }
   const mcp: Record<string, ServerDraft> = {}
   for (const s of view.mcp.servers) mcp[s.id] = s.whole ? { whole: true, tools: [] } : { whole: false, tools: [...s.granted] }
-  return { description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp, memory: view.memory === true, autoTasks: view.auto_tasks === true }
+  return {
+    description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp,
+    memory: view.memory === true, autoTasks: view.auto_tasks === true,
+    autoConcurrent: view.auto_tasks_concurrent ?? null, autoPerHour: view.auto_tasks_per_hour ?? null,
+  }
 }
 
 export type GroupState = "all" | "some" | "none"
@@ -144,6 +150,8 @@ export function changed(base: Draft, d: Draft): DefinitionField[] {
   if ((d.root ?? null) !== (base.root ?? null)) out.push("root")
   if (d.memory !== base.memory) out.push("memory")
   if (d.autoTasks !== base.autoTasks) out.push("auto_tasks")
+  if ((d.autoConcurrent ?? null) !== (base.autoConcurrent ?? null)) out.push("auto_tasks_concurrent")
+  if ((d.autoPerHour ?? null) !== (base.autoPerHour ?? null)) out.push("auto_tasks_per_hour")
   return out
 }
 
@@ -179,13 +187,16 @@ export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
     }),
     // Sent only when the owner turned it: an edit of anything else never touches the memory switch.
     ...(d.memory !== (view.memory === true) ? { memory: d.memory } : {}),
-    // The same rule for automatic tasks.
+    // The same rule for automatic tasks and their per-persona limits; null clears a limit.
     ...(d.autoTasks !== (view.auto_tasks === true) ? { auto_tasks: d.autoTasks } : {}),
+    ...((d.autoConcurrent ?? null) !== (view.auto_tasks_concurrent ?? null) ? { auto_tasks_concurrent: d.autoConcurrent } : {}),
+    ...((d.autoPerHour ?? null) !== (view.auto_tasks_per_hour ?? null) ? { auto_tasks_per_hour: d.autoPerHour } : {}),
   }
 }
 
 /** The field names as the owner reads them. */
 export const FIELD_FR: Record<DefinitionField, string> = {
   description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire", auto_tasks: "tâches automatiques",
+  auto_tasks_concurrent: "tâches simultanées", auto_tasks_per_hour: "tâches par heure",
 }
 export const fieldsFr = (fields: DefinitionField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")

@@ -226,10 +226,13 @@ fn auto_hold(
     if !task.required_rights.is_empty() {
         return Some("required_rights");
     }
-    let Some(host) = host.filter(|host| host.serves(persona)) else {
+    let Some(host) = host else {
         return Some("not_served");
     };
     let roster = host.live.current();
+    if !host.serves_in(&roster, persona) {
+        return Some("not_served");
+    }
     let on = roster
         .persona(persona)
         .and_then(|persona| roster.definition(persona))
@@ -241,17 +244,9 @@ fn auto_hold(
     if persona_counts.is_some_and(|counts| counts.paused) {
         return Some("paused");
     }
-    let bounds = host.dirs.auto_tasks;
-    if counts.total_running >= bounds.total {
-        return Some("total_bound");
-    }
-    let running = persona_counts.map_or(0, |counts| counts.running);
-    if running >= bounds.per_persona {
-        return Some("persona_busy");
-    }
-    let started_this_hour = persona_counts.map_or(0, |counts| counts.started_this_hour);
-    if started_this_hour >= bounds.per_hour {
-        return Some("hourly_bound");
+    let limits = host.auto_task_limits(&roster);
+    if let Some(reason) = counts.wait_reason(persona, &limits) {
+        return Some(reason.code());
     }
     Some("queued")
 }

@@ -4934,10 +4934,10 @@ async fn quiet_hours_make_non_urgent_ask_cards_silent_and_never_urgent_ones() {
     }
 }
 
-// Given a home with the default digest at 08:00, the channel's clock at 07:00 with notify off,
-//   then one done task, one blocked task for Shopper, an automatically started task, one pending
-//   card and one failing run
-// When the channel polls at 08:00, then again later the same day
+// Given a home with the default digest at 08:00 whose previous day's digest recorded its
+//   baseline, the channel's clock at 07:00 with notify off, then one done task, one blocked task
+//   for Shopper, an automatically started task, one pending card and one failing run
+// When the channel polls at 08:00 the next day, then again later the same day
 // Then one digest is sent with every non-empty section and counts, no task result, description
 //   or block reason, the day recorded once, and the second poll sends nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4947,12 +4947,18 @@ async fn the_morning_digest_reports_done_blocked_pending_problems_and_automatic_
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
                                "digest_at": "08:00"}));
     host.activate(&dividing_workflow()).await;
+    host.channel_at(&bot, instant("2026-12-08T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "the baseline digest");
     host.channel_at(&bot, instant("2026-12-09T07:00:00+01:00"))
         .with_engine(host.engine.clone())
         .poll_once()
         .await
         .unwrap();
-    assert!(bot.send_bodies().await.is_empty());
+    assert_eq!(bot.send_bodies().await.len(), 1, "nothing before 08:00");
 
     let done = host.budget_todo("Pay the invoice").await;
     host.finish_manual_task_with(&done, 0, "RESULT-SECRET")
@@ -5014,8 +5020,8 @@ async fn the_morning_digest_reports_done_blocked_pending_problems_and_automatic_
         .await
         .unwrap();
     let bodies = bot.send_bodies().await;
-    assert_eq!(bodies.len(), 1, "{bodies:?}");
-    let text = bodies[0]["text"].as_str().unwrap();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let text = bodies[1]["text"].as_str().unwrap();
     assert!(text.starts_with("Résumé du 2026-12-09"), "{text}");
     assert!(text.contains("Terminé : 1"), "{text}");
     assert!(text.contains("- Pay the invoice"), "{text}");
@@ -5046,7 +5052,7 @@ async fn the_morning_digest_reports_done_blocked_pending_problems_and_automatic_
         .poll_once()
         .await
         .unwrap();
-    assert_eq!(bot.send_bodies().await.len(), 1, "at most once a day");
+    assert_eq!(bot.send_bodies().await.len(), 2, "at most once a day");
     host.personas.close().await;
 }
 
@@ -5133,8 +5139,9 @@ async fn a_null_digest_at_never_sends_a_digest() {
     host.personas.close().await;
 }
 
-// Given seven done tasks, the first titled with a control character and more than 80 characters
-// When the channel polls at 08:00
+// Given a previous day's digest and seven done tasks, the first titled with a control character
+//   and more than 80 characters
+// When the channel polls at 08:00 the next day
 // Then the digest shows five titles and « … et 2 autres », and the long title is clipped and
 //   control-free
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5143,6 +5150,12 @@ async fn the_digest_lists_five_titles_then_counts_the_rest_and_clips_long_titles
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
                                "digest_at": "08:00"}));
+    host.channel_at(&bot, instant("2026-12-08T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "the baseline digest");
     let long = format!("bad\ntitle\u{7}{}", "x".repeat(100));
     let visible: String = long.chars().filter(|c| !c.is_control()).take(80).collect();
     let first = host.budget_todo(&long).await;
@@ -5158,8 +5171,8 @@ async fn the_digest_lists_five_titles_then_counts_the_rest_and_clips_long_titles
         .await
         .unwrap();
     let bodies = bot.send_bodies().await;
-    assert_eq!(bodies.len(), 1, "{bodies:?}");
-    let text = bodies[0]["text"].as_str().unwrap();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let text = bodies[1]["text"].as_str().unwrap();
     assert!(text.contains("Terminé : 7"), "{text}");
     assert!(text.contains(&visible), "{text}");
     assert!(text.contains("… et 2 autres"), "{text}");
@@ -7511,5 +7524,94 @@ async fn a_one_shot_turn_is_held_to_the_models_own_output_limit() {
         requests.iter().all(|r| r["max_tokens"] == 20),
         "{requests:?}"
     );
+    host.personas.close().await;
+}
+
+// Given a home with no previous digest, a done task finished with a private answer, and the
+//   channel's clock three days later
+// When the channel polls at the digest time
+// Then the first digest carries neither the old task's title nor its answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_digest_does_not_report_old_work() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "00:00"}));
+    let id = host.budget_todo("Archive").await;
+    host.finish_manual_task_with(&id, 0, "FAKE_PRIVATE").await;
+    host.notifying_channel_at(&bot, SystemTime::now() + Duration::from_secs(3 * 86400))
+        .poll_once()
+        .await
+        .unwrap();
+    let messages = bot.sent().await;
+    assert!(!messages.join("").contains("FAKE_PRIVATE"));
+    assert!(!messages.join("").contains("Archive"));
+    host.personas.close().await;
+}
+
+// Given notify on and the digest at 23:00, a result-requesting task and an unmarked task both
+//   done with their own answers, and no finished-run cursor yet
+// When the channel polls twice at 23:00
+// Then two silent messages go out, the requested answer appears once and the unmarked one not
+//   at all
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_and_the_digest_are_silent_and_carry_only_the_requested_answer() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true}, "digest_at": "23:00"}));
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        r#"{"offset":4,"notified":[]}"#,
+    )
+    .unwrap();
+    for flagged in [true, false] {
+        let id = host.budget_todo_marked("Same", flagged).await;
+        host.finish_manual_task_with(&id, 0, if flagged { "PUBLIC" } else { "PRIVATE" })
+            .await;
+    }
+    for _ in 0..2 {
+        host.notifying_channel_at(&bot, instant("2026-12-20T23:00:00+01:00"))
+            .poll_once()
+            .await
+            .unwrap();
+    }
+    let messages = bot.send_bodies().await;
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["disable_notification"] == json!(true)),
+        "{messages:?}"
+    );
+    let text = json!(messages).to_string();
+    assert_eq!(text.matches("PUBLIC").count(), 1, "{text}");
+    assert!(!text.contains("PRIVATE"), "{text}");
+    host.personas.close().await;
+}
+
+// Given a forum-only telegram.json with notifications on and the token in the named secret, and
+//   a result-requesting task finished with an answer
+// When the channel polls before and after the task ends
+// Then nothing is sent, since automatic private messages need the private chat
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_private_messages_need_the_private_chat() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID,
+                               "forum": {"chat_id": -1005, "topics": {"3": "budget"}},
+                               "notify": {"enabled": true}}));
+    store_secret(&host.dirs, "telegram_bot_token", BOT_TOKEN);
+    let channel = host
+        .personas
+        .telegram_at(None, &bot.server.uri(), Duration::ZERO)
+        .unwrap()
+        .unwrap()
+        .with_engine(host.engine.clone());
+    channel.poll_once().await.unwrap();
+    let id = host.budget_todo_marked("Private only", true).await;
+    host.finish_manual_task_with(&id, 0, "FAKE_RESULT").await;
+    channel.poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
     host.personas.close().await;
 }

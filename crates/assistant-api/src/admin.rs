@@ -272,13 +272,17 @@ pub struct AdminSettingsState {
 }
 
 /// A settings write: the revision read and both sections. The Telegram part is `null` until
-/// `config/telegram.json` exists.
+/// `config/telegram.json` exists. `applies` may be sent back when the document read from
+/// [`AdminSettingsState`] is written as is; it is ignored since a save always applies at the
+/// next start.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminSettingsWrite {
     pub revision: String,
     pub telegram: Option<AdminTelegramSettings>,
     pub auto_tasks: AdminAutoTaskSettings,
+    #[serde(default)]
+    pub applies: Option<String>,
 }
 
 /// The outcome of a key write: the new state, never the key.

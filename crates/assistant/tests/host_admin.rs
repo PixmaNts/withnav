@@ -991,7 +991,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
 // Given an owner's paired browser and a home with telegram.json
 // When a settings write names a bad HH:MM time, equal quiet bounds, a bad bound, web address or
 //   automatic-task value, or sends the wrong telegram shape
-// Then each is refused 422 naming its field and nothing is written
+// Then each is refused 400 naming its field and nothing is written
 #[tokio::test]
 async fn settings_refuse_an_invalid_value_naming_its_field() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
@@ -1058,11 +1058,7 @@ async fn settings_refuse_an_invalid_value_naming_its_field() {
                 Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
             )
             .await;
-        assert_eq!(
-            response.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{path}"
-        );
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         let problem = body(response).await;
         assert_eq!(problem["code"], json!("invalid"), "{problem}");
         let finding = problem["errors"]
@@ -1089,7 +1085,7 @@ async fn settings_refuse_an_invalid_value_naming_its_field() {
 // Given an owner's paired browser and a home without telegram.json
 // When a settings write names a Telegram object, the bearer reads or writes settings, or a second
 //   write names the revision the first one replaced
-// Then the object is refused 422, the bearer gets 403 owner_only, and the stale write gets 409
+// Then the object is refused 400, the bearer gets 403 owner_only, and the stale write gets 409
 //   settings_changed with the files unchanged
 #[tokio::test]
 async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_stale_revision() {
@@ -1114,7 +1110,7 @@ async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_sta
             Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let problem = body(refused).await;
     assert_eq!(problem["errors"][0]["path"], json!("/telegram"));
 
@@ -1188,4 +1184,105 @@ async fn a_write_without_a_revision_is_malformed() {
         !write.models.is_empty(),
         "the imported catalogue holds the file's models"
     );
+}
+
+// Given an owner's home with a stored named secret, invalid secret writes, bearer calls, and a
+//   Telegram file whose settings are read then written at the revision read
+// When the owner tries each route
+// Then invalid names and values change nothing and echo no value, the bearer gets 403, the
+//   settings write at the old revision gets 409 leaving the file as saved, and the other fields
+//   of telegram.json survive
+#[tokio::test]
+async fn secret_and_settings_writes_hold_their_files_and_revisions() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let config = home.dirs().config_dir.clone();
+    let store = config.join("secrets.json");
+    let secrets = "/api/v1/admin/secrets";
+    let name = format!("{secrets}/{}", "a".repeat(40));
+    let secret = "é".repeat(2048);
+    let stored = home
+        .owner(&cookie, "PUT", &name, Some(json!({"value": secret})))
+        .await;
+    assert_eq!(stored.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let before = std::fs::read(&store).unwrap();
+    for (path, invalid) in [
+        ("..", "a".to_owned()),
+        ("x%2Fy", "a".to_owned()),
+        ("%EF%BC%8F", "a".to_owned()),
+        ("a", String::new()),
+        ("a", format!("{secret}x")),
+    ] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("{secrets}/{path}"),
+                Some(json!({"value": invalid})),
+            )
+            .await;
+        assert!(response.status().is_client_error(), "{path}");
+        let answer = body(response).await;
+        assert!(!answer.to_string().contains(&secret), "{answer}");
+        assert_eq!(std::fs::read(&store).unwrap(), before, "{path}");
+    }
+    assert_eq!(
+        home.bearer("GET", secrets, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.bearer("DELETE", &name, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+
+    let settings = "/api/v1/admin/settings";
+    let telegram = config.join("telegram.json");
+    std::fs::write(&telegram, r#"{"owner_user_id":7,"chat_id":7}"#).unwrap();
+    let mut document = body(home.read(&cookie, settings).await).await;
+    assert!(!document.to_string().contains(&secret));
+    document.as_object_mut().unwrap().remove("applies");
+    document["telegram"]["quiet_start"] = json!("00:01");
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document.clone()))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let saved = std::fs::read(&telegram).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["chat_id"],
+        json!(7)
+    );
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read(&telegram).unwrap(), saved);
+}
+
+// Given a home and a settings document read from the route
+// When the read document is written back as is, then written with an invalid bound
+// Then the read document is accepted and the invalid write is refused as 400
+#[tokio::test]
+async fn settings_accept_the_document_read_and_refuse_invalid_fields_as_bad_request() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let settings = "/api/v1/admin/settings";
+    let mut document = body(home.read(&cookie, settings).await).await;
+    let same = home
+        .owner(&cookie, "PUT", settings, Some(document.clone()))
+        .await;
+    assert_eq!(same.status(), StatusCode::OK);
+    document.as_object_mut().unwrap().remove("applies");
+    document["auto_tasks"]["per_hour"] = json!(0);
+    let bad = home.owner(&cookie, "PUT", settings, Some(document)).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }

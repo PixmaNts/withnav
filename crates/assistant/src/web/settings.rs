@@ -34,8 +34,8 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
 }
 
 /// `PUT /api/v1/admin/settings`: replace both sections at the revision read. A bad field is
-/// `422 invalid` naming it, a moved revision `409 settings_changed`; the files are written
-/// atomically.
+/// `400 invalid` naming it, a moved revision `409 settings_changed`; both files are written
+/// together, so a failure of the second leaves the first unchanged.
 pub(super) async fn put(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
@@ -68,7 +68,7 @@ pub(super) async fn put(
             }],
         ),
         Ok(SettingsWriteOutcome::Refused(errors)) => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
         Err(error) => {
             tracing::error!(%error, "writing the owner's settings failed");

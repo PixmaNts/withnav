@@ -169,3 +169,36 @@ async fn a_task_step_send_result_outside_telegram_is_refused() {
         );
     }
 }
+
+// Given workflows whose task creation names the literal telegram, leaves it unset, or names it
+//   with trailing whitespace
+// When each workflow is proposed and the first two run on an owner's note
+// Then the mark follows only the literal telegram and the padded value is refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_result_request_is_marked_only_by_the_literal_telegram() {
+    let (_dir, _clock, engine) = fresh();
+    for (name, flag) in [("listed", Some("telegram")), ("local", None)] {
+        propose(&engine, &note_workflow(name, "persona:budget", flag), true).await;
+        let run = started(
+            engine
+                .run_owner_note(name, "ref", "send_result: telegram", None)
+                .await
+                .unwrap(),
+        );
+        let id = format!("run:{}:started:0", run.run_id);
+        let detail = serde_json::to_value(engine.task(&id).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            detail["result_request"].as_bool().unwrap_or(false),
+            flag.is_some(),
+            "{name}: {detail}"
+        );
+    }
+    let bad = note_workflow("bad", "persona:budget", Some("telegram "));
+    assert!(matches!(
+        engine
+            .propose_workflow(serde_json::to_vec(&bad).unwrap())
+            .await
+            .unwrap(),
+        Proposal::Invalid(_)
+    ));
+}

@@ -5,9 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use assistant_api::admin::AdminSecret;
 use serde::{Deserialize, Serialize};
+
+/// Serializes every read-modify-write of the store so two concurrent writes cannot lose one
+/// another's change between the load and the atomic save.
+static STORE_WRITES: Mutex<()> = Mutex::new(());
 
 /// The store's file name, in the assistant's configuration directory.
 pub const FILE: &str = "secrets.json";
@@ -96,6 +101,7 @@ pub fn set(config_dir: &Path, name: &str, value: &str) -> Result<(), SecretError
     if !valid_value(value) {
         return Err(SecretError::InvalidValue);
     }
+    let _write = STORE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(config_dir);
     let mut secrets = load(&file)?;
     secrets.insert(
@@ -113,6 +119,7 @@ pub fn remove(config_dir: &Path, name: &str) -> Result<bool, SecretError> {
     if !valid_name(name) {
         return Err(SecretError::InvalidName);
     }
+    let _write = STORE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(config_dir);
     let mut secrets = load(&file)?;
     if secrets.remove(name).is_none() {
@@ -170,10 +177,20 @@ fn load(file: &Path) -> Result<BTreeMap<String, Stored>, SecretError> {
     }
     let text = std::fs::read_to_string(file)
         .map_err(|error| SecretError::Store(format!("cannot read {}: {error}", file.display())))?;
+    // serde's own message can quote the value it rejected; report only where parsing failed and
+    // what kind of failure it was, never the input.
     let body: FileBody = serde_json::from_str(&text).map_err(|error| {
+        let category = match error.classify() {
+            serde_json::error::Category::Io => "io",
+            serde_json::error::Category::Syntax => "syntax",
+            serde_json::error::Category::Data => "data",
+            serde_json::error::Category::Eof => "eof",
+        };
         SecretError::Store(format!(
-            "{} is not a valid secret store: {error}",
-            file.display()
+            "{} is not a valid secret store: {category} at line {}, column {}",
+            file.display(),
+            error.line(),
+            error.column()
         ))
     })?;
     if body.version != VERSION {

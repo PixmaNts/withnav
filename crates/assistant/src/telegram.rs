@@ -201,6 +201,8 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 const DIGEST_TITLES: usize = 5;
 /// The most characters of one title in a digest.
 const DIGEST_TITLE_CHARS: usize = 80;
+/// The longest digest, so it always goes out as one Telegram message.
+const DIGEST_MAX_CHARS: usize = 3500;
 
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
@@ -813,6 +815,9 @@ impl PersonaHost {
                  {TOKEN_SECRET} is set"
             ));
         };
+        if config.private_chat.is_none() && (config.notify.enabled || config.digest_at.is_some()) {
+            tracing::warn!("notifications need chat_id");
+        }
         let client = reqwest::Client::builder()
             .timeout(poll + Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
@@ -1194,6 +1199,9 @@ impl Inner {
     }
 
     async fn notify_once(&self) -> Result<(), ChannelError> {
+        let Some(private_chat) = self.config.private_chat else {
+            return Ok(());
+        };
         let notify = self.config.notify;
         // The digest reads the same open episodes and unknown-outcome groups, so they are kept
         // current when the digest is configured even if notifications are off; nothing is sent
@@ -1431,7 +1439,7 @@ impl Inner {
         if notify.enabled {
             for text in outgoing {
                 let target = Target {
-                    chat_id: self.config.owner_user_id,
+                    chat_id: private_chat,
                     topic: None,
                 };
                 self.send_automatic(&target, &text).await?;
@@ -1450,6 +1458,9 @@ impl Inner {
     }
 
     async fn digest_once(&self) -> Result<(), ChannelError> {
+        let Some(private_chat) = self.config.private_chat else {
+            return Ok(());
+        };
         let Some(at) = self.config.digest_at.as_deref() else {
             return Ok(());
         };
@@ -1470,6 +1481,7 @@ impl Inner {
         }
         let web_url = self.config.web_url.clone();
         let previous = DigestPrevious {
+            has_snapshot: snapshot.last_digest_day.is_some() || snapshot.last_digest_at.is_some(),
             tasks: snapshot.digest_tasks.clone(),
             workflows: snapshot.digest_workflows.clone(),
             episodes: snapshot.episodes.clone(),
@@ -1508,7 +1520,7 @@ impl Inner {
             return Ok(());
         };
         let target = Target {
-            chat_id: self.config.owner_user_id,
+            chat_id: private_chat,
             topic: None,
         };
         self.send_automatic(&target, &message).await?;
@@ -2131,6 +2143,7 @@ struct DigestBuilt {
 }
 
 struct DigestPrevious {
+    has_snapshot: bool,
     tasks: BTreeMap<String, DigestTaskMark>,
     workflows: BTreeMap<String, String>,
     episodes: Vec<Episode>,
@@ -2146,6 +2159,7 @@ fn build_digest(
     day: &str,
     now_secs: u64,
 ) -> Result<DigestBuilt, ChannelError> {
+    let has_snapshot = previous.has_snapshot;
     let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
     let mut tasks = all_tasks(engine).map_err(&failed)?;
     tasks.reverse();
@@ -2161,7 +2175,7 @@ fn build_digest(
         };
         let previous_task = previous.tasks.get(&task.id);
         let changed = previous_task != Some(&mark);
-        if task.kind == "task" {
+        if has_snapshot && task.kind == "task" {
             if changed {
                 match task.state.as_str() {
                     "done" => done.push(task.title.clone()),
@@ -2184,16 +2198,21 @@ fn build_digest(
         }
         task_marks.insert(task.id, mark);
     }
-    let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
-    pending_cards.reverse();
-    let pending: Vec<String> = pending_cards.iter().map(card_digest_title).collect();
+    let pending: Vec<String> = if has_snapshot {
+        let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
+        pending_cards.reverse();
+        pending_cards.iter().map(card_digest_title).collect()
+    } else {
+        Vec::new()
+    };
     let mut workflows = all_workflows(engine).map_err(&failed)?;
     workflows.sort_by(|left, right| left.id.cmp(&right.id));
     let mut workflow_marks = BTreeMap::new();
     let mut disabled = Vec::new();
     for workflow in workflows {
         let state = workflow.state;
-        if matches!(state.as_str(), "disabled" | "invalid")
+        if has_snapshot
+            && matches!(state.as_str(), "disabled" | "invalid")
             && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
         {
             disabled.push(workflow.id.clone());
@@ -2201,26 +2220,28 @@ fn build_digest(
         workflow_marks.insert(workflow.id, state);
     }
     let mut problems = Vec::new();
-    if previous.episodes.is_empty() {
-        for episode in open_episodes(engine, now_secs)? {
-            problems.push(episode_line(&episode));
+    if has_snapshot {
+        if previous.episodes.is_empty() {
+            for episode in open_episodes(engine, now_secs)? {
+                problems.push(episode_line(&episode));
+            }
+        } else {
+            for episode in &previous.episodes {
+                problems.push(episode_line(episode));
+            }
         }
-    } else {
-        for episode in &previous.episodes {
-            problems.push(episode_line(episode));
+        for group in &previous.unknown {
+            problems.push(unknown_line(group, None));
         }
-    }
-    for group in &previous.unknown {
-        problems.push(unknown_line(group, None));
-    }
-    for run in engine.stalled_runs().map_err(&failed)? {
-        let since = run
-            .claim_expiry
-            .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
-        problems.push(stalled_run_line(&run.workflow_id, since));
-    }
-    for workflow in &disabled {
-        problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
+        for run in engine.stalled_runs().map_err(&failed)? {
+            let since = run
+                .claim_expiry
+                .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
+            problems.push(stalled_run_line(&run.workflow_id, since));
+        }
+        for workflow in &disabled {
+            problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
+        }
     }
     let message = render_digest(
         day, &done, &blocked, &pending, &problems, automatic, web_url,
@@ -2278,27 +2299,43 @@ fn render_digest(
     }
     if !problems.is_empty() {
         let mut section = "Problèmes :".to_owned();
-        for line in problems {
+        for line in problems.iter().take(DIGEST_TITLES) {
             section.push_str(&format!("\n- {line}"));
+        }
+        if problems.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", problems.len() - DIGEST_TITLES));
         }
         sections.push(section);
     }
     if automatic > 0 {
         sections.push(format!("Tâches automatiques lancées : {automatic}"));
     }
+    let tail = web_url.map(|url| format!("\n\n{url}")).unwrap_or_default();
+    let tail_chars = tail.chars().count();
     let mut message = format!("Résumé du {day}");
     if sections.is_empty() {
         message.push_str("\n\nRien à signaler depuis hier.");
     } else {
         for section in sections {
-            message.push_str("\n\n");
-            message.push_str(&section);
+            let addition = format!("\n\n{section}");
+            if message.chars().count() + addition.chars().count() + tail_chars <= DIGEST_MAX_CHARS {
+                message.push_str(&addition);
+            } else {
+                let used = message.chars().count() + tail_chars;
+                let available = DIGEST_MAX_CHARS.saturating_sub(used);
+                if available >= 3 {
+                    let content = available - 3;
+                    message.push_str("\n\n");
+                    if content > 0 {
+                        message.extend(section.chars().take(content));
+                    }
+                    message.push('…');
+                }
+                break;
+            }
         }
     }
-    if let Some(url) = web_url {
-        message.push_str("\n\n");
-        message.push_str(url);
-    }
+    message.push_str(&tail);
     message
 }
 
@@ -3485,6 +3522,115 @@ mod tests {
         assert_eq!(
             recoveries.iter().map(recovery_line).collect::<Vec<_>>(),
             ["tri fonctionne de nouveau"]
+        );
+    }
+
+    // Given a secret store whose file holds a value of the wrong shape
+    // When the store is listed
+    // Then the error names the file's structure and where parsing stopped, never the value
+    #[test]
+    fn a_secret_store_error_never_carries_what_the_file_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        crate::secrets::set(p, "a", "FAKE_SENTINEL_930").unwrap();
+        std::fs::write(
+            crate::secrets::path(p),
+            r#"{"version":1,"secrets":{"a":"FAKE_SENTINEL_930"}}"#,
+        )
+        .unwrap();
+        let error = crate::secrets::list(p).err().unwrap().to_string();
+        assert!(!error.contains("FAKE_SENTINEL_930"), "{error}");
+        assert!(error.contains("line 1"), "{error}");
+        assert!(error.contains("column"), "{error}");
+    }
+
+    // Given telegram.json still naming notify.results, an MCP declaration naming a stored secret
+    //   and a missing one, and a secret store readable by a group
+    // When the config, the MCP scope and the store are read
+    // Then each error names the rule, the missing secret and the file mode, never the value
+    #[test]
+    fn config_mcp_and_store_permission_errors_never_echo_a_stored_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let file = p.join(CONFIG_FILE);
+        for value in ["null", "false", "true", "1"] {
+            std::fs::write(
+                &file,
+                format!(r#"{{"owner_user_id":7,"chat_id":7,"notify":{{"results":{value}}}}}"#),
+            )
+            .unwrap();
+            let error = config(p).unwrap_err();
+            assert!(error.contains("send_result"), "{value}: {error}");
+        }
+        crate::secrets::set(p, "fake_only", "FAKE_SENTINEL_930").unwrap();
+        std::fs::write(
+            p.join("persona-mcp.json"),
+            r#"{"test":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"{secret:fake_only} {secret:missing}"}}}}"#,
+        )
+        .unwrap();
+        let error = crate::persona_mcp::scope(p, &[], &[])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("missing") && !error.contains("FAKE_SENTINEL_930"),
+            "{error}"
+        );
+        std::fs::set_permissions(
+            crate::secrets::path(p),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        let error = crate::persona_mcp::scope(p, &[], &[])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
+            "{error}"
+        );
+    }
+
+    // Given sixty problem lines longer than a screenful
+    // When the digest is rendered
+    // Then it fits in one Telegram message
+    #[test]
+    fn a_digest_with_many_problems_fits_in_one_message() {
+        let rows = (0..60)
+            .map(|i| format!("workflow-{i:02}-{} désactivé", "a".repeat(50)))
+            .collect::<Vec<_>>();
+        let message = render_digest("2026-12-20", &[], &[], &[], &rows, 0, None);
+        assert!(
+            message.chars().count() <= CHUNK,
+            "{} chars",
+            message.chars().count()
+        );
+    }
+
+    // Given five problem lines long enough that the section passes the whole-message bound
+    // When the digest is rendered with a web link
+    // Then the message is clipped with an ellipsis inside the bound and still ends with the link
+    #[test]
+    fn a_digest_over_the_whole_message_bound_clips_its_last_section() {
+        let rows: Vec<String> = (0..5).map(|i| format!("{i}-{}", "x".repeat(900))).collect();
+        let message = render_digest(
+            "2026-12-20",
+            &[],
+            &[],
+            &[],
+            &rows,
+            0,
+            Some("https://assistant.example"),
+        );
+        assert_eq!(message.chars().count(), DIGEST_MAX_CHARS);
+        assert!(
+            message.ends_with("\n\nhttps://assistant.example"),
+            "{message}"
+        );
+        assert!(
+            message.contains("…\n\nhttps://assistant.example"),
+            "{message}"
         );
     }
 }

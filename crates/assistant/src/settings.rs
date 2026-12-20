@@ -106,12 +106,16 @@ pub fn write(
         _ => None,
     };
     crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
-    crate::persona_editor::write_atomically(&assistant_path, &assistant_bytes)
-        .map_err(|error| format!("{}: {error}", assistant_path.display()))?;
-    if let (Some(bytes), true) = (&telegram_bytes, telegram_old.is_some()) {
-        crate::persona_editor::write_atomically(&telegram_path, bytes)
-            .map_err(|error| format!("{}: {error}", telegram_path.display()))?;
-    }
+    let telegram_file = telegram_bytes
+        .as_deref()
+        .filter(|_| telegram_old.is_some())
+        .map(|bytes| (telegram_path.as_path(), bytes));
+    write_pair(
+        &assistant_path,
+        &assistant_bytes,
+        telegram_file,
+        assistant_old.as_deref(),
+    )?;
     let revision = revision_of(Some(&assistant_bytes), telegram_bytes.as_deref());
     Ok(SettingsWriteOutcome::Applied(AdminSettingsState {
         revision,
@@ -321,5 +325,138 @@ fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
         path: path.to_owned(),
         step_id: None,
         message: message.into(),
+    }
+}
+
+/// One file written to a private sibling, waiting to be renamed over its target.
+struct Staged {
+    target: std::path::PathBuf,
+    staged: std::path::PathBuf,
+}
+
+impl Staged {
+    fn stage(target: &Path, bytes: &[u8]) -> Result<Self, String> {
+        use std::io::Write;
+        let dir = target
+            .parent()
+            .ok_or_else(|| format!("{} has no folder", target.display()))?;
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("{} has no file name", target.display()))?;
+        let staged = dir.join(format!(".{name}.{}.new", ulid::Ulid::generate()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = (|| {
+            let mut file = options.open(&staged)?;
+            file.write_all(bytes)?;
+            file.sync_all()
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("{}: {error}", target.display()));
+        }
+        Ok(Self {
+            target: target.to_path_buf(),
+            staged,
+        })
+    }
+
+    fn commit(self) -> Result<(), String> {
+        let result = std::fs::rename(&self.staged, &self.target);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&self.staged);
+        } else if let Some(dir) = self.target.parent() {
+            let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+        }
+        result.map_err(|error| format!("{}: {error}", self.target.display()))
+    }
+
+    fn discard(self) {
+        let _ = std::fs::remove_file(&self.staged);
+    }
+}
+
+/// Writes both files of the settings: both siblings are written first, then renamed over their
+/// targets. If the second rename fails, the first target is put back as it was, so a failed save
+/// leaves both files unchanged.
+fn write_pair(
+    assistant_path: &Path,
+    assistant_bytes: &[u8],
+    telegram: Option<(&Path, &[u8])>,
+    assistant_old: Option<&str>,
+) -> Result<(), String> {
+    let assistant = Staged::stage(assistant_path, assistant_bytes)?;
+    let telegram = match telegram {
+        Some((path, bytes)) => match Staged::stage(path, bytes) {
+            Ok(staged) => Some(staged),
+            Err(error) => {
+                assistant.discard();
+                return Err(error);
+            }
+        },
+        None => None,
+    };
+    if let Err(error) = assistant.commit() {
+        if let Some(staged) = telegram {
+            staged.discard();
+        }
+        return Err(error);
+    }
+    if let Some(staged) = telegram
+        && let Err(error) = staged.commit()
+    {
+        match assistant_old {
+            Some(old) => {
+                if let Err(restore) =
+                    crate::persona_editor::write_atomically(assistant_path, old.as_bytes())
+                {
+                    tracing::error!(%restore, "putting the settings file back failed");
+                }
+            }
+            None => {
+                if let Err(restore) = std::fs::remove_file(assistant_path) {
+                    tracing::error!(%restore, "removing the settings file failed");
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a settings pair whose second target cannot be renamed over (a folder in its place)
+    // When both files are written
+    // Then the write fails and the first file still holds its earlier bytes
+    #[test]
+    fn a_failed_second_rename_leaves_the_first_file_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let assistant = dir.path().join(SETTINGS_FILE);
+        std::fs::write(&assistant, "old assistant").unwrap();
+        let telegram = dir.path().join(CONFIG_FILE);
+        std::fs::create_dir(&telegram).unwrap();
+        let outcome = write_pair(
+            &assistant,
+            br#"{"auto_tasks":{"per_persona":2,"total":4,"per_hour":6}}"#,
+            Some((&telegram, br#"{"owner_user_id":7,"chat_id":7}"#)),
+            Some("old assistant"),
+        );
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert_eq!(
+            std::fs::read_to_string(&assistant).unwrap(),
+            "old assistant"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".new"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }

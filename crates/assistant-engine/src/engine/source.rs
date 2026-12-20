@@ -4,7 +4,7 @@
 
 use super::{Engine, EngineError};
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
-use crate::source::{ActiveSource, SourceAdmission};
+use crate::source::{ActiveSource, SourceAdmission, SourceStop};
 use crate::workers::drive;
 use serde_json::Value;
 
@@ -69,6 +69,33 @@ impl Engine {
         }
     }
 
+    /// Claim the one due occurrence of active source `source_id` at the engine's clock: its
+    /// cursor advances to that occurrence in the same transaction that re-checks the source
+    /// active, or nothing is claimed.
+    pub async fn claim_source_occurrence(
+        &self,
+        source_id: &str,
+    ) -> Result<Option<String>, EngineError> {
+        let cutoff = self.clock_now_ms()?;
+        Ok(self
+            .store
+            .claim_source_occurrence(source_id.to_owned(), cutoff)
+            .await?)
+    }
+
+    /// Stop source `source_id` at `generation`; a stale generation changes nothing and reports
+    /// the source as it is.
+    pub async fn stop_source(
+        &self,
+        source_id: &str,
+        generation: i64,
+    ) -> Result<SourceStop, EngineError> {
+        Ok(self
+            .store
+            .stop_source(source_id.to_owned(), generation)
+            .await?)
+    }
+
     /// Drive the queued runs of installed source `source_id`; returns how many finished.
     pub async fn drive_source_runs(&self, source_id: &str) -> Result<u64, EngineError> {
         drive::drain_source(
@@ -83,3 +110,6 @@ impl Engine {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1072,7 +1072,7 @@ fn answer(
     }
     match checked.target_kind {
         TARGET => activate(tx, &change, definition)?,
-        source::TARGET_KIND => activate_source(tx, &change, definition)?,
+        source::TARGET_KIND => activate_source(tx, &change, definition, now_ms)?,
         _ => return Err(abort("an approved card names an unknown target kind")),
     }
     Ok(Answered::Card(outcome))
@@ -1086,6 +1086,7 @@ fn activate_source(
     tx: &Transaction<'_>,
     change: &ChangeRow,
     definition: &Value,
+    now_ms: i64,
 ) -> rusqlite::Result<()> {
     let installed: Option<String> = tx
         .query_row(
@@ -1128,10 +1129,22 @@ fn activate_source(
         generation,
         state: SourceState::Active,
     };
+    let cursor = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
+        .ok()
+        .and_then(|at| {
+            at.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .ok_or_else(|| abort("a source's approval instant is out of range"))?;
     tx.execute(
-        "INSERT INTO source(id,kind,configuration) VALUES (?1,?2,?3)
-         ON CONFLICT(id) DO UPDATE SET configuration=excluded.configuration",
-        params![change.target_id, source::SOURCE_KIND, configuration.text()],
+        "INSERT INTO source(id,kind,cursor,configuration) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor, configuration=excluded.configuration",
+        params![
+            change.target_id,
+            source::SOURCE_KIND,
+            cursor,
+            configuration.text()
+        ],
     )?;
     Ok(())
 }

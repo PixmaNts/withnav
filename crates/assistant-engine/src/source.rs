@@ -7,6 +7,7 @@
 //! generation (advanced on every approval) and whether the owner stopped it. Health lives in the
 //! existing `source` columns and is never touched by an approval.
 
+use assistant_api::web::SourceItem;
 use assistant_core::time::cron::Schedule;
 use serde_json::{Value, json};
 
@@ -50,6 +51,17 @@ pub enum SourceAdmission {
     Stopped,
     /// Another approval advanced the generation: nothing was admitted.
     Superseded,
+}
+
+/// What stopping a source came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceStop {
+    /// Stopped now, or already stopped at that generation: the source as it is.
+    Stopped(SourceItem),
+    /// The source is at another generation than the one the owner saw.
+    GenerationChanged(SourceItem),
+    /// No HTTP input source has that id.
+    Missing,
 }
 
 /// The object payload schema a validated source definition declares.

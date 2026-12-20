@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use assistant_api::input::Admission;
 use assistant_api::web::{Diagnostic, SourceItem};
+use assistant_core::time::cron::{Schedule, occurrence_text};
+use assistant_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
+use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::admission::{Policy, SourceProof, admit_within};
@@ -16,7 +19,7 @@ use super::demo::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
-use crate::source::{self, ActiveSource, Configuration, SourceAdmission, SourceState};
+use crate::source::{self, ActiveSource, Configuration, SourceAdmission, SourceState, SourceStop};
 
 /// The configuration of HTTP input source row `id`, when its row is an HTTP input.
 pub(crate) fn configuration(
@@ -162,6 +165,138 @@ fn rfc3339_ms(ms: i64) -> Option<String> {
         .ok()?
         .format(&Rfc3339)
         .ok()
+}
+
+fn at_ms(ms: i64) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+}
+
+/// The schedule a source definition names, with the default `once` catch-up policy: missed
+/// occurrences collapse into one run.
+fn schedule_of(definition: &Value) -> Option<Schedule> {
+    let expression = definition["schedule"]["expression"].as_str()?;
+    let timezone = definition["schedule"]["timezone"].as_str()?;
+    Schedule::parse(expression, timezone, None).ok()
+}
+
+/// `kind, health, last_success, last_error, configuration`.
+type SourceRow = (String, String, Option<i64>, Option<String>, String);
+
+/// One HTTP input source row as the API lists it.
+fn source_item(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<SourceItem>> {
+    let row: Option<SourceRow> = tx
+        .query_row(
+            "SELECT kind, health, last_success, last_error, configuration
+             FROM source WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, health, last_success, last_error, text)) = row else {
+        return Ok(None);
+    };
+    if kind != source::SOURCE_KIND {
+        return Ok(None);
+    }
+    let Some(configuration) = Configuration::parse(&text) else {
+        return Ok(None);
+    };
+    let Some(active_version) = u64::try_from(configuration.active_version).ok() else {
+        return Ok(None);
+    };
+    Ok(Some(SourceItem {
+        id: id.to_owned(),
+        active_version,
+        generation: configuration.generation,
+        state: configuration.state.as_str().to_owned(),
+        health,
+        last_success: last_success.and_then(rfc3339_ms),
+        last_error,
+    }))
+}
+
+/// Claim the one due occurrence of active source `source_id` at `cutoff_ms`: compute the newest
+/// occurrence after its cursor with `once` catch-up, re-check the source active in this
+/// transaction, and advance the cursor to it so the occurrence is claimed once across restarts.
+fn claim_occurrence(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    cutoff_ms: i64,
+) -> rusqlite::Result<Option<String>> {
+    let Some(active) = configuration(tx, source_id)? else {
+        return Ok(None);
+    };
+    if active.state != SourceState::Active {
+        return Ok(None);
+    }
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT definition FROM definition_version
+             WHERE target_kind=?1 AND target_id=?2 AND version=?3",
+            params![source::TARGET_KIND, source_id, active.active_version],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+        return Ok(None);
+    };
+    let Some(schedule) = schedule_of(&definition) else {
+        return Ok(None);
+    };
+    let Some(cutoff_at) = at_ms(cutoff_ms) else {
+        return Ok(None);
+    };
+    let cursor: Option<String> = tx
+        .query_row(
+            "SELECT cursor FROM source WHERE id=?1",
+            [source_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(since) = cursor
+        .as_deref()
+        .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+    else {
+        tx.execute(
+            "UPDATE source SET cursor=?2 WHERE id=?1 AND kind=?3",
+            params![source_id, occurred_text(cutoff_ms)?, source::SOURCE_KIND],
+        )?;
+        return Ok(None);
+    };
+    let Ok(due) = schedule
+        .cron
+        .due(schedule.zone, since, cutoff_at, CatchUp::One)
+    else {
+        return Ok(None);
+    };
+    let Some(occurrence) = due.runs.last() else {
+        return Ok(None);
+    };
+    let claimed = occurrence_text(*occurrence);
+    // Re-check inside this transaction that the source is still active at the same generation.
+    let Some(current) = configuration(tx, source_id)? else {
+        return Ok(None);
+    };
+    if current.state != SourceState::Active || current.generation != active.generation {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE source SET cursor=?2 WHERE id=?1 AND kind=?3",
+        params![source_id, claimed, source::SOURCE_KIND],
+    )?;
+    Ok(Some(claimed))
 }
 
 impl Store {
@@ -314,6 +449,46 @@ impl Store {
                 params![source_id, reason],
             )?;
             Ok(true)
+        })
+        .await
+    }
+
+    /// Claim the one due occurrence of active source `source_id` at `cutoff_ms`.
+    pub(crate) async fn claim_source_occurrence(
+        &self,
+        source_id: String,
+        cutoff_ms: i64,
+    ) -> Result<Option<String>, StoreError> {
+        self.write(move |tx| claim_occurrence(tx, &source_id, cutoff_ms))
+            .await
+    }
+
+    /// Stop source `source_id` at `generation`: persisted; a different generation changes nothing
+    /// and reports the source as it is. Already stopped at that generation is the same answer.
+    pub(crate) async fn stop_source(
+        &self,
+        source_id: String,
+        generation: i64,
+    ) -> Result<SourceStop, StoreError> {
+        self.write(move |tx| {
+            let Some(item) = source_item(tx, &source_id)? else {
+                return Ok(SourceStop::Missing);
+            };
+            let Some(mut configuration) = configuration(tx, &source_id)? else {
+                return Ok(SourceStop::Missing);
+            };
+            if configuration.generation != generation {
+                return Ok(SourceStop::GenerationChanged(item));
+            }
+            if configuration.state != SourceState::Stopped {
+                configuration.state = SourceState::Stopped;
+                tx.execute(
+                    "UPDATE source SET configuration=?2 WHERE id=?1 AND kind=?3",
+                    params![source_id, configuration.text(), source::SOURCE_KIND],
+                )?;
+            }
+            let item = source_item(tx, &source_id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            Ok(SourceStop::Stopped(item))
         })
         .await
     }

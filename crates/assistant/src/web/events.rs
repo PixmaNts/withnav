@@ -11,11 +11,11 @@
 //! driven by the engine's webhook worker, outside the request.
 
 use assistant_api::web::{Diagnostic, EventAccepted, Sources, WebhookStatus};
-use assistant_engine::{EngineError, WebhookEvent, WebhookStop};
+use assistant_engine::{EngineError, SourceStop, WebhookEvent, WebhookStop};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::rejection::{BytesRejection, PathRejection};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -211,6 +211,37 @@ pub(super) async fn status(State(state): State<HostState>) -> Response {
         Ok(webhook) => Json(status_of(&state, webhook)).into_response(),
         Err(error) => {
             tracing::error!(%error, "reading the webhook source failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `POST /api/v1/sources/{id}/stop` with `{"generation": N}`: the owner stops HTTP input source
+/// `id` at the generation they saw. `200` with the source (also when already stopped); `409
+/// generation_changed` when the source is at another generation; `404` when no such source.
+/// Persisted: the schedule loop never fetches it and an in-flight result is refused at admission.
+pub(super) async fn stop_source(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    let Ok(StopBody { generation }) = serde_json::from_slice(&body) else {
+        return problem::malformed();
+    };
+    match state.engine.stop_source(&id, generation).await {
+        Ok(SourceStop::Stopped(source)) => Json(source).into_response(),
+        Ok(SourceStop::GenerationChanged(_)) => {
+            problem::problem(StatusCode::CONFLICT, "generation_changed", vec![])
+        }
+        Ok(SourceStop::Missing) => problem::not_found(),
+        Err(error) => {
+            tracing::error!(%error, "stopping a source failed");
             problem::internal()
         }
     }

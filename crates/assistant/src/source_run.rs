@@ -2,7 +2,6 @@
 //! body, project its object result onto the declared payload and admit the result as the source's
 //! event. The engine checks the source's active generation and writes health with the admission
 //! in one transaction; the schedule loop calls this function.
-#![allow(dead_code)] // The source schedule loop calls these entry points.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -501,5 +500,47 @@ mod tests {
         );
         assert_eq!(project_payload(&json!({"amount": 2}), &schema), None);
         assert_eq!(project_payload(&json!([1, 2]), &schema), None);
+    }
+
+    // Given a source whose owner stops it while the fetch is in flight
+    // When the fetched payload reaches admission
+    // Then nothing is admitted, the source stays stopped and its health is untouched
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_in_flight_when_the_stop_lands_admits_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = open_engine(&dir.path().join("engine.db"));
+        let addr = serve_loopback(Router::new().route("/feed", get(feed))).await;
+        approve_source(
+            &engine,
+            &source_definition(
+                "prices",
+                "https://example.test/feed",
+                "source['body']['items'][0]",
+            ),
+        )
+        .await;
+        approve_reader(&engine).await;
+        let stopping = engine.clone();
+        let fetch = move |url: String| -> FetchBox {
+            let engine = stopping.clone();
+            Box::pin(async move {
+                let fetched = fetch_once(&url, &LoopbackHttp { addr }).await;
+                let assistant_engine::SourceStop::Stopped(item) =
+                    engine.stop_source("source.prices", 1).await.unwrap()
+                else {
+                    panic!("not stopped");
+                };
+                assert_eq!(item.state, "stopped");
+                fetched
+            })
+        };
+        let run = run_source_once(&engine, "source.prices", fetch)
+            .await
+            .unwrap();
+        assert_eq!(run, SourceRun::Stopped);
+        assert_eq!(engine.runs(&RunQuery::default()).unwrap().items.len(), 0);
+        let sources = engine.sources().unwrap();
+        assert_eq!(sources[0].state, "stopped");
+        assert_eq!(sources[0].health, "unknown");
     }
 }

@@ -219,6 +219,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/runs/{id}", Class::Read),
         ("POST", "/api/v1/events", Class::Source),
         ("GET", "/api/v1/sources", Class::Read),
+        ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
         ("GET", "/api/v1/sources/webhook", Class::Read),
         ("POST", "/api/v1/sources/webhook/stop", Class::Owner),
         ("GET", "/api/v1/personas", Class::Read),
@@ -2523,4 +2524,99 @@ async fn the_sources_list_shows_http_input_health_through_the_web_api() {
     assert_eq!(listed["sources"][0]["id"], "source.prices");
     assert_eq!(listed["sources"][0]["health"], "could_not_check");
     assert_eq!(listed["sources"][0]["last_error"], "program_failed");
+}
+
+// Given an approved HTTP input source
+// When the owner stops it at its generation, then with a stale generation, a malformed body or an
+// unknown source
+// Then the source is stopped at that generation, the stale stop is a conflict, the malformed body
+// is refused and the unknown source is not found
+#[tokio::test]
+async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_conflicts() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let document = json!({
+        "lang": 1, "kind": "source", "id": "prices",
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "*/5 * * * *", "timezone": "UTC"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    });
+    let assistant_engine::Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_source(serde_json::to_vec(&document).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the source was refused");
+    };
+    let assistant_engine::CardAnswered::Answered(_) = host
+        .engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the source was not approved");
+    };
+    let stopped = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":1}"#,
+            &headers,
+        )
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let body = json_body(stopped).await;
+    assert_eq!(body["id"], "source.prices");
+    assert_eq!(body["state"], "stopped");
+    assert_eq!(body["generation"], 1);
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["state"], "stopped");
+
+    let stale = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":0}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(stale, StatusCode::CONFLICT, "generation_changed").await;
+    let extra = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":1,"extra":true}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(extra, StatusCode::BAD_REQUEST, "malformed").await;
+    let missing = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.unknown/stop",
+            r#"{"generation":1}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
 }

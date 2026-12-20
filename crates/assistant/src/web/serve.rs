@@ -119,6 +119,9 @@ pub async fn serve(
     // The recurring workflows, woken at each occurrence of their schedule and caught up from
     // engine.db after a stop; its own task, so a slow run never delays an occurrence.
     let cron = tokio::spawn(engine.clone().run_cron());
+    // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
+    // bounded so one slow fetch never blocks the others.
+    let source_schedule = tokio::spawn(crate::source_schedule::run_source_schedule(engine.clone()));
     // The runs the owner's completion of a task started, stored by the task write itself:
     // driven after each such write commits and at start, in a task of their own, so a task write
     // never waits on a step.
@@ -144,6 +147,7 @@ pub async fn serve(
     let stop_drain = startup_drain.abort_handle();
     let stop_clock = clock.abort_handle();
     let stop_cron = cron.abort_handle();
+    let stop_source_schedule = source_schedule.abort_handle();
     let stop_owner_done = owner_done.abort_handle();
     let stop_webhook = webhook.abort_handle();
     let stop_events = events.abort_handle();
@@ -166,6 +170,7 @@ pub async fn serve(
         stop_drain.abort();
         stop_clock.abort();
         stop_cron.abort();
+        stop_source_schedule.abort();
         stop_owner_done.abort();
         stop_webhook.abort();
         stop_events.abort();

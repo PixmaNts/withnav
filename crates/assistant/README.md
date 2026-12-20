@@ -44,6 +44,9 @@ assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://
 assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
 assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
+assistant --home <dir> backup <new-dir>
+assistant restore <backup-dir> --home <new-empty-home>
+assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
 assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
@@ -67,7 +70,33 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   before writing. Running it again adds nothing. It is refused while `serve` runs on that home:
   the engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
   same home is refused too.
-- `health` starts the session service, prints where it keeps its data, and stops.
+- `health` prints, without starting the server or the personas (the engine database is opened
+  read-only), the version and data directories, the engine schema, a bounded `quick_check`, a
+  migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
+  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state.
+  It exits non-zero on a migration marker or a failed check. The same facts, counts only, are at
+  `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare liveness probe.
+- `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
+  exists; 0700, secret files and databases 0600): every SQLite database with `VACUUM INTO`, the
+  config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
+  folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
+  while `serve` runs; a JSON state file may then miss its last seconds. Locks, migration markers and
+  pre-migration copies are left out. Keep backups as private as the home: they hold its secrets.
+- `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
+  engine schema against this binary before writing anything, refuses a non-empty home, puts the
+  files back with their modes (persona folders moved elsewhere by `assistant.json` come back under
+  the new home's defaults) and prints the environment the host needs. A restored home started
+  with `serve` does not redo what was done: cron occurrences already received are not admitted
+  again, keys a workflow remembered stay remembered, pending questions stay answerable, the
+  Telegram channel resumes after the last update it handled.
+- `install-service` writes a systemd user unit
+  (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
+  --listen`, `Restart=on-failure`) and, if absent, an environment file
+  (`~/.config/withnav-assistant/env`, 0600) with commented placeholders for the variables the host
+  reads, never a value. It never runs `systemctl`; it prints the next steps: fill the env file,
+  `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
+  `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
+  withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 

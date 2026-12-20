@@ -298,8 +298,8 @@ pub struct CardChange {
     /// SHA-256 of the proposed version's canonical JSON, 64 hex digits.
     pub proposed_hash: String,
     /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
-    /// inputs, and `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never
-    /// holds `/`).
+    /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
+    /// `/`), and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
     /// Other definitions whose behaviour the change alters; empty for a new workflow.
     pub affected_readers: Vec<String>,
@@ -856,6 +856,42 @@ pub struct WorkflowDefinition {
     pub persona: String,
     /// The active version, from 1.
     pub version: u64,
+}
+
+/// The callable contract of a workflow's active version, as declared and as it stands: who may
+/// execute the workflow, which of them see it pinned (a context choice, never a right), and which
+/// allowed personas still hold an unrevoked execute grant. `persona` is the linked persona the
+/// workflow runs as, never an execute right by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowCallable {
+    pub description: String,
+    /// The typed object input schema the active definition declares.
+    pub input: Value,
+    /// Personas the active definition allows to execute the workflow.
+    pub allow: Vec<String>,
+    /// Allowed personas the active definition pins into their context.
+    pub pin: Vec<String>,
+    /// Allowed personas that still hold an unrevoked, unexpired execute grant at the active
+    /// version.
+    pub effective: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+}
+
+/// One callable workflow as an authorized persona reads it for discovery: its callable surface
+/// and declared outputs, with whether the active version pins it for that persona. Pinning never
+/// grants the execute right; an unauthorized persona never receives the item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallableWorkflowItem {
+    pub id: String,
+    /// The active version whose contract this is.
+    pub version: u64,
+    pub description: String,
+    /// The typed object input schema the active definition declares.
+    pub input: Value,
+    pub outputs: Vec<OutputDeclaration>,
+    /// Primary when pinned for this persona; secondary when only searchable.
+    pub pinned: bool,
 }
 
 /// One stored version of a workflow, as its history shows it: metadata only, never the

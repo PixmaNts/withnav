@@ -8,6 +8,8 @@ use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
+mod callable;
+
 pub struct Context<'a> {
     pub reserved_ids: &'a [&'a str],
     pub approved_kinds: &'a [&'a str],
@@ -249,6 +251,7 @@ pub fn validate_deciding_on(
     errors.extend(cron_subscription(&document));
     errors.extend(owner_done_subscription(&document));
     errors.extend(webhook_subscription(&document));
+    errors.extend(callable::validate(&document));
     let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
     let steps = blocks::all(&document["steps"]);

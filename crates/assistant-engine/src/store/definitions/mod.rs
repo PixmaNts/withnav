@@ -9,9 +9,12 @@
 //! step other than `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and
 //! nothing is stored. A `tool` step names an MCP tool its persona may call now, as the host
 //! describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
-//! approving it grants exactly those calls to that version. A workflow reads the event only from
-//! an approved synthetic kind's payload schema: a `task` step is accepted on any trigger once
-//! none of its expressions reads `event` without a schema.
+//! approving it grants exactly those calls to that version. An optional `callable` contract names
+//! personas allowed to execute the workflow and the separate pinned subset; the card lists each
+//! allowed persona as an `execute:<persona>` right, approval writes that version's execute grants,
+//! and the pinned subset stays a context choice. A workflow reads the event only from an approved
+//! synthetic kind's payload schema: a `task` step is accepted on any trigger once none of its
+//! expressions reads `event` without a schema.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::Arc;
@@ -34,6 +37,7 @@ use crate::ports::tools::PersonaTools;
 use crate::ports::transform::TransformRunner;
 use crate::source::{self, Configuration, SourceState};
 
+pub(crate) mod callable;
 pub(crate) mod simulation;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
@@ -343,6 +347,28 @@ fn engine_checks(
                 personas.join(", ")
             ),
         ));
+    }
+    // The callable allowlist and pinned subset name personas the host serves; the linked persona
+    // is checked above and is never read as an execute right.
+    if let Some(stored) = value.get("callable") {
+        for list in ["allow", "pin"] {
+            let Some(items) = stored.get(list).and_then(Value::as_array) else {
+                continue;
+            };
+            for (i, item) in items.iter().enumerate() {
+                let candidate = item.as_str().unwrap_or_default();
+                if !personas.iter().any(|known| known == candidate) {
+                    errors.push(diagnostic(
+                        "unknown_callable_persona",
+                        &format!("/callable/{list}/{i}"),
+                        &format!(
+                            "no persona {candidate:?}; expected one of {}",
+                            personas.join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
     }
     // A task step names its assignee literally: `owner`, or a persona this host serves as
     // `persona:<id>`. The creator is still the workflow's own persona recorded by the driver,
@@ -681,7 +707,7 @@ fn change_request(
         target_id,
         base.map(|base| base.hash.as_str()),
         proposed_hash,
-        &rights::delta(base.map(|base| &base.definition), definition).to_value(),
+        &callable::rights_delta(base.map(|base| &base.definition), definition).to_value(),
     )
 }
 
@@ -1272,6 +1298,9 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
             ],
         )?;
     }
+    // The version's execute grants for the personas its callable contract allows; pins are not
+    // rights and derive nothing.
+    callable::activate(tx, &change.target_id, change.proposed_version, definition)?;
     for subscription in definition["subscribe"].as_array().into_iter().flatten() {
         let event = subscription["event"].as_str().unwrap_or_default();
         let (kind, version) = event

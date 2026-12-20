@@ -4,7 +4,8 @@
 //! active version when approved, based on the version active at proposal time.
 
 use assistant_api::web::{
-    CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem, WorkflowVersionItem,
+    CallableWorkflowItem, CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem,
+    WorkflowCallable, WorkflowVersionItem,
 };
 use assistant_core::definitions;
 use serde_json::Value;
@@ -239,6 +240,25 @@ impl Engine {
                 })
                 .collect(),
         ))
+    }
+
+    /// The callable contract of workflow `id`'s active version, as declared and as its execute
+    /// grants stand now (an owner revocation narrows `effective`); `None` when the workflow is
+    /// unknown, has no active version or its active version declares no callable contract.
+    pub fn workflow_callable(&self, id: &str) -> Result<Option<WorkflowCallable>, EngineError> {
+        Ok(self.store.workflow_callable(id.to_owned(), self.now_ms())?)
+    }
+
+    /// The callable workflows persona `persona` may use now, ordered by id: enabled workflows
+    /// whose active version allows it and still holds an unrevoked execute grant for it, each
+    /// with whether that persona is pinned (primary) or only searchable (secondary).
+    pub fn callable_workflows(
+        &self,
+        persona: &str,
+    ) -> Result<Vec<CallableWorkflowItem>, EngineError> {
+        Ok(self
+            .store
+            .persona_callables(persona.to_owned(), self.now_ms())?)
     }
 
     /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding

@@ -219,11 +219,18 @@ stored bytes no longer hash to `proposed_hash`.
 
 `rights_delta.added` lists each distinct MCP call the proposed version gains as
 `mcp:<server>/<original tool name>` in sorted order, including calls inside branches; `removed`
-lists those the base had and the proposal drops. Split at the first slash. For example, a step
-calling `lookup` on `catalog` requests `{"added":["mcp:catalog/lookup"],"removed":[]}`; a
-modification dropping it asks `{"added":[],"removed":["mcp:catalog/lookup"]}`. Approval binds
-this exact set to the version; it does not change the persona's permissions. A workflow without
-tool steps asks for no rights.
+lists those the base had and the proposal drops. Split at the first slash. It also lists each
+persona a workflow's optional `callable` contract allows to execute it as `execute:<persona>` in
+the same sorted list: approval derives that version's execute grants (`grant_right` rows held by
+the persona, action `execute`), while the contract's `pin` subset is a context choice and never a
+right, so a pin-only change carries an empty delta and removing a persona from `allow` lists its
+`execute:<persona>` under `removed`. The bound `definition` carries `callable` with
+`description`, a typed object `input` (the closed result schema subset), `allow` and `pin`. For
+example, a step calling `lookup` on `catalog` requests
+`{"added":["mcp:catalog/lookup"],"removed":[]}`; a modification dropping it asks
+`{"added":[],"removed":["mcp:catalog/lookup"]}`. Approval binds this exact set to the version; a
+workflow's MCP calls do not change the persona's permissions. A workflow without tool steps and
+without a callable contract asks for no rights.
 
 A definition whose `id` names an existing workflow proposes a new version based on its active
 version (`base_version` on the card). The card is bound to that base hash. If the active version
@@ -236,7 +243,11 @@ A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `acti
 `subscriptions` (`[{"kind", "version"}]`), `sentence` and `failure_streak`. Its detail adds
 `definition_hash`, `outputs` (`[{"name", "type"}]`) and `graph`, which the server computes from
 the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
-executor, and edges labelled with the branch they follow.
+executor, and edges labelled with the branch they follow. For a workflow with a `callable`
+contract and no subscription, the trigger sentence and graph label read `Appelable par …`
+(`épinglé pour …` when a pin subset is declared). The execute grants and the pinned/searchable
+readback per persona remain engine reads (`Engine::workflow_callable`,
+`Engine::callable_workflows`); no persona call route exists yet.
 
 A `task` step carries exactly one of `create`, `find` or `update`, and works on every trigger: a
 payload-less trigger simply cannot read `event`. `create` names a literal `assignee` (`owner`, or

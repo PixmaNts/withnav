@@ -241,6 +241,18 @@ The `if` expression runs without a model call. Only the selected branch runs, fo
 shared steps. If evaluation fails, the run stops at the condition. See the
 [authoring example](assets/skills/workflow-authoring/SKILL.md) for the definition.
 
+A workflow may also carry an optional `callable` contract: `description`, a typed object `input`
+(the closed result schema subset used for tool and transform results), `allow` (personas the host
+serves that may execute it) and a separate `pin` subset of `allow`. Approval derives one
+`execute:<persona>` right per allowed persona into that version's grants; authorization lives in
+`grant_right`, the linked `persona` is never an execute right, and pinning neither grants nor
+revokes one. A callable workflow may have no subscription. The card shows the surface, allowed
+and pinned personas and their changes against the active version, and
+`GET /api/v1/workflows/{id}/definition` returns the contract as stored. An owner revocation
+persists across later versions and rollbacks. Direct invocation by a persona is not wired yet:
+the engine records the contract and its grants, and `Engine::workflow_callable` and
+`Engine::callable_workflows` read them back, but no tool or run starts from it.
+
 Later steps in the same run can use a saved result by step id. For example, after a task step
 named `created`, a string output can record `created.task_id`. The engine restores that id on
 resume without creating another task. A condition exposes its boolean `condition` and an output

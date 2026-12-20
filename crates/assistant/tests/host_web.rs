@@ -874,6 +874,93 @@ async fn the_owner_reads_a_workflows_stored_definition() {
     .await;
 }
 
+// Given a callable workflow proposed with no event subscription, allowed to coordinator and budget
+//   and pinned for coordinator
+// When the owner reads its card, approves it, then reads the definition and the workflow detail
+// Then the card carries both execute rights and the callable contract; the definition endpoint
+//   returns the callable contract at version 1; the detail sentence names the callable personas;
+//   coordinator reads it pinned, budget searchable, ops absent; no subscription or run exists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "classeur", "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [],
+        "limits": {"allowance_s": 60}, "outputs": {"matched": {"type": "boolean"}},
+        "callable": {
+            "description": "Classe un document et renvoie sa décision.",
+            "input": {"type": "object", "properties": {"reference": {"type": "string"}}, "required": ["reference"]},
+            "allow": ["coordinator", "budget"],
+            "pin": ["coordinator"]
+        },
+        "steps": [{"id": "yes", "output": {"matched": "True"}}]
+    });
+    let proposal = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&definition).unwrap())
+        .await
+        .unwrap();
+    let assistant_engine::Proposal::Proposed { card, version, .. } = proposal else {
+        panic!("refused: {proposal:?}");
+    };
+    assert_eq!(version, 1);
+    let with = [("cookie", cookie.as_str())];
+    let read = json_body(host.get(&format!("/api/v1/cards/{}", card.id), &with).await).await;
+    assert_eq!(
+        read["change"]["rights_delta"],
+        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+    );
+    let proposed: Value = serde_json::from_str(
+        read["change"]["definition"]
+            .as_str()
+            .expect("rendered definition"),
+    )
+    .unwrap();
+    assert_eq!(proposed["callable"], definition["callable"]);
+    let approve = json!({"option": "approve", "binding": read["binding"]}).to_string();
+    let answered = host
+        .send(
+            "POST",
+            &format!("/api/v1/cards/{}/answer", card.id),
+            &approve,
+            &owner,
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let detail = json_body(host.get("/api/v1/workflows/classeur", &with).await).await;
+    assert!(detail["subscriptions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        detail["sentence"],
+        "Appelable par coordinator, budget (épinglé pour coordinator) : écrit matched = True."
+    );
+    let stored = json_body(
+        host.get("/api/v1/workflows/classeur/definition", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(stored["version"], 1);
+    assert_eq!(stored["persona"], "budget");
+    assert_eq!(stored["definition"]["callable"], definition["callable"]);
+    let coordinator = host.engine.callable_workflows("coordinator").unwrap();
+    assert_eq!(coordinator.len(), 1);
+    assert!(coordinator[0].pinned);
+    let budget = host.engine.callable_workflows("budget").unwrap();
+    assert_eq!(budget.len(), 1);
+    assert!(!budget[0].pinned);
+    assert!(host.engine.callable_workflows("ops").unwrap().is_empty());
+    let view = host.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.effective, ["coordinator", "budget"]);
+    assert_eq!(view.persona.as_deref(), Some("budget"));
+    let runs = json_body(host.get("/api/v1/runs?workflow=classeur", &with).await).await;
+    assert!(runs["items"].as_array().unwrap().is_empty());
+}
+
 // Given an approved workflow that adds each sample invoice's reference to its `offers` set
 // When a sample invoice runs, and before it ran
 // Then the workflow detail's `seen` carries no set before, and after the run the set's count and

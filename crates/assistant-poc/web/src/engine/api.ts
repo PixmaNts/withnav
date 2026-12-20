@@ -591,6 +591,58 @@ function resultFieldText(field: unknown): string | null {
   return shape && formatResultShape(shape)
 }
 
+/** One field of a callable contract's typed object input, as the engine validates it. */
+export type CallableInputField = { name: string; type: string; optional: boolean }
+/**
+ * A workflow's optional callable contract: what a persona reads when searching the catalogue, the
+ * typed object input, the personas allowed to execute it, and the separate subset pinned into
+ * their context. `undefined` when the definition declares none, `null` when the declaration is
+ * outside the shape the engine validates.
+ */
+export type CallableContract = {
+  description: string
+  input: CallableInputField[]
+  allow: string[]
+  pin: string[]
+}
+const CALLABLE_DESCRIPTION_MAX = 500
+const CALLABLE_PERSONAS_MAX = 32
+
+/** Read a workflow definition's `callable` contract; `undefined` when absent, `null` when malformed. */
+export function callableContract(definition: string): CallableContract | null | undefined {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed)) return null
+  if (!Object.prototype.hasOwnProperty.call(parsed, "callable")) return undefined
+  const raw = parsed.callable
+  if (!isObject(raw)) return null
+  if (Object.keys(raw).some((key) => !["description", "input", "allow", "pin"].includes(key))) return null
+  if (typeof raw.description !== "string" || !raw.description.trim() || [...raw.description].length > CALLABLE_DESCRIPTION_MAX) return null
+  const shape = readResultField(raw.input, 0)
+  if (!shape || shape.kind !== "object") return null
+  const input = shape.properties.map(({ name, shape: field, optional }) => ({ name, type: formatResultShape(field), optional }))
+  const readPersonas = (value: unknown, emptyAllowed: boolean): string[] | null => {
+    if (!Array.isArray(value) || value.length > CALLABLE_PERSONAS_MAX) return null
+    if (!emptyAllowed && value.length === 0) return null
+    if (!value.every((item) => typeof item === "string" && item.length > 0)) return null
+    if (new Set(value).size !== value.length) return null
+    return value as string[]
+  }
+  const allow = readPersonas(raw.allow, false)
+  if (!allow) return null
+  let pin: string[] = []
+  if (raw.pin !== undefined) {
+    const parsedPin = readPersonas(raw.pin, true)
+    if (!parsedPin || parsedPin.some((persona) => !allow.includes(persona))) return null
+    pin = parsedPin
+  }
+  return { description: raw.description, input, allow, pin }
+}
+
+/** The right one callable persona asks for, as the card's `rights_delta` writes it. */
+export const executeRight = (persona: string) => `execute:${persona}`
+const isExecuteRight = (right: string) => right.startsWith("execute:") && right.length > "execute:".length
+
 /** A `tool` step as the call it makes, or null when it is not in the shape the engine validates. */
 export function toolCall(step: unknown): McpCall | null {
   if (!isObject(step) || typeof step.id !== "string") return null
@@ -984,35 +1036,83 @@ export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.
  */
 export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[]; removed: string[] } | { kind: "mismatch"; why: string }
 const sortedRights = (calls: McpCall[]) => [...new Set(calls.map(mcpRight))].sort()
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
+const sortedExecute = (contract: CallableContract | undefined) => (contract?.allow ?? []).map(executeRight).sort()
+
 export function rightsCheck(c: EngineCard): RightsCheck {
   const delta = c.change?.rights_delta
   if (!c.change || !delta) return { kind: "mismatch", why: "droits demandés inconnus" }
   const read = mcpCalls(c.change.definition)
   if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
-  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right))
+  const proposed = callableContract(c.change.definition)
+  if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
+  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right) && !isExecuteRight(right))
   if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
   const after = sortedRights(read.calls)
   let before: string[] = []
+  let baseContract: CallableContract | undefined
   if (c.change.base_version !== undefined) {
     if (!c.change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
     const previous = mcpCalls(c.change.base_definition)
     if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
     before = sortedRights(previous.calls)
+    const parsed = callableContract(c.change.base_definition)
+    if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
+    baseContract = parsed
   }
-  const expectedAdded = after.filter((right) => !before.includes(right))
-  const expectedRemoved = before.filter((right) => !after.includes(right))
-  const same = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
-  if (!same(delta.added, expectedAdded) || !same(delta.removed, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels de la définition (${after.join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${before.join(", ") || "aucun"}` : ""})` }
+  const mcpAdded = after.filter((right) => !before.includes(right))
+  const mcpRemoved = before.filter((right) => !after.includes(right))
+  const afterExecute = sortedExecute(proposed)
+  const beforeExecute = sortedExecute(baseContract)
+  const executeAdded = afterExecute.filter((right) => !beforeExecute.includes(right))
+  const executeRemoved = beforeExecute.filter((right) => !afterExecute.includes(right))
+  const expectedAdded = [...mcpAdded, ...executeAdded].sort()
+  const expectedRemoved = [...mcpRemoved, ...executeRemoved].sort()
+  if (!sameList(delta.added, expectedAdded) || !sameList(delta.removed, expectedRemoved)) {
+    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisées de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
   }
-  if (!expectedAdded.length && !expectedRemoved.length) return { kind: "none" }
+  if (!mcpAdded.length && !mcpRemoved.length) return { kind: "none" }
   // The binding hashes the request: it must ask for exactly what the card shows.
   const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
   if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
     return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
   }
   if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
-  return { kind: "tools", persona: read.persona, calls: read.calls, removed: expectedRemoved }
+  return { kind: "tools", persona: read.persona, calls: read.calls, removed: mcpRemoved }
+}
+
+/** Whether a callable contract's execute rights on `c` match `allow` and its base version. */
+export type CallableCheck = { kind: "ok" } | { kind: "mismatch"; why: string }
+export function callableCheck(c: EngineCard): CallableCheck {
+  const change = c.change
+  if (!change || change.target_kind !== "workflow") return { kind: "ok" }
+  const delta = change.rights_delta
+  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
+  const proposed = callableContract(change.definition)
+  if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
+  let base: CallableContract | undefined
+  if (change.base_version !== undefined) {
+    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits d’exécution retirés ne peuvent pas être vérifiés" }
+    const parsed = callableContract(change.base_definition)
+    if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
+    base = parsed
+  }
+  const actualExecute = [...delta.added, ...delta.removed].filter(isExecuteRight)
+  if (proposed === undefined && base === undefined && !actualExecute.length) return { kind: "ok" }
+  const after = sortedExecute(proposed)
+  const before = sortedExecute(base)
+  const expectedAdded = after.filter((right) => !before.includes(right))
+  const expectedRemoved = before.filter((right) => !after.includes(right))
+  const actualAdded = delta.added.filter(isExecuteRight).sort()
+  const actualRemoved = delta.removed.filter(isExecuteRight).sort()
+  if (!sameList(actualAdded, expectedAdded) || !sameList(actualRemoved, expectedRemoved)) {
+    return { kind: "mismatch", why: `les droits d’exécution (ajout ${actualAdded.join(", ") || "aucun"}, retrait ${actualRemoved.join(", ") || "aucun"}) ne correspondent pas aux personas autorisées (${after.join(", ") || "aucune"}${base ? ` ; version précédente ${before.join(", ") || "aucune"}` : ""})` }
+  }
+  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
+  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
+    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
+  }
+  return { kind: "ok" }
 }
 
 /**
@@ -1024,7 +1124,7 @@ export const activatable = (c: EngineCard) => {
   if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
   if (c.change.target_kind === "extension") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
   return c.change.target_kind === "workflow"
-    && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+    && ["none", "tools"].includes(rightsCheck(c).kind) && callableCheck(c).kind === "ok" && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 }
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */

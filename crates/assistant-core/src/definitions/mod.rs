@@ -128,6 +128,29 @@ mod tests {
     }
 
     #[test]
+    fn an_event_only_definition_without_callable_keeps_its_canonical_bytes_and_hash() {
+        let input = br#"{"lang":1,"kind":"workflow","id":"matin","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"demo.reading@1"}],"limits":{"allowance_s":60},"outputs":{"morning":{"type":"boolean"}},"steps":[{"id":"morning_check","output":{"morning":"dates.hour(now) < 12"}}]}"#;
+        let (value, canonical) = parse(input).unwrap();
+        assert!(
+            value.get("callable").is_none(),
+            "parsing must add no callable contract"
+        );
+        assert_eq!(
+            String::from_utf8(canonical.bytes).unwrap(),
+            r#"{"id":"matin","inputs":[],"kind":"workflow","lang":1,"limits":{"allowance_s":60},"mode":"parallel","outputs":{"morning":{"type":"boolean"}},"persona":"budget","sensitivity":"private","steps":[{"id":"morning_check","output":{"morning":"dates.hour(now) < 12"}}],"subscribe":[{"event":"demo.reading@1"}]}"#
+        );
+        let hex: String = canonical
+            .sha256
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "b07dc267d8dad58caedd526744506d84a24c3172342f9c9b5fb1b75708d53f52"
+        );
+    }
+
+    #[test]
     fn definition_duplicate_keys_and_fractional_numbers_rejected() {
         for input in [
             br#"{"lang":1,"kind":"workflow","id":"a","id":"b"}"#.as_slice(),

@@ -3263,6 +3263,166 @@ fn a_source_payload_nests_at_most_three_containers() {
     );
 }
 
+/// The plain output-only workflow `document` carries, plus `callable`.
+fn callable_document(callable: serde_json::Value) -> Vec<u8> {
+    let mut doc: serde_json::Value = serde_json::from_slice(&document(
+        r#"[{"id":"result","output":{"matched":"True"}}]"#,
+        r#"{"matched":{"type":"boolean"}}"#,
+        "[]",
+    ))
+    .unwrap();
+    doc["callable"] = callable;
+    serde_json::to_vec(&doc).unwrap()
+}
+
+// Given a callable workflow with a typed object input, an allowlist and a pinned subset
+// When it is validated
+// Then it passes, pin may be omitted, and an object input may declare no field
+#[test]
+fn a_callable_contract_validates_with_typed_input_allow_and_pin() {
+    let callable = serde_json::json!({
+        "description": "Classe un document et renvoie sa décision.",
+        "input": {
+            "type": "object",
+            "properties": {
+                "reference": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["reference"]
+        },
+        "allow": ["coordinator", "budget"],
+        "pin": ["coordinator"]
+    });
+    assert_eq!(
+        validate(&callable_document(callable.clone()), &context()),
+        vec![]
+    );
+    let mut no_pin = callable.clone();
+    no_pin.as_object_mut().unwrap().remove("pin");
+    assert_eq!(validate(&callable_document(no_pin), &context()), vec![]);
+    let mut empty_input = callable;
+    empty_input["input"] = serde_json::json!({"type": "object", "properties": {}});
+    assert_eq!(
+        validate(&callable_document(empty_input), &context()),
+        vec![]
+    );
+}
+
+// Given callable contracts with duplicated or inconsistent personas, bad descriptions and bad inputs
+// When each is validated
+// Then each is refused with its code and path; unknown fields are refused by the schema
+#[test]
+fn a_callable_rejects_duplicates_inconsistent_declarations_and_bad_inputs() {
+    let base = serde_json::json!({
+        "description": "Classe un document.",
+        "input": {"type": "object", "properties": {"reference": {"type": "string"}}},
+        "allow": ["coordinator", "budget"],
+        "pin": ["coordinator"]
+    });
+    let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = base.clone();
+        edit(&mut value);
+        validate(&callable_document(value), &context())
+    };
+    let cases: Vec<(Vec<crate::definitions::shape::Diagnostic>, &str, String)> = vec![
+        (
+            with(&|value| value["allow"] = serde_json::json!(["coordinator", "coordinator"])),
+            "duplicate_callable_persona",
+            "/callable/allow/1".into(),
+        ),
+        (
+            with(&|value| value["pin"] = serde_json::json!(["coordinator", "coordinator"])),
+            "duplicate_callable_persona",
+            "/callable/pin/1".into(),
+        ),
+        (
+            with(&|value| {
+                value["allow"] = serde_json::json!(["coordinator"]);
+                value["pin"] = serde_json::json!(["budget"]);
+            }),
+            "callable_pin_not_allowed",
+            "/callable/pin/0".into(),
+        ),
+        (
+            with(&|value| value["allow"] = serde_json::json!([])),
+            "empty_callable_allow",
+            "/callable/allow".into(),
+        ),
+        (
+            with(&|value| value["description"] = serde_json::json!("   ")),
+            "callable_description_bounds",
+            "/callable/description".into(),
+        ),
+        (
+            with(&|value| value["description"] = serde_json::json!("x".repeat(501))),
+            "callable_description_bounds",
+            "/callable/description".into(),
+        ),
+        (
+            with(&|value| value["input"] = serde_json::json!({"type": "string"})),
+            "callable_input_not_object",
+            "/callable/input".into(),
+        ),
+        (
+            with(&|value| {
+                value["input"] = serde_json::json!({
+                    "type": "object",
+                    "properties": {"a": {"type": "string"}},
+                    "required": ["b"]
+                })
+            }),
+            "invalid_callable_input",
+            "/callable/input".into(),
+        ),
+        (
+            with(&|value| {
+                value["input"] = serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "a": {
+                            "type": "object",
+                            "properties": {"b": {"type": "array", "items": {"type": "object", "properties": {}}}}
+                        }
+                    }
+                })
+            }),
+            "callable_input_containers",
+            "/callable/input".into(),
+        ),
+        (
+            with(&|value| {
+                let allow: Vec<String> = (0..33).map(|i| format!("p{i}")).collect();
+                value["allow"] = serde_json::json!(allow);
+            }),
+            "callable_persona_count",
+            "/callable/allow".into(),
+        ),
+    ];
+    for (errors, code, path) in cases {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == code && error.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    }
+    let schema = validate(
+        &callable_document(serde_json::json!({
+            "description": "Classe un document.",
+            "input": {"type": "object", "properties": {}},
+            "allow": ["coordinator"],
+            "extra": true
+        })),
+        &context(),
+    );
+    assert!(
+        schema
+            .iter()
+            .any(|error| error.code == "schema" && error.path == "/callable/extra"),
+        "{schema:?}"
+    );
+}
+
 /// A two-step workflow whose second create step names `after` predecessors.
 fn task_after_step(after: serde_json::Value) -> String {
     serde_json::json!([

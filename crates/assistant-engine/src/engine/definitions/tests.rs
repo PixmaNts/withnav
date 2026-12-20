@@ -1534,3 +1534,435 @@ fn source_health_failure_is_recorded_only_for_the_active_generation() {
     assert_eq!(active.generation, 1);
     assert_eq!(active.definition["program"], "source['body']");
 }
+
+// --- Callable workflow contract ------------------------------------------------------------
+
+/// A workflow with a callable contract and no event subscription: a reusable workflow whose
+/// steps still produce the declared `morning` output.
+fn callable_definition(id: &str, allow: &[&str], pin: &[&str]) -> serde_json::Value {
+    let mut value = definition(id, "dates.hour(now) < 12");
+    value["subscribe"] = json!([]);
+    value["callable"] = json!({
+        "description": "Classe un document et renvoie sa décision.",
+        "input": {
+            "type": "object",
+            "properties": {
+                "reference": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["reference"]
+        },
+        "allow": allow
+    });
+    if !pin.is_empty() {
+        value["callable"]["pin"] = json!(pin);
+    }
+    value
+}
+
+fn codes_of(home: &Home, value: &serde_json::Value) -> Vec<(String, String)> {
+    codes(home.propose(bytes(value)))
+}
+
+fn rolled_back_named(home: &Home, id: &str, version: u64) -> (CardItem, u64, bool) {
+    match home
+        .rt
+        .block_on(home.engine.propose_workflow_rollback(id, version))
+        .unwrap()
+    {
+        Proposal::Proposed {
+            card,
+            version,
+            reused,
+        } => (*card, version, reused),
+        Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
+    }
+}
+
+// Given a callable workflow allowed to coordinator and budget, pinned only for coordinator
+// When it is proposed and approved
+// Then the card asks for both execute rights, activation stores one unrevoked execute grant per
+//   allowed persona at version 1 and no subscription, and the two personas read different
+//   visibility: coordinator pinned, budget searchable only, the same contract and outputs
+#[test]
+fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibility() {
+    let home = home();
+    let definition = callable_definition("classeur", &["coordinator", "budget"], &["coordinator"]);
+    let (card, version, _) = home.proposed(bytes(&definition));
+    assert_eq!(version, 1);
+    let change = card.change.as_ref().expect("a rendered change");
+    assert_eq!(
+        change.rights_delta,
+        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+    );
+    assert_eq!(
+        change.definition,
+        serde_json::to_string_pretty(&definition).unwrap()
+    );
+    let CardAnswered::Answered(approved) = home.answer(&card, "approve") else {
+        panic!("not approved");
+    };
+    assert_eq!(approved.state, "approved");
+    let workflow = home.engine.workflow("classeur").unwrap().unwrap();
+    assert_eq!(workflow.item.active_version, Some(1));
+    assert_eq!(workflow.item.state, "enabled");
+    assert!(workflow.item.subscriptions.is_empty());
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM subscription WHERE workflow_id='classeur'"),
+        0
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='classeur'"),
+        0
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE holder_kind='persona' AND target_kind='workflow' AND target_id='classeur'
+               AND right_name='execute' AND provenance='definition' AND definition_version=1
+               AND revoked_at IS NULL"
+        ),
+        2
+    );
+    let view = home
+        .engine
+        .workflow_callable("classeur")
+        .unwrap()
+        .expect("a callable contract");
+    assert_eq!(view.allow, ["coordinator", "budget"]);
+    assert_eq!(view.pin, ["coordinator"]);
+    assert_eq!(view.effective, ["coordinator", "budget"]);
+    assert_eq!(view.persona.as_deref(), Some("budget"));
+    assert_eq!(
+        view.description,
+        "Classe un document et renvoie sa décision."
+    );
+    assert_eq!(view.input["required"], json!(["reference"]));
+
+    let coordinator = home.engine.callable_workflows("coordinator").unwrap();
+    let budget = home.engine.callable_workflows("budget").unwrap();
+    assert_eq!(coordinator.len(), 1);
+    assert_eq!(budget.len(), 1);
+    assert!(coordinator[0].pinned);
+    assert!(!budget[0].pinned);
+    assert_eq!(
+        (coordinator[0].id.as_str(), coordinator[0].version),
+        ("classeur", 1)
+    );
+    assert_eq!(budget[0].outputs[0].name, "morning");
+    assert_eq!(budget[0].outputs[0].kind, "boolean");
+    assert_eq!(budget[0].description, coordinator[0].description);
+    assert!(home.engine.callable_workflows("ops").unwrap().is_empty());
+    assert_eq!(
+        home.engine.workflow_callable("nope").unwrap(),
+        None,
+        "an unknown workflow has no callable contract"
+    );
+}
+
+// Given a workflow linked to budget whose callable allowlist names only coordinator
+// When it is approved
+// Then budget holds no execute right and sees nothing in its catalogue: the linked persona is not
+//   an execute right by itself
+#[test]
+fn a_linked_persona_is_not_an_execute_right() {
+    let home = home();
+    let mut definition = callable_definition("classeur", &["coordinator"], &["coordinator"]);
+    definition["persona"] = json!("budget");
+    let (card, ..) = home.proposed(bytes(&definition));
+    home.answer(&card, "approve");
+    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.persona.as_deref(), Some("budget"));
+    assert_eq!(view.effective, ["coordinator"]);
+    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert_eq!(
+        home.engine.callable_workflows("coordinator").unwrap().len(),
+        1
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE holder_kind='persona' AND right_name='execute' AND target_id='classeur'"
+        ),
+        1
+    );
+}
+
+// Given callable contracts with an unknown persona, duplicates and a pin outside allow
+// When each is proposed
+// Then each is refused with its located diagnostic and nothing is stored
+#[test]
+fn a_callable_proposal_rejects_unknown_duplicate_and_inconsistent_personas() {
+    let home = home();
+    let cases: Vec<(serde_json::Value, &str, &str)> = vec![
+        (
+            callable_definition("classeur", &["ghost"], &[]),
+            "unknown_callable_persona",
+            "/callable/allow/0",
+        ),
+        (
+            callable_definition("classeur", &["coordinator", "coordinator"], &[]),
+            "duplicate_callable_persona",
+            "/callable/allow/1",
+        ),
+        (
+            callable_definition("classeur", &["coordinator"], &["budget"]),
+            "callable_pin_not_allowed",
+            "/callable/pin/0",
+        ),
+        (
+            callable_definition("classeur", &["ghost"], &["ghost"]),
+            "unknown_callable_persona",
+            "/callable/pin/0",
+        ),
+    ];
+    for (definition, code, path) in cases {
+        let found = codes_of(&home, &definition);
+        assert!(
+            found
+                .iter()
+                .any(|(found_code, found_path)| found_code == code && found_path == path),
+            "{code} at {path}: {found:?}"
+        );
+    }
+    assert_eq!(home.rows(), [0, 0, 0, 0, 0]);
+    // An existing card whose allowed persona the host stops serving is withdrawn as invalidated.
+    let (card, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator"],
+        &[],
+    )));
+    home.engine.set_personas(["budget"]);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Invalidated(_)
+    ));
+    assert_eq!(home.rows(), [1, 1, 1, 0, 0]);
+}
+
+// Given an active callable workflow with coordinator and budget allowed
+// When a pin-only version is proposed, then a version removing the contract, then a rollback
+// Then a pin change has an empty rights delta and no visibility removed; removing the contract
+//   asks to remove both execute rights; the rollback asks to restore them and restores visibility
+#[test]
+fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &["coordinator"],
+    )));
+    home.answer(&card1, "approve");
+
+    let pin_only = callable_definition("classeur", &["coordinator", "budget"], &["budget"]);
+    let (card2, version, _) = home.proposed(bytes(&pin_only));
+    assert_eq!(version, 2);
+    let change = card2.change.as_ref().unwrap();
+    assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
+    home.answer(&card2, "approve");
+    let budget = home.engine.callable_workflows("budget").unwrap();
+    assert_eq!(budget.len(), 1);
+    assert!(budget[0].pinned, "budget became the pinned persona");
+    assert!(!home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
+    assert_eq!(
+        home.engine
+            .workflow_callable("classeur")
+            .unwrap()
+            .unwrap()
+            .effective,
+        ["coordinator", "budget"]
+    );
+
+    let mut removed = definition("classeur", "dates.hour(now) < 12");
+    removed["subscribe"] = json!([]);
+    let (card3, version, _) = home.proposed(bytes(&removed));
+    assert_eq!(version, 3);
+    assert_eq!(
+        card3.change.as_ref().unwrap().rights_delta,
+        json!({"added": [], "removed": ["execute:budget", "execute:coordinator"]})
+    );
+    home.answer(&card3, "approve");
+    assert_eq!(home.engine.workflow_callable("classeur").unwrap(), None);
+    assert!(
+        home.engine
+            .callable_workflows("coordinator")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    // The workflow still exists, enabled, with no event subscription.
+    let workflow = home.engine.workflow("classeur").unwrap().unwrap();
+    assert_eq!(
+        (workflow.item.active_version, workflow.item.state.as_str()),
+        (Some(3), "enabled")
+    );
+
+    let (card4, version, _) = rolled_back_named(&home, "classeur", 2);
+    assert_eq!(version, 4);
+    assert_eq!(
+        card4.change.as_ref().unwrap().rights_delta,
+        json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
+    );
+    home.answer(&card4, "approve");
+    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.effective, ["coordinator", "budget"]);
+    assert_eq!(view.pin, ["budget"]);
+}
+
+// Given a callable workflow allowed and pinned for budget
+// When the owner revokes budget's execute grant, a new version activates, and the original
+//   version is proposed again
+// Then budget stays absent from the catalogue even while pinned, and rollback does not restore
+//   the revoked grant; coordinator remains effective
+#[test]
+fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &["coordinator", "budget"],
+    )));
+    home.answer(&card1, "approve");
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "UPDATE grant_right SET revoked_at=1000
+         WHERE holder_kind='persona' AND holder_id='budget' AND target_kind='workflow'
+           AND target_id='classeur' AND right_name='execute';"
+                .into(),
+        ),
+    );
+    assert_eq!(
+        home.engine
+            .workflow_callable("classeur")
+            .unwrap()
+            .unwrap()
+            .effective,
+        ["coordinator"]
+    );
+    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert!(home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
+
+    let (card2, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator"],
+        &["coordinator"],
+    )));
+    home.answer(&card2, "approve");
+    let (card3, version, _) = rolled_back_named(&home, "classeur", 1);
+    assert_eq!(version, 3);
+    assert_eq!(
+        card3.change.as_ref().unwrap().rights_delta,
+        json!({"added": ["execute:budget"], "removed": []})
+    );
+    home.answer(&card3, "approve");
+    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.allow, ["coordinator", "budget"]);
+    assert_eq!(view.effective, ["coordinator"]);
+    assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE holder_kind='persona' AND holder_id='budget' AND target_id='classeur'
+               AND right_name='execute' AND definition_version=3 AND revoked_at IS NOT NULL"
+        ),
+        1
+    );
+}
+
+// Given a pending callable modification card
+// When another version becomes active before the answer, then when a stored proposed version is
+//   altered before the answer
+// Then the first is withdrawn as stale_base and the second as invalidated, activating nothing
+#[test]
+fn a_callable_card_is_withdrawn_when_its_base_moves_or_its_stored_version_is_altered() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator"],
+        &[],
+    )));
+    home.answer(&card1, "approve");
+    let (pending, version, _) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &[],
+    )));
+    assert_eq!(version, 2);
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "INSERT INTO definition_version VALUES ('workflow','classeur',9,'h9','{}');
+         UPDATE workflow SET active_version=9 WHERE id='classeur';"
+                .into(),
+        ),
+    );
+    let CardAnswered::StaleBase(after) = home.answer(&pending, "approve") else {
+        panic!("not stale");
+    };
+    assert_eq!(after.withdrawal.as_deref(), Some("stale_base"));
+    assert!(!home.applied(&pending.id));
+
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "UPDATE workflow SET active_version=1 WHERE id='classeur';
+         DELETE FROM definition_version WHERE target_id='classeur' AND version=9;"
+                .into(),
+        ),
+    );
+    let (pending, version, _) = home.proposed(bytes(&callable_definition(
+        "classeur",
+        &["coordinator", "budget"],
+        &[],
+    )));
+    assert_eq!(version, 3);
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "UPDATE definition_version SET definition='{\"tampered\":true}'
+         WHERE target_kind='workflow' AND target_id='classeur' AND version=3;"
+                .into(),
+        ),
+    );
+    let CardAnswered::Invalidated(after) = home.answer(&pending, "approve") else {
+        panic!("not invalidated");
+    };
+    assert_eq!(after.withdrawal.as_deref(), Some("invalidated"));
+    assert!(!home.applied(&pending.id));
+    assert_eq!(
+        home.count("SELECT CAST(active_version AS TEXT) FROM workflow WHERE id='classeur'"),
+        1
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE holder_kind='persona' AND right_name='execute' AND target_id='classeur'
+               AND revoked_at IS NULL"
+        ),
+        1,
+        "only version 1's coordinator grant exists"
+    );
+}
+
+// Given an event-only definition as stored before the callable contract existed
+// When it is proposed and approved
+// Then its canonical hash, empty rights delta and single subscription are unchanged
+#[test]
+fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let change = card.change.as_ref().expect("a rendered change");
+    assert_eq!(
+        change.proposed_hash,
+        "b07dc267d8dad58caedd526744506d84a24c3172342f9c9b5fb1b75708d53f52"
+    );
+    assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
+    home.answer(&card, "approve");
+    let workflow = home.engine.workflow("matin").unwrap().unwrap();
+    assert_eq!(workflow.item.subscriptions.len(), 1);
+    assert_eq!(home.engine.workflow_callable("matin").unwrap(), None);
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
+             WHERE target_kind='workflow' AND right_name='execute'"
+        ),
+        0
+    );
+}

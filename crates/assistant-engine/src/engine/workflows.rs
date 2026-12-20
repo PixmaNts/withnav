@@ -224,6 +224,31 @@ fn webhook_trigger(source: &str, generation: i64) -> String {
     )
 }
 
+/// How a callable workflow with no event subscription starts, for its sentence and graph: the
+/// personas allowed to execute it and the separate pinned subset. A pin is never a right.
+fn callable_trigger(definition: &Value) -> Option<String> {
+    let allow = definition.get("callable")?.get("allow")?.as_array()?;
+    let allow: Vec<&str> = allow.iter().filter_map(Value::as_str).collect();
+    if allow.is_empty() {
+        return None;
+    }
+    let pin: Vec<&str> = definition["callable"]["pin"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(if pin.is_empty() {
+        format!("Appelable par {}", allow.join(", "))
+    } else {
+        format!(
+            "Appelable par {} (épinglé pour {})",
+            allow.join(", "),
+            pin.join(", ")
+        )
+    })
+}
+
 /// The subscribed kinds as `kind@version`, joined by `separator`.
 fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
     subscriptions
@@ -253,6 +278,9 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
                     kinds(subscriptions, ", "),
                     webhook_trigger(&source, generation).to_lowercase()
                 ),
+                None if subscriptions.is_empty() => {
+                    callable_trigger(definition).unwrap_or_default()
+                }
                 None => kinds(subscriptions, ", "),
             },
         },
@@ -339,7 +367,8 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
     } else if let Some((source, generation)) = webhook(definition) {
         webhook_trigger(&source, generation)
     } else if subscriptions.is_empty() {
-        "Quand un autre workflow l’appelle".to_owned()
+        callable_trigger(definition)
+            .unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
     } else {
         format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
     };
@@ -481,6 +510,35 @@ mod tests {
         assert_eq!(
             sentence(&definition, &[]),
             "Quand un autre workflow l’appelle : décision « q » par ? (données : aucune ; prix et coût indisponibles) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
+        );
+    }
+
+    #[test]
+    fn a_callable_contract_without_a_subscription_reads_as_its_allowed_and_pinned_personas() {
+        let definition = json!({
+            "persona": "budget",
+            "callable": {
+                "description": "Classe un document",
+                "input": {"type": "object", "properties": {}},
+                "allow": ["coordinator", "budget"],
+                "pin": ["coordinator"]
+            },
+            "steps": [{"id": "s", "output": {"done": "True"}}]
+        });
+        let drawn = graph(&definition, &[]);
+        assert_eq!(
+            drawn.nodes[0].label,
+            "Appelable par coordinator, budget (épinglé pour coordinator)"
+        );
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Appelable par coordinator, budget (épinglé pour coordinator) : écrit done = True."
+        );
+        // Without callable, an empty subscription keeps its existing wording.
+        let plain = json!({"steps": [{"id": "s", "output": {"done": "True"}}]});
+        assert_eq!(
+            sentence(&plain, &[]),
+            "Quand un autre workflow l’appelle : écrit done = True."
         );
     }
 

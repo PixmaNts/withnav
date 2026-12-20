@@ -69,6 +69,16 @@ enum Commands {
         /// The backup directory holding `manifest.json`.
         dir: PathBuf,
     },
+    /// Write a systemd user unit and an env template for running `serve` as a user service.
+    /// Never runs `systemctl`; refuses to replace an existing unit unless `--force`.
+    InstallService {
+        /// Listen address for the unit's `serve --listen`.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
+        /// Replace an existing unit file.
+        #[arg(long)]
+        force: bool,
+    },
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -197,6 +207,38 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                  store the telegram_bot_token secret"
             );
             println!("  assistant --home {} serve", report.home.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::InstallService { listen, force } => {
+            let home = cli
+                .home
+                .or_else(|| {
+                    std::env::var_os("ASSISTANT_HOME")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("install-service requires an explicit --home or ASSISTANT_HOME")
+                })?;
+            let home = std::path::absolute(home)?;
+            let dirs = AssistantDirs::under(&home)?.configured()?;
+            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            println!("unit: {}", report.unit.display());
+            println!(
+                "env: {} ({})",
+                report.env.display(),
+                if report.env_created {
+                    "created"
+                } else {
+                    "existing, untouched"
+                }
+            );
+            println!("next steps:");
+            println!("  edit {}", report.env.display());
+            println!("  systemctl --user daemon-reload");
+            println!("  systemctl --user enable --now withnav-assistant");
+            println!("  loginctl enable-linger $USER  # keep the service after logout");
+            println!("  journalctl --user -u withnav-assistant");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

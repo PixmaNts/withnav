@@ -7,6 +7,7 @@
 //! - [`demo_home`]: demonstration data for a home made for it.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
+//! - [`service`]: write the systemd user unit and private env template.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -49,6 +50,7 @@ pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
 pub mod restore;
+pub mod service;
 pub mod telegram;
 pub mod web;
 pub mod webhook;

@@ -815,7 +815,22 @@ describe("Explicit task launch", () => {
     Object.assign(task, { state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
     expect(await screen.findByText("Modèle inaccessible.", {}, { timeout: 2500 })).toBeTruthy()
     expect(screen.queryByRole("link", { name: "Conversation de Budget" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it("relaunches a failed persona task only after the owner confirms the start", async () => {
+    const task = host().find((x) => x.id === "t-mine")!
+    Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
+    await open("taches/t-mine")
+    expect(await screen.findByText("Modèle inaccessible.")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+    await settle()
+    expect(task.state).toBe("todo")
+    expect(startCalls()).toHaveLength(0)
+    fireEvent.click(confirm())
+    await settle()
     expect(startCalls()).toHaveLength(1)
   })
 

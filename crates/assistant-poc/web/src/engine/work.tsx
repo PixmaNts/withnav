@@ -418,8 +418,8 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const patch = patchOf(task, edits)
   const dirty = Object.keys(patch).length > 0
 
-  const write = async (body: TaskPatch, done: (t: EngineTaskDetail) => string) => {
-    if (inFlight.current || notice?.stale) return false
+  const write = async (body: TaskPatch, done: (t: EngineTaskDetail) => string): Promise<EngineTaskDetail | null> => {
+    if (inFlight.current || notice?.stale) return null
     inFlight.current = true
     setBusy(true)
     setErrors({})
@@ -428,15 +428,15 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       setDetail({ status: "ready", task: saved })
       setNotice({ tone: "ok", text: done(saved) })
       reread()
-      return true
+      return saved
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return false }
+      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return null }
       if (e instanceof EngineError && (e.status === 412 || e.code === "task_changed")) setNotice({ tone: "bad", stale: true, text: "La tâche a changé depuis sa lecture : rien n’a été écrit. Vos modifications sont gardées ; relisez la tâche, puis enregistrez de nouveau." })
       else if (e instanceof EngineError && e.code === "invalid") { setErrors(fieldErrors(e)); setNotice({ tone: "bad", text: "Modification refusée : corrigez les champs signalés. Rien n’a été écrit." }) }
       else if (e instanceof EngineError && e.code === "transition_refused") setNotice({ tone: "bad", text: `Refusé : ${e.fields[0]?.message ?? "cette tâche ne se modifie pas ici"}.` })
       else if (e instanceof EngineError && e.unknown) setNotice({ tone: "bad", stale: true, text: "Résultat inconnu : la modification a peut-être été enregistrée. Relisez la tâche avant de recommencer." })
       else setNotice({ tone: "bad", text: `Non enregistré : ${e instanceof EngineError ? e.code ?? e.message : String(e)}.` })
-      return false
+      return null
     } finally { inFlight.current = false; setBusy(false) }
   }
   const save = async () => {
@@ -444,6 +444,13 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     if (ok) { setEdits({}); setEditing(false) }
   }
   const move = (state: "todo" | "done" | "cancelled") => write({ state }, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`)
+  // A failed persona task is relaunched by the owner only: it goes back to do, then the usual
+  // start confirmation opens on the reopened task. Nothing restarts it by itself (owner decision,
+  // 2026-12-20: a failed attempt may already have called an outside tool).
+  const relaunch = async () => {
+    const reopened = await write({ state: "todo" }, (t) => `« ${t.title} » remise à faire : confirmez le lancement.`)
+    if (reopened && canLaunch(reopened, personas)) setStart(reopened)
+  }
   const reload = async () => {
     if (inFlight.current) return
     inFlight.current = true
@@ -562,7 +569,9 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 {canLaunch(task, personas) && <Button variant="outline" className="min-h-11 sm:min-h-8" data-action="task-start" disabled={unavailable || editing}
                   onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Lancer</Button>}
                 {(task.state === "todo" || task.state === "blocked" || held || !!pairs) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
-                {task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
+                {task.state === "failure" && personaTask(task) && task.required_rights.length === 0
+                  ? <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable || editing} data-action="task-relaunch" onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); void relaunch() } }}><PlayIcon aria-hidden />Relancer</Button>
+                  : task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
                 {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
                 {can && !editing && <Button variant="ghost" className="ml-auto" disabled={unavailable} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}

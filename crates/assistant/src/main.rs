@@ -79,6 +79,11 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// Create the encrypted secrets vault's key (never overwriting one) or report its state.
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
+    },
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -90,6 +95,17 @@ enum Commands {
         #[arg(long, default_value_t = 600)]
         timeout_secs: u64,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultCommand {
+    /// Create a private 32-byte key file (at `ASSISTANT_VAULT_KEY_FILE` or the user's
+    /// `~/.config/withnav-assistant/vault.key`) and an empty vault, migrating
+    /// `config/secrets.json` if present. Refuses to overwrite an existing key or vault.
+    Init,
+    /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
+    /// its key is looked for; never a value.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -219,6 +235,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "  set the provider API key or keep config/auth.json restored from the backup"
             );
             println!(
+                "  provide the secrets vault key (the same key file or systemd credential); a \
+                 backup never carries it"
+            );
+            println!(
                 "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
                  store the telegram_bot_token secret"
             );
@@ -255,6 +275,42 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("  systemctl --user enable --now withnav-assistant");
             println!("  loginctl enable-linger $USER  # keep the service after logout");
             println!("  journalctl --user -u withnav-assistant");
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Vault { command } => {
+            let dirs = dirs(cli.home)?;
+            match command {
+                VaultCommand::Init => {
+                    let report = assistant::vault::init(&dirs.config_dir)?;
+                    println!(
+                        "vault: {}",
+                        assistant::vault::path(&dirs.config_dir).display()
+                    );
+                    println!(
+                        "key: {} ({})",
+                        report.key_path.display(),
+                        report.key_source.as_str()
+                    );
+                    println!("state: {}", report.status.state.as_str());
+                    if report.migrated > 0 {
+                        println!(
+                            "migrated: {} secret(s) from {}",
+                            report.migrated,
+                            assistant::vault::LEGACY_FILE
+                        );
+                    }
+                }
+                VaultCommand::Status => {
+                    let status = assistant::vault::status(&dirs.config_dir)?;
+                    println!("state: {}", status.state.as_str());
+                    match (status.key_path, status.key_source) {
+                        (Some(path), Some(source)) => {
+                            println!("key: {} ({})", path.display(), source.as_str());
+                        }
+                        _ => println!("key: missing"),
+                    }
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

@@ -27,6 +27,24 @@ pub async fn serve(
     // Again once the directories exist: creating them follows whatever the missing part of a
     // path had become in between.
     dirs.check_apart_from_withnav()?;
+    // The encrypted secrets vault: validate the key configuration, migrate a legacy plaintext
+    // store when a key is available, and report a locked vault without stopping the host.
+    let vault_start = crate::vault::startup(&dirs.config_dir)?;
+    if vault_start.migrated > 0 {
+        eprintln!(
+            "secrets vault: migrated {} secret(s) from {}",
+            vault_start.migrated,
+            crate::vault::LEGACY_FILE
+        );
+    }
+    if vault_start.status.state.is_locked() {
+        eprintln!("secrets vault: {}", vault_start.status.state.as_str());
+        if vault_start.status.state == crate::vault::VaultState::LockedKeyMissing
+            && vault_start.status.legacy_present
+        {
+            eprintln!("secrets.json present; run assistant vault init");
+        }
+    }
     // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
     // without the file), parsed before the engine opens so every card it creates follows them.
     let quiet =
@@ -67,13 +85,18 @@ pub async fn serve(
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.
     // The engine is given to it only to read failures from, when the file turns notifications on.
-    let telegram = personas
-        .telegram(
-            std::env::var(crate::telegram::TOKEN_ENV).ok(),
-            std::env::var_os(crate::telegram::API_ENV),
-        )
-        .map_err(anyhow::Error::msg)?
-        .map(|channel| channel.with_engine(engine.clone()));
+    // A channel that names a secret refuses only its own start (for example a locked vault);
+    // the host keeps serving so the owner can diagnose it from the screen and health.
+    let telegram = match personas.telegram(
+        std::env::var(crate::telegram::TOKEN_ENV).ok(),
+        std::env::var_os(crate::telegram::API_ENV),
+    ) {
+        Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
+        Err(error) => {
+            eprintln!("Telegram: not started: {error}");
+            None
+        }
+    };
     // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
     // now, its first poll once the listener is bound.
     let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)

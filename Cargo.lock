@@ -207,6 +207,7 @@ dependencies = [
  "instinct-flow",
  "percent-encoding",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -226,6 +227,7 @@ dependencies = [
  "withnav-client-api",
  "withnav-harness",
  "withnav-session-http",
+ "zeroize",
 ]
 
 [[package]]

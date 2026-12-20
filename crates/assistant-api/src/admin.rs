@@ -232,6 +232,8 @@ pub struct AdminSecret {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdminSecrets {
     pub items: Vec<AdminSecret>,
+    /// `unlocked`, `locked:key_missing` or `locked:key_wrong`.
+    pub state: String,
 }
 
 /// Storing one named secret's value once; the value is never echoed back or returned.

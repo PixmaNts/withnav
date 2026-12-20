@@ -124,6 +124,7 @@ fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupRep
     let mut writer = Writer {
         files: BTreeMap::new(),
         databases: 0,
+        key_file: crate::vault::key_file_path(&dirs.config_dir),
     };
     writer.copy_tree(&dirs.config_dir, &target.join("config"), "config")?;
     // `assistant.json` may move the persona definitions out of `config/`; keep them in the
@@ -175,6 +176,8 @@ fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupRep
 struct Writer {
     files: BTreeMap<String, ManifestFile>,
     databases: usize,
+    /// The vault key file, never copied into a backup (when it is misplaced inside the home).
+    key_file: Option<PathBuf>,
 }
 
 impl Writer {
@@ -217,6 +220,13 @@ impl Writer {
                 }
                 self.copy_tree(&entry.path(), &child_destination, &child_relative)?;
             } else if file_type.is_file() {
+                if self
+                    .key_file
+                    .as_deref()
+                    .is_some_and(|key| same_path(&entry.path(), key))
+                {
+                    continue;
+                }
                 if has_sqlite_header(&entry.path())? {
                     copy_sqlite(&entry.path(), &child_destination)?;
                     self.databases += 1;
@@ -245,13 +255,25 @@ impl Writer {
 }
 
 fn is_skipped(name: &str) -> bool {
-    name.ends_with(".lock")
+    name == "vault.key"
+        || name == "vault-key"
+        || name.ends_with(".lock")
         || name.ends_with(".migration-in-progress")
         || (name.ends_with(".db")
             && (name.contains(".pre-migration-") || name.contains(".safety-before-")))
         || name.ends_with("-wal")
         || name.ends_with("-shm")
         || name.ends_with("-journal")
+}
+
+/// Whether two paths name the same file, as written or after resolving existing ancestors.
+fn same_path(left: &Path, right: &Path) -> bool {
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    resolve(left) == resolve(right)
 }
 
 /// Whether the file starts with SQLite's magic header, whatever its name or folder.

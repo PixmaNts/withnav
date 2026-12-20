@@ -18,6 +18,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
+| `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
@@ -46,6 +47,8 @@ assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
 assistant --home <dir> backup <new-dir>
 assistant restore <backup-dir> --home <new-empty-home>
+assistant --home <dir> vault init
+assistant --home <dir> vault status
 assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
 assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
@@ -73,9 +76,17 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `health` prints, without starting the server or the personas (the engine database is opened
   read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
   migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
-  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state.
-  It exits non-zero on a migration marker or a failed check. The same facts, counts only, are at
-  `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare liveness probe.
+  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state,
+  and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
+  key configuration is reported with a message naming its path), never a secret value or key
+  material. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
+  liveness probe.
+- `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
+  `~/.config/withnav-assistant/vault.key`; parent directory 0700, file 0600, never overwriting)
+  and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
+  has a vault. `vault status` prints the vault state and where its key is looked for, never a
+  value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
   exists; every directory 0700 and every file 0600, whatever the source's mode): every SQLite
   database, wherever it lives in the home (recognised by its header, persona folders included),
@@ -86,16 +97,22 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
   example) may miss its last seconds; a restore from such a copy can therefore answer a Telegram
   update or run a step handled in those seconds once more. For the strongest guarantee, stop the
-  host before backing up. Locks, migration markers and pre-migration copies are left out. Keep backups as private as the home: they hold its secrets.
+  host before backing up. Locks, migration markers and pre-migration copies are left out. The
+  encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
+  key file is skipped even if one was misplaced in the home). Keep backups as private as the home:
+  they hold its encrypted secrets, which the matching key opens.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the
   files back with their modes (persona folders moved elsewhere by `assistant.json` come back under
   the new home's defaults), points permission rules written for a persona's folder in the old
-  home at the same folder in the new one, and prints the environment the host needs. A restored home started
+  home at the same folder in the new one, and prints the environment the host needs, including
+  that the secrets vault key must be provided again (the same key file or systemd credential).
+  A restored home started
   with `serve` does not redo what was done: cron occurrences already received are not admitted
   again, keys a workflow remembered stay remembered, pending questions stay answerable, the
-  Telegram channel resumes after the last update it handled.
+  Telegram channel resumes after the last update it handled. Restored without its key the vault
+  reports `locked:key_missing`; with another key, `locked:key_wrong`.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`) and, if absent, an environment file
@@ -793,12 +810,29 @@ assistant serve                 # adopts the files on the first start, then serv
 ```
 
 - **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
-  a value up to 4 096 bytes) in `config/secrets.json` (mode 0600, written atomically) and never
-  shows it again: the list gives names and when each was set. A configuration names it instead of
-  holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts `{env:NAME}`, and the Telegram
-  bot token is read from the secret `telegram_bot_token` when `ASSISTANT_TELEGRAM_BOT_TOKEN` is
-  unset. A missing secret refuses the server or the channel that names it, naming the secret, never
-  a value. The Coordinator never asks for a secret in the conversation; it points to this screen.
+  a value up to 4 096 bytes) in the encrypted vault `config/secrets.vault` (mode 0600, written
+  atomically) and never shows it again: the list gives names and when each was set. Every value
+  is sealed with ChaCha20-Poly1305 under one random 32-byte key, a fresh random nonce per
+  encryption and associated data binding the length-prefixed name and key id, plus a sealed
+  key-check value that tells a missing key (`locked:key_missing`) from a wrong one
+  (`locked:key_wrong`). The key is read from `$CREDENTIALS_DIRECTORY/vault-key` when present
+  (systemd encrypted credential), else the file named by `ASSISTANT_VAULT_KEY_FILE`, else
+  `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file, mode 0600, owned by
+  the service's user and outside the assistant home backups copy (any other permission, owner or
+  an in-home path is refused, naming the path, never the bytes). `assistant vault init` creates
+  that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
+  each value is encrypted, the vault is written atomically, re-read and every value decrypted and
+  compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
+  `assistant vault status` prints the state and key path. While the vault is locked the host
+  still starts, reads and writes of values refuse, names and set times stay listed, the screen
+  shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
+  disables edits, and storing or deleting a secret answers `409 vault_locked`. A configuration
+  names a secret instead of holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts
+  `{env:NAME}`, and the Telegram bot token is read from the secret `telegram_bot_token` when
+  `ASSISTANT_TELEGRAM_BOT_TOKEN` is unset; a missing or unreadable secret refuses what names it,
+  naming the secret and (while locked) the vault, never a value. The Coordinator never asks for a
+  secret in the conversation; it points to this screen. Provider keys (`config/auth.json`) and
+  launcher files are not in the vault yet.
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a

@@ -13,6 +13,15 @@ const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    // Keep key lookup away from the user's real configuration directory.
+    let xdg = home
+        .parent()
+        .map(|parent| parent.join("xdg-config"))
+        .unwrap_or_else(|| home.join("xdg-config"));
+    command
+        .env_remove(assistant::vault::KEY_FILE_ENV)
+        .env_remove(assistant::vault::CREDENTIALS_ENV)
+        .env("XDG_CONFIG_HOME", xdg);
     command
 }
 
@@ -128,6 +137,11 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     seed_demo(&home);
 
     write_file(&home.join("config/auth.json"), b"{\"providers\":{}}", 0o600);
+    write_file(
+        &home.join("config/secrets.vault"),
+        b"{\"version\":1,\"key_id\":\"00\",\"check\":{},\"secrets\":{}}",
+        0o600,
+    );
     write_file(&home.join("config/models.json"), b"{\"models\":[]}", 0o644);
     write_file(
         &home.join("data/credentials/secrets.json"),
@@ -208,6 +222,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     let files = verify_manifest(&target, Some(assistant_engine::latest_schema_version()));
     let mut expected = vec![
         "config/auth.json",
+        "config/secrets.vault",
         "config/models.json",
         "data/assistant.db",
         "data/browser.db",
@@ -289,6 +304,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         assert_eq!(mode(&target), 0o700);
         assert_eq!(mode(&target.join("manifest.json")), 0o600);
         assert_eq!(mode(&target.join("config/auth.json")), 0o600);
+        assert_eq!(mode(&target.join("config/secrets.vault")), 0o600);
         assert_eq!(mode(&target.join("data/credentials/secrets.json")), 0o600);
         assert_eq!(mode(&target.join("data/engine.db")), 0o600);
     }
@@ -399,4 +415,60 @@ fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_tra
 
     writer.execute_batch("ROLLBACK").unwrap();
     drop(writer);
+}
+
+// Given a home whose vault ciphertext sits under `config/`, and a key file named by the
+//   environment (outside the home, then misplaced inside `config/`)
+// When a backup is taken
+// Then the vault ciphertext is copied (0600) and the key file never is
+#[test]
+fn backup_carries_the_vault_ciphertext_and_never_the_key() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    write_file(
+        &home.join("config/secrets.vault"),
+        b"{\"version\":1,\"key_id\":\"ab\",\"check\":{},\"secrets\":{}}",
+        0o600,
+    );
+    let outside = root.path().join("keys/vault.key");
+    write_file(&outside, &[0x61; 32], 0o600);
+    let target = root.path().join("backup-outside");
+    let output = assistant(&home)
+        .arg("backup")
+        .arg(&target)
+        .env(assistant::vault::KEY_FILE_ENV, &outside)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files = verify_manifest(&target, None);
+    assert!(files.contains_key("config/secrets.vault"));
+    assert!(
+        files.keys().all(|path| !path.ends_with("vault.key")),
+        "{files:?}"
+    );
+
+    let misplaced = home.join("config/vault.key");
+    write_file(&misplaced, &[0x62; 32], 0o600);
+    let target = root.path().join("backup-misplaced");
+    let output = assistant(&home)
+        .arg("backup")
+        .arg(&target)
+        .env(assistant::vault::KEY_FILE_ENV, &misplaced)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files = verify_manifest(&target, None);
+    assert!(files.contains_key("config/secrets.vault"));
+    assert!(
+        !files.contains_key("config/vault.key") && !target.join("config/vault.key").exists(),
+        "the key file was copied into the backup"
+    );
 }

@@ -647,7 +647,7 @@ describe("the administration screen", () => {
       const SECRET = "sk-secret-never-in-the-dom-0009"
       let items = [{ name: "telegram_bot_token", set_at: "2026-12-20T09:00:00Z" }]
       serve((call) => {
-        if (call.path === "/api/v1/admin/secrets" && call.method === "GET") return { status: 200, body: { items } }
+        if (call.path === "/api/v1/admin/secrets" && call.method === "GET") return { status: 200, body: { items, state: "unlocked" } }
         if (call.path === "/api/v1/admin/secrets/gateway_token" && call.method === "PUT") {
           items = [...items, { name: "gateway_token", set_at: "2026-12-20T10:00:00Z" }]
           return { status: 204 }
@@ -662,6 +662,8 @@ describe("the administration screen", () => {
       await screen.findByText("OmniRoute du homelab")
       fireEvent.click(screen.getByRole("tab", { name: "Secrets" }))
       expect(await screen.findByText("telegram_bot_token")).toBeTruthy()
+      expect(screen.getByText("Coffre : déverrouillé")).toBeTruthy()
+      expect((document.querySelector("[data-action=store-secret]") as HTMLButtonElement).disabled).toBe(false)
       expect(screen.getByText(/défini le/)).toBeTruthy()
       expect(screen.getByText(/Ne collez jamais un secret dans la conversation/)).toBeTruthy()
       const name = document.querySelector("[data-secret-name]") as HTMLInputElement
@@ -681,6 +683,28 @@ describe("the administration screen", () => {
       fireEvent.click(await screen.findByRole("button", { name: /Confirmer la suppression/ }))
       await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/admin/secrets/telegram_bot_token")).toBe(true))
       await waitFor(() => expect(screen.queryByText("telegram_bot_token")).toBeNull())
+    })
+
+    it.each([
+      ["locked:key_missing", "verrouillé : clé absente"],
+      ["locked:key_wrong", "verrouillé : clé incorrecte"],
+    ])("shows the locked vault state %s and disables edits", async (state, label) => {
+      const items = [{ name: "telegram_bot_token", set_at: "2026-12-20T09:00:00Z" }]
+      serve((call) => {
+        if (call.path === "/api/v1/admin/secrets" && call.method === "GET") return { status: 200, body: { items, state } }
+        return readState(call)
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Secrets" }))
+      expect(await screen.findByText(label)).toBeTruthy()
+      expect(screen.getByText("telegram_bot_token")).toBeTruthy()
+      expect(document.querySelector("[data-vault-state]")?.getAttribute("data-vault-state")).toBe(state)
+      expect((document.querySelector("[data-secret-name]") as HTMLInputElement).disabled).toBe(true)
+      expect((document.querySelector("[data-secret-value]") as HTMLInputElement).disabled).toBe(true)
+      expect((document.querySelector("[data-action=store-secret]") as HTMLButtonElement).disabled).toBe(true)
+      expect((document.querySelector("[data-action=delete-secret]") as HTMLButtonElement).disabled).toBe(true)
+      expect(document.querySelector("[data-secret-list]")?.textContent).not.toMatch(/secret-value-echo/)
     })
   })
 

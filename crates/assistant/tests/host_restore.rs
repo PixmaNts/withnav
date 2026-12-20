@@ -40,6 +40,14 @@ const OWNER_ID: i64 = 4242;
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    let xdg = home
+        .parent()
+        .map(|parent| parent.join("xdg-config"))
+        .unwrap_or_else(|| home.join("xdg-config"));
+    command
+        .env_remove(assistant::vault::KEY_FILE_ENV)
+        .env_remove(assistant::vault::CREDENTIALS_ENV)
+        .env("XDG_CONFIG_HOME", xdg);
     command
 }
 
@@ -286,6 +294,11 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         0o600,
     );
     write_file(
+        &source.join("config/secrets.vault"),
+        b"{\"version\":1,\"key_id\":\"00\",\"check\":{},\"secrets\":{}}",
+        0o600,
+    );
+    write_file(
         &source.join("data/telegram-state.json"),
         b"{\"offset\":7}",
         0o600,
@@ -337,6 +350,8 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     assert!(stdout.contains("auth.json"), "{stdout}");
     assert!(stdout.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"), "{stdout}");
     assert!(stdout.contains("telegram_bot_token"), "{stdout}");
+    assert!(stdout.contains("secrets vault key"), "{stdout}");
+    assert!(stdout.contains("backup never carries it"), "{stdout}");
     assert!(
         stdout.contains(&format!("assistant --home {} serve", home.display())),
         "{stdout}"
@@ -389,6 +404,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         }
         for secret in [
             home.join("config/auth.json"),
+            home.join("config/secrets.vault"),
             home.join("data/credentials/secrets.json"),
             home.join("data/engine.db"),
             home.join("data/browser.db"),

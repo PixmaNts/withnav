@@ -1014,15 +1014,24 @@ const secretDate = (raw: string) => {
   return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
 }
 
+const vaultStateLabel = (state: string) => {
+  if (state === "unlocked") return "Coffre : déverrouillé"
+  if (state === "locked:key_missing") return "verrouillé : clé absente"
+  if (state === "locked:key_wrong") return "verrouillé : clé incorrecte"
+  return "Coffre : verrouillé"
+}
+
 /**
- * The owner's named secrets: list names and when each was set, store one value once behind a
- * password field that is cleared afterwards, and delete with confirmation. A value is never
- * shown again, and the page says where else a secret may be referenced by name.
+ * The owner's named secrets: the vault state, list names and when each was set, store one value
+ * once behind a password field that is cleared afterwards, and delete with confirmation. A
+ * value is never shown again, edit controls are disabled while the vault is locked, and the
+ * page says where else a secret may be referenced by name.
  */
 function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [loadError, setLoadError] = useState<string | null>(null)
   const [items, setItems] = useState<AdminSecretItem[]>([])
+  const [vaultState, setVaultState] = useState("unlocked")
   const [name, setName] = useState("")
   const [value, setValue] = useState("")
   const [busy, setBusy] = useState(false)
@@ -1032,7 +1041,9 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
   const read = useCallback(async () => {
     setLoadError(null)
     try {
-      setItems(await listAdminSecrets())
+      const listed = await listAdminSecrets()
+      setItems(listed.items)
+      setVaultState(listed.state)
       setStatus("ready")
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -1046,15 +1057,19 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
 
   useEffect(() => { void read() }, [read])
 
+  const locked = vaultState !== "unlocked"
+
   const store = async () => {
-    if (busy) return
+    if (busy || locked) return
     setBusy(true)
     setNote(null)
     try {
       await storeAdminSecret(name.trim(), value)
       setName("")
       setValue("")
-      setItems(await listAdminSecrets())
+      const listed = await listAdminSecrets()
+      setItems(listed.items)
+      setVaultState(listed.state)
       setNote({ tone: "ok", text: "Secret enregistré : sa valeur ne sera plus jamais affichée." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -1068,13 +1083,15 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const remove = async (target: string) => {
-    if (busy) return
+    if (busy || locked) return
     setBusy(true)
     setNote(null)
     try {
       await deleteAdminSecret(target)
       setConfirming(null)
-      setItems(await listAdminSecrets())
+      const listed = await listAdminSecrets()
+      setItems(listed.items)
+      setVaultState(listed.state)
       setNote({ tone: "ok", text: `Secret ${target} supprimé.` })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -1103,6 +1120,14 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
       )}
       {status === "ready" && (
         <>
+          <p data-vault-state={vaultState} className="m-0 text-sm font-medium">
+            {vaultStateLabel(vaultState)}
+          </p>
+          {locked && (
+            <Callout tone="warn" title="Coffre verrouillé">
+              <p className="m-0">Les secrets ne peuvent pas être lus ni modifiés tant que le coffre est verrouillé. Fournissez la clé attendue ou initialisez-la avec <code className="font-mono">assistant vault init</code>.</p>
+            </Callout>
+          )}
           {items.length === 0
             ? <p className="m-0 text-meta text-muted-foreground">Aucun secret enregistré.</p>
             : (
@@ -1112,7 +1137,7 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
                     <div className="flex flex-wrap items-center gap-2">
                       <code className="font-mono text-sm [overflow-wrap:anywhere]">{item.name}</code>
                       <span className="text-meta text-muted-foreground">défini le {secretDate(item.set_at)}</span>
-                      <Button size="sm" variant="ghost" className="ml-auto" disabled={busy}
+                      <Button size="sm" variant="ghost" className="ml-auto" disabled={busy || locked}
                         aria-label={`Supprimer le secret ${item.name}`} data-action="delete-secret"
                         onClick={() => setConfirming(item.name)}>
                         <TrashIcon aria-hidden />Supprimer
@@ -1122,7 +1147,7 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
                       <Callout tone="warn" title={`Supprimer le secret ${item.name} ?`}>
                         <p className="m-0">La valeur enregistrée sera effacée ; une configuration qui la nomme ne pourra plus lire ce secret.</p>
                         <div className="mt-2 flex flex-wrap gap-2">
-                          <Button size="sm" variant="destructive" disabled={busy} data-action="confirm-delete-secret"
+                          <Button size="sm" variant="destructive" disabled={busy || locked} data-action="confirm-delete-secret"
                             onClick={() => void remove(item.name)}>
                             <TrashIcon aria-hidden />Confirmer la suppression
                           </Button>
@@ -1140,22 +1165,22 @@ function SecretsPanel({ onSignedOut }: { onSignedOut: () => void }) {
           <div className="flex flex-wrap items-end gap-2">
             <Field className="min-w-44 flex-1">
               <FieldLabel htmlFor="secret-name">Nom du secret</FieldLabel>
-              <Input id="secret-name" data-secret-name value={name} placeholder="telegram_bot_token"
+              <Input id="secret-name" data-secret-name value={name} placeholder="telegram_bot_token" disabled={locked}
                 onChange={(event: { target: { value: string } }) => setName(event.target.value)} />
             </Field>
             <Field className="min-w-64 flex-[2_1_18rem]">
               <FieldLabel htmlFor="secret-value">Valeur</FieldLabel>
-              <Input id="secret-value" type="password" data-secret-value autoComplete="off" value={value}
+              <Input id="secret-value" type="password" data-secret-value autoComplete="off" value={value} disabled={locked}
                 placeholder="coller la valeur une fois"
                 onChange={(event: { target: { value: string } }) => setValue(event.target.value)} />
             </Field>
-            <Button size="sm" disabled={busy} data-action="store-secret" onClick={() => void store()}>
+            <Button size="sm" disabled={busy || locked} data-action="store-secret" onClick={() => void store()}>
               <KeyIcon aria-hidden />Enregistrer le secret
             </Button>
           </div>
           <p className="m-0 text-meta text-muted-foreground">
             Un nom accepte les lettres minuscules, les chiffres et « _ » (40 caractères au plus) ; une valeur fait de 1 à 4096 octets.
-            La valeur n’est jamais réaffichée ni journalisée.
+            La valeur n’est jamais réaffichée ni journalisée. Le coffre est chiffré sur disque ; sa clé n’est jamais dans une sauvegarde.
           </p>
         </>
       )}

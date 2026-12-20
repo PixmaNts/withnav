@@ -59,6 +59,7 @@ pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;
 pub mod telegram;
+pub mod vault;
 pub mod web;
 pub mod webhook;
 

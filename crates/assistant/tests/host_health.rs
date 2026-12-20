@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use assistant::vault;
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
 use axum::body::Body;
@@ -12,6 +13,9 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+#[path = "support/vault.rs"]
+mod vault_support;
 
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -69,6 +73,11 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let engine = home_with_health_conditions(&home);
+    // Keep key lookup inside the test: no key exists, so the vault reports locked:key_missing.
+    vault::set_key_file_for(
+        &home.join("config"),
+        Some(&root.path().join("keys/vault.key")),
+    );
     let config = HostConfig {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,
@@ -133,6 +142,11 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         body["telegram"],
         json!({"configured": true, "chat_id_set": true, "last_digest_day": "2026-12-09"})
     );
+    assert_eq!(
+        body["vault"],
+        json!({"state": "locked:key_missing"}),
+        "{body}"
+    );
     let text = body.to_string();
     for forbidden in [
         SECRET_TITLE,
@@ -155,6 +169,8 @@ fn health_command(home: &Path, user_home: &Path) -> Output {
         .env("XDG_CONFIG_HOME", user_home.join(".config"))
         .env("XDG_DATA_HOME", user_home.join(".local/share"))
         .env_remove("ASSISTANT_HOME")
+        .env_remove(vault::KEY_FILE_ENV)
+        .env_remove(vault::CREDENTIALS_ENV)
         .output()
         .unwrap()
 }
@@ -196,6 +212,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["telegram"]["configured"], true);
     assert_eq!(report["telegram"]["chat_id_set"], true);
     assert_eq!(report["telegram"]["last_digest_day"], "2026-12-09");
+    assert_eq!(report["vault"]["state"], "locked:key_missing");
     assert!(!home.join("data/assistant.db").exists());
     assert!(!home.join("data/withnav.db").exists());
     assert!(!home.join("data/personas").exists());
@@ -222,4 +239,56 @@ fn assistant_health_reports_a_migration_marker_and_exits_non_zero() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["migration_marker"], true);
     assert_ne!(report["status"], "ok");
+}
+
+// Given a home whose vault holds a secret and a key file outside it
+// When `assistant health` runs with the right key, with another key and without a key
+// Then the report shows unlocked, locked:key_wrong and locked:key_missing, and never the value
+#[test]
+fn assistant_health_reports_the_vault_state_and_never_a_secret() {
+    const SECRET: &str = "health-secret-value-never-shown";
+    let root = tempfile::tempdir().unwrap();
+    let user_home = root.path().join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    let home = root.path().join("home");
+    let engine = home_with_health_conditions(&home);
+    engine.close();
+    let config = home.join("config");
+    let key = root.path().join("keys/vault.key");
+    vault_support::write_key(&key, 0x44);
+    vault::set_key_file_for(&config, Some(&key));
+    assistant::secrets::set(&config, "telegram_bot_token", SECRET).unwrap();
+
+    let health = |key: &Path| -> Value {
+        let output = Command::new(BIN)
+            .arg("--home")
+            .arg(&home)
+            .arg("health")
+            .env("HOME", &user_home)
+            .env("XDG_CONFIG_HOME", user_home.join(".config"))
+            .env("XDG_DATA_HOME", user_home.join(".local/share"))
+            .env(vault::KEY_FILE_ENV, key)
+            .env_remove("ASSISTANT_HOME")
+            .env_remove(vault::CREDENTIALS_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!text.contains(SECRET), "{text}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    assert_eq!(health(&key)["vault"]["state"], "unlocked");
+    vault_support::write_key(&key, 0x45);
+    assert_eq!(health(&key)["vault"]["state"], "locked:key_wrong");
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(health(&key)["vault"]["state"], "locked:key_missing");
 }

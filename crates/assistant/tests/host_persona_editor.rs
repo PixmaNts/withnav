@@ -47,6 +47,9 @@ mod clock;
 use clock::HandClock;
 use std::sync::Arc;
 
+#[path = "support/vault.rs"]
+mod vault_support;
+
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
@@ -139,6 +142,7 @@ impl Host {
             .tempdir_in(std::env::temp_dir())
             .unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        vault_support::install_key(&dirs.config_dir, &root.path().join("vault.key"), 0x41);
         configure(&dirs, &provider.uri());
         if judged {
             let mut models: Value =
@@ -3798,18 +3802,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
 }
 
 fn store_secret(dirs: &AssistantDirs, name: &str, value: &str) {
-    let mut secrets = serde_json::Map::new();
-    secrets.insert(
-        name.to_owned(),
-        json!({"value": value, "set_at": "2026-12-20T00:00:00Z"}),
-    );
-    let path = dirs.config_dir.join("secrets.json");
-    std::fs::write(&path, json!({"version": 1, "secrets": secrets}).to_string()).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    assistant::secrets::set(&dirs.config_dir, name, value).unwrap();
 }
 
 // Given a named secret in the assistant home and a wrapped HTTP MCP declaration whose

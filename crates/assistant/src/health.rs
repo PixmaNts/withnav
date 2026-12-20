@@ -43,6 +43,14 @@ pub struct HealthDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cron_admission: Option<String>,
     pub telegram: TelegramHealth,
+    pub vault: VaultHealth,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultHealth {
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +127,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 disabled_workflows,
                 last_cron_admission,
                 telegram,
+                vault: vault_health(config_dir),
             }
         }
         Err(error) => HealthDetail {
@@ -133,6 +142,20 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             disabled_workflows: 0,
             last_cron_admission: None,
             telegram,
+            vault: vault_health(config_dir),
+        },
+    }
+}
+
+fn vault_health(config_dir: &Path) -> VaultHealth {
+    match crate::vault::status(config_dir) {
+        Ok(status) => VaultHealth {
+            state: status.state.as_str().to_owned(),
+            message: None,
+        },
+        Err(error) => VaultHealth {
+            state: "error".to_owned(),
+            message: Some(error.to_string()),
         },
     }
 }

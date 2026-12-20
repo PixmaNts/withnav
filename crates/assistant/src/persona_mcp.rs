@@ -295,13 +295,15 @@ fn wrapped(id: &str, fields: &serde_json::Map<String, Value>) -> Result<Value, S
 }
 
 /// Replaces every `{secret:NAME}` reference in the declarations' header and environment values
-/// with the stored value. A reference to a secret that is not stored refuses, naming the server
-/// and the secret, never a value.
+/// with the stored value. The vault is only opened when a declaration actually references a
+/// secret, so a locked vault does not stop a persona whose MCP server names none. A reference
+/// to a secret that is not stored refuses, naming the server, the field and the secret, never
+/// a value; a locked vault's refusal says it is locked.
 fn resolve_secrets(
     declarations: &mut serde_json::Map<String, Value>,
     config_dir: &Path,
 ) -> Result<(), String> {
-    let stored = crate::secrets::values(config_dir).map_err(|error| error.to_string())?;
+    let mut stored = None;
     for (id, declaration) in declarations.iter_mut() {
         let Some(fields) = declaration.as_object_mut() else {
             continue;
@@ -315,7 +317,13 @@ fn resolve_secrets(
                     continue;
                 };
                 if text.contains("{secret:") {
-                    *value = Value::String(substitute_secrets(id, field, text, &stored)?);
+                    *value = Value::String(substitute_secrets(
+                        id,
+                        field,
+                        text,
+                        config_dir,
+                        &mut stored,
+                    )?);
                 }
             }
         }
@@ -327,7 +335,8 @@ fn substitute_secrets(
     id: &str,
     field: &str,
     text: &str,
-    stored: &BTreeMap<String, String>,
+    config_dir: &Path,
+    stored: &mut Option<BTreeMap<String, String>>,
 ) -> Result<String, String> {
     const MARKER: &str = "{secret:";
     let mut resolved = String::with_capacity(text.len());
@@ -344,9 +353,22 @@ fn substitute_secrets(
                 "{id}: \"{field}\" has an invalid secret reference name"
             ));
         }
-        let value = stored.get(name).ok_or_else(|| {
-            format!("{id}: \"{field}\" names the secret {name}, which is not set")
-        })?;
+        if stored.is_none() {
+            match crate::secrets::values(config_dir) {
+                Ok(values) => *stored = Some(values),
+                Err(error) => {
+                    return Err(format!(
+                        "{id}: \"{field}\" names the secret {name}, which cannot be read: {error}"
+                    ));
+                }
+            }
+        }
+        let value = stored
+            .as_ref()
+            .and_then(|values| values.get(name))
+            .ok_or_else(|| {
+                format!("{id}: \"{field}\" names the secret {name}, which is not set")
+            })?;
         resolved.push_str(value);
         rest = &rest[end + 1..];
     }
@@ -544,22 +566,7 @@ mod tests {
     }
 
     fn store_secret(config_dir: &Path, name: &str, value: &str) {
-        let mut secrets = serde_json::Map::new();
-        secrets.insert(
-            name.to_owned(),
-            serde_json::json!({"value": value, "set_at": "2026-12-20T00:00:00Z"}),
-        );
-        let path = config_dir.join("secrets.json");
-        std::fs::write(
-            &path,
-            serde_json::json!({"version": 1, "secrets": secrets}).to_string(),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        crate::secrets::set(config_dir, name, value).unwrap();
     }
 
     // Given a declaration whose header names a stored secret
@@ -568,6 +575,7 @@ mod tests {
     #[test]
     fn a_secret_reference_is_resolved_and_a_missing_one_refused_by_name() {
         let dir = tempfile::tempdir().unwrap();
+        let _key = crate::vault::install_test_key(dir.path());
         std::fs::write(
             dir.path().join(FILE),
             r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"Bearer {secret:cf_token}"}}}}"#,

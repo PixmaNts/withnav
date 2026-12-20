@@ -32,3 +32,9 @@ redact it.
 
 - A secret can be set without touching the service's environment or the chat.
 - Anyone who can read the owner's files can read the secrets, as before with `auth.json`.
+- The plaintext store was later replaced by the encrypted vault of
+  [ADR 0033](0033-encrypted-secrets-vault.md): named secrets now live in
+  `config/secrets.vault` under a key delivered outside the home, and `secrets.json` is
+  migrated and deleted. The rest of this decision (a named store, never returned, referenced
+  by name, not a chat channel) still holds; the "file, not a vault" trade-off was revisited
+  there.

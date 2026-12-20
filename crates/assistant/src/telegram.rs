@@ -3532,6 +3532,7 @@ mod tests {
     fn a_secret_store_error_never_carries_what_the_file_held() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path();
+        let _key = crate::vault::install_test_key(p);
         crate::secrets::set(p, "a", "FAKE_SENTINEL_930").unwrap();
         std::fs::write(
             crate::secrets::path(p),
@@ -3553,6 +3554,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path();
+        let _key = crate::vault::install_test_key(p);
         let file = p.join(CONFIG_FILE);
         for value in ["null", "false", "true", "1"] {
             std::fs::write(

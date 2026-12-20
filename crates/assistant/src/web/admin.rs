@@ -166,13 +166,25 @@ pub(super) async fn clear_key(
     }
 }
 
-/// `GET /api/v1/admin/secrets`: the owner's named secrets, names and set times only.
+/// `GET /api/v1/admin/secrets`: the owner's named secrets (names and set times only, available
+/// even while the vault is locked) and the vault's state.
 pub(super) async fn list_secrets(State(state): State<HostState>) -> Response {
     let Some(config_dir) = state.config_dir.as_deref() else {
         return problem::internal();
     };
+    let status = match crate::vault::status(config_dir) {
+        Ok(status) => status,
+        Err(error) => {
+            tracing::error!(%error, "reading the secrets vault state failed");
+            return problem::internal();
+        }
+    };
     match crate::secrets::list(config_dir) {
-        Ok(items) => Json(AdminSecrets { items }).into_response(),
+        Ok(items) => Json(AdminSecrets {
+            items,
+            state: status.state.as_str().to_owned(),
+        })
+        .into_response(),
         Err(error) => {
             tracing::error!(%error, "listing the owner's named secrets failed");
             problem::internal()
@@ -209,6 +221,7 @@ pub(super) async fn put_secret(
     }
     match crate::secrets::set(config_dir, &name, &request.value) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {
             invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
         }
@@ -239,6 +252,7 @@ pub(super) async fn delete_secret(
     match crate::secrets::remove(config_dir, &name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
+        Err(crate::secrets::SecretError::Locked(state)) => vault_locked(state),
         Err(crate::secrets::SecretError::InvalidName) => {
             invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}")
         }
@@ -247,6 +261,18 @@ pub(super) async fn delete_secret(
             problem::internal()
         }
     }
+}
+
+/// The vault must be unlocked before a secret value can be stored or removed.
+fn vault_locked(state: crate::vault::VaultState) -> Response {
+    problem::problem(
+        StatusCode::CONFLICT,
+        "vault_locked",
+        vec![diagnostic(
+            "",
+            format!("the secrets vault is locked ({})", state.as_str()),
+        )],
+    )
 }
 
 fn invalid_secret_field(field: &str, message: &str) -> Response {

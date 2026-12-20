@@ -352,6 +352,7 @@ fn is_private(relative: &str) -> bool {
         relative,
         "config/auth.json"
             | "config/secrets.json"
+            | "config/secrets.vault"
             | "config/telegram.json"
             | "data/credentials/secrets.json"
     ) || (relative.starts_with("data/") && relative.ends_with(".db"))

@@ -50,6 +50,9 @@ reqwest = { workspace = true, features = ["rustls", "json"] }
 percent-encoding = "2"
 getrandom = "0.2"
 subtle = { version = "2.6", default-features = false }
+# Authenticated encryption for the secrets vault; ring is already in Cargo.lock (rustls).
+ring = "0.17.14"
+zeroize = "1.9.1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

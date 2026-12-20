@@ -6,12 +6,24 @@ use std::process::{Child, Command, Stdio};
 
 use serde_json::{Value, json};
 
+#[path = "support/vault.rs"]
+mod vault_support;
+
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    // Keep key resolution away from the user's real configuration directory.
+    let xdg = home
+        .parent()
+        .map(|parent| parent.join("xdg-config"))
+        .unwrap_or_else(|| home.join("xdg-config"));
+    command
+        .env_remove(assistant::vault::KEY_FILE_ENV)
+        .env_remove(assistant::vault::CREDENTIALS_ENV)
+        .env("XDG_CONFIG_HOME", xdg);
     command
 }
 
@@ -352,6 +364,7 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("telegram");
     let config = home.join("config");
+    let key = root.path().join("vault.key");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("telegram.json"),
@@ -371,27 +384,14 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
         json!({"auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}}).to_string(),
     )
     .unwrap();
-    let mut secrets = serde_json::Map::new();
-    secrets.insert(
-        "telegram_bot_token".to_owned(),
-        json!({"value": STORED, "set_at": "2026-12-20T00:00:00Z"}),
-    );
-    let store = config.join("secrets.json");
-    std::fs::write(
-        &store,
-        json!({"version": 1, "secrets": secrets}).to_string(),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    vault_support::install_key(&config, &key, 0x21);
+    assistant::secrets::set(&config, "telegram_bot_token", STORED).unwrap();
 
     let mut child = assistant(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("ASSISTANT_TOKEN", TOKEN)
         .env("ASSISTANT_TELEGRAM_API", format!("http://{bot}"))
+        .env(assistant::vault::KEY_FILE_ENV, &key)
         .env_remove("ASSISTANT_TELEGRAM_BOT_TOKEN")
         .stderr(Stdio::piped())
         .spawn()

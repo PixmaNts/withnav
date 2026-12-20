@@ -101,6 +101,9 @@ export type AdminModelUsage = {
 /** One named secret, never its value. */
 export type AdminSecretItem = { name: string; set_at: string }
 
+/** The named secrets and the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`). */
+export type AdminSecrets = { items: AdminSecretItem[]; state: string }
+
 export type AdminTelegramSettings = {
   quiet_start: string
   quiet_end: string
@@ -259,16 +262,16 @@ export function adminUsage(v: unknown): AdminModelUsage | null {
   return { alias: o.alias, roles: strings(o.roles), personas: strings(o.personas), workflows: strings(o.workflows), conversations: num(o.conversations) ?? 0 }
 }
 
-export function adminSecrets(v: unknown): AdminSecretItem[] | null {
+export function adminSecrets(v: unknown): AdminSecrets | null {
   const o = objectValue(v)
-  if (!o || !Array.isArray(o.items)) return null
+  if (!o || !Array.isArray(o.items) || typeof o.state !== "string") return null
   const items: AdminSecretItem[] = []
   for (const entry of o.items) {
     const item = objectValue(entry)
     if (!item || typeof item.name !== "string" || typeof item.set_at !== "string") return null
     items.push({ name: item.name, set_at: item.set_at })
   }
-  return items
+  return { items, state: o.state }
 }
 
 function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {
@@ -444,8 +447,8 @@ export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   throw new EngineError(200, "réponse illisible")
 }
 
-/** The owner's named secrets, never their values. */
-export async function listAdminSecrets(): Promise<AdminSecretItem[]> {
+/** The owner's named secrets and the vault state, never their values. */
+export async function listAdminSecrets(): Promise<AdminSecrets> {
   const secrets = adminSecrets(await readAdmin("/api/v1/admin/secrets"))
   if (secrets) return secrets
   throw new EngineError(200, "réponse illisible")

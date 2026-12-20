@@ -26,11 +26,15 @@ fn now_ms() -> i64 {
 }
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "support/vault.rs"]
+mod vault_support;
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 
 struct Home {
     root: tempfile::TempDir,
+    key_dir: tempfile::TempDir,
     app: axum::Router,
     engine: Engine,
 }
@@ -39,8 +43,10 @@ impl Home {
     /// A home whose files already name one connection, and whose engine has adopted them.
     async fn new(api: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
+        let key_dir = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(root.path()).unwrap();
         dirs.create().unwrap();
+        vault_support::install_key(&dirs.config_dir, &key_dir.path().join("vault.key"), 0x31);
         let models = json!({
             "providers": {"local": {"base_url": api, "api_key_env": "ADMIN_TEST_KEY"}},
             "models": {
@@ -86,6 +92,7 @@ impl Home {
             .with_config_dir(dirs.config_dir.clone());
         Self {
             root,
+            key_dir,
             app: router(state),
             engine,
         }
@@ -93,6 +100,10 @@ impl Home {
 
     fn dirs(&self) -> AssistantDirs {
         AssistantDirs::under(self.root.path()).unwrap()
+    }
+
+    fn key_path(&self) -> std::path::PathBuf {
+        self.key_dir.path().join("vault.key")
     }
 
     async fn cookie(&self) -> String {
@@ -677,6 +688,7 @@ async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_retu
     let listed = home.read(&cookie, "/api/v1/admin/secrets").await;
     assert_eq!(listed.status(), StatusCode::OK);
     let answer = body(listed).await;
+    assert_eq!(answer["state"], json!("unlocked"));
     assert_eq!(answer["items"].as_array().unwrap().len(), 1);
     assert_eq!(answer["items"][0]["name"], json!("gateway_token"));
     assert!(
@@ -687,17 +699,25 @@ async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_retu
     );
     assert!(!answer.to_string().contains(FIRST));
 
-    let path = home.dirs().config_dir.join("secrets.json");
+    let path = home.dirs().config_dir.join(assistant::vault::FILE);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode, 0o600,
-            "the secret store is readable by its owner alone"
+            "the secret vault is readable by its owner alone"
         );
     }
-    assert!(std::fs::read_to_string(&path).unwrap().contains(FIRST));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !stored.contains(FIRST) && !stored.contains(SECOND),
+        "the vault never holds a plaintext secret"
+    );
+    assert_eq!(
+        assistant::secrets::get(&home.dirs().config_dir, "gateway_token").unwrap(),
+        Some(FIRST.to_owned())
+    );
 
     let replaced = home
         .owner(
@@ -712,7 +732,11 @@ async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_retu
     assert_eq!(answer["items"].as_array().unwrap().len(), 1);
     assert!(!answer.to_string().contains(SECOND));
     let stored = std::fs::read_to_string(&path).unwrap();
-    assert!(stored.contains(SECOND) && !stored.contains(FIRST));
+    assert!(!stored.contains(SECOND) && !stored.contains(FIRST));
+    assert_eq!(
+        assistant::secrets::get(&home.dirs().config_dir, "gateway_token").unwrap(),
+        Some(SECOND.to_owned())
+    );
 
     let deleted = home
         .owner(
@@ -1198,7 +1222,7 @@ async fn secret_and_settings_writes_hold_their_files_and_revisions() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let config = home.dirs().config_dir.clone();
-    let store = config.join("secrets.json");
+    let store = config.join(assistant::vault::FILE);
     let secrets = "/api/v1/admin/secrets";
     let name = format!("{secrets}/{}", "a".repeat(40));
     let secret = "é".repeat(2048);
@@ -1285,4 +1309,78 @@ async fn settings_accept_the_document_read_and_refuse_invalid_fields_as_bad_requ
     document["auto_tasks"]["per_hour"] = json!(0);
     let bad = home.owner(&cookie, "PUT", settings, Some(document)).await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+// Given a home with a stored secret, then its vault key replaced by another and removed
+// When the owner lists, stores and deletes secrets over the admin routes
+// Then the list reports the locked state and still shows the name (never a value), while
+//   storing and deleting answer 409 vault_locked and change nothing
+#[tokio::test]
+async fn a_locked_vault_refuses_secret_writes_with_409_and_reports_its_state() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let config = home.dirs().config_dir.clone();
+    let put = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": "first-secret-value"})),
+        )
+        .await;
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+
+    vault_support::write_key(&home.key_path(), 0x32);
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(listed["state"], json!("locked:key_wrong"));
+    assert_eq!(listed["items"][0]["name"], json!("gateway_token"));
+    assert!(!listed.to_string().contains("first-secret-value"));
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/other",
+            Some(json!({"value": "second-secret-value"})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let problem = body(refused).await;
+    assert_eq!(problem["code"], json!("vault_locked"), "{problem}");
+    assert!(!problem.to_string().contains("second-secret-value"));
+    let refused = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+
+    std::fs::remove_file(home.key_path()).unwrap();
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(listed["state"], json!("locked:key_missing"));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/other",
+            Some(json!({"value": "third-secret-value"})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+    let refused = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+    assert!(assistant::secrets::get(&config, "gateway_token").is_err());
 }

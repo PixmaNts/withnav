@@ -205,7 +205,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     assert!(stdout.contains(target.to_str().unwrap()), "{stdout}");
     assert!(stdout.contains("databases: 6"), "{stdout}");
 
-    let files = verify_manifest(&target, Some(23));
+    let files = verify_manifest(&target, Some(assistant_engine::latest_schema_version()));
     let mut expected = vec![
         "config/auth.json",
         "config/models.json",
@@ -258,7 +258,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     let version: i64 = engine
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 23);
+    assert_eq!(version, assistant_engine::latest_schema_version());
     let demo_tasks: i64 = engine
         .query_row(
             "SELECT count(*) FROM task WHERE id = 'demo-task-edf'",
@@ -374,7 +374,7 @@ fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_tra
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 
-    let files = verify_manifest(&target, Some(23));
+    let files = verify_manifest(&target, Some(assistant_engine::latest_schema_version()));
     assert!(files.contains_key("data/engine.db"));
     let copy = target.join("data/engine.db");
     assert_eq!(read_rows(&copy, "held_items"), ["committed"]);

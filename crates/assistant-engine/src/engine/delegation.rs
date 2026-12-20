@@ -26,6 +26,89 @@ pub struct DelegatedTask {
     pub generation: u64,
 }
 
+/// One persona's own automatic-start limits. Each unset field inherits the default passed
+/// with the [`AutoTaskLimits`]; a set field overrides that bound for this persona alone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PersonaAutoTaskLimits {
+    /// Maximum automatic tasks this persona runs at once; `None` inherits the default.
+    pub concurrent: Option<usize>,
+    /// Maximum automatic starts this persona records in one UTC hour; `None` inherits the default.
+    pub per_hour: Option<usize>,
+}
+
+/// The automatic-start bounds the board applies: shared defaults, the global ceiling across
+/// personas, and optional per-persona overrides of the concurrent and UTC-hour bounds.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AutoTaskLimits {
+    /// Concurrent automatic tasks per persona when it sets no override.
+    pub per_persona: usize,
+    /// Concurrent automatic tasks across every persona, overrides included.
+    pub total: usize,
+    /// Automatic starts per persona in one UTC hour when it sets no override.
+    pub per_hour: usize,
+    /// Per-persona overrides; an absent persona inherits both shared defaults.
+    pub personas: BTreeMap<String, PersonaAutoTaskLimits>,
+}
+
+/// The automatic-start limits resolved for one persona: its overrides where set, the shared
+/// defaults otherwise. Claims and status resolve through [`AutoTaskLimits::resolve`] so they
+/// cannot disagree about a persona's bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResolvedAutoTaskLimits {
+    /// Maximum automatic tasks this persona runs at once.
+    pub concurrent: usize,
+    /// Maximum automatic starts this persona records in one UTC hour.
+    pub per_hour: usize,
+}
+
+impl AutoTaskLimits {
+    /// The bounds for `persona`: each field its override where set, the shared default otherwise.
+    pub fn resolve(&self, persona: &str) -> ResolvedAutoTaskLimits {
+        let overrides = self.personas.get(persona).copied().unwrap_or_default();
+        ResolvedAutoTaskLimits {
+            concurrent: overrides.concurrent.unwrap_or(self.per_persona),
+            per_hour: overrides.per_hour.unwrap_or(self.per_hour),
+        }
+    }
+
+    /// Resolved `(concurrent, per_hour)` bounds for each distinct persona in `personas`, in
+    /// first-seen order, as the store claim takes them.
+    fn resolved_personas(&self, personas: &[String]) -> Vec<(String, usize, usize)> {
+        let mut resolved: Vec<(String, usize, usize)> = Vec::new();
+        for persona in personas {
+            if resolved.iter().any(|(id, _, _)| id == persona) {
+                continue;
+            }
+            let limits = self.resolve(persona);
+            resolved.push((persona.clone(), limits.concurrent, limits.per_hour));
+        }
+        resolved
+    }
+}
+
+/// Why the automatic-start bounds hold a persona's work. The codes match the board's wait
+/// reasons; the host reports other reasons (`paused`, `switched_off`, task eligibility) first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoTaskWaitReason {
+    /// The global ceiling across personas is reached.
+    TotalBound,
+    /// The persona already runs its resolved concurrent automatic tasks.
+    PersonaBusy,
+    /// The persona recorded its resolved automatic starts in the current UTC hour.
+    HourlyBound,
+}
+
+impl AutoTaskWaitReason {
+    /// The wait reason code the board shows for a held task.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::TotalBound => "total_bound",
+            Self::PersonaBusy => "persona_busy",
+            Self::HourlyBound => "hourly_bound",
+        }
+    }
+}
+
 /// Automatic-task counts read in one transaction, for the host's status and hold reasons.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AutoTaskCounts {
@@ -33,6 +116,32 @@ pub struct AutoTaskCounts {
     pub total_running: usize,
     /// Counts by persona id; a persona with none is absent.
     pub personas: BTreeMap<String, PersonaAutoTaskCounts>,
+}
+
+impl AutoTaskCounts {
+    /// Why the automatic-start bounds hold `persona` right now, or `None` when they allow
+    /// another start. Checked in the claim's order: global ceiling, the persona's resolved
+    /// concurrent bound, then its resolved UTC-hour bound.
+    pub fn wait_reason(
+        &self,
+        persona: &str,
+        limits: &AutoTaskLimits,
+    ) -> Option<AutoTaskWaitReason> {
+        if self.total_running >= limits.total {
+            return Some(AutoTaskWaitReason::TotalBound);
+        }
+        let resolved = limits.resolve(persona);
+        let counts = self.personas.get(persona);
+        let running = counts.map_or(0, |counts| counts.running);
+        if running >= resolved.concurrent {
+            return Some(AutoTaskWaitReason::PersonaBusy);
+        }
+        let started_this_hour = counts.map_or(0, |counts| counts.started_this_hour);
+        if started_this_hour >= resolved.per_hour {
+            return Some(AutoTaskWaitReason::HourlyBound);
+        }
+        None
+    }
 }
 
 /// One persona's automatic-task counts and engine pause state.
@@ -44,6 +153,9 @@ pub struct PersonaAutoTaskCounts {
     pub started_this_hour: usize,
     /// The engine's persona row is paused.
     pub paused: bool,
+    /// The resolved limits attached by [`Engine::auto_task_counts_with_limits`]; `None` from
+    /// [`Engine::auto_task_counts`], which has no bounds to resolve against.
+    pub resolved_limits: Option<ResolvedAutoTaskLimits>,
 }
 
 /// How a delegated turn ended. `evidence` lists what the turn did (its conversation, the
@@ -136,6 +248,26 @@ impl Engine {
         })
     }
 
+    /// [`Engine::auto_task_counts`] with the resolved limits attached to each persona entry:
+    /// its overrides where set, the shared defaults otherwise. A persona the limits override
+    /// has an entry even before it has any count.
+    ///
+    /// # Errors
+    /// [`EngineError::Store`] when the store cannot read the counts.
+    pub fn auto_task_counts_with_limits(
+        &self,
+        limits: &AutoTaskLimits,
+    ) -> Result<AutoTaskCounts, EngineError> {
+        let mut counts = self.auto_task_counts()?;
+        for persona in limits.personas.keys() {
+            counts.personas.entry(persona.clone()).or_default();
+        }
+        for (persona, entry) in &mut counts.personas {
+            entry.resolved_limits = Some(limits.resolve(persona));
+        }
+        Ok(counts)
+    }
+
     /// Terminal tasks a Telegram notification may tell the owner about, at most `limit`, newest
     /// created first, each with the lock generation of its last attempt: the tasks whose last
     /// attempt the board started (with `board_start` carrying that generation) and the tasks
@@ -159,6 +291,30 @@ impl Engine {
         attempt: &str,
         lease: Duration,
     ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let limits = AutoTaskLimits {
+            per_persona,
+            total,
+            per_hour,
+            personas: BTreeMap::new(),
+        };
+        self.claim_auto_task_with_limits(personas, &limits, attempt, lease)
+            .await
+    }
+
+    /// [`Engine::claim_auto_task`] with shared defaults and optional per-persona overrides of
+    /// the concurrent and UTC-hour bounds. The global `total` ceiling applies across personas
+    /// regardless of overrides, and each persona's limits resolve through the same
+    /// [`AutoTaskLimits::resolve`] that [`Engine::auto_task_counts_with_limits`] reports.
+    ///
+    /// # Errors
+    /// [`EngineError::Store`] when the store cannot claim or read the task back.
+    pub async fn claim_auto_task_with_limits(
+        &self,
+        personas: &[String],
+        limits: &AutoTaskLimits,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
         let Some(AutoTaskClaim {
             task_id,
@@ -170,9 +326,8 @@ impl Engine {
             .claim_auto_task(
                 personas.to_vec(),
                 AutoTaskBounds {
-                    per_persona,
-                    total,
-                    per_hour,
+                    total: limits.total,
+                    personas: limits.resolved_personas(personas),
                 },
                 attempt.to_owned(),
                 lease_ms,
@@ -1995,5 +2150,432 @@ mod tests {
         );
         engine.fail_interrupted_delegations().await.unwrap();
         assert_eq!(task_row(&engine, &second).0, "failure");
+    }
+
+    fn limits_with(
+        per_persona: usize,
+        total: usize,
+        per_hour: usize,
+        overrides: &[(&str, Option<usize>, Option<usize>)],
+    ) -> AutoTaskLimits {
+        AutoTaskLimits {
+            per_persona,
+            total,
+            per_hour,
+            personas: overrides
+                .iter()
+                .map(|(persona, concurrent, per_hour)| {
+                    (
+                        (*persona).to_owned(),
+                        PersonaAutoTaskLimits {
+                            concurrent: *concurrent,
+                            per_hour: *per_hour,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    async fn auto_claim_with_limits(
+        engine: &Engine,
+        personas: &[&str],
+        limits: &AutoTaskLimits,
+        attempt: &str,
+    ) -> Option<(String, DelegatedTask)> {
+        let personas: Vec<String> = personas.iter().map(|p| (*p).to_owned()).collect();
+        engine
+            .claim_auto_task_with_limits(&personas, limits, attempt, Duration::from_secs(60))
+            .await
+            .unwrap()
+    }
+
+    async fn close_done(engine: &Engine, id: &str, lock: &str, generation: u64) {
+        let closed = engine
+            .close_delegated_task(
+                id,
+                lock,
+                generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+    }
+
+    #[test]
+    fn wait_reason_codes_match_the_board_codes() {
+        assert_eq!(AutoTaskWaitReason::TotalBound.code(), "total_bound");
+        assert_eq!(AutoTaskWaitReason::PersonaBusy.code(), "persona_busy");
+        assert_eq!(AutoTaskWaitReason::HourlyBound.code(), "hourly_bound");
+    }
+
+    // Given two personas with different limits: Shopper allows 1 concurrent and 1 start an
+    //   hour, Budget inherits the hourly default of 4 and overrides concurrency to 2
+    // When each persona's tasks are claimed while the global ceiling is out of reach
+    // Then Shopper stops at its own concurrent and hourly bounds, Budget runs 2 at once, and
+    //   the status entry carries the same resolved limits and wait reason
+    #[tokio::test]
+    async fn per_persona_overrides_apply_their_own_concurrent_and_hourly_limits() {
+        let (_dir, _clock, engine) = auto_engine();
+        let limits = limits_with(
+            2,
+            10,
+            4,
+            &[("shopper", Some(1), Some(1)), ("budget", Some(2), None)],
+        );
+        let shopper_one = owner_todo(&engine, "shopper", "Shopper one").await;
+        let shopper_two = owner_todo(&engine, "shopper", "Shopper two").await;
+        let budget_one = owner_todo(&engine, "budget", "Budget one").await;
+        let budget_two = owner_todo(&engine, "budget", "Budget two").await;
+
+        let (shopper_lock, shopper_started) =
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "shopper-1")
+                .await
+                .unwrap();
+        assert_eq!(shopper_started.task.item.id, shopper_one);
+        assert!(
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "shopper-2")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &shopper_two),
+            ("todo".to_owned(), String::new(), 0)
+        );
+
+        let (_, first_budget) = auto_claim_with_limits(&engine, &["budget"], &limits, "budget-1")
+            .await
+            .unwrap();
+        assert_eq!(first_budget.task.item.id, budget_one);
+        let (_, second_budget) = auto_claim_with_limits(&engine, &["budget"], &limits, "budget-2")
+            .await
+            .unwrap();
+        assert_eq!(second_budget.task.item.id, budget_two);
+        assert!(
+            auto_claim_with_limits(&engine, &["budget"], &limits, "budget-3")
+                .await
+                .is_none()
+        );
+
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(counts.total_running, 3);
+        let shopper = counts.personas.get("shopper").unwrap();
+        assert_eq!(
+            shopper.resolved_limits,
+            Some(ResolvedAutoTaskLimits {
+                concurrent: 1,
+                per_hour: 1,
+            })
+        );
+        assert_eq!((shopper.running, shopper.started_this_hour), (1, 1));
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::PersonaBusy)
+        );
+        let budget = counts.personas.get("budget").unwrap();
+        assert_eq!(
+            budget.resolved_limits,
+            Some(ResolvedAutoTaskLimits {
+                concurrent: 2,
+                per_hour: 4,
+            })
+        );
+        assert_eq!((budget.running, budget.started_this_hour), (2, 2));
+        assert_eq!(
+            counts.wait_reason("budget", &limits),
+            Some(AutoTaskWaitReason::PersonaBusy)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "budget", TEST_HOUR), Some(2));
+        assert_eq!(counts.wait_reason("ops", &limits), None);
+        let legacy = engine.auto_task_counts().unwrap();
+        assert_eq!(
+            legacy.personas.get("shopper").unwrap().resolved_limits,
+            None
+        );
+
+        close_done(
+            &engine,
+            &shopper_one,
+            &shopper_lock,
+            shopper_started.generation,
+        )
+        .await;
+        assert!(
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "shopper-3")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &shopper_two),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        let shopper = counts.personas.get("shopper").unwrap();
+        assert_eq!((shopper.running, shopper.started_this_hour), (0, 1));
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::HourlyBound)
+        );
+    }
+
+    // Given defaults of 1 concurrent and 6 starts an hour, a global ceiling of 3, and Budget
+    //   overriding concurrency to 3
+    // When Shopper claims one task and Budget claims three
+    // Then Shopper stops at the inherited concurrent default, Budget starts two, and the global
+    //   ceiling stops the third Budget task as total_bound even though Budget's override allows it
+    #[tokio::test]
+    async fn defaults_and_global_ceiling_bound_a_persona_even_with_an_override() {
+        let (_dir, _clock, engine) = auto_engine();
+        let limits = limits_with(1, 3, 6, &[("budget", Some(3), None)]);
+        let shopper_one = owner_todo(&engine, "shopper", "Shopper one").await;
+        let shopper_two = owner_todo(&engine, "shopper", "Shopper two").await;
+        let budget_one = owner_todo(&engine, "budget", "Budget one").await;
+        let budget_two = owner_todo(&engine, "budget", "Budget two").await;
+        let budget_three = owner_todo(&engine, "budget", "Budget three").await;
+
+        let (_, started) = auto_claim_with_limits(&engine, &["shopper"], &limits, "s1")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, shopper_one);
+        assert!(
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "s2")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &shopper_two),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.personas.get("shopper").unwrap().resolved_limits,
+            Some(ResolvedAutoTaskLimits {
+                concurrent: 1,
+                per_hour: 6,
+            })
+        );
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::PersonaBusy)
+        );
+
+        let (_, started) = auto_claim_with_limits(&engine, &["budget"], &limits, "b1")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, budget_one);
+        let (_, started) = auto_claim_with_limits(&engine, &["budget"], &limits, "b2")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, budget_two);
+        assert!(
+            auto_claim_with_limits(&engine, &["budget"], &limits, "b3")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &budget_three),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(counts.total_running, 3);
+        assert_eq!(
+            counts.personas.get("budget").unwrap().resolved_limits,
+            Some(ResolvedAutoTaskLimits {
+                concurrent: 3,
+                per_hour: 6,
+            })
+        );
+        assert_eq!(
+            counts.personas.get("budget").unwrap().running,
+            2,
+            "Budget's own concurrent bound of 3 was not reached"
+        );
+        for persona in ["budget", "shopper", "ops"] {
+            assert_eq!(
+                counts.wait_reason(persona, &limits),
+                Some(AutoTaskWaitReason::TotalBound),
+                "{persona}"
+            );
+        }
+    }
+
+    // Given Shopper overriding its hourly starts to 1 while inheriting concurrency 2, and
+    //   Budget inheriting the hourly default of 5
+    // When Shopper starts and closes a task, a second Shopper claim is refused, Budget runs two
+    //   tasks, and the clock passes into the next UTC hour
+    // Then Shopper waits on hourly_bound without holding Budget, and the new hour starts the
+    //   next Shopper task as its first start of that hour
+    #[tokio::test]
+    async fn utc_rollover_resets_the_persona_hourly_override_without_blocking_another_persona() {
+        let (_dir, clock, engine) = auto_engine();
+        let limits = limits_with(2, 10, 5, &[("shopper", None, Some(1))]);
+        let shopper_one = owner_todo(&engine, "shopper", "Shopper one").await;
+        let shopper_two = owner_todo(&engine, "shopper", "Shopper two").await;
+        let budget_one = owner_todo(&engine, "budget", "Budget one").await;
+        let budget_two = owner_todo(&engine, "budget", "Budget two").await;
+
+        let (shopper_lock, shopper_started) =
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "s1")
+                .await
+                .unwrap();
+        assert_eq!(shopper_started.task.item.id, shopper_one);
+        close_done(
+            &engine,
+            &shopper_one,
+            &shopper_lock,
+            shopper_started.generation,
+        )
+        .await;
+        assert!(
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "s2")
+                .await
+                .is_none()
+        );
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.personas.get("shopper").unwrap().resolved_limits,
+            Some(ResolvedAutoTaskLimits {
+                concurrent: 2,
+                per_hour: 1,
+            })
+        );
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::HourlyBound)
+        );
+        let (_, started) = auto_claim_with_limits(&engine, &["budget"], &limits, "b1")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, budget_one);
+        let (_, started) = auto_claim_with_limits(&engine, &["budget"], &limits, "b2")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, budget_two);
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+
+        clock.advance(Duration::from_millis(3_600_000));
+        let (_, started) = auto_claim_with_limits(&engine, &["shopper"], &limits, "s3")
+            .await
+            .expect("the next UTC hour resets Shopper's hourly starts");
+        assert_eq!(started.task.item.id, shopper_two);
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR + 1), Some(1));
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::HourlyBound)
+        );
+    }
+
+    // Given Shopper capped at 1 concurrent and 1 start an hour, with an older Shopper todo task
+    //   and a newer Budget todo task
+    // When one claim lists both personas, first while Shopper is busy and then while Shopper is
+    //   hourly-capped
+    // Then both claims skip the older Shopper task and start the Budget task
+    #[tokio::test]
+    async fn a_capped_persona_does_not_block_another_personas_older_task() {
+        let (_dir, _clock, engine) = auto_engine();
+        let limits = limits_with(2, 4, 6, &[("shopper", Some(1), Some(1))]);
+        let shopper_one = owner_todo(&engine, "shopper", "Shopper one").await;
+        let shopper_two = owner_todo(&engine, "shopper", "Shopper older todo").await;
+        let budget_one = owner_todo(&engine, "budget", "Budget newer todo").await;
+        let (shopper_lock, shopper_started) =
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "s1")
+                .await
+                .unwrap();
+        assert_eq!(shopper_started.task.item.id, shopper_one);
+
+        let (_, started) = auto_claim_with_limits(&engine, &["shopper", "budget"], &limits, "b1")
+            .await
+            .expect("Shopper's cap leaves Budget's task eligible");
+        assert_eq!(started.task.item.id, budget_one);
+        assert_eq!(
+            task_row(&engine, &shopper_two),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::PersonaBusy)
+        );
+        assert_eq!(counts.wait_reason("budget", &limits), None);
+
+        close_done(
+            &engine,
+            &shopper_one,
+            &shopper_lock,
+            shopper_started.generation,
+        )
+        .await;
+        let budget_two = owner_todo(&engine, "budget", "Budget next").await;
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::HourlyBound)
+        );
+        let (_, started) = auto_claim_with_limits(&engine, &["shopper", "budget"], &limits, "b2")
+            .await
+            .expect("Shopper's hourly cap leaves Budget's older task eligible");
+        assert_eq!(started.task.item.id, budget_two);
+        assert_eq!(
+            task_row(&engine, &shopper_two),
+            ("todo".to_owned(), String::new(), 0)
+        );
+    }
+
+    // Given Shopper overrides of 1 concurrent and 1 start an hour with a global ceiling of 1,
+    //   one automatic task running, and a manual todo task for Shopper
+    // When the owner starts the manual task by hand and another automatic claim is made
+    // Then the manual start succeeds, neither counts toward the automatic bounds or the hour,
+    //   and the next automatic claim still starts nothing
+    #[tokio::test]
+    async fn manual_starts_ignore_persona_automatic_limits_and_their_counters() {
+        let (_dir, _clock, engine) = auto_engine();
+        let limits = limits_with(1, 1, 1, &[("shopper", Some(1), Some(1))]);
+        let auto_task = owner_todo(&engine, "shopper", "Automatic task").await;
+        let auto_other = owner_todo(&engine, "shopper", "Automatic other").await;
+        let manual_task = owner_todo(&engine, "shopper", "Manual task").await;
+        let (_, started) = auto_claim_with_limits(&engine, &["shopper"], &limits, "auto")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, auto_task);
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(
+            counts.wait_reason("shopper", &limits),
+            Some(AutoTaskWaitReason::TotalBound)
+        );
+        let (lock, manual) = engine
+            .claim_owner_task(
+                &manual_task,
+                0,
+                "shopper",
+                "manual",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .expect("a manual start is not held by the automatic bounds");
+        assert_eq!(manual.task.item.id, manual_task);
+        assert_eq!(lock, "owner-task:manual");
+        let counts = engine.auto_task_counts_with_limits(&limits).unwrap();
+        assert_eq!(counts.total_running, 1);
+        let shopper = counts.personas.get("shopper").unwrap();
+        assert_eq!((shopper.running, shopper.started_this_hour), (1, 1));
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        assert!(
+            auto_claim_with_limits(&engine, &["shopper"], &limits, "auto-2")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &auto_other),
+            ("todo".to_owned(), String::new(), 0)
+        );
     }
 }

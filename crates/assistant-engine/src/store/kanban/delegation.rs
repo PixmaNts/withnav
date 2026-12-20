@@ -66,13 +66,12 @@ pub(crate) struct AutoTaskCountsRow {
     pub(crate) paused: BTreeSet<String>,
 }
 
-/// The bounds of an automatic start: running automatic tasks per persona and across
-/// personas, and automatic starts per persona in one UTC hour.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The bounds of an automatic start: running automatic tasks across personas, and the
+/// resolved `(concurrent, per_hour)` limits for each persona the claim may take.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AutoTaskBounds {
-    pub per_persona: usize,
     pub total: usize,
-    pub per_hour: usize,
+    pub personas: Vec<(String, usize, usize)>,
 }
 
 fn lock_owner(session_id: &str) -> String {
@@ -244,12 +243,12 @@ impl Store {
     }
 
     /// Starts at most one eligible task for the personas in `personas` in one transaction,
-    /// within `per_persona` and `total` automatic starts running at once and `per_hour`
-    /// starts per persona in `clock`'s current UTC hour. A workflow-created task is eligible
-    /// only when its workflow asked for an automatic start (`task_auto_start`); every other
-    /// task carries its creator as before. Takes the oldest eligible task across personas,
-    /// under `owner-task:auto:<attempt>`, and counts the committed start in
-    /// `dispatcher_usage`. Nothing is written when no task starts.
+    /// within the global `total` automatic starts running at once and each persona's resolved
+    /// concurrent and UTC-hour bounds. A workflow-created task is eligible only when its
+    /// workflow asked for an automatic start (`task_auto_start`); every other task carries its
+    /// creator as before. Takes the oldest eligible task across personas, under
+    /// `owner-task:auto:<attempt>`, and counts the committed start in `dispatcher_usage`.
+    /// Nothing is written when no task starts.
     pub(crate) async fn claim_auto_task(
         &self,
         personas: Vec<String>,
@@ -259,18 +258,14 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Option<AutoTaskClaim>, StoreError> {
         self.write(move |tx| {
-            if personas.is_empty() || attempt.is_empty() {
+            if personas.is_empty() || attempt.is_empty() || bounds.personas.is_empty() {
                 return Ok(None);
             }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let bucket = auto_task_usage_bucket(now);
             let auto_prefix = format!("{LOCK_PREFIX}{AUTO_TASK_LOCK}");
-            let per_persona_limit =
-                i64::try_from(bounds.per_persona).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let total_limit =
                 i64::try_from(bounds.total).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let per_hour_limit =
-                i64::try_from(bounds.per_hour).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let total_running: i64 = tx.query_row(
                 "SELECT count(*) FROM task
                  WHERE state='running' AND lock_owner IS NOT NULL
@@ -281,44 +276,53 @@ impl Store {
             if total_running >= total_limit {
                 return Ok(None);
             }
-            let mut unique: Vec<String> = Vec::new();
-            for id in personas {
-                if !unique.contains(&id) {
-                    unique.push(id);
+            let mut unique: Vec<(String, i64, i64)> = Vec::new();
+            for (persona, concurrent, per_hour) in bounds.personas {
+                if unique.iter().any(|(id, _, _)| *id == persona) {
+                    continue;
                 }
+                unique.push((
+                    persona,
+                    i64::try_from(concurrent).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    i64::try_from(per_hour).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                ));
             }
-            let placeholders = (1..=unique.len())
-                .map(|at| format!("?{at}"))
+            let bounds_values = (0..unique.len())
+                .map(|at| {
+                    let base = at * 3 + 1;
+                    format!("(?{},?{},?{})", base, base + 1, base + 2)
+                })
                 .collect::<Vec<_>>()
                 .join(",");
-            let prefix_at = unique.len() + 1;
-            let per_persona_at = prefix_at + 1;
-            let bucket_at = per_persona_at + 1;
-            let per_hour_at = bucket_at + 1;
+            let prefix_at = unique.len() * 3 + 1;
+            let bucket_at = prefix_at + 1;
             let sql = format!(
-                "SELECT t.id, t.assignee_id FROM task t
+                "WITH bounds(persona_id, concurrent_limit, per_hour_limit) AS (VALUES {bounds_values})
+                 SELECT t.id, t.assignee_id FROM task t
+                 JOIN bounds b ON b.persona_id=t.assignee_id
                  WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
                    AND t.required_rights='[]' AND t.assignee_kind='persona'
                    AND (t.creator_kind IN ('owner','persona')
                         OR (t.creator_kind='workflow'
                             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
-                   AND t.assignee_id IN ({placeholders})
                    AND NOT EXISTS(SELECT 1 FROM persona p
                                   WHERE p.id=t.assignee_id AND p.state='paused')
                    AND (SELECT count(*) FROM task r
                         WHERE r.state='running' AND r.assignee_id=t.assignee_id
                           AND r.lock_owner IS NOT NULL
-                          AND substr(r.lock_owner,1,length(?{prefix_at}))=?{prefix_at}) < ?{per_persona_at}
+                          AND substr(r.lock_owner,1,length(?{prefix_at}))=?{prefix_at}) < b.concurrent_limit
                    AND coalesce((SELECT d.deliveries FROM dispatcher_usage d
-                                 WHERE d.persona_id=t.assignee_id AND d.bucket=?{bucket_at}),0) < ?{per_hour_at}
+                                 WHERE d.persona_id=t.assignee_id AND d.bucket=?{bucket_at}),0) < b.per_hour_limit
                  ORDER BY t.rowid LIMIT 1"
             );
-            let mut values: Vec<rusqlite::types::Value> =
-                unique.into_iter().map(Into::into).collect();
+            let mut values: Vec<rusqlite::types::Value> = Vec::new();
+            for (persona, concurrent, per_hour) in unique {
+                values.push(persona.into());
+                values.push(concurrent.into());
+                values.push(per_hour.into());
+            }
             values.push(auto_prefix.into());
-            values.push(per_persona_limit.into());
             values.push(bucket.clone().into());
-            values.push(per_hour_limit.into());
             let chosen: Option<(String, String)> = tx
                 .query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
                     Ok((row.get(0)?, row.get(1)?))

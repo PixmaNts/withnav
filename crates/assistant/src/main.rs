@@ -54,6 +54,14 @@ enum Commands {
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
+    /// Write a consistent copy of the home into a new directory: every SQLite database with
+    /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
+    /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
+    /// `serve` runs.
+    Backup {
+        /// The new directory to create; it must not exist.
+        dir: PathBuf,
+    },
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -150,6 +158,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             assistant.close().await;
             report["personas"] = personas?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Backup { dir } => {
+            let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;
+            println!("backup: {}", report.directory.display());
+            println!("databases: {}", report.databases);
+            println!("files: {}", report.files);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

@@ -5,6 +5,7 @@
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
 //! - [`demo_home`]: demonstration data for a home made for it.
+//! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -18,6 +19,7 @@
 pub mod admin;
 pub mod assets;
 pub mod auth;
+pub mod backup;
 pub mod decision_flows;
 pub(crate) mod decision_models;
 pub mod delegation;

@@ -318,6 +318,32 @@ impl Store {
         .await
     }
 
+    /// The time budget, in milliseconds, of the version the call `caller_persona` made under
+    /// `request_id` for `workflow_id` is pinned to: its `limits.allowance_s`. `None` when no such
+    /// call belongs to this caller and workflow.
+    pub(crate) fn workflow_call_allowance_ms(
+        &self,
+        caller_persona: String,
+        request_id: String,
+        workflow_id: String,
+    ) -> Result<Option<i64>, StoreError> {
+        self.read(move |tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT json_extract(d.definition,'$.limits.allowance_s') * 1000
+                     FROM workflow_call wc
+                     JOIN run r ON r.id=wc.run_id
+                     LEFT JOIN definition_version d ON d.target_kind='workflow'
+                       AND d.target_id=r.workflow_id AND d.version=r.definition_version
+                     WHERE wc.caller_persona=?1 AND wc.request_id=?2 AND r.workflow_id=?3",
+                    params![caller_persona, request_id, workflow_id],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+    }
+
     /// The call `caller_persona` made under `request_id` for `workflow_id`, with its current run
     /// state and declared outputs; `None` when no such call belongs to this caller and workflow.
     pub(crate) fn workflow_call_state(

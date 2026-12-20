@@ -38,7 +38,7 @@ impl Engine {
     /// end; returns how many runs finished. Called at `assistant serve` start and after each
     /// sample invoice: there is no background scheduler.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
-        drive::drain(
+        let finished = drive::drain(
             &self.store,
             self.clock.clone(),
             self.ports(),
@@ -47,7 +47,9 @@ impl Engine {
             None,
             None,
         )
-        .await
+        .await;
+        self.call_settled.notify_waiters();
+        finished
     }
 
     /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
@@ -109,21 +111,45 @@ impl Engine {
         .await
     }
 
-    /// Drives the runs of notes and demonstration events for as long as the host serves: an `ask`
-    /// step's run resumes as soon as its card is answered, and an overdue card expires on the same
-    /// tick. No other worker drives these runs, so a run waiting on a card would otherwise sit
-    /// until the next note or invoice arrived.
+    /// Drives the runs of the persona calls ([`Engine::call_workflow`]): admitted by a host tool,
+    /// they belong to no other worker. Wakes the callers waiting on them; returns how many
+    /// finished.
+    pub async fn drive_call_runs(&self) -> Result<u64, EngineError> {
+        let finished = drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.ports(),
+            &drive::CALL_SOURCES,
+            &self.rules,
+            None,
+            None,
+        )
+        .await;
+        self.call_settled.notify_waiters();
+        finished
+    }
+
+    /// Drives the runs of notes, demonstration events and persona calls for as long as the host
+    /// serves: an `ask` step's run resumes as soon as its card is answered, an overdue card
+    /// expires on the same tick, and a call a persona just admitted runs at once. No other worker
+    /// drives these runs, so a run waiting on a card would otherwise sit until the next note or
+    /// invoice arrived, and a call would sit until the next start of the host.
     pub async fn run_event_runs(self) {
         loop {
-            // Taken before the drive: an answer committed while it drives is driven next.
+            // Taken before the drive: an answer or a call committed while it drives is driven next.
             let answered = self.answers.notified();
+            let called = self.calls.notified();
             if let Err(error) = self.drive_event_runs().await {
                 tracing::error!(%error, "driving the runs of notes and demonstrations failed");
+            }
+            if let Err(error) = self.drive_call_runs().await {
+                tracing::error!(%error, "driving the runs of persona calls failed");
             }
             let wake = self.clock.now() + MAX_EVENT_SLEEP;
             tokio::select! {
                 () = self.clock.wait_until(wake) => {}
                 () = answered => {}
+                () = called => {}
             }
         }
     }

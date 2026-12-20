@@ -292,6 +292,15 @@ impl ToolGate for GrantGate {
         else {
             return GateVerdict::Refuse("this assistant profile has no tool".into());
         };
+        // The workflow tools are in no persona definition: the engine's execute grant, read at
+        // each call, decides, and a session registers them only for a persona holding one. The
+        // gate hands the model's tool-call id to the tool, which the harness does not.
+        if crate::workflow_tools::is_workflow_tool(query.tool) {
+            if query.point == GatePoint::Dispatch {
+                crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
+            }
+            return GateVerdict::Run;
+        }
         // The harness's own ceiling reads the names: a whole server's tools are `mcp__<id>__…`.
         let permitted = grants.granted(persona).and_then(|names| {
             Ok(withnav_harness::agent::host::ToolCeiling::OnlyWithServers {

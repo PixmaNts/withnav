@@ -198,6 +198,33 @@ if it had produced no effect yet, otherwise its task becomes `blocked: interrupt
   during a synchronous call, the run continues to its end and its result is attached to the
   persona's task, as for a background call. If the persona asks again with the same request id, it
   gets the existing run's result instead of starting a second run (no duplicate reminder).
+- **Callable workflows reach a persona as host tools, by a pin or by a search; the grant decides,
+  never the pin.** A persona's conversation is offered, when it holds at least one execute grant
+  on an enabled callable workflow:
+  - one tool per *pinned* workflow (the active version lists the persona in `callable.pin` **and**
+    the persona holds an unrevoked execute grant), with `callable.description` as its description and
+    `callable.input` as its parameters;
+  - `workflow_search {query?}`: the workflows the persona may call and has no tool for, each with its
+    id, a description cut at 100 characters and its input schema, filtered case-insensitively on id and
+    description, at most 20 per answer;
+  - `workflow_call {workflow, arguments}`.
+
+  A persona with no authorized callable workflow is offered none of the three, and a search never
+  lists a workflow the persona may not call. The same workflow can be pinned for one persona and
+  only searchable for another. The Coordinator chooses `allow` and `pin` per persona when it proposes
+  the workflow; the owner approves both on the card.
+- **A tool call is one call request.** Its request id is the session id and the model's tool-call
+  id, so a turn replayed after a restart reaches the same run instead of starting a second one. The
+  tool admits the call, then waits for its terminal state for at most the workflow's
+  `limits.allowance_s` (and never more than 30 minutes), on the engine clock, and answers
+  `{state, outputs, failure_cause?}`; a run still going then answers `{state: "running", run_id}` and
+  continues. A call refused for lack of a grant, and a call for an unknown workflow, get the same
+  tool error, so a persona never learns what another may call.
+- **Call runs are driven by the host's event-run loop** (`run_event_runs`), which an admitted call
+  wakes at once. That loop drives the `workflow_call` source alone for them; the drains that follow a
+  note or a demonstration invoice still drive their own sources only.
+- The tool set of a session is fixed when it starts: a workflow approved or pinned later reaches the
+  persona's next conversation, and a revoked grant is refused at the call.
 - **A workflow calling a workflow is always synchronous** and releases its worker while it waits.
   The child's result is the output of the calling node; the child's time counts in the parent's
   limit. Anything long goes through a kanban task. Call depth is limited to 5.

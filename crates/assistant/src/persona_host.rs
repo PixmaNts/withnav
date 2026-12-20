@@ -313,6 +313,7 @@ impl PersonaHost {
                 delegation: persona.is_coordinator().then(|| engine.clone()),
                 persona: persona.clone(),
                 memory: Arc::clone(&introspected),
+                workflows: engine.clone(),
             });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
@@ -757,6 +758,8 @@ struct PersonaHooks {
     /// The persona and where its `memory_remember` finds the host.
     persona: Persona,
     memory: crate::introspection::HostCell,
+    /// The engine whose callable workflows the persona's workflow tools read and call.
+    workflows: Engine,
 }
 
 impl std::fmt::Debug for PersonaHooks {
@@ -780,6 +783,7 @@ impl SessionHooks for PersonaHooks {
             engine.configure_session_actor(session, actor);
         }
         crate::memory_tool::install(&self.memory, &self.persona, session, actor);
+        crate::workflow_tools::install(&self.workflows, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             if let Some(engine) = &self.delegation {
@@ -1041,6 +1045,9 @@ pub(crate) fn service_composition(
     files: Option<Arc<Confinement>>,
 ) -> Arc<HostComposition> {
     let mut host = (*roster.composition(persona, grants, files)).clone();
+    // Callable workflows come and go with the owner's approvals, so their tools cannot be named
+    // here; a persona that may call none never has them registered.
+    host.tools = crate::workflow_tools::widen(host.tools);
     if let Some(agents) = &host.agents {
         let own = agents
             .get(persona.id())
@@ -1073,7 +1080,7 @@ mod tests {
             let own = roster.composition(&persona, roster.clone(), None);
             assert!(host.gate.is_some());
             assert_eq!(host.contract, own.contract);
-            assert_eq!(host.tools, own.tools);
+            assert_eq!(host.tools, crate::workflow_tools::widen(own.tools.clone()));
             let agents = host.agents.as_ref().unwrap();
             let names: Vec<_> = agents.all().map(|a| a.id.to_string()).collect();
             assert_eq!(names.len(), 2, "{names:?}");

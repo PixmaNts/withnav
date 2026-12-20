@@ -828,7 +828,7 @@ const MAX_TARGET_CHARS: usize = 200;
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
 /// `text` cut to `max` characters, an ellipsis marking the cut.
-fn bounded(text: &str, max: usize) -> String {
+pub(crate) fn bounded(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

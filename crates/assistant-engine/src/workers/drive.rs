@@ -84,6 +84,10 @@ pub(crate) const SOURCES: [&str; 7] = [
 /// clock's or the owner completions', whose runs their own workers drive.
 pub(crate) const EVENT_SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
 
+/// The persona calls' source alone: their runs are driven by the host's event-run loop, never by
+/// the drain that follows a note or a demonstration invoice.
+pub(crate) const CALL_SOURCES: [&str; 1] = [crate::store::calls::SOURCE];
+
 /// The clock worker's source alone.
 pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
 

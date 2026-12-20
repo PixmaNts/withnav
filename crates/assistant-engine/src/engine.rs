@@ -183,6 +183,11 @@ pub struct Engine {
     /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
     /// or demonstration run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
+    /// Woken after a persona call is admitted, so the event-run worker drives its run at once.
+    calls: Arc<tokio::sync::Notify>,
+    /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
+    /// reads the state again instead of sleeping out its poll interval.
+    call_settled: Arc<tokio::sync::Notify>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -264,6 +269,8 @@ impl Engine {
             board_changed: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
+            calls: Arc::new(tokio::sync::Notify::new()),
+            call_settled: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
     }

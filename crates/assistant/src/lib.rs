@@ -63,6 +63,7 @@ pub mod telegram;
 pub mod vault;
 pub mod web;
 pub mod webhook;
+pub mod workflow_tools;
 
 pub use dirs::AssistantDirs;
 pub use host::{Assistant, HostError, ObservationKind, Reply};

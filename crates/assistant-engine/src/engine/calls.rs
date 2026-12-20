@@ -6,6 +6,7 @@
 //! waits; the existing worker driver advances the run once it is drained or claimed.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -45,6 +46,13 @@ pub struct WorkflowCallState {
     pub outputs: BTreeMap<String, Value>,
 }
 
+/// The longest a caller waits for its run, whatever the workflow's allowance: a tool call held
+/// open for hours would hold its persona's turn for as long.
+pub(crate) const MAX_CALL_WAIT: Duration = Duration::from_secs(30 * 60);
+/// How often a waiting caller reads its run again when no drive woke it: a run driven by a
+/// manual drain, which cannot wake waiters, is still seen within this interval.
+const CALL_POLL: Duration = Duration::from_secs(1);
+
 fn state(snapshot: CallSnapshot) -> WorkflowCallState {
     WorkflowCallState {
         run_id: snapshot.run_id,
@@ -82,6 +90,14 @@ impl Engine {
                 self.clock.clone(),
             )
             .await?;
+        // A duplicate wakes the loop too: a process that stopped after admitting may have left
+        // the run queued.
+        if matches!(
+            outcome,
+            CallOutcome::Admitted { .. } | CallOutcome::Duplicate { .. }
+        ) {
+            self.calls.notify_one();
+        }
         Ok(match outcome {
             CallOutcome::Admitted { run_id } => WorkflowCall::Admitted { run_id },
             CallOutcome::Duplicate { run_id } => WorkflowCall::Duplicate { run_id },
@@ -108,5 +124,44 @@ impl Engine {
                 workflow_id.to_owned(),
             )?
             .map(state))
+    }
+
+    /// [`Engine::workflow_call_state`], waiting until the run is terminal or the workflow's own
+    /// allowance (`limits.allowance_s` of the version the call is pinned to, at most
+    /// [`MAX_CALL_WAIT`]) is spent on the engine's clock. The state returned is the last one
+    /// read: not terminal means the run is still going and its caller may ask again with the same
+    /// request id. A caller woken by the driver of call runs reads at once; otherwise it reads
+    /// every second.
+    pub async fn wait_workflow_call(
+        &self,
+        caller_persona: &str,
+        request_id: &str,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowCallState>, EngineError> {
+        let bound = self
+            .store
+            .workflow_call_allowance_ms(
+                caller_persona.to_owned(),
+                request_id.to_owned(),
+                workflow_id.to_owned(),
+            )?
+            .and_then(|ms| u64::try_from(ms).ok())
+            .map_or(MAX_CALL_WAIT, Duration::from_millis)
+            .min(MAX_CALL_WAIT);
+        let deadline = self.clock.now() + bound;
+        loop {
+            // Taken before the read: a drive that finishes the run right after it still wakes us.
+            let settled = self.call_settled.notified();
+            tokio::pin!(settled);
+            let current = self.workflow_call_state(caller_persona, request_id, workflow_id)?;
+            if current.as_ref().is_none_or(|state| state.terminal) || self.clock.now() >= deadline {
+                return Ok(current);
+            }
+            let poll = (self.clock.now() + CALL_POLL).min(deadline);
+            tokio::select! {
+                () = &mut settled => {}
+                () = self.clock.wait_until(poll) => {}
+            }
+        }
     }
 }

@@ -132,6 +132,31 @@ Use `step_id.field` in an N0 expression in the same run. Give steps descriptive 
 
 Only earlier steps in the current or enclosing sequence are visible. A step inside one branch is private to it. To return a task id from only one branch, declare a string output and write it in both branches, using an agreed fallback in the other. For example, after `created`, use `{"id":"record","output":{"task_ref":"created.task_id"}}` with `"task_ref":{"type":"string"}` in `outputs`. Read the saved id rather than trying to reconstruct it.
 
+## Let other personas call it
+
+A workflow with a `callable` block can be called by personas, with typed arguments, and returns its
+declared `outputs`. Ask the owner which personas need it, then decide two things per persona:
+
+- `allow` lists the personas that may call it. Approval gives each of them the right to call; nothing
+  else does.
+- `pin` lists the few of those that need it on most of their turns. A pinned workflow is a tool of its
+  own in that persona's conversations, with `description` and `input` as its schema. Every other
+  allowed persona finds it with `workflow_search` and calls it with `workflow_call`.
+
+Pinning never grants the right: a persona in `pin` but not in `allow` gets nothing. Pin sparingly,
+because every pinned tool is in the persona's context on every turn. The same workflow can be pinned
+for one persona and only searchable for another. Say in `description` what the workflow does, in a
+sentence the persona can choose by, since search shows only its first 100 characters.
+
+```json
+"callable": {
+  "description": "Classe un document et renvoie sa décision.",
+  "input": {"type": "object", "properties": {"reference": {"type": "string"}}, "required": ["reference"]},
+  "allow": ["budget", "ops"],
+  "pin": ["budget"]
+}
+```
+
 ## Modify an existing workflow
 
 Read it with `workflows_read` (list or `id`); the single result has the active `definition` and

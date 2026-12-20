@@ -865,3 +865,106 @@ async fn callable_revocation_keeps_earlier_calls_and_readback_hides_undeclared_o
     );
     assert_eq!(counts(), before);
 }
+
+// Given an approved callable workflow and the host's event-run worker idle
+// When a persona calls it and waits for the call, with no manual drain anywhere
+// Then the worker drives the call run at once and the waiter returns its terminal state and
+//   declared output
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callable_call_run_is_driven_by_the_event_run_worker_and_waited_for() {
+    let home = call_home();
+    let engine = &home.engine;
+    propose(
+        engine,
+        &callable_definition("classeur", &["budget"], &[]),
+        true,
+    )
+    .await;
+    let worker = tokio::spawn(engine.clone().run_event_runs());
+    // Let the worker find nothing to do and go to sleep first: the call must wake it.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let admitted = engine
+        .call_workflow("budget", "req-w", "classeur", json!({"reference": "W-1"}))
+        .await
+        .unwrap();
+    assert!(
+        matches!(admitted, WorkflowCall::Admitted { .. }),
+        "{admitted:?}"
+    );
+    let state = tokio::time::timeout(
+        Duration::from_secs(20),
+        engine.wait_workflow_call("budget", "req-w", "classeur"),
+    )
+    .await
+    .expect("the waiter returns once the worker has driven the run")
+    .unwrap()
+    .unwrap();
+    worker.abort();
+    assert_eq!(state.state, "succeeded", "{state:?}");
+    assert!(state.terminal);
+    assert_eq!(state.outputs["echo"], json!("W-1"));
+}
+
+// Given a call whose run nothing drives
+// When its caller waits past the workflow's allowance on the engine clock
+// Then the wait ends there with the run still pending, and the run is unchanged
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callable_wait_ends_at_the_workflow_allowance_with_the_run_pending() {
+    let home = call_home();
+    let engine = home.engine.clone();
+    propose(
+        &engine,
+        &callable_definition("classeur", &["budget"], &[]),
+        true,
+    )
+    .await;
+    engine
+        .call_workflow("budget", "req-b", "classeur", json!({"reference": "B-1"}))
+        .await
+        .unwrap();
+    let waiter = {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            engine
+                .wait_workflow_call("budget", "req-b", "classeur")
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !waiter.is_finished(),
+        "the wait holds while the run may still finish"
+    );
+    home.clock.advance(Duration::from_secs(61));
+    let state = tokio::time::timeout(Duration::from_secs(20), waiter)
+        .await
+        .expect("the wait ends at the allowance")
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!state.terminal, "{state:?}");
+    assert_eq!(state.state, "queued");
+}
+
+// Given an admitted call and no event-run worker
+// When the drives that follow notes and invoices run, and the event-run drive runs
+// Then none of them takes the call run: only the call worker does
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callable_call_runs_are_left_to_the_call_drive_not_the_event_drive() {
+    let home = call_home();
+    let engine = &home.engine;
+    propose(
+        engine,
+        &callable_definition("classeur", &["budget"], &[]),
+        true,
+    )
+    .await;
+    engine
+        .call_workflow("budget", "req-e", "classeur", json!({"reference": "E-1"}))
+        .await
+        .unwrap();
+    assert_eq!(engine.drive_event_runs().await.unwrap(), 0);
+    assert_eq!(call_runs(engine, "classeur")[0].1, "queued");
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
+    assert_eq!(call_runs(engine, "classeur")[0].1, "succeeded");
+}

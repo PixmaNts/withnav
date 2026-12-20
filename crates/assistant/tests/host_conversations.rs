@@ -6131,6 +6131,16 @@ impl Host {
 
     /// Saves a rule with `effect` on `wire` for the Shopper's root; returns its id.
     fn shopper_rule(&self, wire: &str, effect: withnav_harness::permission::rules::Effect) -> i64 {
+        self.persona_rule(Persona::Shopper, wire, effect)
+    }
+
+    /// Saves a rule with `effect` on `wire` for `persona`'s root; returns its id.
+    fn persona_rule(
+        &self,
+        persona: Persona,
+        wire: &str,
+        effect: withnav_harness::permission::rules::Effect,
+    ) -> i64 {
         use withnav_harness::permission::rules::{RuleOrigin, RuleScope};
         withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
@@ -6138,7 +6148,7 @@ impl Host {
                 wire,
                 "*",
                 effect,
-                RuleScope::Project(self.personas.workspace(Persona::Shopper).to_path_buf()),
+                RuleScope::Project(self.personas.workspace(persona).to_path_buf()),
                 RuleOrigin::Manual,
             )
             .unwrap()
@@ -6607,4 +6617,322 @@ async fn a_workflow_task_reaches_the_persona_only_as_quoted_data() {
             ["data"],
         before["data"]
     );
+}
+
+// Workflows as personas' tools: pinned tools, `workflow_search` and `workflow_call`.
+
+const CLASSEUR_TOOL: &str = "mcp__Workflow__classeur";
+
+/// A callable workflow that answers its `reference` argument as its declared `echo` output.
+fn callable_workflow(id: &str, allow: &[&str], pin: &[&str]) -> Value {
+    let mut definition = json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [], "limits": {"allowance_s": 60},
+        "callable": {
+            "description": "Classe un document et renvoie sa décision.",
+            "input": {
+                "type": "object",
+                "properties": {"reference": {"type": "string"}},
+                "required": ["reference"]
+            },
+            "allow": allow
+        },
+        "outputs": {"echo": {"type": "string"}},
+        "steps": [{"id": "reply", "output": {"echo": "event.payload.reference"}}]
+    });
+    if !pin.is_empty() {
+        definition["callable"]["pin"] = json!(pin);
+    }
+    definition
+}
+
+/// A host serving Budget, Ops and Shopper over a scripted model, whose engine's call runs are
+/// driven by the host's own event-run loop, as `assistant serve` does.
+async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinHandle<()>) {
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Budget, Persona::Ops, Persona::Shopper],
+        None,
+        None,
+        false,
+    )
+    .await;
+    let worker = tokio::spawn(host.engine.clone().run_event_runs());
+    (host, worker)
+}
+
+impl Host {
+    /// Proposes `definition` and approves its card as the owner does.
+    async fn approve_workflow(&self, definition: &Value) {
+        let proposed = self
+            .engine
+            .propose_workflow(serde_json::to_vec(definition).unwrap())
+            .await
+            .unwrap();
+        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+            panic!("the workflow is refused: {proposed:?}");
+        };
+        let answered = self
+            .owner(
+                "POST",
+                &format!("/api/v1/cards/{}/answer", card.id),
+                json!({"option": "approve", "binding": card.binding}),
+            )
+            .await;
+        assert_eq!(answered.status(), StatusCode::OK);
+    }
+
+    /// Lets `persona` use `wires` without a permission card.
+    fn allow_tools(&self, persona: Persona, wires: &[&str]) {
+        for wire in wires {
+            self.persona_rule(
+                persona.clone(),
+                wire,
+                withnav_harness::permission::rules::Effect::Allow,
+            );
+        }
+    }
+
+    /// The runs of `workflow` and the call rows of engine.db, read with a connection of its own.
+    fn call_rows(&self, workflow: &str) -> (i64, i64) {
+        let db = rusqlite::Connection::open_with_flags(
+            self.dirs.data_dir.join("engine.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let runs = db
+            .query_row(
+                "SELECT COUNT(*) FROM run WHERE workflow_id = ?1",
+                [workflow],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let calls = db
+            .query_row("SELECT COUNT(*) FROM workflow_call", [], |row| row.get(0))
+            .unwrap();
+        (runs, calls)
+    }
+}
+
+/// The tool lists of the model requests made since `seen`, one per request.
+async fn offers_since(host: &Host, seen: &mut usize) -> Vec<Vec<String>> {
+    let requests = support::model_requests(&host.provider).await;
+    let offers = requests[*seen..].iter().map(support::offered).collect();
+    *seen = requests.len();
+    offers
+}
+
+fn assert_offers(offers: &[Vec<String>], present: &[&str], absent: &[&str]) {
+    assert!(!offers.is_empty());
+    for offer in offers {
+        for tool in present {
+            assert!(offer.iter().any(|t| t == tool), "{tool} in {offer:?}");
+        }
+        for tool in absent {
+            assert!(!offer.iter().any(|t| t == tool), "{tool} in {offer:?}");
+        }
+    }
+}
+
+// Given one callable workflow allowed for Budget and Ops, pinned for Budget alone, and Shopper
+//   allowed nothing
+// When each persona's model is asked and Budget calls the pinned tool, Ops searches and calls
+//   through `workflow_call`, and Shopper tries both tools; no test drains the runs
+// Then Budget's every model request offers the pinned tool, Ops's offers the search and the call
+//   but not the pinned tool, Shopper's offers none of them; Budget and Ops each get the declared
+//   output of their own run, and Shopper's attempts are refused and write nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_is_pinned_for_one_persona_found_by_another_and_absent_for_a_third() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow(
+        "classeur",
+        &["budget", "ops"],
+        &["budget"],
+    ))
+    .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    host.allow_tools(Persona::Ops, &["workflow_search", "workflow_call"]);
+    let mut seen = 0;
+
+    let budget = host.create_for("budget").await;
+    let frames = host
+        .turn(
+            "budget",
+            &budget,
+            &format!(r#"call {CLASSEUR_TOOL} {{"reference": "A-1"}}"#),
+        )
+        .await;
+    let result = single_result(&frames).to_string();
+    assert!(
+        result.contains(r#"succeeded"#) && result.contains("A-1"),
+        "{result}"
+    );
+    host.turn("budget", &budget, "hello").await;
+    assert_offers(
+        &offers_since(&host, &mut seen).await,
+        &[CLASSEUR_TOOL, "workflow_search", "workflow_call"],
+        &[],
+    );
+
+    let ops = host.create_for("ops").await;
+    let found = single_result(
+        &host
+            .turn("ops", &ops, r#"call workflow_search {"query": "CLASSEUR"}"#)
+            .await,
+    )
+    .to_string();
+    assert!(
+        found.contains("classeur") && found.contains("Classe un document"),
+        "{found}"
+    );
+    assert!(
+        found.contains("reference"),
+        "the input schema is listed: {found}"
+    );
+    let frames = host
+        .turn(
+            "ops",
+            &ops,
+            r#"call workflow_call {"workflow": "classeur", "arguments": {"reference": "B-1"}}"#,
+        )
+        .await;
+    let result = single_result(&frames).to_string();
+    assert!(
+        result.contains(r#"succeeded"#) && result.contains("B-1"),
+        "{result}"
+    );
+    assert_offers(
+        &offers_since(&host, &mut seen).await,
+        &["workflow_search", "workflow_call"],
+        &[CLASSEUR_TOOL],
+    );
+    assert_eq!(host.call_rows("classeur"), (2, 2));
+
+    let shopper = host.create_for("shopper").await;
+    for said in [
+        r#"call workflow_search {}"#,
+        r#"call workflow_call {"workflow": "classeur", "arguments": {"reference": "C-1"}}"#,
+        &format!(r#"call {CLASSEUR_TOOL} {{"reference": "C-1"}}"#),
+    ] {
+        let frames = host.turn("shopper", &shopper, said).await;
+        let refused = payloads(&frames, "tool.post_call");
+        assert_eq!(refused.len(), 1, "{frames:?}");
+        assert_eq!(refused[0]["status"], "error", "{said}: {}", refused[0]);
+        assert!(!refused[0].to_string().contains("C-1\""), "{}", refused[0]);
+    }
+    assert_offers(
+        &offers_since(&host, &mut seen).await,
+        &[],
+        &[CLASSEUR_TOOL, "workflow_search", "workflow_call"],
+    );
+    assert_eq!(
+        host.call_rows("classeur"),
+        (2, 2),
+        "the refusals wrote nothing"
+    );
+    worker.abort();
+}
+
+// Given a persona's call that ran, and the host restarted on the same home
+// When the same conversation makes the same tool call again, as a replayed turn does
+// Then the call returns the first run and no second run exists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replayed_workflow_call_returns_its_first_run_after_a_restart() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let budget = host.create_for("budget").await;
+    let said = format!(r#"call {CLASSEUR_TOOL} {{"reference": "R-1"}}"#);
+    let first = single_result(&host.turn("budget", &budget, &said).await).to_string();
+    let run = host
+        .engine
+        .runs(&assistant_api::web::RunQuery {
+            workflow: Some("classeur".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(run.len(), 1);
+    assert!(first.contains(&run[0].id), "{first}");
+
+    worker.abort();
+    let host = host
+        .restart(&[Persona::Budget, Persona::Ops, Persona::Shopper])
+        .await;
+    let worker = tokio::spawn(host.engine.clone().run_event_runs());
+    let resumed = host
+        .owner(
+            "POST",
+            "/api/v1/personas/budget/conversations",
+            json!({"resume": budget}),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let again = single_result(&host.turn("budget", &budget, &said).await).to_string();
+    assert!(again.contains(&run[0].id), "{again}");
+    assert_eq!(host.call_rows("classeur"), (1, 1), "no second run");
+    worker.abort();
+}
+
+// Given a persona that may call one workflow, and another workflow it may not call
+// When it calls the workflow it may not call and one that does not exist
+// Then both are refused with the same answer, which does not tell them apart, and nothing is
+//   written; and a search lists only what it may call
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_cannot_tell_another_personas_workflow_from_a_missing_one() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &[]))
+        .await;
+    host.approve_workflow(&callable_workflow("rangement", &["shopper"], &[]))
+        .await;
+    host.allow_tools(Persona::Shopper, &["workflow_search", "workflow_call"]);
+    let shopper = host.create_for("shopper").await;
+
+    let listed = single_result(
+        &host
+            .turn("shopper", &shopper, "call workflow_search {}")
+            .await,
+    )
+    .to_string();
+    assert!(
+        listed.contains("rangement") && !listed.contains("classeur"),
+        "{listed}"
+    );
+    let mut answers = Vec::new();
+    for id in ["classeur", "fantome"] {
+        let said = format!(
+            r#"call workflow_call {{"workflow": "{id}", "arguments": {{"reference": "S-1"}}}}"#
+        );
+        let result = single_result(&host.turn("shopper", &shopper, &said).await);
+        assert_eq!(result["status"], "error", "{result}");
+        answers.push((
+            result["status"].clone(),
+            result["output"].as_str().unwrap().replace(id, "<id>"),
+        ));
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(host.call_rows("classeur"), (0, 0));
+    worker.abort();
+}
+
+// Given an engine with no callable workflow at all
+// When Budget's model is asked
+// Then it is offered no workflow tool, `workflow_search` included
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_with_no_callable_workflow_gets_no_workflow_search() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    let budget = host.create_for("budget").await;
+    host.turn("budget", &budget, "hello").await;
+    let mut seen = 0;
+    let offers = offers_since(&host, &mut seen).await;
+    assert_offers(
+        &offers,
+        &["read"],
+        &["workflow_search", "workflow_call", CLASSEUR_TOOL],
+    );
+    worker.abort();
 }

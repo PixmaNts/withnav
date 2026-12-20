@@ -55,7 +55,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{CardItem, CardQuery, CardSubject, FinishedRun, TaskDetail, TaskQuery};
+use assistant_api::web::{
+    CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, TaskDetail, TaskItem, TaskQuery,
+    WorkflowItem, WorkflowQuery,
+};
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{PARIS, to_local};
 use assistant_engine::cards::Surface;
@@ -194,6 +197,10 @@ const ASK_BATCH: usize = 8;
 /// The most characters a card's context takes in its Telegram message, leaving room for the step,
 /// the deadline and the buttons.
 const ASK_CONTEXT_BUDGET: usize = 3500;
+/// The most task, card and problem titles one digest section lists before counting the rest.
+const DIGEST_TITLES: usize = 5;
+/// The most characters of one title in a digest.
+const DIGEST_TITLE_CHARS: usize = 80;
 
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
@@ -554,6 +561,28 @@ struct State {
     /// pending, so it never grows with the card history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
+    /// Paris `YYYY-MM-DD` of the last digest marked, so a day sends at most once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_digest_day: Option<String>,
+    /// When (unix seconds) the last digest was marked, the previous digest's instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_digest_at: Option<u64>,
+    /// Tasks as the last digest saw them: state, revision and board-start generation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    digest_tasks: BTreeMap<String, DigestTaskMark>,
+    /// Workflow states as the last digest saw them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    digest_workflows: BTreeMap<String, String>,
+}
+
+/// One task as the last digest saw it, so the next digest reports state changes and new board
+/// starts since then.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DigestTaskMark {
+    state: String,
+    revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board_start: Option<u64>,
 }
 
 /// A failed or timed-out run group for one (workflow, cause), open until a success of that
@@ -616,6 +645,8 @@ pub enum ChannelError {
     State(PathBuf, String),
     #[error("reading the engine's failures: {0}")]
     Alerts(String),
+    #[error("reading the digest's data: {0}")]
+    Digest(String),
     #[error("the assistant is stopping")]
     Stopped,
 }
@@ -865,6 +896,7 @@ impl TelegramChannel {
                 }
             }
             self.inner.notify().await;
+            self.inner.digest().await;
             self.inner.announce_asks().await;
         }
     }
@@ -879,6 +911,7 @@ impl TelegramChannel {
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
         self.inner.notify().await;
+        self.inner.digest().await;
         self.inner.announce_asks().await;
         Ok(handled)
     }
@@ -1162,7 +1195,11 @@ impl Inner {
 
     async fn notify_once(&self) -> Result<(), ChannelError> {
         let notify = self.config.notify;
-        let Some(engine) = self.engine.get().filter(|_| notify.enabled).cloned() else {
+        // The digest reads the same open episodes and unknown-outcome groups, so they are kept
+        // current when the digest is configured even if notifications are off; nothing is sent
+        // unless notifications are on.
+        let track = notify.enabled || self.config.digest_at.is_some();
+        let Some(engine) = self.engine.get().filter(|_| track).cloned() else {
             return Ok(());
         };
         let web_url = self.config.web_url.clone();
@@ -1391,13 +1428,90 @@ impl Inner {
             }
             outgoing
         })?;
-        for text in outgoing {
-            let target = Target {
-                chat_id: self.config.owner_user_id,
-                topic: None,
-            };
-            self.send_automatic(&target, &text).await?;
+        if notify.enabled {
+            for text in outgoing {
+                let target = Target {
+                    chat_id: self.config.owner_user_id,
+                    topic: None,
+                };
+                self.send_automatic(&target, &text).await?;
+            }
         }
+        Ok(())
+    }
+
+    /// Sends the morning digest when its configured time has passed on the Paris day and the
+    /// day has not been recorded yet. Nothing is sent before the time or twice in one day; a
+    /// failure here is logged and the channel keeps polling.
+    async fn digest(&self) {
+        if let Err(error) = self.digest_once().await {
+            tracing::warn!(%error, "Telegram digest");
+        }
+    }
+
+    async fn digest_once(&self) -> Result<(), ChannelError> {
+        let Some(at) = self.config.digest_at.as_deref() else {
+            return Ok(());
+        };
+        let Some(at_minute) = hh_mm_minutes(at) else {
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let now = (self.now)();
+        let (day, minute) = paris_day_and_minute(now);
+        if minute < at_minute {
+            return Ok(());
+        }
+        let snapshot = self.snapshot_state()?;
+        if snapshot.last_digest_day.as_deref() == Some(day.as_str()) {
+            return Ok(());
+        }
+        let web_url = self.config.web_url.clone();
+        let previous = DigestPrevious {
+            tasks: snapshot.digest_tasks.clone(),
+            workflows: snapshot.digest_workflows.clone(),
+            episodes: snapshot.episodes.clone(),
+            unknown: snapshot.unknown_incidents.clone(),
+        };
+        let now_secs = unix_seconds(now);
+        let day_for_build = day.clone();
+        let built = tokio::task::spawn_blocking(move || {
+            build_digest(
+                &engine,
+                &previous,
+                web_url.as_deref(),
+                &day_for_build,
+                now_secs,
+            )
+        })
+        .await
+        .map_err(|_| ChannelError::Digest("the read stopped".into()))??;
+        let DigestBuilt {
+            message,
+            tasks,
+            workflows,
+        } = built;
+        let day_mark = day.clone();
+        let message = self.update_state(move |state| {
+            if state.last_digest_day.as_deref() == Some(day_mark.as_str()) {
+                return None;
+            }
+            state.last_digest_day = Some(day_mark);
+            state.last_digest_at = Some(now_secs);
+            state.digest_tasks = tasks;
+            state.digest_workflows = workflows;
+            Some(message)
+        })?;
+        let Some(message) = message else {
+            return Ok(());
+        };
+        let target = Target {
+            chat_id: self.config.owner_user_id,
+            topic: None,
+        };
+        self.send_automatic(&target, &message).await?;
         Ok(())
     }
 
@@ -2008,6 +2122,308 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
         }
     }
     Ok(found)
+}
+
+struct DigestBuilt {
+    message: String,
+    tasks: BTreeMap<String, DigestTaskMark>,
+    workflows: BTreeMap<String, String>,
+}
+
+struct DigestPrevious {
+    tasks: BTreeMap<String, DigestTaskMark>,
+    workflows: BTreeMap<String, String>,
+    episodes: Vec<Episode>,
+    unknown: Vec<UnknownIncidentGroup>,
+}
+
+/// Reads the engine data one digest summarizes and builds its message, plus the task and workflow
+/// snapshots the next digest compares against.
+fn build_digest(
+    engine: &Engine,
+    previous: &DigestPrevious,
+    web_url: Option<&str>,
+    day: &str,
+    now_secs: u64,
+) -> Result<DigestBuilt, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
+    let mut tasks = all_tasks(engine).map_err(&failed)?;
+    tasks.reverse();
+    let mut task_marks = BTreeMap::new();
+    let mut done = Vec::new();
+    let mut blocked = Vec::new();
+    let mut automatic = 0usize;
+    for task in tasks {
+        let mark = DigestTaskMark {
+            state: task.state.clone(),
+            revision: task.revision,
+            board_start: task.board_start,
+        };
+        let previous_task = previous.tasks.get(&task.id);
+        let changed = previous_task != Some(&mark);
+        if task.kind == "task" {
+            if changed {
+                match task.state.as_str() {
+                    "done" => done.push(task.title.clone()),
+                    "blocked" => {
+                        let persona = task
+                            .assignee
+                            .id
+                            .clone()
+                            .unwrap_or_else(|| task.assignee.kind.clone());
+                        blocked.push((task.title.clone(), persona));
+                    }
+                    _ => {}
+                }
+            }
+            if task.board_start.is_some()
+                && previous_task.and_then(|mark| mark.board_start) != task.board_start
+            {
+                automatic += 1;
+            }
+        }
+        task_marks.insert(task.id, mark);
+    }
+    let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
+    pending_cards.reverse();
+    let pending: Vec<String> = pending_cards.iter().map(card_digest_title).collect();
+    let mut workflows = all_workflows(engine).map_err(&failed)?;
+    workflows.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut workflow_marks = BTreeMap::new();
+    let mut disabled = Vec::new();
+    for workflow in workflows {
+        let state = workflow.state;
+        if matches!(state.as_str(), "disabled" | "invalid")
+            && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
+        {
+            disabled.push(workflow.id.clone());
+        }
+        workflow_marks.insert(workflow.id, state);
+    }
+    let mut problems = Vec::new();
+    if previous.episodes.is_empty() {
+        for episode in open_episodes(engine, now_secs)? {
+            problems.push(episode_line(&episode));
+        }
+    } else {
+        for episode in &previous.episodes {
+            problems.push(episode_line(episode));
+        }
+    }
+    for group in &previous.unknown {
+        problems.push(unknown_line(group, None));
+    }
+    for run in engine.stalled_runs().map_err(&failed)? {
+        let since = run
+            .claim_expiry
+            .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
+        problems.push(stalled_run_line(&run.workflow_id, since));
+    }
+    for workflow in &disabled {
+        problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
+    }
+    let message = render_digest(
+        day, &done, &blocked, &pending, &problems, automatic, web_url,
+    );
+    Ok(DigestBuilt {
+        message,
+        tasks: task_marks,
+        workflows: workflow_marks,
+    })
+}
+
+fn render_digest(
+    day: &str,
+    done: &[String],
+    blocked: &[(String, String)],
+    pending: &[String],
+    problems: &[String],
+    automatic: usize,
+    web_url: Option<&str>,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if !done.is_empty() {
+        let mut section = format!("Terminé : {}", done.len());
+        for title in done.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
+        }
+        if done.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", done.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !blocked.is_empty() {
+        let mut section = format!("Bloqué : {}", blocked.len());
+        for (title, persona) in blocked.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!(
+                "\n- {} ({})",
+                clip(title, DIGEST_TITLE_CHARS),
+                clip(persona, DIGEST_TITLE_CHARS)
+            ));
+        }
+        if blocked.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", blocked.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !pending.is_empty() {
+        let mut section = format!("En attente de votre décision : {}", pending.len());
+        for title in pending.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
+        }
+        if pending.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", pending.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !problems.is_empty() {
+        let mut section = "Problèmes :".to_owned();
+        for line in problems {
+            section.push_str(&format!("\n- {line}"));
+        }
+        sections.push(section);
+    }
+    if automatic > 0 {
+        sections.push(format!("Tâches automatiques lancées : {automatic}"));
+    }
+    let mut message = format!("Résumé du {day}");
+    if sections.is_empty() {
+        message.push_str("\n\nRien à signaler depuis hier.");
+    } else {
+        for section in sections {
+            message.push_str("\n\n");
+            message.push_str(&section);
+        }
+    }
+    if let Some(url) = web_url {
+        message.push_str("\n\n");
+        message.push_str(url);
+    }
+    message
+}
+
+fn card_digest_title(card: &CardItem) -> String {
+    match &card.subject {
+        CardSubject::Step {
+            node_id, iteration, ..
+        } if *iteration == 0 => node_id.clone(),
+        CardSubject::Step {
+            node_id, iteration, ..
+        } => format!("{node_id} (itération {iteration})"),
+        CardSubject::Change { change_id } => card
+            .change
+            .as_ref()
+            .map(|change| change.target_id.clone())
+            .unwrap_or_else(|| change_id.clone()),
+    }
+}
+
+fn all_tasks(engine: &Engine) -> Result<Vec<TaskItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.tasks(&TaskQuery {
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+            ..TaskQuery::default()
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+fn all_pending_cards(engine: &Engine) -> Result<Vec<CardItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.cards(&CardQuery {
+            state: Some("pending".into()),
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.workflows(&WorkflowQuery {
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+/// The open failure episodes of the engine's finished runs, when the notification state does not
+/// carry them (for example before its first sweep).
+fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
+    let mut episodes = Vec::new();
+    let mut recoveries = Vec::new();
+    let mut after = None;
+    loop {
+        let batch = engine
+            .finished_runs_after(after, FINISHED_BATCH)
+            .map_err(&failed)?;
+        let count = batch.len();
+        if let Some(last) = batch.last() {
+            after = Some(last.finished_sequence);
+        }
+        apply_finished_runs(&batch, &mut episodes, &mut recoveries, now);
+        if count < FINISHED_BATCH as usize {
+            break;
+        }
+    }
+    Ok(episodes)
+}
+
+fn stalled_run_line(workflow: &str, since_ms: i64) -> String {
+    format!(
+        "{} : une exécution n'avance plus depuis {}",
+        clip(workflow, 60),
+        paris_minute_of_ms(since_ms)
+    )
+}
+
+/// The Paris day (`YYYY-MM-DD`) and minute of the day at `now`.
+fn paris_day_and_minute(now: SystemTime) -> (String, u32) {
+    let local =
+        to_local(OffsetDateTime::from(now), &PARIS).unwrap_or_else(|_| OffsetDateTime::from(now));
+    let day = format!(
+        "{:04}-{:02}-{:02}",
+        local.year(),
+        u8::from(local.month()),
+        local.day()
+    );
+    let minute = u32::from(local.hour()) * 60 + u32::from(local.minute());
+    (day, minute)
+}
+
+fn hh_mm_minutes(text: &str) -> Option<u32> {
+    let (hour, minute) = text.split_once(':')?;
+    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// The web app's address for task `id`, its id percent-encoded as the app's own links do.

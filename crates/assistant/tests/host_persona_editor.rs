@@ -4083,6 +4083,14 @@ impl Host {
     }
 
     fn telegram_file(&self, config: &Value) {
+        // Tests that poll at an arbitrary clock keep the digest off unless they ask for it, so
+        // whether the suite runs before or after 08:00 Paris changes nothing.
+        let mut config = config.clone();
+        if let Some(object) = config.as_object_mut()
+            && !object.contains_key("digest_at")
+        {
+            object.insert("digest_at".into(), Value::Null);
+        }
         std::fs::write(
             self.dirs.config_dir.join("telegram.json"),
             config.to_string(),
@@ -4924,6 +4932,242 @@ async fn quiet_hours_make_non_urgent_ask_cards_silent_and_never_urgent_ones() {
         }
         host.personas.close().await;
     }
+}
+
+// Given a home with the default digest at 08:00, the channel's clock at 07:00 with notify off,
+//   then one done task, one blocked task for Shopper, an automatically started task, one pending
+//   card and one failing run
+// When the channel polls at 08:00, then again later the same day
+// Then one digest is sent with every non-empty section and counts, no task result, description
+//   or block reason, the day recorded once, and the second poll sends nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_morning_digest_reports_done_blocked_pending_problems_and_automatic_tasks() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    host.activate(&dividing_workflow()).await;
+    host.channel_at(&bot, instant("2026-12-09T07:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.send_bodies().await.is_empty());
+
+    let done = host.budget_todo("Pay the invoice").await;
+    host.finish_manual_task_with(&done, 0, "RESULT-SECRET")
+        .await;
+    let blocked = host
+        .engine
+        .create_owner_task(
+            assistant_engine::NewTask {
+                title: "Chase the order".into(),
+                description: "DESCRIPTION-SECRET".into(),
+                category: "test".into(),
+                due_at: None,
+                assignee: "persona:shopper".into(),
+                result_request: false,
+            },
+            SystemTime::now(),
+        )
+        .await
+        .unwrap()
+        .item
+        .id;
+    let (lock, started) = host
+        .engine
+        .claim_owner_task(&blocked, 0, "shopper", "manual", Duration::from_secs(60))
+        .await
+        .unwrap()
+        .expect("the blocked task starts");
+    let ended = host
+        .engine
+        .close_delegated_task(
+            &blocked,
+            &lock,
+            started.generation,
+            assistant_engine::DelegationEnd::Blocked {
+                reason: "BLOCK-REASON-SECRET".into(),
+                evidence: vec![],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.item.state, "blocked");
+    let _ = host.board_started_task("Automatic task").await;
+    let pending = ask_workflow("pending-choice", false);
+    let assistant_engine::Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&pending).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the pending workflow was refused");
+    };
+    assert_eq!(card.state, "pending");
+    host.failing_run("N").await;
+
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let text = bodies[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Résumé du 2026-12-09"), "{text}");
+    assert!(text.contains("Terminé : 1"), "{text}");
+    assert!(text.contains("- Pay the invoice"), "{text}");
+    assert!(text.contains("Bloqué : 1"), "{text}");
+    assert!(text.contains("- Chase the order (shopper)"), "{text}");
+    assert!(text.contains("En attente de votre décision : 1"), "{text}");
+    assert!(text.contains("pending-choice"), "{text}");
+    assert!(text.contains("Problèmes :"), "{text}");
+    assert!(
+        text.contains("tri : 1 exécution(s) en échec depuis"),
+        "{text}"
+    );
+    assert!(text.contains("Tâches automatiques lancées : 1"), "{text}");
+    for hidden in [
+        "RESULT-SECRET",
+        "DESCRIPTION-SECRET",
+        "BLOCK-REASON-SECRET",
+        "manual answer",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    let state = host.state();
+    assert_eq!(state["last_digest_day"], json!("2026-12-09"));
+    assert!(state["last_digest_at"].as_u64().is_some(), "{state}");
+
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1, "at most once a day");
+    host.personas.close().await;
+}
+
+// Given a home with the default digest and nothing to report
+// When the channel's clock is at 10:00 (the host was down at 08:00)
+// Then the digest is sent at the first poll, headed by that day and saying nothing to report
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_catches_up_same_day_and_says_nothing_when_empty() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let text = bodies[0]["text"].as_str().unwrap();
+    assert_eq!(text, "Résumé du 2026-12-09\n\nRien à signaler depuis hier.");
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-09"));
+    host.personas.close().await;
+}
+
+// Given a state whose last digest was Sunday, the host being down all Monday, and the channel's
+//   clock on Tuesday before 08:00 then at 08:00
+// When the channel polls before 08:00 and then at 08:00
+// Then nothing is sent for the missed Monday, Tuesday's digest is sent once at 08:00, and the
+//   recorded day is Tuesday
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_day_missed_entirely_is_not_sent_late() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        json!({"last_digest_day": "2026-12-07"}).to_string(),
+    )
+    .unwrap();
+    host.channel_at(&bot, instant("2026-12-09T07:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.send_bodies().await.is_empty());
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-07"));
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(
+        bodies[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Résumé du 2026-12-09")
+    );
+    assert_eq!(host.state()["last_digest_day"], json!("2026-12-09"));
+    host.personas.close().await;
+}
+
+// Given telegram.json with digest_at null
+// When the channel polls at 10:00
+// Then no digest is ever sent and no digest day is recorded
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_null_digest_at_never_sends_a_digest() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": null}));
+    let done = host.budget_todo("Pay the invoice").await;
+    host.finish_manual_task(&done, 0).await;
+    host.channel_at(&bot, instant("2026-12-09T10:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    assert!(bot.send_bodies().await.is_empty());
+    assert!(host.state().get("last_digest_day").is_none());
+    host.personas.close().await;
+}
+
+// Given seven done tasks, the first titled with a control character and more than 80 characters
+// When the channel polls at 08:00
+// Then the digest shows five titles and « … et 2 autres », and the long title is clipped and
+//   control-free
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_lists_five_titles_then_counts_the_rest_and_clips_long_titles() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "digest_at": "08:00"}));
+    let long = format!("bad\ntitle\u{7}{}", "x".repeat(100));
+    let visible: String = long.chars().filter(|c| !c.is_control()).take(80).collect();
+    let first = host.budget_todo(&long).await;
+    host.finish_manual_task_with(&first, 0, "RESULT-SECRET")
+        .await;
+    for n in 1..7 {
+        let id = host.budget_todo(&format!("Tâche {n}")).await;
+        host.finish_manual_task_with(&id, 0, "RESULT-SECRET").await;
+    }
+    host.channel_at(&bot, instant("2026-12-09T08:00:00+01:00"))
+        .with_engine(host.engine.clone())
+        .poll_once()
+        .await
+        .unwrap();
+    let bodies = bot.send_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let text = bodies[0]["text"].as_str().unwrap();
+    assert!(text.contains("Terminé : 7"), "{text}");
+    assert!(text.contains(&visible), "{text}");
+    assert!(text.contains("… et 2 autres"), "{text}");
+    assert!(!text.contains('\u{7}'), "{text}");
+    assert!(!text.contains("bad\n"), "{text}");
+    assert!(!text.contains(&"x".repeat(80)), "{text}");
+    assert!(!text.contains("RESULT-SECRET"), "{text}");
+    host.personas.close().await;
 }
 
 /// A one-shot agent workflow on the owner's notes, for Budget.

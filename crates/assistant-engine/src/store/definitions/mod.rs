@@ -22,6 +22,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
+use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
 use crate::cards::{
@@ -31,6 +32,7 @@ use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
 use crate::ports::transform::TransformRunner;
+use crate::source::{self, Configuration, SourceState};
 
 /// The step executors a proposed workflow may use: those the engine runs today.
 const SUPPORTED_STEPS: &[&str] = &[
@@ -100,6 +102,10 @@ pub(crate) enum Answered {
     /// The stored version no longer passes validation or no longer matches the card: the card is
     /// now withdrawn and nothing was applied.
     Invalidated,
+    /// An approval was refused by a check of the target's installed state (for a source, an
+    /// already installed event kind with a different payload schema): nothing changed and the
+    /// card is still pending.
+    Rejected(Vec<Diagnostic>),
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -478,16 +484,60 @@ fn workflow_base(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<BaseLookup>
 }
 
 /// A parsed definition validated against the current catalogue, with the active version it would
-/// replace (none for a new workflow).
+/// replace (none for a new workflow or source).
 struct Checked {
     value: Value,
     canonical: assistant_core::canonical::Canonical,
     base: Option<Base>,
+    target_kind: &'static str,
+    target_id: String,
 }
 
-/// The checks every proposal and every activation repeat: a parsed workflow, no inputs asked,
-/// valid against the current catalogue. A modification carries the active version it replaces;
-/// a workflow row without a usable active version is refused.
+/// The active version of HTTP input source `target_id`, read in the proposal or approval
+/// transaction.
+fn source_base(tx: &Transaction<'_>, target_id: &str) -> rusqlite::Result<BaseLookup> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, configuration FROM source WHERE id=?1",
+            [target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((kind, text)) = row else {
+        return Ok(BaseLookup::New);
+    };
+    if kind != source::SOURCE_KIND {
+        return Ok(BaseLookup::Broken);
+    }
+    let Some(configuration) = Configuration::parse(&text) else {
+        return Ok(BaseLookup::Broken);
+    };
+    let version = configuration.active_version;
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT content_hash, definition FROM definition_version
+             WHERE target_kind=?1 AND target_id=?2 AND version=?3",
+            params![source::TARGET_KIND, target_id, version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((hash, text)) = stored else {
+        return Ok(BaseLookup::Broken);
+    };
+    let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+        return Ok(BaseLookup::Broken);
+    };
+    Ok(BaseLookup::Modification(Base {
+        version,
+        hash,
+        definition,
+    }))
+}
+
+/// The checks every proposal and every activation repeat: a parsed workflow or source, valid
+/// against the current catalogue. A modification carries the active version it replaces; a
+/// target row without a usable active version is refused. A source runs only the source rules
+/// (no persona, no subscriptions, no tool grants); a workflow keeps its own checks.
 fn checked(
     tx: &Transaction<'_>,
     bytes: &[u8],
@@ -504,45 +554,71 @@ fn checked(
             )]));
         }
     };
-    if value["kind"] != TARGET {
-        return Ok(Err(vec![diagnostic(
-            "unsupported_kind",
-            "/kind",
-            "only workflow definitions can be proposed",
-        )]));
-    }
     let id = value["id"].as_str().unwrap_or_default();
-    let base = match workflow_base(tx, id)? {
-        BaseLookup::New => None,
-        BaseLookup::Broken => {
+    let document_kind = value["kind"].as_str().unwrap_or_default();
+    let (target_kind, target_id, base) = match document_kind {
+        TARGET => {
+            let base = match workflow_base(tx, id)? {
+                BaseLookup::New => None,
+                BaseLookup::Broken => {
+                    return Ok(Err(vec![diagnostic(
+                        "modification_unsupported",
+                        "/id",
+                        "the existing workflow has no readable active version to modify",
+                    )]));
+                }
+                BaseLookup::Modification(base) => Some(base),
+            };
+            (TARGET, id.to_owned(), base)
+        }
+        source::KIND => {
+            let target_id = source::target_id(id);
+            let base = match source_base(tx, &target_id)? {
+                BaseLookup::New => None,
+                BaseLookup::Broken => {
+                    return Ok(Err(vec![diagnostic(
+                        "modification_unsupported",
+                        "/id",
+                        "the existing source has no readable active version to modify",
+                    )]));
+                }
+                BaseLookup::Modification(base) => Some(base),
+            };
+            (source::TARGET_KIND, target_id, base)
+        }
+        _ => {
             return Ok(Err(vec![diagnostic(
-                "modification_unsupported",
-                "/id",
-                "the existing workflow has no readable active version to modify",
+                "unsupported_kind",
+                "/kind",
+                "only workflow and source definitions can be proposed",
             )]));
         }
-        BaseLookup::Modification(base) => Some(base),
     };
-    // A tool step's right is the only one a proposal may ask for: no declared input.
-    if !rights::inputs(&value).is_empty() {
-        return Ok(Err(vec![diagnostic(
-            "unsupported_rights_delta",
-            "/inputs",
-            "a proposal that asks for inputs is not supported yet; keep inputs empty",
-        )]));
-    }
     let catalogue = catalogue(tx)?;
-    let tools = described_tools(&value, host);
-    let mut errors = validate(bytes, &catalogue, &tools, host);
-    if errors.is_empty() {
-        errors = engine_checks(&value, &catalogue, host, now_ms);
-    }
-    if errors.is_empty() {
-        errors = task_binding_checks(tx, &value)?;
-    }
-    if errors.is_empty() {
-        errors = super::webhook::source_binding_checks(tx, &value)?;
-    }
+    let errors = if document_kind == source::KIND {
+        validate(bytes, &catalogue, &[], host)
+    } else {
+        // A tool step's right is the only one a proposal may ask for: no declared input.
+        if !rights::inputs(&value).is_empty() {
+            return Ok(Err(vec![diagnostic(
+                "unsupported_rights_delta",
+                "/inputs",
+                "a proposal that asks for inputs is not supported yet; keep inputs empty",
+            )]));
+        }
+        let tools = described_tools(&value, host);
+        let mut errors = validate(bytes, &catalogue, &tools, host);
+        if errors.is_empty() {
+            errors = engine_checks(&value, &catalogue, host, now_ms);
+        }
+        if errors.is_empty() {
+            errors = task_binding_checks(tx, &value)?;
+        }
+        if errors.is_empty() {
+            errors = super::webhook::source_binding_checks(tx, &value)?;
+        }
+        errors
+    };
     if !errors.is_empty() {
         return Ok(Err(errors));
     }
@@ -550,20 +626,23 @@ fn checked(
         value,
         canonical,
         base,
+        target_kind,
+        target_id,
     }))
 }
 
-/// A card's request for workflow `definition` at `proposed_hash`, based on `base` (none for a new
-/// workflow): the rights added and removed compared with the base, which the binding hashes.
-fn workflow_request(
-    id: &str,
+/// A card's request for a definition at `proposed_hash`, based on `base` (none for a new
+/// target): the rights added and removed compared with the base, which the binding hashes.
+fn change_request(
+    target_kind: &str,
+    target_id: &str,
     base: Option<&Base>,
     proposed_hash: &str,
     definition: &Value,
 ) -> Value {
     cards::change_request(
-        TARGET,
-        id,
+        target_kind,
+        target_id,
         base.map(|base| base.hash.as_str()),
         proposed_hash,
         &rights::delta(base.map(|base| &base.definition), definition).to_value(),
@@ -578,6 +657,20 @@ fn abort(reason: &'static str) -> rusqlite::Error {
 impl Store {
     /// Propose `bytes` as a new workflow, at the clock's time when the writer processes it.
     pub(crate) async fn propose_workflow(
+        &self,
+        bytes: Vec<u8>,
+        ids: ProposalIds,
+        clock: Arc<dyn Clock>,
+        rules: CardRules,
+        host: Host,
+    ) -> Result<Proposed, StoreError> {
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host))
+            .await
+    }
+
+    /// Propose `bytes` as a new source (or a new version of the source its id names), at the
+    /// clock's time when the writer processes it.
+    pub(crate) async fn propose_source(
         &self,
         bytes: Vec<u8>,
         ids: ProposalIds,
@@ -638,15 +731,22 @@ fn propose(
 ) -> rusqlite::Result<Proposed> {
     let (created_ms, expires_ms) =
         cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
-    let (value, canonical, base) = match checked(tx, bytes, host, created_ms)? {
-        Ok(checked) => (checked.value, checked.canonical, checked.base),
-        Err(errors) => return Ok(Proposed::Invalid(errors)),
-    };
+    let (value, canonical, base, target_kind, target_id) =
+        match checked(tx, bytes, host, created_ms)? {
+            Ok(checked) => (
+                checked.value,
+                checked.canonical,
+                checked.base,
+                checked.target_kind,
+                checked.target_id,
+            ),
+            Err(errors) => return Ok(Proposed::Invalid(errors)),
+        };
     // A card for a clock workflow expires at its instant at the latest: approved later, the
     // version would wake for an instant already gone.
     let expires_ms =
         validator::clock_instant(&value).map_or(expires_ms, |(_, at_ms)| expires_ms.min(at_ms));
-    let id = value["id"].as_str().unwrap_or_default().to_owned();
+    let id = target_id.as_str();
     let hash = hex(&canonical.sha256);
     let base_version = base.as_ref().map(|base| base.version);
     // A pending card past its deadline is expired first, so it is neither reused nor replaced:
@@ -654,14 +754,14 @@ fn propose(
     tx.execute(
         "UPDATE card SET state='expired' WHERE state='pending' AND expires_at<=?1
            AND change_id IN (SELECT id FROM definition_change WHERE target_kind=?2 AND target_id=?3)",
-        params![created_ms, TARGET, id],
+        params![created_ms, target_kind, id],
     )?;
     let pending: Option<(String, String, i64, Option<i64>)> = tx
         .query_row(
             "SELECT c.id, d.proposed_hash, d.proposed_version, d.base_version FROM card c
              JOIN definition_change d ON d.id=c.change_id
              WHERE c.state='pending' AND d.target_kind=?1 AND d.target_id=?2",
-            params![TARGET, id],
+            params![target_kind, id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
@@ -680,28 +780,28 @@ fn propose(
     // never deleted or reused.
     let version: i64 = tx.query_row(
         "SELECT COALESCE(MAX(version),0)+1 FROM definition_version WHERE target_kind=?1 AND target_id=?2",
-        params![TARGET, id],
+        params![target_kind, id],
         |row| row.get(0),
     )?;
     let text = String::from_utf8(canonical.bytes).map_err(|_| abort("canonical JSON is UTF-8"))?;
     tx.execute(
         "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
          VALUES (?1,?2,?3,?4,?5)",
-        params![TARGET, id, version, hash, text],
+        params![target_kind, id, version, hash, text],
     )?;
     tx.execute(
         "INSERT INTO definition_change(id,target_kind,target_id,base_version,proposed_version,proposed_hash)
          VALUES (?1,?2,?3,?4,?5,?6)",
-        params![ids.change_id, TARGET, id, base_version, version, hash],
+        params![ids.change_id, target_kind, id, base_version, version, hash],
     )?;
     let card = NewCard {
         id: ids.card_id.clone(),
         // One request per numbered version: a new proposal never collides with an old card.
-        request_id: format!("{TARGET}:{id}:{version}"),
+        request_id: format!("{target_kind}:{id}:{version}"),
         subject: Subject::Change {
             change_id: ids.change_id.clone(),
         },
-        request: workflow_request(&id, base.as_ref(), &hash, &value),
+        request: change_request(target_kind, id, base.as_ref(), &hash, &value),
         options: vec![APPROVE.into()],
         urgent: false,
     };
@@ -845,18 +945,25 @@ fn still_valid(
     change: &ChangeRow,
     host: &Host,
     now_ms: i64,
-) -> rusqlite::Result<Option<Value>> {
-    if change.target_kind != TARGET || change.stored_hash != change.proposed_hash {
+) -> rusqlite::Result<Option<Checked>> {
+    if change.target_kind != TARGET && change.target_kind != source::TARGET_KIND {
+        return Ok(None);
+    }
+    if change.stored_hash != change.proposed_hash {
         return Ok(None);
     }
     let Ok(checked) = checked(tx, change.definition.as_bytes(), host, now_ms)? else {
         return Ok(None);
     };
+    if checked.target_kind != change.target_kind || checked.target_id != change.target_id {
+        return Ok(None);
+    }
     if checked.base.as_ref().map(|base| base.version) != change.base_version {
         return Ok(None);
     }
-    let request = workflow_request(
-        &change.target_id,
+    let request = change_request(
+        checked.target_kind,
+        &checked.target_id,
         checked.base.as_ref(),
         &change.proposed_hash,
         &checked.value,
@@ -864,10 +971,31 @@ fn still_valid(
     let stored_request: Option<Value> = serde_json::from_str(&change.request).ok();
     let intact = hex(&checked.canonical.sha256) == change.proposed_hash
         && checked.canonical.bytes == change.definition.as_bytes()
-        && checked.value["id"] == change.target_id.as_str()
         && stored_request.as_ref() == Some(&request)
         && cards::digest(&request).ok().as_deref() == Some(change.binding.as_str());
-    Ok(intact.then_some(checked.value))
+    Ok(intact.then_some(checked))
+}
+
+/// Whether a source change card's base is still the source's active version: no source row for
+/// a new source, or the row's configuration still at the base version for a modification.
+fn source_fresh(tx: &Transaction<'_>, change: &ChangeRow) -> rusqlite::Result<bool> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, configuration FROM source WHERE id=?1",
+            [&change.target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match (change.base_version, row) {
+        (None, None) => true,
+        (None, Some(_)) => false,
+        (Some(base), Some((kind, text))) => {
+            kind == source::SOURCE_KIND
+                && Configuration::parse(&text)
+                    .is_some_and(|configuration| configuration.active_version == base)
+        }
+        (Some(_), None) => false,
+    })
 }
 
 fn answer(
@@ -901,35 +1029,111 @@ fn answer(
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
-    // A moved base comes first: the validator would otherwise report the new workflow as a
+    // A moved base comes first: the validator would otherwise report the new definition as a
     // conflict, which says less about what happened.
-    if change.target_kind == TARGET {
-        let active: Option<Option<i64>> = tx
-            .query_row(
-                "SELECT active_version FROM workflow WHERE id=?1",
-                [&change.target_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let fresh = match change.base_version {
-            None => active.is_none(),
-            Some(base) => matches!(active, Some(Some(current)) if current == base),
+    let target_checked = change.target_kind == TARGET || change.target_kind == source::TARGET_KIND;
+    if target_checked {
+        let fresh = if change.target_kind == TARGET {
+            let active: Option<Option<i64>> = tx
+                .query_row(
+                    "SELECT active_version FROM workflow WHERE id=?1",
+                    [&change.target_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match change.base_version {
+                None => active.is_none(),
+                Some(base) => matches!(active, Some(Some(current)) if current == base),
+            }
+        } else {
+            source_fresh(tx, &change)?
         };
         if !fresh {
             withdraw(tx, &answering.card_id, "stale_base")?;
             return Ok(Answered::StaleBase);
         }
     }
-    let Some(definition) = still_valid(tx, &change, host, now_ms)? else {
+    let Some(checked) = still_valid(tx, &change, host, now_ms)? else {
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
+    let definition = &checked.value;
+    // A source's event kind payload schema is frozen once installed: approving a version that
+    // changes it would redefine what existing subscribers read, so the approval is refused and
+    // neither the card nor the source row nor the kind changes.
+    if checked.target_kind == source::TARGET_KIND
+        && let Some(errors) = schema_conflict(tx, &checked.target_id, definition)?
+    {
+        return Ok(Answered::Rejected(errors));
+    }
     let outcome = record(tx, answering, now_ms)?;
     if !claim_application(tx, &answering.card_id, now_ms)? {
         return Err(abort("an approved change card was already applied"));
     }
-    activate(tx, &change, &definition)?;
+    match checked.target_kind {
+        TARGET => activate(tx, &change, definition)?,
+        source::TARGET_KIND => activate_source(tx, &change, definition)?,
+        _ => return Err(abort("an approved card names an unknown target kind")),
+    }
     Ok(Answered::Card(outcome))
+}
+
+/// Install or update the HTTP input source row of an approved source and its event kind. The
+/// event kind is installed only when no kind of that identity exists yet (a different installed
+/// schema was refused before the approval was recorded); each approval advances the row's
+/// generation to its active version and leaves its health untouched.
+fn activate_source(
+    tx: &Transaction<'_>,
+    change: &ChangeRow,
+    definition: &Value,
+) -> rusqlite::Result<()> {
+    let installed: Option<String> = tx
+        .query_row(
+            "SELECT definition FROM definition_version
+             WHERE target_kind='event_kind' AND target_id=?1 AND version=?2",
+            params![change.target_id, source::EVENT_KIND_VERSION],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if installed.is_none() {
+        let kind = source::kind_definition(&change.target_id, definition)
+            .map_err(|_| abort("a source's event kind definition did not canonicalize"))?;
+        tx.execute(
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+             VALUES ('event_kind',?1,?2,?3,?4)",
+            params![kind.id, source::EVENT_KIND_VERSION, kind.hash, kind.text],
+        )?;
+    }
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, configuration FROM source WHERE id=?1",
+            [&change.target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let generation = match row {
+        None => 1,
+        Some((kind, text)) if kind == source::SOURCE_KIND => {
+            let configuration =
+                Configuration::parse(&text).ok_or_else(|| abort("the source row is unreadable"))?;
+            configuration.generation.checked_add(1).ok_or(
+                rusqlite::Error::IntegralValueOutOfRange(0, configuration.generation),
+            )?
+        }
+        // A row of another kind under this id is never taken over.
+        Some(_) => return Err(abort("a source id names another source kind")),
+    };
+    let configuration = Configuration {
+        active_version: change.proposed_version,
+        generation,
+        state: SourceState::Active,
+    };
+    tx.execute(
+        "INSERT INTO source(id,kind,configuration) VALUES (?1,?2,?3)
+         ON CONFLICT(id) DO UPDATE SET configuration=excluded.configuration",
+        params![change.target_id, source::SOURCE_KIND, configuration.text()],
+    )?;
+    Ok(())
 }
 
 /// Install the new workflow, enabled at the proposed version and linked to its persona, and its

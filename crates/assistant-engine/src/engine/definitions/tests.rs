@@ -1087,3 +1087,268 @@ fn a_rollback_recomputes_the_rights_and_is_refused_once_the_catalogue_drops_the_
     );
     assert_eq!(home.rows(), rows);
 }
+
+/// A source document: one fixed feed fetch on a cron schedule whose payload carries a required
+/// string id.
+fn source_definition(id: &str, url: &str) -> serde_json::Value {
+    json!({
+        "lang": 1,
+        "kind": "source",
+        "id": id,
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": url},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "amount": {"type": "number"}
+                },
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    })
+}
+
+/// A workflow woken by `source.prices@1` that reads its payload.
+fn prices_reader() -> serde_json::Value {
+    json!({
+        "lang": 1,
+        "kind": "workflow",
+        "id": "prices-reader",
+        "persona": "budget",
+        "mode": "parallel",
+        "sensitivity": "private",
+        "inputs": [],
+        "subscribe": [{"event": "source.prices@1"}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"id": {"type": "string"}},
+        "steps": [{"id": "read", "output": {"id": "event.payload.id"}}]
+    })
+}
+
+fn proposed_source(home: &Home, document: &serde_json::Value) -> (CardItem, u64) {
+    match home
+        .rt
+        .block_on(home.engine.propose_source(bytes(document)))
+        .unwrap()
+    {
+        Proposal::Proposed { card, version, .. } => (*card, version),
+        Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
+    }
+}
+
+fn source_configuration(home: &Home) -> serde_json::Value {
+    let text = home
+        .engine
+        .store
+        .text_for_test("SELECT configuration FROM source WHERE id='source.prices'")
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn installed_kind(home: &Home) -> String {
+    home.engine
+        .store
+        .text_for_test(
+            "SELECT definition FROM definition_version
+             WHERE target_kind='event_kind' AND target_id='source.prices' AND version=1",
+        )
+        .unwrap()
+}
+
+// Given a valid source definition and no installed source or event kind
+// When it is proposed
+// Then a pending card carries the source definition and its net origin right; before approval a
+//   workflow subscribing to the kind is refused
+// When the owner approves the card
+// Then the event kind is installed server-built with the declared payload, the http input source
+//   row exists at active version 1 and generation 1 with health untouched, and the reader workflow
+//   validates
+#[test]
+fn a_source_proposal_approves_into_its_event_kind_and_source_row() {
+    let home = home();
+    let document = source_definition("prices", "https://Example.ORG/feed.json");
+    let (card, version) = proposed_source(&home, &document);
+    assert_eq!(version, 1);
+    assert_eq!(card.state, "pending");
+    let change = card.change.as_ref().expect("a rendered change");
+    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_id, "source.prices");
+    assert_eq!(
+        change.rights_delta,
+        json!({"added": ["net:https://example.org"], "removed": []})
+    );
+    let shown: Value = serde_json::from_str(&change.definition).unwrap();
+    assert_eq!(shown["kind"], "source");
+    assert_eq!(shown["program"], "source['body']");
+
+    let before = codes(home.propose(bytes(&prices_reader())));
+    assert!(
+        before
+            .iter()
+            .any(|(code, path)| code == "unapproved_subscription" && path == "/subscribe/0/event"),
+        "{before:?}"
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM source WHERE id='source.prices'"),
+        0
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM definition_version
+             WHERE target_kind='event_kind' AND target_id='source.prices'"
+        ),
+        0
+    );
+
+    let CardAnswered::Answered(after) = home.answer(&card, "approve") else {
+        panic!("not approved");
+    };
+    assert_eq!(after.state, "approved");
+    let row: Value = serde_json::from_str(
+        &home
+            .engine
+            .store
+            .text_for_test(
+                "SELECT json_object('kind',kind,'health',health) FROM source WHERE id='source.prices'",
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row["kind"], "http_input");
+    assert_eq!(row["health"], "unknown");
+    assert_eq!(
+        source_configuration(&home),
+        json!({"active_version": 1, "generation": 1, "state": "active"})
+    );
+    let kind: Value = serde_json::from_str(&installed_kind(&home)).unwrap();
+    assert_eq!(kind["server_built"], true);
+    assert_eq!(kind["payload"], document["event"]["payload"]);
+
+    let Proposal::Proposed { card: reader, .. } = home.propose(bytes(&prices_reader())) else {
+        panic!("the reader workflow was refused");
+    };
+    assert_eq!(reader.state, "pending");
+}
+
+// Given an approved source at version 1 and generation 1
+// When version 2 keeps the payload schema and is approved
+// Then it activates and advances the generation, leaving the one installed kind
+// When version 3 changes the payload schema and is approved
+// Then the approval is refused with its stable code and nothing changes
+#[test]
+fn a_later_source_version_keeps_the_payload_schema_and_advances_the_generation() {
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    let mut next = source_definition("prices", "https://example.org/feed.json");
+    next["description"] = json!("Lit le nouveau flux des prix");
+    let (second, version) = proposed_source(&home, &next);
+    assert_eq!(version, 2);
+    let change = second.change.as_ref().expect("a rendered change");
+    assert_eq!(change.base_version, Some(1));
+    assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
+    assert!(matches!(
+        home.answer(&second, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    assert_eq!(
+        source_configuration(&home),
+        json!({"active_version": 2, "generation": 2, "state": "active"})
+    );
+    assert_eq!(
+        home.count(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM definition_version
+             WHERE target_kind='event_kind' AND target_id='source.prices'"
+        ),
+        1
+    );
+    let installed = installed_kind(&home);
+
+    let mut widened = source_definition("prices", "https://example.org/feed.json");
+    widened["event"]["payload"]["properties"]["currency"] = json!({"type": "string"});
+    let (third, version) = proposed_source(&home, &widened);
+    assert_eq!(version, 3);
+    let CardAnswered::Rejected(errors) = home.answer(&third, "approve") else {
+        panic!("a changed payload schema was accepted");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "event_kind_schema_mismatch"
+                && error.path == "/event/payload"),
+        "{errors:?}"
+    );
+    assert_eq!(
+        source_configuration(&home),
+        json!({"active_version": 2, "generation": 2, "state": "active"})
+    );
+    assert_eq!(installed_kind(&home), installed);
+    assert_eq!(home.card(&third.id).state, "pending");
+    assert!(!home.applied(&third.id));
+}
+
+// Given an approved source and a pending version 2 card based on version 1
+// When the source's active version moves to 2 before the owner answers
+// Then the card is withdrawn as stale_base and nothing is applied
+#[test]
+fn a_source_card_is_withdrawn_as_stale_when_the_active_version_moves() {
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    let mut next = source_definition("prices", "https://example.org/feed.json");
+    next["description"] = json!("Lit le nouveau flux des prix");
+    let (pending, _) = proposed_source(&home, &next);
+    home.rt
+        .block_on(home.engine.store.execute_batch_for_test(
+            "UPDATE source SET configuration='{\"active_version\":2,\"generation\":2,\"state\":\"active\"}'
+             WHERE id='source.prices';"
+                .into(),
+        ));
+    let CardAnswered::StaleBase(after) = home.answer(&pending, "approve") else {
+        panic!("not stale");
+    };
+    assert_eq!(after.withdrawal.as_deref(), Some("stale_base"));
+    assert!(!home.applied(&pending.id));
+    assert_eq!(
+        source_configuration(&home),
+        json!({"active_version": 2, "generation": 2, "state": "active"})
+    );
+}
+
+// Given an approved HTTP input source
+// When the sources list is read
+// Then it names the source with its active version, generation, state and health
+#[test]
+fn the_sources_list_shows_approved_http_inputs() {
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    let sources = home.engine.sources().unwrap();
+    assert_eq!(
+        sources,
+        vec![assistant_api::web::SourceItem {
+            id: "source.prices".into(),
+            active_version: 1,
+            generation: 1,
+            state: "active".into(),
+            health: "unknown".into(),
+        }]
+    );
+}

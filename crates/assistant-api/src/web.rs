@@ -395,6 +395,27 @@ pub struct WebhookSource {
     pub events: i64,
 }
 
+/// One approved HTTP input source, as `GET /api/v1/sources` lists it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceItem {
+    /// The source's id: `source.<definition id>`.
+    pub id: String,
+    /// The active definition version.
+    pub active_version: u64,
+    /// The approval generation; each approved version advances it.
+    pub generation: i64,
+    /// `active`, or `stopped` once the owner stops it.
+    pub state: String,
+    /// `unknown`, `checked` or `could_not_check`.
+    pub health: String,
+}
+
+/// `GET /api/v1/sources`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Sources {
+    pub sources: Vec<SourceItem>,
+}
+
 /// `GET /api/v1/sources/webhook`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebhookStatus {

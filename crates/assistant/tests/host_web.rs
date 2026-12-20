@@ -218,6 +218,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
         ("POST", "/api/v1/events", Class::Source),
+        ("GET", "/api/v1/sources", Class::Read),
         ("GET", "/api/v1/sources/webhook", Class::Read),
         ("POST", "/api/v1/sources/webhook/stop", Class::Owner),
         ("GET", "/api/v1/personas", Class::Read),

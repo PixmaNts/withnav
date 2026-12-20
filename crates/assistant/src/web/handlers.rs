@@ -786,6 +786,9 @@ pub(super) async fn answer_card(
         Ok(CardAnswered::Invalidated(card)) => {
             problem::card_conflict("change_invalid", Some(*card))
         }
+        Ok(CardAnswered::Rejected(errors)) => {
+            problem::problem(StatusCode::CONFLICT, "change_rejected", errors)
+        }
         Ok(CardAnswered::UnknownOption) => problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid",

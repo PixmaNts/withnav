@@ -4,7 +4,7 @@
 //! active version when approved, based on the version active at proposal time.
 
 use assistant_api::web::{
-    CardChange, CardItem, CardSubject, Diagnostic, KindRef, WorkflowVersionItem,
+    CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem, WorkflowVersionItem,
 };
 use assistant_core::definitions;
 use serde_json::Value;
@@ -59,6 +59,9 @@ pub enum CardAnswered {
     StaleBase(Box<CardItem>),
     /// The stored version no longer validates or no longer matches the card: withdrawn.
     Invalidated(Box<CardItem>),
+    /// An approval was refused by the target's installed state (for a source, an installed event
+    /// kind with a different payload schema): nothing changed and the card is still pending.
+    Rejected(Vec<Diagnostic>),
     UnknownOption,
     Missing,
 }
@@ -98,6 +101,42 @@ impl Engine {
             )
             .await?;
         proposal(proposed)
+    }
+
+    /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
+    /// cron schedule, an N1 program and the event payload schema. The card names the network
+    /// origin right; approval installs the event kind `source.<id>@1` and the source row.
+    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
+        if bytes.len() > MAX_DEFINITION_BYTES {
+            return Ok(Proposal::Invalid(vec![Diagnostic {
+                code: "too_large".into(),
+                path: String::new(),
+                step_id: None,
+                message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
+            }]));
+        }
+        self.install_approved_kinds().await?;
+        let now = self.clock.now();
+        let ids = ProposalIds {
+            change_id: fresh_id("change", now),
+            card_id: fresh_id("card", now),
+        };
+        let proposed = self
+            .store
+            .propose_source(
+                bytes,
+                ids,
+                self.clock.clone(),
+                self.rules.clone(),
+                self.host(),
+            )
+            .await?;
+        proposal(proposed)
+    }
+
+    /// The home's approved HTTP input sources, ordered by id.
+    pub fn sources(&self) -> Result<Vec<SourceItem>, EngineError> {
+        Ok(self.store.http_sources()?)
     }
 
     /// The owner's notes, the clock and the owner's completion of a task are approved kinds in
@@ -260,6 +299,7 @@ impl Engine {
             },
             Answered::StaleBase => CardAnswered::StaleBase(card()?),
             Answered::Invalidated => CardAnswered::Invalidated(card()?),
+            Answered::Rejected(errors) => CardAnswered::Rejected(errors),
         })
     }
 }
@@ -314,12 +354,18 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
     {
         return None;
     }
-    let subscriptions = subscriptions(&value);
     let base_definition = change
         .base_definition
         .as_deref()
         .and_then(|text| definitions::parse(text.as_bytes()).ok())
         .and_then(|(base, _)| serde_json::to_string_pretty(&base).ok());
+    let sentence = match (change.target_kind.as_str(), value["kind"].as_str()) {
+        ("workflow", Some("workflow")) => workflows::sentence(&value, &subscriptions(&value)),
+        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => {
+            crate::source::sentence(&value)
+        }
+        _ => return None,
+    };
     Some(CardChange {
         target_kind: change.target_kind,
         target_id: change.target_id,
@@ -332,7 +378,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             .cloned()
             .unwrap_or(Value::Null),
         affected_readers: vec![],
-        sentence: workflows::sentence(&value, &subscriptions),
+        sentence,
         definition: serde_json::to_string_pretty(&value).ok()?,
         base_definition,
     })

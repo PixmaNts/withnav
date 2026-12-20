@@ -10,7 +10,7 @@
 //! A `202` says the event is stored with its run, never that the run has finished: the run is
 //! driven by the engine's webhook worker, outside the request.
 
-use assistant_api::web::{Diagnostic, EventAccepted, WebhookStatus};
+use assistant_api::web::{Diagnostic, EventAccepted, Sources, WebhookStatus};
 use assistant_engine::{EngineError, WebhookEvent, WebhookStop};
 use axum::Json;
 use axum::body::Bytes;
@@ -186,6 +186,17 @@ fn status_of(
         accepting: status == "accepting",
         webhook,
     }
+}
+
+/// `GET /api/v1/sources`: the home's approved HTTP input sources, ordered by id, with their
+/// active version, generation, state and health.
+pub(super) async fn sources(State(state): State<HostState>) -> Response {
+    super::handlers::json(
+        super::handlers::engine_read(state.engine, |engine| {
+            engine.sources().map(|sources| Sources { sources })
+        })
+        .await,
+    )
 }
 
 /// `GET /api/v1/sources/webhook`: whether a source is provisioned, its generation, target,

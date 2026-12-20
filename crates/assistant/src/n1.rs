@@ -29,30 +29,22 @@ impl HostTransform {
     }
 
     /// The worker installed next to the `assistant` executable. In a release install both sit in
-    /// the same directory, so the executable's own directory is probed first. Test binaries live
-    /// at varying depths under a target directory (`target/debug/deps/<test>-<hash>` or
-    /// `target/debug/build/<crate>/<hash>/out/`), so every ancestor is probed for the binary and
-    /// for a repository's `.scratch/target/debug` or `target/debug` build folder; the closest
-    /// worker found wins. None means [`available`](Self::available) reports the executable's own
-    /// directory, which is where the binary is expected to be installed.
+    /// the same directory, so the executable's own directory is probed first. An integration-test
+    /// binary lives one directory deeper (`target/debug/deps/<test>-<hash>`), so its parent — one
+    /// level up — is probed second; under a caching build wrapper the test binary sits deeper
+    /// still (`target/debug/build/<crate>/<hash>/out/`), covered by walking up a few ancestors.
+    /// The closest worker found wins; none means [`available`](Self::available) reports the
+    /// executable's own directory, which is where the binary is expected to be installed.
     pub fn next_to_exe() -> Self {
         let exe = std::env::current_exe().ok();
-        let cwd = std::env::current_dir().ok();
-        let mut probes: Vec<PathBuf> = Vec::new();
-        for anchor in exe
-            .as_deref()
-            .and_then(Path::parent)
-            .into_iter()
-            .chain(cwd.as_deref().into_iter().flat_map(Path::ancestors))
-        {
-            for dir in anchor.ancestors() {
-                probes.push(dir.join(WORKER_BIN));
-                probes.push(dir.join(".scratch/target/debug").join(WORKER_BIN));
-                probes.push(dir.join("target/debug").join(WORKER_BIN));
+        let mut probe = exe.as_deref().and_then(Path::parent);
+        for _ in 0..8 {
+            let Some(dir) = probe else { break };
+            let candidate = dir.join(WORKER_BIN);
+            if candidate.is_file() {
+                return Self::at(candidate);
             }
-        }
-        if let Some(found) = probes.iter().find(|candidate| candidate.is_file()) {
-            return Self::at(found);
+            probe = dir.parent();
         }
         Self::at(
             exe.as_deref()

@@ -58,7 +58,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `400` naming the field, never echoing the value |
 | `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404` |
 | `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
-| `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `409 settings_changed` on a moved revision; `400` naming a bad field; `applies: "restart"` |
+| `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "restart"` |
 | `GET /api/v1/admin/models/usage?alias=gateway/id` | Read | `200 {"alias", "roles", "personas", "workflows", "conversations"}`: everything that names that alias right now, so a removal can be refused with a reason. The alias travels as a query parameter because it holds slashes |
 | `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs; a run still `running` whose claim expired more than 5 minutes ago (nobody is working on it) carries `stalled: true` |
 | `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |

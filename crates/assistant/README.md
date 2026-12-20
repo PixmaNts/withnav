@@ -757,7 +757,12 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   private chat gets a digest built from the assistant's data, without a model: tasks done and
   blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
   problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
-  automatic tasks started, or « Rien à signaler depuis hier. ». Titles only, never results or data;
+  automatic tasks started, or « Rien à signaler depuis hier. ». The first digest after notifications
+  or the digest are switched on only records where things stand (tasks keep no end time, so it
+  cannot tell what ended since yesterday); the next ones report the differences. Each list holds
+  at most five lines (« … et <n> autres »), and the whole digest fits one message. Automatic
+  private messages (notifications, results, the digest) need `chat_id`; a forum-only file sends
+  none. Titles only, never results or data;
   a time missed while the host was down is caught up the same day, a whole missed day is not sent
   late. It does not count against `max_per_hour`.
 

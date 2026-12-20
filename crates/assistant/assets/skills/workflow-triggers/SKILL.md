@@ -1,6 +1,6 @@
 ---
 name: workflow-triggers
-description: Load before writing a workflow subscription to a webhook, one-time clock or recurring clock trigger — webhook.wake@1, clock.once@1, clock.cron@1.
+description: Load before writing a workflow subscription to a webhook, one-time clock or recurring clock trigger, or before proposing a source that reads a public feed — webhook.wake@1, clock.once@1, clock.cron@1, source_propose.
 ---
 
 # Workflow triggers
@@ -69,3 +69,36 @@ persona or disabled workflow holds the occurrences and applies the catch-up poli
 is eligible again. Read `cron` in `workflows_read` (schedule, next occurrence, last run) and
 check the actual run with `runs_read` before reporting success.
 
+## Read a public feed: propose a source
+
+When the owner wants a workflow to react to data from a web address with no MCP server for it,
+propose a **source** with `source_propose`: one HTTPS `GET` of one fixed URL on a schedule, a small
+N1 program (as in a `transform`) shaping the JSON answer into ONE event, and the event's declared
+fields. The owner approves it on a card that shows the exact URL as its network access; workflows
+then subscribe to `source.<id>@1` like any event. The host fetches the URL itself (no redirect, no
+proxy, public addresses only, 1 MiB, 20 s); the program never has network access. Each event needs
+a string `id_field` value: an id already seen is not admitted again. The owner can stop a source
+from the Workflows page; it then never fetches again until a new version is approved. Never put a
+credential or a private address in the URL; for an API that needs a key, say it is not supported.
+
+« Chaque heure, lis le flux des prix et préviens-moi quand une nouvelle offre arrive » (the source;
+a workflow subscribed to `source.prix@1` then does the rest):
+
+```json
+{
+  "lang": 1, "kind": "source", "id": "prix",
+  "description": "Le dernier prix publié par le flux de prix",
+  "schedule": {"expression": "0 * * * *", "timezone": "Europe/Paris"},
+  "fetch": {"url": "https://example.org/prix.json"},
+  "program": "item = source['body']['items'][0]\n{'id': item['id'], 'label': item['label'], 'amount': item['amount']}",
+  "event": {
+    "payload": {"type": "object",
+      "properties": {"id": {"type": "string"}, "label": {"type": "string"},
+        "amount": {"type": "number"}},
+      "required": ["id", "label", "amount"]},
+    "id_field": "id"
+  }
+}
+```
+
+`example.org/prix.json` stands for the address the owner gives; never invent one.

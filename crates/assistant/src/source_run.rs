@@ -543,4 +543,73 @@ mod tests {
         assert_eq!(sources[0].state, "stopped");
         assert_eq!(sources[0].health, "unknown");
     }
+
+    // The workflow-triggers skill documents this source under "Read a public feed: propose a
+    // source" (crates/assistant/assets/skills/workflow-triggers/SKILL.md): the two change together.
+    // Given the documented source, approved with its URL pointed at a loopback feed through the
+    // test transport, and a workflow subscribed to its event
+    // When one source run fetches the feed
+    // Then the event holds the first item's id, label and amount, the workflow runs with it, and
+    //   the item's undeclared field is not kept
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_documented_source_shapes_the_feed_into_one_event() {
+        let skill = include_str!("../assets/skills/workflow-triggers/SKILL.md");
+        let section = &skill[skill
+            .find("## Read a public feed: propose a source")
+            .expect("the skill documents sources")..];
+        let start = section
+            .find("```json\n")
+            .expect("the section holds a definition")
+            + 8;
+        let end = start + section[start..].find("```").expect("the definition ends");
+        let documented: Value =
+            serde_json::from_str(&section[start..end]).expect("documented JSON parses");
+        assert_eq!(documented["kind"], "source");
+        let dir = tempfile::tempdir().unwrap();
+        let engine = open_engine(&dir.path().join("engine.db"));
+        async fn prices() -> AxumResponse {
+            json_response(
+                StatusCode::OK,
+                &json!({"items": [
+                    {"id": "p-7", "label": "Lampe", "amount": 12.5, "seller": "private"},
+                    {"id": "p-6", "label": "Table", "amount": 40}
+                ]}),
+            )
+        }
+        let addr = serve_loopback(Router::new().route("/prix.json", get(prices))).await;
+        approve_source(&engine, &documented).await;
+        let workflow = json!({
+            "lang": 1, "kind": "workflow", "id": "lecteur", "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [{"event": "source.prix@1"}],
+            "limits": {"allowance_s": 60},
+            "outputs": {"label": {"type": "string"}},
+            "steps": [{"id": "read", "output": {"label": "event.payload.label"}}]
+        });
+        let Proposal::Proposed { card, .. } = engine
+            .propose_workflow(serde_json::to_vec(&workflow).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("the subscribed workflow was refused");
+        };
+        let CardAnswered::Answered(_) = engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap()
+        else {
+            panic!("the subscribed workflow was not approved");
+        };
+        let run = run_source_once(&engine, "source.prix", loopback_fetch(addr))
+            .await
+            .unwrap();
+        assert!(matches!(run, SourceRun::Admitted { .. }), "{run:?}");
+        assert_eq!(engine.drive_source_runs("source.prix").await.unwrap(), 1);
+        let runs = engine.runs(&RunQuery::default()).unwrap().items;
+        assert_eq!(runs.len(), 1);
+        let detail = engine.run(&runs[0].id).unwrap().unwrap();
+        assert_eq!(detail.outputs[0].value, json!("Lampe"));
+        let stored = serde_json::to_string(&detail).unwrap();
+        assert!(!stored.contains("private"), "{stored}");
+    }
 }

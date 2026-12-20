@@ -424,6 +424,30 @@ resume. The pause preview says this for the workflow's own trigger before confir
 preview lists what will start, computed as the workers compute it and within the daily cap, and a
 confirmation refused as `preview_changed` means it changed since.
 
+## Sources: a public feed read on a schedule
+
+A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator
+proposes one with `source_propose` (owner conversation only); the owner approves it on a card that
+shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
+program in full and the event it emits; approval installs the event kind `source.<id>@1`, which
+workflows subscribe to like any event. On each occurrence of its schedule (each occurrence once,
+missed ones collapsed into one), the host performs one `GET` of the approved `https` URL: the host
+is resolved once and only public addresses are used (loopback, private, link-local, CGNAT,
+unique-local, IPv4-mapped and NAT64 addresses refused), the hostname is kept for the certificate
+check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JSON answer of at most
+1 MiB within 20 seconds is required. The program receives `source = {"body", "status",
+"fetched_at"}` in the N1 worker and must return one object of the declared shape (undeclared fields
+dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
+Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
+`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
+there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
+restarts, and a fetch in flight is not admitted; only a new approved version starts it again.
+
+The host performs the fixed GET independently; user code receives data and has no network
+capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
+N2 extensions of the architecture (their own process, filesystem and network isolation) remain
+disabled pending target-host verification (ADR 0017, ADR 0032).
+
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,

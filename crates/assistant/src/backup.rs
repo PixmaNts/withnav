@@ -14,14 +14,14 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::dirs::{AssistantDirs, create_private};
 
-const MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 const LIVE_NOTE: &str =
     "a backup taken while the host runs may miss the last seconds of a JSON state file";
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,21 +34,21 @@ pub struct BackupReport {
     pub files: usize,
 }
 
-#[derive(Debug, Serialize)]
-struct Manifest {
-    assistant_version: &'static str,
-    engine_schema_version: Option<i64>,
-    created_at: String,
-    live: bool,
-    note: &'static str,
-    files: Vec<ManifestFile>,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    pub(crate) assistant_version: String,
+    pub(crate) engine_schema_version: Option<i64>,
+    pub(crate) created_at: String,
+    pub(crate) live: bool,
+    pub(crate) note: String,
+    pub(crate) files: Vec<ManifestFile>,
 }
 
-#[derive(Debug, Serialize)]
-struct ManifestFile {
-    path: String,
-    size: u64,
-    sha256: String,
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ManifestFile {
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
 }
 
 /// Writes a backup of `dirs` into `target`, which must not exist yet.
@@ -136,11 +136,11 @@ fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupRep
         files: files.len(),
     };
     let manifest = Manifest {
-        assistant_version: env!("CARGO_PKG_VERSION"),
+        assistant_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine_schema_version,
         created_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
         live: true,
-        note: LIVE_NOTE,
+        note: LIVE_NOTE.to_owned(),
         files,
     };
     let manifest_text = serde_json::to_vec_pretty(&manifest)?;
@@ -330,7 +330,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn digest_file(path: &Path) -> anyhow::Result<(u64, String)> {
+pub(crate) fn digest_file(path: &Path) -> anyhow::Result<(u64, String)> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -349,25 +349,25 @@ fn digest_file(path: &Path) -> anyhow::Result<(u64, String)> {
 }
 
 #[cfg(unix)]
-fn set_dir_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
+pub(crate) fn set_dir_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .with_context(|| format!("set mode on {}", path.display()))
 }
 
 #[cfg(not(unix))]
-fn set_dir_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
+pub(crate) fn set_dir_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
 #[cfg(unix)]
-fn set_file_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
+pub(crate) fn set_file_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .with_context(|| format!("set mode on {}", path.display()))
 }
 
 #[cfg(not(unix))]
-fn set_file_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
+pub(crate) fn set_file_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
     Ok(())
 }

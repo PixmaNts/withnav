@@ -46,6 +46,11 @@ pub(crate) mod webhook;
 pub(crate) mod workflow_models;
 pub(crate) mod workflow_views;
 
+/// The highest engine schema version this build can open or migrate to.
+pub fn latest_schema_version() -> i64 {
+    migrations::latest_version()
+}
+
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 const READER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);

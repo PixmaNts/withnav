@@ -6,6 +6,7 @@
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
 //! - [`demo_home`]: demonstration data for a home made for it.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
+//! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -47,6 +48,7 @@ pub mod persona_memory;
 pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
+pub mod restore;
 pub mod telegram;
 pub mod web;
 pub mod webhook;

@@ -62,6 +62,13 @@ enum Commands {
         /// The new directory to create; it must not exist.
         dir: PathBuf,
     },
+    /// Restore a backup into a new home (`--home` is required): refuses a non-empty home, a
+    /// manifest whose engine schema is newer than this binary or a file whose SHA-256 does not
+    /// match, then copies everything back with private modes and prints the next steps.
+    Restore {
+        /// The backup directory holding `manifest.json`.
+        dir: PathBuf,
+    },
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -165,6 +172,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("backup: {}", report.directory.display());
             println!("databases: {}", report.databases);
             println!("files: {}", report.files);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Restore { dir } => {
+            let home = cli
+                .home
+                .ok_or_else(|| anyhow::anyhow!("restore requires an explicit --home"))?;
+            let home = std::path::absolute(home)?;
+            let report = assistant::restore::restore(&dir, &home)?;
+            println!(
+                "restored {} files into {}",
+                report.files,
+                report.home.display()
+            );
+            println!("next:");
+            println!(
+                "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
+            );
+            println!(
+                "  set the provider API key or keep config/auth.json restored from the backup"
+            );
+            println!(
+                "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
+                 store the telegram_bot_token secret"
+            );
+            println!("  assistant --home {} serve", report.home.display());
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

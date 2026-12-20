@@ -1,12 +1,24 @@
 use crate::cards::Surface;
+use crate::engine::simulation::{
+    ReplayEventOutcome, ReplayOutcome, ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
+};
+use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
+use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
+use crate::store::seen::SeenMode;
 use crate::store::simulation::{
     MAX_REPLAY_INPUTS, ReplayInputSnapshot, ReplayInputUnavailable, ReplaySnapshotOutcome,
 };
 use crate::test_support::clock::ControlledClock;
-use crate::{CardAnswered, Engine, EngineError, Proposal};
-use assistant_api::web::{CardItem, RunItem, RunQuery};
+use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
+use crate::{
+    CardAnswered, Engine, EngineError, NewTask, NoteRun, NoteSubmitted, Permit, Proposal,
+    WebhookEvent, WebhookProvisioned,
+};
+use assistant_api::web::{CardItem, CardQuery, RunItem, RunQuery, TaskItem, TaskQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours: a card expires one hour later.
@@ -152,6 +164,80 @@ impl Home {
         self.engine
             .replay_input_snapshot(&card.id, &card.binding, limit)
             .unwrap()
+    }
+
+    fn replay(&self, card: &CardItem, limit: u32) -> ReplayOutcome {
+        self.rt
+            .block_on(
+                self.engine
+                    .replay_pending_modification(&card.id, &card.binding, limit),
+            )
+            .unwrap()
+    }
+
+    fn install_note(&self) {
+        self.rt.block_on(self.engine.install_owner_note()).unwrap();
+    }
+
+    fn run_note(&self, workflow: &str, reference: &str, text: &str) -> NoteRun {
+        self.run_note_items(workflow, reference, text, None)
+    }
+
+    fn run_note_items(
+        &self,
+        workflow: &str,
+        reference: &str,
+        text: &str,
+        items: Option<Vec<String>>,
+    ) -> NoteRun {
+        match self
+            .rt
+            .block_on(self.engine.run_owner_note(workflow, reference, text, items))
+            .unwrap()
+        {
+            NoteSubmitted::Started(run) => run,
+            other => panic!("not started: {other:?}"),
+        }
+    }
+
+    fn owner_task(&self, title: &str) -> String {
+        self.rt
+            .block_on(self.engine.create_owner_task(
+                NewTask {
+                    title: title.into(),
+                    description: "unrelated".into(),
+                    category: "memo".into(),
+                    due_at: None,
+                    assignee: "owner".into(),
+                    result_request: false,
+                },
+                morning(),
+            ))
+            .unwrap()
+            .item
+            .id
+    }
+
+    fn tasks(&self) -> Vec<TaskItem> {
+        self.engine.tasks(&TaskQuery::default()).unwrap().items
+    }
+
+    /// The live rows a preview must leave untouched: cards, the workflow's runs, tasks and the
+    /// relevant table counts.
+    fn live(&self, workflow: &str) -> (Vec<CardItem>, Vec<RunItem>, Vec<TaskItem>, [i64; 6]) {
+        (
+            self.engine.cards(&CardQuery::default()).unwrap().items,
+            self.runs(workflow),
+            self.tasks(),
+            [
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM run"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM task"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM seen_key"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM output"),
+            ],
+        )
     }
 
     fn execute(&self, sql: String) {
@@ -756,4 +842,1044 @@ fn simulation_snapshot_rejects_an_unbounded_or_zero_limit() {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].path, "limit");
     }
+}
+
+// --- Private replay execution -------------------------------------------------------------
+
+fn workflow_with(id: &str, subscribe: Value, outputs: Value, steps: Value) -> Value {
+    json!({
+        "lang": 1,
+        "kind": "workflow",
+        "id": id,
+        "persona": "budget",
+        "mode": "parallel",
+        "sensitivity": "private",
+        "inputs": [],
+        "subscribe": subscribe,
+        "limits": {"allowance_s": 60},
+        "outputs": outputs,
+        "steps": steps
+    })
+}
+
+fn note_workflow(id: &str, outputs: Value, steps: Value) -> Value {
+    workflow_with(id, json!([{"event": "owner.note@1"}]), outputs, steps)
+}
+
+fn preview(outcome: ReplayOutcome) -> ReplayReport {
+    match outcome {
+        ReplayOutcome::Preview(report) => *report,
+        other => panic!("not a preview: {other:?}"),
+    }
+}
+
+/// A workflow that only writes the note's text as an output, for establishing live history.
+fn note_echo(id: &str) -> Value {
+    note_workflow(
+        id,
+        json!({"text": {"type": "string"}}),
+        json!([{"id": "emit", "output": {"text": "event.payload.text"}}]),
+    )
+}
+
+/// A pending closing workflow: find the waiting task for the note's text, close it, or create
+/// one; the `route` output says which path ran.
+fn note_close_workflow(id: &str) -> Value {
+    note_workflow(
+        id,
+        json!({"route": {"type": "string"}}),
+        json!([{"id": "match", "find_tasks": {
+            "category": "'factures'",
+            "waiting_for": {"reference": "event.payload.text"},
+            "none": [
+                {"id": "create", "task": {"create": {
+                    "assignee": "owner", "title": "event.payload.text", "category": "factures",
+                    "data": {}, "waiting_for": {"reference": "event.payload.text"}
+                }}},
+                {"id": "created_out", "output": {"route": "'created'"}}
+            ],
+            "one": [
+                {"id": "close", "task": {
+                    "update": "match.task_id", "state": "'done'",
+                    "revision": "match.revision", "result": "'closed'"
+                }},
+                {"id": "closed_out", "output": {"route": "'closed'"}}
+            ],
+            "several": [{"id": "several_out", "output": {"route": "'several'"}}]
+        }}]),
+    )
+}
+
+// Given an active note workflow and two retained events, and a pending modification that creates
+//   a waiting task when none matches and closes it when one does
+// When the modification is previewed over the two events
+// Then the second event sees the first event's simulated waiting task (create then close), in
+//   ascending admission order with each event's retained time, and the live cards, runs, tasks
+//   and counts are unchanged
+#[test]
+fn simulation_replay_two_events_see_sequential_private_writes() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("matin"));
+    let first_live = home.run_note("matin", "R-1", "invoice-1");
+    assert_eq!(first_live.state.as_deref(), Some("succeeded"));
+    home.clock.advance(Duration::from_secs(60));
+    let second_live = home.run_note("matin", "R-2", "invoice-1");
+    assert_eq!(second_live.state.as_deref(), Some("succeeded"));
+    let active = home.engine.workflow("matin").unwrap().unwrap();
+    let base_hash = active.definition_hash.unwrap();
+    let card = home.proposed(&note_close_workflow("matin"));
+    let proposed_hash = card.change.as_ref().unwrap().proposed_hash.clone();
+    let before = home.live("matin");
+
+    let report = preview(home.replay(&card, 10));
+    assert_eq!(
+        (report.card_id.as_str(), report.binding.as_str()),
+        (card.id.as_str(), card.binding.as_str())
+    );
+    assert_eq!(report.workflow_id, "matin");
+    assert_eq!(
+        (report.base_version, report.base_hash.as_str()),
+        (1, base_hash.as_str())
+    );
+    assert_eq!(
+        (report.proposed_version, report.proposed_hash.as_str()),
+        (2, proposed_hash.as_str())
+    );
+    assert_eq!(
+        report.snapshot_ms,
+        morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + 60_000
+    );
+    assert_eq!(report.events.len(), 2);
+    assert!(!report.partial);
+    assert!(!report.truncated);
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .map(|event| (
+                event.admission_id,
+                event.kind.as_str(),
+                event.kind_version,
+                event.occurred.as_str(),
+                &event.outcome,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                first_live.admission_id,
+                "owner.note",
+                1,
+                "2026-12-09T09:00:00Z",
+                &ReplayEventOutcome::Completed
+            ),
+            (
+                second_live.admission_id,
+                "owner.note",
+                1,
+                "2026-12-09T09:01:00Z",
+                &ReplayEventOutcome::Completed
+            ),
+        ]
+    );
+    let first_created = report.events[0]
+        .tasks
+        .iter()
+        .find(|effect| effect.action == ReplayTaskEffectKind::Created)
+        .expect("the first event creates the waiting task")
+        .clone();
+    assert_eq!(first_created.state, "waiting");
+    assert!(
+        report.events[0]
+            .outputs
+            .iter()
+            .any(|output| { output.name == "route" && output.value == Some(json!("created")) })
+    );
+    let closed = report.events[1]
+        .tasks
+        .iter()
+        .find(|effect| effect.action == ReplayTaskEffectKind::Updated)
+        .expect("the second event closes the first event's task")
+        .clone();
+    assert_eq!(
+        (closed.id.as_str(), closed.state.as_str()),
+        (first_created.id.as_str(), "done")
+    );
+    assert!(
+        report.events[1]
+            .outputs
+            .iter()
+            .any(|output| { output.name == "route" && output.value == Some(json!("closed")) })
+    );
+    assert!(!format!("{report:?}").contains("invoice-1"));
+    let recent = preview(home.replay(&card, 1));
+    assert_eq!(recent.events.len(), 1);
+    assert_eq!(recent.events[0].admission_id, second_live.admission_id);
+    assert!(recent.history_truncated);
+    assert!(!recent.truncated);
+    assert_eq!(home.live("matin"), before);
+}
+
+// Given a live waiting task and a live seen key, and a pending closing workflow for that same
+//   note text
+// When the modification is previewed
+// Then it finds both copied entries, closes the private copy and reports the seen check as true,
+//   while the live task remains waiting at its revision with its waiting index and seen key
+#[test]
+fn simulation_replay_uses_isolated_pre_existing_state() {
+    let home = home();
+    home.install_note();
+    let opener = note_workflow(
+        "opener",
+        json!({}),
+        json!([{"id": "opened", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.text", "category": "factures",
+            "data": {}, "waiting_for": {"reference": "event.payload.text"}
+        }}}]),
+    );
+    home.activate(&opener);
+    let opened = home.run_note("opener", "O-1", "existing");
+    assert_eq!(opened.state.as_deref(), Some("succeeded"));
+    assert_eq!(opened.task_ids.len(), 1);
+    let live_task_id = opened.task_ids[0].clone();
+    let live_task = home.engine.task(&live_task_id).unwrap().unwrap();
+    assert_eq!(
+        (live_task.item.state.as_str(), live_task.item.revision),
+        ("waiting", 0)
+    );
+
+    let target = note_workflow(
+        "target",
+        json!({"recorded": {"type": "boolean"}}),
+        json!([
+            {"id": "record", "seen": {"set": "receipts", "key": "event.payload.text", "mode": "add"}},
+            {"id": "out", "output": {"recorded": "record.added"}}
+        ]),
+    );
+    home.activate(&target);
+    let live = home.run_note("target", "T-1", "existing");
+    assert_eq!(live.state.as_deref(), Some("succeeded"));
+    let closing = note_workflow(
+        "target",
+        json!({"seen": {"type": "boolean"}}),
+        json!([
+            {"id": "found", "task": {"find": {
+                "category": "'factures'", "waiting_for": {"reference": "event.payload.text"}
+            }}},
+            {"id": "close", "task": {
+                "update": "found.task_id", "state": "'done'",
+                "revision": "found.revision", "result": "'closed'"
+            }},
+            {"id": "known", "seen": {"set": "receipts", "key": "event.payload.text", "mode": "check"}},
+            {"id": "out", "output": {"seen": "known.seen"}}
+        ]),
+    );
+    let card = home.proposed(&closing);
+    let before = home.live("target");
+
+    let report = preview(home.replay(&card, 10));
+    assert_eq!(report.events.len(), 1);
+    let event = &report.events[0];
+    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(
+        event
+            .tasks
+            .iter()
+            .map(|task| (task.id.as_str(), task.action, task.state.as_str()))
+            .collect::<Vec<_>>(),
+        [(live_task_id.as_str(), ReplayTaskEffectKind::Updated, "done")]
+    );
+    assert_eq!(
+        event.seen,
+        [crate::engine::simulation::ReplaySeenEffect {
+            set: "receipts".into(),
+            mode: SeenMode::Check,
+            result: true,
+        }]
+    );
+    assert_eq!(
+        event.outputs,
+        [crate::engine::simulation::ReplayOutputEffect {
+            name: "seen".into(),
+            value: Some(json!(true)),
+        }]
+    );
+    assert_eq!(home.live("target"), before);
+    let after_task = home.engine.task(&live_task_id).unwrap().unwrap();
+    assert_eq!(
+        (after_task.item.state.as_str(), after_task.item.revision),
+        ("waiting", 0)
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM waiting_task_key"),
+        1
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM seen_key WHERE workflow_id='target'"),
+        1
+    );
+}
+
+/// A host tool that records any attempt to call it; the preview must not reach it.
+#[derive(Default)]
+struct CountingTools(AtomicUsize);
+
+impl Actuator for CountingTools {
+    type Request = ToolRequest;
+    type Response = ToolAnswer;
+    type Error = ToolFailure;
+
+    fn effect_class(&self, _: &ToolRequest) -> EffectClass {
+        EffectClass::NonIdempotent
+    }
+
+    fn perform(
+        &self,
+        _: Permit,
+        request: ToolRequest,
+    ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let _ = request;
+            EffectOutcome::Failed(ToolFailure::Unavailable("not called in replay".into()))
+        })
+    }
+}
+
+impl PersonaTools for CountingTools {
+    fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription> {
+        (persona == "budget" && server == "s" && name == "t")
+            .then_some(ToolDescription { input_schema: None })
+    }
+}
+
+/// A host persona that records any attempt to run a turn; the preview must not reach it.
+#[derive(Default)]
+struct CountingAgents(AtomicUsize);
+
+impl PersonaAgents for CountingAgents {
+    fn serves(&self, persona: &str) -> bool {
+        persona == "budget"
+    }
+
+    fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(AgentFailure::Unavailable) })
+    }
+}
+
+/// The ports a candidate needs to pass proposal validation, with counters the preview must leave
+/// at zero.
+struct Ports {
+    tools: Arc<CountingTools>,
+    agents: Arc<CountingAgents>,
+    models: Arc<ScriptedModels>,
+    transforms: Arc<ScriptedTransforms>,
+}
+
+fn ports(home: &Home) -> Ports {
+    let tools = Arc::new(CountingTools::default());
+    let agents = Arc::new(CountingAgents::default());
+    let models = Arc::new(ScriptedModels::default());
+    let transforms = Arc::new(ScriptedTransforms::default());
+    home.engine.set_tools(tools.clone());
+    home.engine.set_agents(agents.clone());
+    home.engine.set_models(models.clone());
+    home.engine.set_transform_runner(transforms.clone());
+    Ports {
+        tools,
+        agents,
+        models,
+        transforms,
+    }
+}
+
+// Given candidates with a tool, decision model, persona turn, transform and ask step, each after
+//   a deterministic task creation, and host ports that would record or perform them
+// When each pending modification is previewed over a retained note event
+// Then each stops before the external or interactive step with its explicit partial/would-ask
+//   outcome, keeps the task created before the stop, never calls a host port, never leaks the
+//   note's text in the summary, and leaves live cards, runs and tasks unchanged
+fn create_step() -> Value {
+    json!({"id": "make", "task": {"create": {
+        "assignee": "owner", "title": "event.payload.text", "category": "notes", "data": {}
+    }}})
+}
+
+#[test]
+fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
+    let secret = "secret-token-99";
+    type Check = fn(&ReplayReport, &str);
+    type Case = (&'static str, fn() -> (Value, Value, Check));
+    let cases: Vec<Case> = vec![
+        ("tool", || {
+            (
+                json!({"ok": {"type": "boolean"}}),
+                json!([
+                    create_step(),
+                    {"id": "call", "tool": {
+                        "server": "s", "name": "t", "arguments": {},
+                        "result": {"ok": {"type": "boolean"}}
+                    }},
+                    {"id": "out", "output": {"ok": "call.ok"}}
+                ]),
+                |report, secret| {
+                    assert_eq!(
+                        report.events[0].outcome,
+                        ReplayEventOutcome::Partial {
+                            step_id: "call".into(),
+                            reason: ReplayPartialReason::Tool,
+                        }
+                    );
+                    assert_eq!(
+                        report.events[0].tasks[0].action,
+                        ReplayTaskEffectKind::Created
+                    );
+                    assert!(report.partial);
+                    assert!(!format!("{report:?}").contains(secret));
+                },
+            )
+        }),
+        ("model", || {
+            (
+                json!({"ok": {"type": "boolean"}}),
+                json!([
+                    create_step(),
+                    {"id": "triage", "decide": {
+                        "question": "Which?",
+                        "answers": {
+                            "first": [{"id": "first_out", "output": {"ok": "True"}}],
+                            "second": [{"id": "second_out", "output": {"ok": "False"}}],
+                            "unsure": [{"id": "unsure_out", "output": {"ok": "False"}}]
+                        }
+                    }},
+                ]),
+                |report, _| {
+                    assert_eq!(
+                        report.events[0].outcome,
+                        ReplayEventOutcome::Partial {
+                            step_id: "triage".into(),
+                            reason: ReplayPartialReason::Model,
+                        }
+                    );
+                    assert_eq!(
+                        report.events[0].tasks[0].action,
+                        ReplayTaskEffectKind::Created
+                    );
+                    assert!(report.partial);
+                },
+            )
+        }),
+        ("persona", || {
+            (
+                json!({"label": {"type": "string"}}),
+                json!([
+                    create_step(),
+                    {"id": "classify", "agent": {
+                        "goal": "Say something.",
+                        "arguments": {"text": "event.payload.text"},
+                        "tools": [], "max_turns": 1, "max_output_tokens": 16, "timeout_s": 5
+                    }},
+                    {"id": "out", "output": {"label": "classify.answer"}}
+                ]),
+                |report, _| {
+                    assert_eq!(
+                        report.events[0].outcome,
+                        ReplayEventOutcome::Partial {
+                            step_id: "classify".into(),
+                            reason: ReplayPartialReason::Persona,
+                        }
+                    );
+                    assert_eq!(
+                        report.events[0].tasks[0].action,
+                        ReplayTaskEffectKind::Created
+                    );
+                    assert!(report.partial);
+                },
+            )
+        }),
+        ("transform", || {
+            (
+                json!({"n": {"type": "integer"}}),
+                json!([
+                    create_step(),
+                    {"id": "shape", "transform": {
+                        "program": "1", "arguments": {},
+                        "result": {"n": {"type": "integer"}}
+                    }},
+                    {"id": "out", "output": {"n": "shape.n"}}
+                ]),
+                |report, _| {
+                    assert_eq!(
+                        report.events[0].outcome,
+                        ReplayEventOutcome::Partial {
+                            step_id: "shape".into(),
+                            reason: ReplayPartialReason::Transform,
+                        }
+                    );
+                    assert!(report.partial);
+                },
+            )
+        }),
+        ("ask", || {
+            (
+                json!({"ok": {"type": "boolean"}}),
+                json!([
+                    create_step(),
+                    {"id": "confirm", "ask": {
+                        "context": "event.payload.text",
+                        "options": ["yes", "no"],
+                        "on_answer": {
+                            "yes": [{"id": "yes_out", "output": {"ok": "True"}}],
+                            "no": [{"id": "no_out", "output": {"ok": "False"}}]
+                        },
+                        "on_refused": [{"id": "refused_out", "output": {"ok": "False"}}]
+                    }}
+                ]),
+                |report, secret| {
+                    assert_eq!(
+                        report.events[0].outcome,
+                        ReplayEventOutcome::WouldAsk {
+                            step_id: "confirm".into(),
+                            options: vec!["yes".into(), "no".into()],
+                        }
+                    );
+                    assert_eq!(
+                        report.events[0].tasks[0].action,
+                        ReplayTaskEffectKind::Created
+                    );
+                    assert!(report.partial);
+                    assert!(!format!("{report:?}").contains(secret));
+                },
+            )
+        }),
+    ];
+    for (label, build) in cases {
+        let home = home();
+        home.install_note();
+        home.activate(&note_echo("matin"));
+        let live = home.run_note("matin", "R-1", secret);
+        assert_eq!(live.state.as_deref(), Some("succeeded"));
+        let live_ports = ports(&home);
+        let (outputs, steps, check) = build();
+        let candidate = note_workflow("matin", outputs, steps);
+        let card = home.proposed(&candidate);
+        let before = home.live("matin");
+        let report = preview(home.replay(&card, 10));
+        assert_eq!(report.events.len(), 1, "{label}");
+        check(&report, secret);
+        assert_eq!(home.live("matin"), before, "{label}");
+        assert_eq!(live_ports.tools.0.load(Ordering::SeqCst), 0, "{label}");
+        assert_eq!(live_ports.agents.0.load(Ordering::SeqCst), 0, "{label}");
+        assert_eq!(live_ports.models.counts(), (0, 0), "{label}");
+        assert_eq!(live_ports.transforms.calls(), 0, "{label}");
+    }
+}
+
+// Given a preview of a pending modification, then a new event on the still-active version
+// When the owner runs the live workflow after the preview
+// Then the real execution still runs the active version and changes only the live state
+#[test]
+fn simulation_preview_leaves_real_execution_unchanged() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("matin"));
+    home.run_note("matin", "R-1", "first");
+    let ticket = note_workflow(
+        "matin",
+        json!({}),
+        json!([{"id": "made", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.text", "category": "notes", "data": {}
+        }}}]),
+    );
+    let card = home.proposed(&ticket);
+    let report = preview(home.replay(&card, 10));
+    assert_eq!(report.events.len(), 1);
+    assert_eq!(report.events[0].outcome, ReplayEventOutcome::Completed);
+    assert_eq!(report.events[0].tasks.len(), 1);
+    assert!(home.tasks().is_empty());
+    let active_hash = home
+        .engine
+        .workflow("matin")
+        .unwrap()
+        .unwrap()
+        .definition_hash;
+
+    let live = home.run_note("matin", "R-2", "second");
+    assert_eq!(live.state.as_deref(), Some("succeeded"));
+    assert!(home.tasks().is_empty());
+    assert_eq!(
+        home.engine
+            .workflow("matin")
+            .unwrap()
+            .unwrap()
+            .definition_hash,
+        active_hash
+    );
+    assert_eq!(
+        home.engine.card(&card.id).unwrap().unwrap().state,
+        "pending"
+    );
+}
+
+// Given a pending modification, one home with no retained input and one whose selected event lost
+//   its payload or was changed
+// When each is previewed
+// Then no history is reported distinctly, a missing or changed input is reported with its
+//   admission id and reason, and nothing is executed or changed
+#[test]
+fn simulation_replay_distinguishes_no_history_and_missing_data() {
+    let empty = home();
+    empty.install_note();
+    empty.activate(&note_echo("matin"));
+    let card = empty.proposed(&note_close_workflow("matin"));
+    let active = empty.engine.workflow("matin").unwrap().unwrap();
+    let proposed_hash = card.change.as_ref().unwrap().proposed_hash.clone();
+    assert_eq!(
+        empty.replay(&card, 10),
+        ReplayOutcome::NoHistory {
+            card_id: card.id.clone(),
+            binding: card.binding.clone(),
+            workflow_id: "matin".into(),
+            base_version: 1,
+            base_hash: active.definition_hash.unwrap(),
+            proposed_version: 2,
+            proposed_hash,
+            snapshot_ms: morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64,
+        }
+    );
+
+    for (mutation, reason) in [
+        (
+            "UPDATE event SET payload=NULL WHERE admission_id=",
+            ReplayInputUnavailable::MissingPayload,
+        ),
+        (
+            "UPDATE event SET payload='{\"tampered\":true}' WHERE admission_id=",
+            ReplayInputUnavailable::ChangedContent,
+        ),
+    ] {
+        let home = home();
+        home.install_note();
+        home.activate(&note_echo("matin"));
+        let live = home.run_note("matin", "R-1", "first");
+        let card = home.proposed(&note_close_workflow("matin"));
+        home.execute(format!("{mutation}{}{}", live.admission_id, ";"));
+        let before = home.live("matin");
+        assert_eq!(
+            home.replay(&card, 10),
+            ReplayOutcome::InputUnavailable {
+                admission_id: live.admission_id,
+                reason,
+            }
+        );
+        assert_eq!(home.live("matin"), before);
+    }
+}
+
+// Given a workflow triggered by the clock at 11:00, its retained clock event, and a pending
+//   modification proposed after the snapshot clock moved to 13:00
+// When the modification is previewed
+// Then the replay clock is the event's 11:00 time (not the snapshot time) and the live run and
+//   card are unchanged
+#[test]
+fn simulation_replay_preserves_event_time_for_clock_triggers() {
+    let home = home();
+    let clock_workflow = |id: &str, at: &str| {
+        workflow_with(
+            id,
+            json!([{"event": "clock.once@1", "at": at}]),
+            json!({"hour": {"type": "integer"}}),
+            json!([{"id": "emit", "output": {"hour": "dates.hour(now)"}}]),
+        )
+    };
+    home.activate(&clock_workflow("batch", "2026-12-09T11:00:00+01:00"));
+    home.clock.advance(HOUR);
+    assert_eq!(home.rt.block_on(home.engine.wake_due_clocks()).unwrap(), 1);
+    let live = home.runs("batch");
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].state, "succeeded");
+    assert_eq!(live[0].event_kind.as_deref(), Some("clock.once@1"));
+    home.clock.advance(2 * HOUR);
+    let card = home.proposed(&clock_workflow("batch", "2026-12-09T14:00:00+01:00"));
+    let before = home.live("batch");
+    let report = preview(home.replay(&card, 10));
+    assert_eq!(report.events.len(), 1);
+    let event = &report.events[0];
+    assert_eq!(
+        (event.kind.as_str(), event.occurred.as_str()),
+        ("clock.once", "2026-12-09T11:00:00+01:00")
+    );
+    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(
+        event.outputs,
+        [crate::engine::simulation::ReplayOutputEffect {
+            name: "hour".into(),
+            value: Some(json!(11)),
+        }]
+    );
+    assert_eq!(
+        report.snapshot_ms,
+        morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+            + 3 * HOUR.as_millis() as i64
+    );
+    assert_eq!(home.live("batch"), before);
+}
+
+// Given a pending workflow whose only step finds a waiting task that does not exist
+// When the modification is previewed over a retained note event
+// Then the run is reported failed under its closed stable code at that step (not partial), and
+//   no task or other live state changed
+#[test]
+fn simulation_replay_records_a_deterministic_failure_by_its_closed_code() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("matin"));
+    assert_eq!(
+        home.run_note("matin", "R-1", "absent").state.as_deref(),
+        Some("succeeded")
+    );
+    let failing = note_workflow(
+        "matin",
+        json!({}),
+        json!([{"id": "found", "task": {"find": {
+            "category": "'factures'", "waiting_for": {"reference": "event.payload.text"}
+        }}}]),
+    );
+    let card = home.proposed(&failing);
+    let before = home.live("matin");
+    let report = preview(home.replay(&card, 10));
+    assert_eq!(report.events.len(), 1);
+    let event = &report.events[0];
+    assert_eq!(
+        event.outcome,
+        ReplayEventOutcome::Failed {
+            step_id: Some("found".into()),
+            code: Some("task_not_found".into()),
+        }
+    );
+    assert!(!report.partial);
+    assert!(event.tasks.is_empty() && event.outputs.is_empty());
+    assert_eq!(home.live("matin"), before);
+}
+
+// Given a pending workflow whose first step writes an output literally named `error` from the
+//   event text, and whose next task step fails to build its task
+// When the modification is previewed over the retained note
+// Then the failure is attributed to the failing task step with no guessed code, never to the
+//   earlier output's `error` value
+#[test]
+fn simulation_replay_attributes_failure_to_the_failing_step_not_an_output_error_field() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("errors"));
+    home.run_note("errors", "ref", "customer_private");
+    let failing = note_workflow(
+        "errors",
+        json!({"error": {"type": "string"}}),
+        json!([
+            {"id": "stored", "output": {"error": "event.payload.text"}},
+            {"id": "broken", "task": {"create": {
+                "assignee": "owner", "title": "''", "category": "memo", "data": {}
+            }}}
+        ]),
+    );
+    let card = home.proposed(&failing);
+    let report = preview(home.replay(&card, 1));
+    assert_eq!(report.events.len(), 1);
+    assert_eq!(
+        report.events[0].outcome,
+        ReplayEventOutcome::Failed {
+            step_id: Some("broken".into()),
+            code: None,
+        }
+    );
+}
+
+// Given a pending workflow with a transform step and a host transform runner that records any
+//   availability probe
+// When the modification is previewed
+// Then validation makes no port call at all and the run stops as a partial transform step
+#[test]
+fn simulation_replay_validation_calls_no_host_port_metadata() {
+    use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
+
+    struct Recorder(AtomicUsize);
+
+    impl TransformRunner for Recorder {
+        fn available(&self) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn run(&self, _: TransformRequest) -> TransformReply {
+            panic!("a preview must never execute a transform")
+        }
+    }
+
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("offline"));
+    home.run_note("offline", "r", "x");
+    let recorder = Arc::new(Recorder(AtomicUsize::new(0)));
+    home.engine.set_transform_runner(recorder.clone());
+    let candidate = note_workflow(
+        "offline",
+        json!({}),
+        json!([{"id": "shape", "transform": {
+            "program": "1", "arguments": {},
+            "result": {"n": {"type": "integer"}}
+        }}]),
+    );
+    let card = home.proposed(&candidate);
+    recorder.0.store(0, Ordering::SeqCst);
+    let report = preview(home.replay(&card, 1));
+    assert!(report.partial);
+    assert_eq!(
+        report.events[0].outcome,
+        ReplayEventOutcome::Partial {
+            step_id: "shape".into(),
+            reason: ReplayPartialReason::Transform,
+        }
+    );
+    assert_eq!(recorder.0.load(Ordering::SeqCst), 0);
+}
+
+/// A webhook workflow whose only output is the Paris hour of the event time.
+fn webhook_clock_workflow() -> Value {
+    workflow_with(
+        "archive",
+        json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
+        json!({"hour": {"type": "integer"}}),
+        json!([{"id": "when", "output": {"hour": "dates.hour(now)"}}]),
+    )
+}
+
+// Given a webhook workflow whose two retained events include an accepted pre-epoch timestamp
+// When the latest event alone is previewed, then both events are requested
+// Then the latest previews at its own historical time, and including the pre-epoch event is
+//   refused as InputUnavailable InvalidEventTime for that admission before any run, with live
+//   execution and state unchanged
+#[test]
+fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
+    let home = home();
+    let verifier = "a".repeat(64);
+    assert!(matches!(
+        home.rt
+            .block_on(home.engine.provision_webhook("archive", &verifier, false))
+            .unwrap(),
+        WebhookProvisioned::Provisioned { generation: 1 }
+    ));
+    home.activate(&webhook_clock_workflow());
+    let mut early = None;
+    for (id, occurred) in [("a", "1969-12-31T12:15:00Z"), ("b", "2026-12-05T05:23:00Z")] {
+        let event = bytes(&json!({
+            "id": id,
+            "kind": "webhook.wake@1",
+            "occurred": occurred,
+            "payload": {}
+        }));
+        match home
+            .rt
+            .block_on(home.engine.admit_webhook(&verifier, &event))
+            .unwrap()
+        {
+            WebhookEvent::Admitted { admission_id } => {
+                if id == "a" {
+                    early = Some(admission_id);
+                }
+            }
+            other => panic!("not admitted: {other:?}"),
+        }
+    }
+    assert_eq!(home.rt.block_on(home.engine.drive_webhook()).unwrap(), 2);
+    assert_eq!(
+        home.text(
+            "SELECT group_concat(state) FROM (SELECT state FROM run ORDER BY admission_sequence)"
+                .into()
+        )
+        .as_deref(),
+        Some("failed,succeeded")
+    );
+    let mut candidate = webhook_clock_workflow();
+    candidate["steps"][0]["id"] = json!("when_new");
+    let card = home.proposed(&candidate);
+    let before = home.live("archive");
+    let recent = preview(home.replay(&card, 1));
+    assert_eq!(recent.events.len(), 1);
+    assert_eq!(recent.events[0].outputs[0].value, Some(json!(6)));
+    assert_eq!(
+        home.replay(&card, 2),
+        ReplayOutcome::InputUnavailable {
+            admission_id: early.unwrap(),
+            reason: ReplayInputUnavailable::InvalidEventTime,
+        }
+    );
+    assert_eq!(home.live("archive"), before);
+}
+
+// Given a pending owner-done workflow rebound to task B while the retained completion belongs
+//   to task A, and then B is completed
+// When the modification is previewed before and after B's completion
+// Then A's completion is never previewed as B's (NoHistory), then the now-stale B binding is
+//   invalidated, while live execution keeps waking only the active task's completion
+#[test]
+fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
+    let home = home();
+    let a = home.owner_task("invoice A");
+    let b = home.owner_task("invoice B");
+    let definition = |task_id: &str| {
+        workflow_with(
+            "finish",
+            json!([{"event": "kanban.owner_done@1", "task_id": task_id, "revision": 0}]),
+            json!({"done": {"type": "boolean"}}),
+            json!([{"id": "record", "output": {"done": "True"}}]),
+        )
+    };
+    home.activate(&definition(&a));
+    home.rt
+        .block_on(home.engine.finish_task_as_owner(&a, 0))
+        .unwrap();
+    assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 1);
+    let card = home.proposed(&definition(&b));
+    let before = home.replay(&card, 10);
+    assert!(
+        matches!(before, ReplayOutcome::NoHistory { .. }),
+        "{before:?}"
+    );
+    home.rt
+        .block_on(home.engine.finish_task_as_owner(&b, 0))
+        .unwrap();
+    assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 0);
+    assert_eq!(home.replay(&card, 10), ReplayOutcome::Invalidated);
+}
+
+// Given a preview with exactly 32 effects (31 seen checks plus one output), a loop producing
+//   exactly 32 effects followed by a non-writing step, and a loop producing 34 effects
+// When each modification is previewed
+// Then only the omitted real effect marks truncation; the exact 32-effect events and the
+//   non-writing step stay untruncated
+#[test]
+fn simulation_replay_effect_bound_marks_only_omitted_effects() {
+    let summary = home();
+    summary.install_note();
+    summary.activate(&note_echo("summary"));
+    summary.run_note("summary", "old", "alpha");
+    let mut steps = Vec::new();
+    for i in 0..31 {
+        steps.push(json!({
+            "id": format!("check{i}"),
+            "seen": {"set": "notes", "key": "event.payload.text", "mode": "check"}
+        }));
+    }
+    steps.push(json!({"id": "stored", "output": {"ok": "True"}}));
+    let card = summary.proposed(&note_workflow(
+        "summary",
+        json!({"ok": {"type": "boolean"}}),
+        json!(steps),
+    ));
+    let report = preview(summary.replay(&card, 1));
+    let event = &report.events[0];
+    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!((event.seen.len(), event.outputs.len()), (31, 1));
+    assert!(!event.truncated && !report.truncated);
+
+    let loop_home = home();
+    loop_home.install_note();
+    loop_home.activate(&note_echo("loopcap"));
+    let items16 = (0..16).map(|i| format!("line{i}")).collect();
+    loop_home.run_note_items("loopcap", "r16", "order", Some(items16));
+    let candidate = note_workflow(
+        "loopcap",
+        json!({}),
+        json!([
+            {"id": "guard", "if": "is_set(event.payload.items)", "then": [
+                {"id": "each", "loop": {
+                    "over": "event.payload.items", "max": 20, "as": "item", "do": [
+                        {"id": "made", "task": {"create": {
+                            "assignee": "owner", "title": "item", "category": "memo", "data": {}
+                        }}},
+                        {"id": "marked", "seen": {"set": "notes", "key": "item", "mode": "add"}}
+                    ]
+                }}
+            ], "else": []},
+            {"id": "audit", "if": "False", "then": [create_step()], "else": []}
+        ]),
+    );
+    let card = loop_home.proposed(&candidate);
+    let report = preview(loop_home.replay(&card, 1));
+    let event = &report.events[0];
+    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(
+        (event.tasks.len(), event.seen.len(), event.outputs.len()),
+        (16, 16, 0)
+    );
+    assert!(!event.truncated && !report.truncated);
+
+    let items17 = (0..17).map(|i| format!("line{i}")).collect();
+    loop_home.run_note_items("loopcap", "r17", "order", Some(items17));
+    let report = preview(loop_home.replay(&card, 1));
+    let event = &report.events[0];
+    assert_eq!(event.outcome, ReplayEventOutcome::Completed);
+    assert_eq!(
+        event.tasks.len() + event.seen.len() + event.outputs.len(),
+        32
+    );
+    assert!(event.truncated && report.truncated);
+}
+
+// Given a home with a live task and a modification whose deterministic steps never read tasks,
+//   and a modification with no retained history at all
+// When each snapshot is taken
+// Then unused current state is not loaded, and empty history loads no task or seen state
+#[test]
+fn simulation_snapshot_skips_unused_current_state() {
+    let output_home = home();
+    output_home.install_note();
+    output_home.owner_task("unrelated");
+    output_home.activate(&note_echo("inbox"));
+    output_home.run_note("inbox", "ref", "alpha");
+    let output_only = output_home.proposed(&note_workflow(
+        "inbox",
+        json!({"text": {"type": "string"}}),
+        json!([{"id": "emit", "output": {"text": "event.payload.text"}}]),
+    ));
+    let snapshot = ready(output_home.snapshot(&output_only, 10));
+    assert!(snapshot.tasks.is_empty());
+    assert!(snapshot.waiting_keys.is_empty());
+    assert!(snapshot.seen_keys.is_empty());
+
+    let empty = home();
+    empty.install_note();
+    empty.owner_task("unrelated");
+    empty.activate(&note_echo("inbox"));
+    let card = empty.proposed(&note_close_workflow("inbox"));
+    let snapshot = ready(empty.snapshot(&card, 10));
+    assert!(snapshot.inputs.is_empty());
+    assert!(snapshot.tasks.is_empty());
+    assert!(snapshot.waiting_keys.is_empty());
+    assert!(snapshot.seen_keys.is_empty());
+    assert!(snapshot.kind_definitions.is_empty());
+}
+
+// Given a home whose relevant task state exceeds the snapshot bound
+// When a modification that reads tasks is previewed
+// Then the preview is refused explicitly instead of dropping tasks, and live state is unchanged
+#[test]
+fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
+    let home = home();
+    home.install_note();
+    home.activate(&note_echo("big"));
+    home.run_note("big", "r", "alpha");
+    let count = crate::store::simulation::MAX_REPLAY_STATE_ROWS + 1;
+    home.execute(format!(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= {count})
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
+                          required_rights,evidence)
+         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]','[]' FROM n;"
+    ));
+    let card = home.proposed(&note_close_workflow("big"));
+    let before = home.live("big");
+    assert_eq!(home.replay(&card, 10), ReplayOutcome::StateTooLarge);
+    assert_eq!(home.live("big"), before);
 }

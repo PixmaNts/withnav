@@ -106,11 +106,36 @@ pub(crate) struct Store {
     metrics: Arc<Metrics>,
     /// The writer thread, joined by [`Store::close`] on the last handle.
     writer: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+    /// A private in-memory database, used by replay: every read and write runs on this one
+    /// connection under its mutex. No file path, sidecar, writer lock or WAL is ever opened for
+    /// it, and it shares no connection or handle with a file-backed store.
+    memory: Option<Arc<std::sync::Mutex<Connection>>>,
 }
 
 impl Store {
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_capacity(path, QUEUE_CAPACITY)
+    }
+
+    /// Open a private in-memory engine with the production schema, for a replayed preview: no
+    /// path, sidecar, writer lock or WAL exists, and all access uses this one connection.
+    pub(crate) fn open_memory() -> Result<Self> {
+        let mut connection = Connection::open_in_memory()?;
+        configure_memory(&connection)?;
+        migrations::migrate_memory(&mut connection)?;
+        // No writer thread reads this channel; the memory branch of `write` uses the
+        // connection directly and never yields a job.
+        let (sender, receiver) = mpsc::channel::<Job>(1);
+        drop(receiver);
+        Ok(Self {
+            path: Arc::new(PathBuf::from(":memory:")),
+            #[cfg(unix)]
+            disk_identity: Err("in-memory database has no file identity".into()),
+            sender,
+            metrics: Arc::new(Metrics::default()),
+            writer: Arc::new(std::sync::Mutex::new(None)),
+            memory: Some(Arc::new(std::sync::Mutex::new(connection))),
+        })
     }
 
     /// The engine.db this store writes.
@@ -173,6 +198,7 @@ impl Store {
             sender,
             metrics,
             writer: Arc::new(std::sync::Mutex::new(Some(writer))),
+            memory: None,
         })
     }
 
@@ -180,8 +206,14 @@ impl Store {
     /// database and released its lock, so the next `open` (here or in another process) finds
     /// it free. Blocks for at most the jobs already queued.
     pub(crate) fn close(self) {
-        let Self { sender, writer, .. } = self;
+        let Self {
+            sender,
+            writer,
+            memory,
+            ..
+        } = self;
         drop(sender);
+        drop(memory);
         if let Ok(writer) = Arc::try_unwrap(writer)
             && let Some(handle) = writer.into_inner().unwrap_or_else(|e| e.into_inner())
         {
@@ -196,6 +228,30 @@ impl Store {
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
     {
+        if let Some(memory) = &self.memory {
+            let started = Instant::now();
+            let span = tracing::info_span!("store.transaction", kind = "write");
+            let _entered = span.enter();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut connection = memory.lock().unwrap_or_else(|e| e.into_inner());
+                let transaction =
+                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let value = operation(&transaction)?;
+                transaction.commit()?;
+                Ok(value)
+            }))
+            .unwrap_or_else(|_| {
+                tracing::error!("store writer job panicked");
+                Err(StoreError::Panicked)
+            });
+            self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
+            tracing::info!(
+                duration_us = elapsed_us(started),
+                success = result.is_ok(),
+                "store transaction finished"
+            );
+            return result;
+        }
         let (reply, response) = oneshot::channel();
         let metrics = Arc::clone(&self.metrics);
         let job = Job {
@@ -242,11 +298,19 @@ impl Store {
         let span = tracing::info_span!("store.transaction", kind = "read");
         let _entered = span.enter();
         let result = (|| {
-            let mut connection = open_reader(&self.path)?;
-            let transaction = connection.transaction()?;
-            let value = operation(&transaction)?;
-            transaction.commit()?;
-            Ok(value)
+            if let Some(memory) = &self.memory {
+                let mut connection = memory.lock().unwrap_or_else(|e| e.into_inner());
+                let transaction = connection.transaction()?;
+                let value = operation(&transaction)?;
+                transaction.commit()?;
+                Ok(value)
+            } else {
+                let mut connection = open_reader(&self.path)?;
+                let transaction = connection.transaction()?;
+                let value = operation(&transaction)?;
+                transaction.commit()?;
+                Ok(value)
+            }
         })();
         self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
@@ -320,6 +384,16 @@ fn open_reader(path: &Path) -> Result<Connection> {
     connection.busy_timeout(READER_BUSY_TIMEOUT)?;
     configure(&connection, true)?;
     Ok(connection)
+}
+
+fn configure_memory(connection: &Connection) -> Result<()> {
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    let foreign_keys: i64 =
+        connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    if foreign_keys != 1 {
+        return Err(StoreError::Setting("foreign_keys"));
+    }
+    Ok(())
 }
 
 fn configure(connection: &Connection, reader: bool) -> Result<()> {

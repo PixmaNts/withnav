@@ -150,6 +150,18 @@ pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), Mi
     apply(connection, path, MIGRATIONS)
 }
 
+/// Apply the registered schema to a private in-memory connection without a path, backup, marker
+/// or filesystem sync: the schema is the same MIGRATIONS list, in one transaction.
+pub(super) fn migrate_memory(connection: &mut Connection) -> Result<(), MigrationError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for migration in MIGRATIONS {
+        transaction.execute_batch(migration.sql)?;
+        transaction.pragma_update(None, "user_version", migration.version)?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name: OsString = path.as_os_str().to_owned();
     name.push(suffix);

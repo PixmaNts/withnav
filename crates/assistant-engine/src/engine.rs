@@ -42,7 +42,7 @@ mod mail_intake;
 mod missions;
 mod owner_done_wake;
 mod runs;
-mod simulation;
+pub(crate) mod simulation;
 mod source;
 mod tasks;
 mod timers;

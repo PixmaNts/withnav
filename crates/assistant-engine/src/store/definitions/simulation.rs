@@ -5,7 +5,7 @@
 
 use rusqlite::{OptionalExtension, Transaction};
 
-use super::{Host, TARGET, change_row, still_valid};
+use super::{Host, TARGET, change_row, still_valid_with};
 use crate::store::simulation::{ReplayCandidate, ReplaySnapshotOutcome};
 
 /// Validate the card and its proposed version in `tx`, returning the candidate the snapshot is
@@ -60,7 +60,7 @@ pub(crate) fn candidate(
     if !matches!(active, Some(Some(current)) if current == base_version) {
         return Ok(Err(ReplaySnapshotOutcome::StaleBase));
     }
-    let Some(checked) = still_valid(tx, &change, host, now_ms)? else {
+    let Some(checked) = still_valid_with(tx, &change, host, now_ms, false)? else {
         return Ok(Err(ReplaySnapshotOutcome::Invalidated));
     };
     let Some(base) = checked.base.as_ref() else {

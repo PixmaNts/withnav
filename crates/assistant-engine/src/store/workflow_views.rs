@@ -20,7 +20,7 @@ use time::format_description::well_known::Rfc3339;
 /// debug text (`"Timeout"`, `"InvalidResponse"`), which this filter refuses, so no arbitrary or
 /// internal text crosses the run path — only the closed vocabulary the driver writes
 /// (`task_not_found`, `transform_error`, ...).
-fn is_stable_code(text: &str) -> bool {
+pub(crate) fn is_stable_code(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()

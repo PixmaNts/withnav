@@ -218,6 +218,7 @@ fn validate(
     catalogue: &Catalogue,
     tools: &[DescribedTool],
     host: &Host,
+    check_ports: bool,
 ) -> Vec<Diagnostic> {
     let kinds: Vec<&str> = catalogue.kinds.iter().map(String::as_str).collect();
     let event_schemas: Vec<(&str, &Value)> = catalogue
@@ -238,22 +239,26 @@ fn validate(
             calls: &[],
         })
         .collect();
-    let models = definitions::parse_deciding_on(bytes, &host.decision_model)
-        .ok()
-        .map(|(definition, _)| {
-            blocks::all(&definition["steps"])
-                .into_iter()
-                .filter_map(|step| {
-                    step.get("decide")?;
-                    let model = step.get("model")?.as_str()?;
-                    host.models
-                        .as_ref()
-                        .filter(|port| port.supports(model))
-                        .map(|_| model.to_owned())
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let models = if check_ports {
+        definitions::parse_deciding_on(bytes, &host.decision_model)
+            .ok()
+            .map(|(definition, _)| {
+                blocks::all(&definition["steps"])
+                    .into_iter()
+                    .filter_map(|step| {
+                        step.get("decide")?;
+                        let model = step.get("model")?.as_str()?;
+                        host.models
+                            .as_ref()
+                            .filter(|port| port.supports(model))
+                            .map(|_| model.to_owned())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let models: Vec<&str> = models.iter().map(String::as_str).collect();
     let context = validator::Context {
         reserved_ids: &["event"],
@@ -274,15 +279,27 @@ fn validate(
             })
             .collect::<Vec<_>>(),
     };
-    validator::validate_deciding_on(bytes, &context, &host.decision_model)
-        .into_iter()
-        .map(|d| Diagnostic {
-            code: d.code.into(),
-            path: d.path,
-            step_id: d.step_id,
-            message: d.message,
-        })
-        .collect()
+    let mut errors: Vec<Diagnostic> =
+        validator::validate_deciding_on(bytes, &context, &host.decision_model)
+            .into_iter()
+            .map(|d| Diagnostic {
+                code: d.code.into(),
+                path: d.path,
+                step_id: d.step_id,
+                message: d.message,
+            })
+            .collect();
+    if !check_ports {
+        // Host capability availability is a live port's answer, never an inert replay fact; an
+        // inert check still validates the full definition shape and all other diagnostics.
+        errors.retain(|error| {
+            !matches!(
+                error.code.as_str(),
+                "unavailable_tool" | "unavailable_model"
+            )
+        });
+    }
+    errors
 }
 
 /// The checks the validator cannot make: the linked persona is one the host runs, a task's
@@ -295,6 +312,7 @@ fn engine_checks(
     _catalogue: &Catalogue,
     host: &Host,
     now_ms: i64,
+    check_ports: bool,
 ) -> Vec<Diagnostic> {
     let personas = &host.personas;
     let mut errors = Vec::new();
@@ -353,43 +371,45 @@ fn engine_checks(
             });
         }
     }
-    // An agent step runs the workflow's own persona: one this host serves now.
-    let runs_agent = blocks::all(&value["steps"])
-        .into_iter()
-        .any(|step| step.get("agent").is_some());
-    if runs_agent
-        && !host
-            .agents
-            .as_ref()
-            .is_some_and(|agents| agents.serves(persona))
-    {
-        errors.push(diagnostic(
-            "unavailable_persona",
-            "/persona",
-            &format!("an agent step runs {persona:?}, which this host does not serve now"),
-        ));
-    }
-    // A transform step runs in the host's supervised worker, one process per run: at proposal and
-    // again at approval the runner must be configured and its binary reachable, so a workflow
-    // never activates against a worker that is absent or unbootable. The path the reason names is
-    // the host's own local configuration, never secret data.
-    if let Some(step) = blocks::all(&value["steps"])
-        .into_iter()
-        .find(|step| step.get("transform").is_some())
-    {
-        let id = step["id"].as_str().unwrap_or_default();
-        let refused = match host.transforms.as_deref() {
-            None => Some("the host gave the engine no N1 worker".to_owned()),
-            Some(runner) => runner.available().err(),
-        };
-        if let Some(reason) = refused {
+    if check_ports {
+        // An agent step runs the workflow's own persona: one this host serves now.
+        let runs_agent = blocks::all(&value["steps"])
+            .into_iter()
+            .any(|step| step.get("agent").is_some());
+        if runs_agent
+            && !host
+                .agents
+                .as_ref()
+                .is_some_and(|agents| agents.serves(persona))
+        {
             errors.push(diagnostic(
-                "transform_unavailable",
-                "/steps",
-                &format!(
-                    "transform step {id:?} needs the N1 worker, which is unavailable now: {reason}"
-                ),
+                "unavailable_persona",
+                "/persona",
+                &format!("an agent step runs {persona:?}, which this host does not serve now"),
             ));
+        }
+        // A transform step runs in the host's supervised worker, one process per run: at proposal
+        // and again at approval the runner must be configured and its binary reachable, so a
+        // workflow never activates against a worker that is absent or unbootable. The path the
+        // reason names is the host's own local configuration, never secret data.
+        if let Some(step) = blocks::all(&value["steps"])
+            .into_iter()
+            .find(|step| step.get("transform").is_some())
+        {
+            let id = step["id"].as_str().unwrap_or_default();
+            let refused = match host.transforms.as_deref() {
+                None => Some("the host gave the engine no N1 worker".to_owned()),
+                Some(runner) => runner.available().err(),
+            };
+            if let Some(reason) = refused {
+                errors.push(diagnostic(
+                    "transform_unavailable",
+                    "/steps",
+                    &format!(
+                        "transform step {id:?} needs the N1 worker, which is unavailable now: {reason}"
+                    ),
+                ));
+            }
         }
     }
     errors
@@ -547,6 +567,17 @@ fn checked(
     now_ms: i64,
     expected_kind: &'static str,
 ) -> rusqlite::Result<Result<Checked, Vec<Diagnostic>>> {
+    checked_with(tx, bytes, host, now_ms, expected_kind, true)
+}
+
+fn checked_with(
+    tx: &Transaction<'_>,
+    bytes: &[u8],
+    host: &Host,
+    now_ms: i64,
+    expected_kind: &'static str,
+    check_ports: bool,
+) -> rusqlite::Result<Result<Checked, Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse_deciding_on(bytes, &host.decision_model) {
         Ok(parsed) => parsed,
         Err(_) => {
@@ -597,7 +628,7 @@ fn checked(
     };
     let catalogue = catalogue(tx)?;
     let errors = if expected_kind == source::KIND {
-        validate(bytes, &catalogue, &[], host)
+        validate(bytes, &catalogue, &[], host, check_ports)
     } else {
         // A tool step's right is the only one a proposal may ask for: no declared input.
         if !rights::inputs(&value).is_empty() {
@@ -607,10 +638,14 @@ fn checked(
                 "a proposal that asks for inputs is not supported yet; keep inputs empty",
             )]));
         }
-        let tools = described_tools(&value, host);
-        let mut errors = validate(bytes, &catalogue, &tools, host);
+        let tools = if check_ports {
+            described_tools(&value, host)
+        } else {
+            Vec::new()
+        };
+        let mut errors = validate(bytes, &catalogue, &tools, host, check_ports);
         if errors.is_empty() {
-            errors = engine_checks(&value, &catalogue, host, now_ms);
+            errors = engine_checks(&value, &catalogue, host, now_ms, check_ports);
         }
         if errors.is_empty() {
             errors = task_binding_checks(tx, &value)?;
@@ -958,6 +993,16 @@ fn still_valid(
     host: &Host,
     now_ms: i64,
 ) -> rusqlite::Result<Option<Checked>> {
+    still_valid_with(tx, change, host, now_ms, true)
+}
+
+fn still_valid_with(
+    tx: &Transaction<'_>,
+    change: &ChangeRow,
+    host: &Host,
+    now_ms: i64,
+    check_ports: bool,
+) -> rusqlite::Result<Option<Checked>> {
     if change.target_kind != TARGET && change.target_kind != source::TARGET_KIND {
         return Ok(None);
     }
@@ -969,12 +1014,13 @@ fn still_valid(
     } else {
         source::KIND
     };
-    let Ok(checked) = checked(
+    let Ok(checked) = checked_with(
         tx,
         change.definition.as_bytes(),
         host,
         now_ms,
         expected_kind,
+        check_ports,
     )?
     else {
         return Ok(None);

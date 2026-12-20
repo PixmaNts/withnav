@@ -82,8 +82,11 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   with `VACUUM INTO` and never its `-wal`/`-shm` files, the
   config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
   folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
-  while `serve` runs; a JSON state file may then miss its last seconds. Locks, migration markers and
-  pre-migration copies are left out. Keep backups as private as the home: they hold its secrets.
+  while `serve` runs, but it is then not one snapshot of the whole home: each database is
+  consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
+  example) may miss its last seconds; a restore from such a copy can therefore answer a Telegram
+  update or run a step handled in those seconds once more. For the strongest guarantee, stop the
+  host before backing up. Locks, migration markers and pre-migration copies are left out. Keep backups as private as the home: they hold its secrets.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the

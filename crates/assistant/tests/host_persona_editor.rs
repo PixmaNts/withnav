@@ -3221,10 +3221,10 @@ async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the
         "a root parked before publication has no runtime"
     );
     tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::timeout(Duration::from_secs(1), turn)
-        .await
-        .expect("the mission turn did not finish after its opening deadline")
-        .unwrap();
+    // Awaited without a timeout: with the clock paused, tokio jumps to the next timer whenever
+    // the runtime waits on a blocking database call, so any timeout here fired under machine load
+    // (seen twice on 2026-12-19/20 while other builds ran) although the turn was finishing.
+    turn.await.unwrap();
     let listed = json_body(host.read("/api/v1/tasks").await).await;
     let id = listed["items"][0]["id"].as_str().unwrap();
     let task = host.task_detail(id).await;

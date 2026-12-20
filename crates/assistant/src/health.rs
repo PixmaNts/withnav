@@ -1,14 +1,16 @@
 //! Health facts for the owner and the CLI: engine counts, schema, quick check and Telegram
 //! configuration, without starting a server or personas and without exposing titles or ids.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use assistant_engine::latest_schema_version;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
 
 use crate::dirs::AssistantDirs;
 use crate::telegram;
@@ -17,6 +19,15 @@ use crate::telegram;
 pub const QUICK_CHECK_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 /// Mirrors the engine's stalled-claim grace: five minutes.
 const STALLED_CLAIM_MS: i64 = 5 * 60 * 1000;
+/// URI path encoding for the immutable read-only open.
+const URI_PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+/// Longest quick-check failure text kept in the report.
+const QUICK_CHECK_ERROR_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthDetail {
@@ -49,10 +60,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .try_exists()
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
-    match Connection::open_with_flags(
-        engine_db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
+    match open_engine_read_only(engine_db) {
         Ok(connection) => {
             let _ = connection.busy_timeout(Duration::from_secs(5));
             let engine_schema = connection
@@ -64,9 +72,11 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             {
                 "skipped".to_owned()
             } else {
-                connection
-                    .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-                    .unwrap_or_else(|error| error.to_string())
+                safe_quick_check(
+                    connection
+                        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+                        .unwrap_or_else(|error| error.to_string()),
+                )
             };
             let pending_cards = count(
                 &connection,
@@ -96,7 +106,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                     |row| row.get::<_, String>(0),
                 )
                 .ok()
-                .filter(|occurred| !occurred.is_empty());
+                .and_then(|occurred| valid_instant(&occurred));
             HealthDetail {
                 version: env!("CARGO_PKG_VERSION"),
                 engine_schema,
@@ -115,7 +125,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             version: env!("CARGO_PKG_VERSION"),
             engine_schema: 0,
             latest_schema,
-            quick_check: error.to_string(),
+            quick_check: safe_quick_check(error.to_string()),
             migration_marker,
             pending_cards: 0,
             unresolved_incidents: 0,
@@ -220,6 +230,91 @@ pub fn layout_from_browser_db(browser_db: &Path) -> (PathBuf, PathBuf) {
     (config_dir, data_dir)
 }
 
+/// Opens the engine database without writing: `immutable=1` when its WAL sidecars are absent
+/// and no engine writer holds the lock file, otherwise the ordinary read-only connection.
+fn open_engine_read_only(engine_db: &Path) -> rusqlite::Result<Connection> {
+    let immutable = sidecars_absent(engine_db) && !engine_lock_held(engine_db);
+    if immutable && let Some(path) = engine_db.to_str() {
+        let encoded = utf8_percent_encode(path, URI_PATH);
+        let uri = format!("file:{encoded}?mode=ro&immutable=1");
+        return Connection::open_with_flags(
+            &uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        );
+    }
+    Connection::open_with_flags(
+        engine_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+fn sidecars_absent(engine_db: &Path) -> bool {
+    !sidecar(engine_db, "-wal").try_exists().unwrap_or(true)
+        && !sidecar(engine_db, "-shm").try_exists().unwrap_or(true)
+}
+
+/// Whether another process (or a live engine handle) holds `engine.db.lock`. Never creates the
+/// lock file.
+fn engine_lock_held(engine_db: &Path) -> bool {
+    let lock_path = sidecar(engine_db, ".lock");
+    let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => true,
+    }
+}
+
+fn safe_quick_check(text: String) -> String {
+    if matches!(text.as_str(), "ok" | "skipped") {
+        return text;
+    }
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+        .take(QUICK_CHECK_ERROR_CHARS)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "unreadable".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn valid_instant(value: &str) -> Option<String> {
+    let parsed = time::OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    parsed.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()
+}
+
+fn valid_digest_day(value: &str) -> Option<String> {
+    if value.len() != 10 {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| index != 4 && index != 7 && !byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year = value[0..4].parse::<i32>().ok()?;
+    let month = value[5..7].parse::<u8>().ok()?;
+    let day = value[8..10].parse::<u8>().ok()?;
+    let month = time::Month::try_from(month).ok()?;
+    time::Date::from_calendar_date(year, month, day).ok()?;
+    Some(value.to_owned())
+}
+
 fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
     let (configured, chat_id_set) = match telegram::config(config_dir) {
         Ok(Some(config)) => (true, config.private_chat.is_some()),
@@ -232,8 +327,7 @@ fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
             state
                 .get("last_digest_day")
                 .and_then(Value::as_str)
-                .filter(|day| !day.is_empty())
-                .map(str::to_owned)
+                .and_then(valid_digest_day)
         });
     TelegramHealth {
         configured,

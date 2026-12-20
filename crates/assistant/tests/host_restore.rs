@@ -396,8 +396,8 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         ] {
             assert_eq!(mode(&secret), 0o600, "{}", secret.display());
         }
-        assert_eq!(mode(&home.join("config/models.json")), 0o644);
-        assert_eq!(mode(&home.join("data/workspace/notes/todo.md")), 0o644);
+        assert_eq!(mode(&home.join("config/models.json")), 0o600);
+        assert_eq!(mode(&home.join("data/workspace/notes/todo.md")), 0o600);
     }
 }
 

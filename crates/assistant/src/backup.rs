@@ -103,19 +103,19 @@ fn write_backup(dirs: &AssistantDirs, target: &Path) -> anyhow::Result<BackupRep
         files: BTreeMap::new(),
         databases: 0,
     };
-    writer.copy_plain_tree(&dirs.config_dir, &target.join("config"), "config")?;
+    writer.copy_tree(&dirs.config_dir, &target.join("config"), "config")?;
     // `assistant.json` may move the persona definitions out of `config/`; keep them in the
     // backup's logical home layout so a restore has one place for the configuration.
     let default_personas = dirs.config_dir.join("personas");
     if dirs.personas_dir != default_personas && !dirs.personas_dir.starts_with(&dirs.config_dir) {
-        writer.copy_plain_tree(
+        writer.copy_tree(
             &dirs.personas_dir,
             &target.join("config/personas"),
             "config/personas",
         )?;
     }
-    writer.copy_data_tree(&dirs.data_dir, &target.join("data"), "data")?;
-    writer.copy_plain_tree(&dirs.persona_roots, &target.join("personas"), "personas")?;
+    writer.copy_tree(&dirs.data_dir, &target.join("data"), "data")?;
+    writer.copy_tree(&dirs.persona_roots, &target.join("personas"), "personas")?;
 
     let engine_copy = target.join("data/engine.db");
     let engine_schema_version = if engine_copy.is_file() {
@@ -154,30 +154,11 @@ struct Writer {
 }
 
 impl Writer {
-    fn copy_plain_tree(
+    fn copy_tree(
         &mut self,
         source: &Path,
         destination: &Path,
         relative: &str,
-    ) -> anyhow::Result<()> {
-        self.walk(source, destination, relative, false)
-    }
-
-    fn copy_data_tree(
-        &mut self,
-        source: &Path,
-        destination: &Path,
-        relative: &str,
-    ) -> anyhow::Result<()> {
-        self.walk(source, destination, relative, true)
-    }
-
-    fn walk(
-        &mut self,
-        source: &Path,
-        destination: &Path,
-        relative: &str,
-        data_tree: bool,
     ) -> anyhow::Result<()> {
         let entries = match fs::read_dir(source) {
             Ok(entries) => entries,
@@ -210,14 +191,9 @@ impl Writer {
                 if name_str.ends_with(".instances") {
                     continue;
                 }
-                self.walk(
-                    &entry.path(),
-                    &child_destination,
-                    &child_relative,
-                    data_tree,
-                )?;
+                self.copy_tree(&entry.path(), &child_destination, &child_relative)?;
             } else if file_type.is_file() {
-                if data_tree && name_str.ends_with(".db") {
+                if has_sqlite_header(&entry.path())? {
                     copy_sqlite(&entry.path(), &child_destination)?;
                     self.databases += 1;
                 } else {
@@ -249,15 +225,24 @@ fn is_skipped(name: &str) -> bool {
         || name.ends_with(".migration-in-progress")
         || (name.ends_with(".db")
             && (name.contains(".pre-migration-") || name.contains(".safety-before-")))
-        || name.ends_with(".db-wal")
-        || name.ends_with(".db-shm")
-        || name.ends_with(".db-journal")
+        || name.ends_with("-wal")
+        || name.ends_with("-shm")
+        || name.ends_with("-journal")
+}
+
+/// Whether the file starts with SQLite's magic header, whatever its name or folder.
+fn has_sqlite_header(path: &Path) -> anyhow::Result<bool> {
+    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut header = [0_u8; 16];
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(&header == b"SQLite format 3\0"),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
+    }
 }
 
 fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
     ensure_parent(destination)?;
-    #[cfg(unix)]
-    let metadata = fs::metadata(source).with_context(|| format!("inspect {}", source.display()))?;
     let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -272,11 +257,7 @@ fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
     io::copy(&mut input, &mut output)
         .with_context(|| format!("copy {} to {}", source.display(), destination.display()))?;
     output.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        set_file_mode(destination, metadata.permissions().mode() & 0o777)?;
-    }
+    set_file_mode(destination, 0o600)?;
     Ok(())
 }
 

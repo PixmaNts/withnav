@@ -65,7 +65,7 @@ fn home_with_provider(root: &Path, name: &str) -> PathBuf {
     home
 }
 
-fn expected_unit(binary: &str, home: &Path, listen: &str) -> String {
+fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> String {
     format!(
         "[Unit]\n\
          Description=WithNav Assistant ({home})\n\
@@ -74,13 +74,14 @@ fn expected_unit(binary: &str, home: &Path, listen: &str) -> String {
          [Service]\n\
          Type=simple\n\
          ExecStart={binary} --home {home} serve --listen {listen}\n\
-         EnvironmentFile=%h/.config/withnav-assistant/env\n\
+         EnvironmentFile={env}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        home = home.display()
+        home = home.display(),
+        env = env_path.display()
     )
 }
 
@@ -121,7 +122,7 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
     let unit = std::fs::read_to_string(&unit_path).unwrap();
     assert_eq!(
         unit,
-        expected_unit(&binary_path(), &home_abs, "127.0.0.1:8711")
+        expected_unit(&binary_path(), &home_abs, &env_path, "127.0.0.1:8711")
     );
 
     let env = std::fs::read_to_string(&env_path).unwrap();
@@ -204,7 +205,7 @@ fn install_service_refuses_an_existing_unit_until_forced() {
     );
     assert_eq!(
         std::fs::read_to_string(&unit_path).unwrap(),
-        expected_unit(&binary_path(), &home_abs, "127.0.0.1:8711")
+        expected_unit(&binary_path(), &home_abs, &env_path, "127.0.0.1:8711")
     );
     assert!(env_path.is_file());
 }

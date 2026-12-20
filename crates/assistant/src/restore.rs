@@ -46,6 +46,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         );
     }
     AssistantDirs::under(&home_absolute)?.check_apart_from_withnav()?;
+    check_backup_tree(backup_dir)?;
 
     let manifest_path = backup_dir.join(MANIFEST_FILE);
     let manifest_bytes = fs::read(&manifest_path)
@@ -77,6 +78,77 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         home: home.to_path_buf(),
         files: count,
     })
+}
+
+/// Refuses a backup tree that is a symlink or holds a symlink anywhere, before reading any
+/// file or writing anything.
+fn check_backup_tree(root: &Path) -> anyhow::Result<()> {
+    let metadata = fs::symlink_metadata(root)
+        .with_context(|| format!("inspect backup directory {}", root.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!("backup directory {} is a symlink", root.display());
+    }
+    if !metadata.is_dir() {
+        bail!("backup {} is not a directory", root.display());
+    }
+    check_tree_entries(root)
+}
+
+fn check_tree_entries(directory: &Path) -> anyhow::Result<()> {
+    let entries = fs::read_dir(directory)
+        .with_context(|| format!("read backup directory {}", directory.display()))?;
+    for entry in entries {
+        let entry =
+            entry.with_context(|| format!("read backup directory {}", directory.display()))?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .with_context(|| format!("inspect backup entry {}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            bail!("backup contains a symlink: {}", path.display());
+        }
+        if metadata.is_dir() {
+            check_tree_entries(&path)?;
+        } else if !metadata.is_file() {
+            bail!("backup entry {} is not a regular file", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Walks every component of `relative` under `backup_dir` with `symlink_metadata`, refusing a
+/// symlink anywhere and requiring directories along the way and a regular file at the end.
+fn checked_backup_file(
+    backup_dir: &Path,
+    relative: &Path,
+    display: &str,
+) -> anyhow::Result<PathBuf> {
+    let mut current = backup_dir.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            bail!("backup manifest lists an unsafe path: {display}");
+        };
+        current.push(name);
+        let metadata = fs::symlink_metadata(&current)
+            .with_context(|| format!("backup file {display} is missing"))?;
+        if metadata.file_type().is_symlink() {
+            bail!(
+                "backup path {display} contains a symlink: {}",
+                current.display()
+            );
+        }
+        if index + 1 == components.len() {
+            if !metadata.is_file() {
+                bail!("backup file {display} is not a regular file");
+            }
+        } else if !metadata.is_dir() {
+            bail!(
+                "backup path {display} is not a directory: {}",
+                current.display()
+            );
+        }
+    }
+    Ok(current)
 }
 
 /// Returns whether `home` already existed as an empty directory.
@@ -122,12 +194,7 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
         if !seen.insert(entry.path.clone()) {
             bail!("backup manifest lists {} more than once", entry.path);
         }
-        let backup_path = backup_dir.join(&relative_path);
-        let metadata = fs::symlink_metadata(&backup_path)
-            .with_context(|| format!("backup file {} is missing", entry.path))?;
-        if !metadata.is_file() {
-            bail!("backup file {} is not a regular file", entry.path);
-        }
+        let backup_path = checked_backup_file(backup_dir, &relative_path, &entry.path)?;
         let (size, sha256) = digest_file(&backup_path)
             .with_context(|| format!("read backup file {}", entry.path))?;
         if size != entry.size || sha256 != entry.sha256 {
@@ -208,6 +275,9 @@ fn is_private(relative: &str) -> bool {
 fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
     for file in files {
         let destination = home.join(&file.relative_path);
+        if !destination.starts_with(home) {
+            bail!("restored path {} escapes the new home", file.relative);
+        }
         if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
             create_private(parent)?;
         }

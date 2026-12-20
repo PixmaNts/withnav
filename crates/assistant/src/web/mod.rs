@@ -110,6 +110,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/", Class::Public),
     route("GET", "/assets/{*path}", Class::Public),
     route("GET", "/api/v1/health", Class::Public),
+    route("GET", "/api/v1/health/detail", Class::Read),
     route("POST", "/api/v1/pair/exchange", Class::Public),
     route("GET", "/api/v1/session", Class::Read),
     route("POST", "/api/v1/logout", Class::Owner),
@@ -229,6 +230,10 @@ impl HostConfig {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
+    /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
+    /// live there.
+    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
@@ -243,8 +248,6 @@ pub struct HostState {
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// The inbound mail intake `serve` runs, when configured.
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
-    /// The assistant's configuration directory, where the owner's named secrets live.
-    config_dir: Option<PathBuf>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
@@ -270,6 +273,8 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
+            config_dir: None,
+            data_dir: None,
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
@@ -278,7 +283,6 @@ impl HostState {
             owner_turns: Default::default(),
             auto_turns: Default::default(),
             mail_intake: None,
-            config_dir: None,
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
@@ -294,6 +298,14 @@ impl HostState {
     /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
     pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
         self.mail_intake = Some(info);
+        self
+    }
+
+    /// The assistant's real directories, for diagnostics that read `config/` and `data/`, and for
+    /// the owner's named secrets kept in `config_dir`, served under `/api/v1/admin/secrets`.
+    pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
+        self.config_dir = Some(dirs.config_dir.clone());
+        self.data_dir = Some(dirs.data_dir.clone());
         self
     }
 
@@ -323,6 +335,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/") => get(page::page),
         ("GET", "/assets/{*path}") => get(page::asset),
         ("GET", "/api/v1/health") => get(handlers::health),
+        ("GET", "/api/v1/health/detail") => get(handlers::health_detail),
         ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
         ("GET", "/api/v1/session") => get(handlers::session),
         ("POST", "/api/v1/logout") => post(handlers::logout),

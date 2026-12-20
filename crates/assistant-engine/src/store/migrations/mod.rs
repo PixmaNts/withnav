@@ -141,6 +141,11 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// The highest schema version this build's migrations define.
+pub(super) fn latest_version() -> i64 {
+    MIGRATIONS.last().map_or(0, |migration| migration.version)
+}
+
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {
     apply(connection, path, MIGRATIONS)
 }

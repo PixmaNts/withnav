@@ -14,6 +14,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | --- | --- | --- |
 | `GET /`, `GET /assets/*` | Public | the web app; strict Content-Security-Policy (inline scripts allowed by SHA-256 only), `Referrer-Policy: no-referrer` |
 | `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
+| `GET /api/v1/health/detail` | Read | `{version, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, last_cron_admission?, telegram: {configured, chat_id_set, last_digest_day?}}`: counts and times only, never titles, ids or data; `quick_check` is `"skipped"` above 1 GiB |
 | `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
 | `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>"}` or `{"via": "bearer"}` |
 | `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |

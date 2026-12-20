@@ -54,6 +54,31 @@ enum Commands {
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
+    /// Write a consistent copy of the home into a new directory: every SQLite database with
+    /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
+    /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
+    /// `serve` runs.
+    Backup {
+        /// The new directory to create; it must not exist.
+        dir: PathBuf,
+    },
+    /// Restore a backup into a new home (`--home` is required): refuses a non-empty home, a
+    /// manifest whose engine schema is newer than this binary or a file whose SHA-256 does not
+    /// match, then copies everything back with private modes and prints the next steps.
+    Restore {
+        /// The backup directory holding `manifest.json`.
+        dir: PathBuf,
+    },
+    /// Write a systemd user unit and an env template for running `serve` as a user service.
+    /// Never runs `systemctl`; refuses to replace an existing unit unless `--force`.
+    InstallService {
+        /// Listen address for the unit's `serve --listen`.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
+        /// Replace an existing unit file.
+        #[arg(long)]
+        force: bool,
+    },
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -144,12 +169,92 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Health => {
-            let assistant = Assistant::start(dirs(cli.home)?)?;
-            let personas = assistant.personas();
-            let mut report = assistant.health();
-            assistant.close().await;
-            report["personas"] = personas?;
+            let dirs = dirs(cli.home)?;
+            dirs.check_apart_from_withnav()?;
+            let detail = assistant::health::detail(
+                &dirs.engine_db(),
+                &dirs.config_dir,
+                &dirs.data_dir,
+                assistant::health::now_ms(),
+            );
+            let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(if assistant::health::healthy(&detail) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Commands::Backup { dir } => {
+            let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;
+            println!("backup: {}", report.directory.display());
+            println!("databases: {}", report.databases);
+            println!("files: {}", report.files);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Restore { dir } => {
+            let home = cli
+                .home
+                .ok_or_else(|| anyhow::anyhow!("restore requires an explicit --home"))?;
+            let home = std::path::absolute(home)?;
+            let report = assistant::restore::restore(&dir, &home)?;
+            println!(
+                "restored {} files into {}",
+                report.files,
+                report.home.display()
+            );
+            println!(
+                "rewrote {} project permission rule(s) for the new home",
+                report.rewritten_rules
+            );
+            println!(
+                "left {} project permission rule(s) outside the old home unchanged",
+                report.unchanged_project_rules
+            );
+            println!("next:");
+            println!(
+                "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
+            );
+            println!(
+                "  set the provider API key or keep config/auth.json restored from the backup"
+            );
+            println!(
+                "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
+                 store the telegram_bot_token secret"
+            );
+            println!("  assistant --home {} serve", report.home.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::InstallService { listen, force } => {
+            let home = cli
+                .home
+                .or_else(|| {
+                    std::env::var_os("ASSISTANT_HOME")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("install-service requires an explicit --home or ASSISTANT_HOME")
+                })?;
+            let home = std::path::absolute(home)?;
+            let dirs = AssistantDirs::under(&home)?.configured()?;
+            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            println!("unit: {}", report.unit.display());
+            println!(
+                "env: {} ({})",
+                report.env.display(),
+                if report.env_created {
+                    "created"
+                } else {
+                    "existing, untouched"
+                }
+            );
+            println!("next steps:");
+            println!("  edit {}", report.env.display());
+            println!("  systemctl --user daemon-reload");
+            println!("  systemctl --user enable --now withnav-assistant");
+            println!("  loginctl enable-linger $USER  # keep the service after logout");
+            println!("  journalctl --user -u withnav-assistant");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

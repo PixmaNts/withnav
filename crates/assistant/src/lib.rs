@@ -5,6 +5,10 @@
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
 //! - [`demo_home`]: demonstration data for a home made for it.
+//! - [`backup`]: a consistent, private copy of a home, with its manifest.
+//! - [`restore`]: restore a backup into a fresh home after verifying every file.
+//! - [`service`]: write the systemd user unit and private env template.
+//! - [`health`]: engine counts, schema and quick check for the owner and the CLI.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -18,6 +22,7 @@
 pub mod admin;
 pub mod assets;
 pub mod auth;
+pub mod backup;
 pub mod decision_flows;
 pub(crate) mod decision_models;
 pub mod delegation;
@@ -25,6 +30,7 @@ pub mod demo_home;
 pub mod dirs;
 pub mod engine_tools;
 pub mod grants;
+pub mod health;
 pub mod host;
 pub mod introspection;
 pub mod mail;
@@ -45,7 +51,9 @@ pub mod persona_memory;
 pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
+pub mod restore;
 pub mod secrets;
+pub mod service;
 pub mod settings;
 pub(crate) mod source_fetch;
 pub(crate) mod source_run;

@@ -87,8 +87,8 @@ pub async fn serve(
     };
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
-        .with_config_dir(dirs.config_dir.clone())
-        .with_conversations(conversations);
+        .with_conversations(conversations)
+        .with_assistant_dirs(&dirs);
     if let Some(intake) = &intake {
         state = state.with_mail_intake(intake.info());
     }

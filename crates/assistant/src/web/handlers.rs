@@ -45,6 +45,26 @@ pub(super) async fn health() -> Response {
     Json(serde_json::json!({"status": "ok"})).into_response()
 }
 
+pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
+    let engine = state.engine.clone();
+    let config_dir = state.config_dir.clone();
+    let data_dir = state.data_dir.clone();
+    let browser_db = state.browser_db.clone();
+    let health_now = engine.current_time_ms();
+    match tokio::task::spawn_blocking(move || {
+        let (config_dir, data_dir) = match (config_dir, data_dir) {
+            (Some(config_dir), Some(data_dir)) => (config_dir, data_dir),
+            _ => crate::health::layout_from_browser_db(&browser_db),
+        };
+        crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
+    })
+    .await
+    {
+        Ok(detail) => Json(detail).into_response(),
+        Err(_) => problem::internal(),
+    }
+}
+
 pub(super) async fn exchange(
     State(state): State<HostState>,
     headers: HeaderMap,

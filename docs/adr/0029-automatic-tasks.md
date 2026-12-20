@@ -102,3 +102,14 @@ Telegram's servers; switching it on is the owner's choice, made once for every a
 Other endings of a board-started task keep the one-line notice; tasks started by hand send nothing.
 An attempt already announced by its one-line notice is never sent as a result later; an answer
 that ended while results were off and was not yet announced is sent once they are on.
+
+## Amendment (2026-12-20): results are requested per task
+
+The owner chose (2026-12-19) to receive a result only for a task where he asked for it, rather
+than for every automatic task. The global `notify.results` switch is removed (a file that still
+holds it is refused, naming it). A task carries a result request, stored with it
+(`task_result_request`, migration 23), set either by the Coordinator's `task_create` with
+`send_result: true`, which its instructions allow only on the owner's own words in that
+conversation (and which unattended turns cannot call), or by a workflow's `task.create` with the
+literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
+text answer sends its result whoever started it; every other answer stays in the web app.

@@ -619,6 +619,7 @@ fn build_task(
             .and_then(Value::as_object)
             .is_some_and(|waiting| waiting.values().any(reads_event));
     let auto_start = create.get("start").and_then(Value::as_str) == Some("auto");
+    let result_request = create.get("send_result").and_then(Value::as_str) == Some("telegram");
     let node = step.get("id")?.as_str()?;
     let task_id = format!("run:{}:{node}:{iteration}", origin.run_id);
     let creator = Creator::Workflow {
@@ -660,6 +661,7 @@ fn build_task(
             creator,
             coordinator: COORDINATOR.into(),
             incident: None,
+            result_request,
         },
         external_text,
         auto_start,

@@ -318,7 +318,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 22);
+    assert_eq!(latest, 23);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -335,6 +335,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
         "dispatcher_reservation",
         "waiting_task_key",
         "task_auto_start",
+        "task_result_request",
         "seen_key",
         "change_log",
     ];
@@ -830,6 +831,11 @@ fn version_22_adds_the_finished_sequence_index_and_keeps_every_earlier_row() {
         .iter()
         .position(|m| m.version == 21)
         .expect("migration 21 is registered");
+    let twenty_two = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 22)
+        .expect("migration 22 is registered");
+    assert_eq!(MIGRATIONS[twenty_two].version, 22);
     apply(&mut db, &path, &MIGRATIONS[..=twenty_one]).unwrap();
     db.execute_batch(
         "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
@@ -859,7 +865,7 @@ fn version_22_adds_the_finished_sequence_index_and_keeps_every_earlier_row() {
     };
     assert!(!index_exists(&db));
 
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_two]).unwrap();
     assert_eq!(version(&db), 22);
     assert_eq!(snapshot(&db), before);
     assert!(index_exists(&db));
@@ -874,7 +880,7 @@ fn version_22_adds_the_finished_sequence_index_and_keeps_every_earlier_row() {
 
     drop(db);
     let mut reopened = open_writer(&path).unwrap();
-    migrate(&mut reopened, &path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=twenty_two]).unwrap();
     assert_eq!(version(&reopened), 22);
     assert_eq!(snapshot(&reopened), before);
     assert!(!sidecar(&path, ".migration-in-progress").exists());
@@ -913,6 +919,10 @@ fn version_22_keeps_kv_entries_through_the_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let mut db = open_writer(&path).unwrap();
+    let twenty_two = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 22)
+        .expect("migration 22 is registered");
     apply(&mut db, &path, &MIGRATIONS[..21]).unwrap();
     assert_eq!(version(&db), 21);
     db.execute(
@@ -920,12 +930,106 @@ fn version_22_keeps_kv_entries_through_the_upgrade() {
         [],
     )
     .unwrap();
-    apply(&mut db, &path, MIGRATIONS).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_two]).unwrap();
     assert_eq!(version(&db), 22);
     assert_eq!(
         db.query_row("SELECT value FROM kv_entry WHERE key='k'", [], |r| r
             .get::<_, String>(0))
             .unwrap(),
         "z"
+    );
+}
+
+// Given a home at version 22 holding a workflow, its task marks and a legacy task
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 23 adds only the empty result-request table, every earlier row is
+//   byte-identical, the pre-upgrade backup still reads as version 22 with the same rows, the
+//   second run changes nothing, no foreign key is broken, and the new table refuses an absent
+//   task, a non-text id and a duplicate
+#[test]
+fn version_23_adds_an_empty_result_request_table_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let twenty_two = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 22)
+        .expect("migration 22 is registered");
+    let twenty_three = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 23)
+        .expect("migration 23 is registered");
+    assert_eq!(MIGRATIONS[twenty_three].version, 23);
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_two]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'parallel', 'enabled', 1);
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
+           VALUES ('legacy-task','Facture','','task','factures','todo','persona','shopper','workflow','budget','[]','[]');
+         INSERT INTO task_external_text(task_id) VALUES ('legacy-task');
+         INSERT INTO task_auto_start(task_id) VALUES ('legacy-task');",
+    )
+    .unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            rows(db, "SELECT * FROM workflow ORDER BY id"),
+            rows(db, "SELECT * FROM task ORDER BY id"),
+            rows(db, "SELECT * FROM task_external_text ORDER BY task_id"),
+            rows(db, "SELECT * FROM task_auto_start ORDER BY task_id"),
+        ]
+    };
+    let before = snapshot(&db);
+
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_three]).unwrap();
+    assert_eq!(version(&db), 23);
+    assert_eq!(snapshot(&db), before);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_result_request", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let backup_path = sidecar(&path, ".pre-migration-22-to-23.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 22);
+    assert_eq!(snapshot(&backup), before);
+    assert!(backup.prepare("SELECT 1 FROM task_result_request").is_err());
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=twenty_three]).unwrap();
+    assert_eq!(version(&reopened), 23);
+    assert_eq!(snapshot(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    for refused in [
+        "INSERT INTO task_result_request(task_id) VALUES ('absent')",
+        "INSERT INTO task_result_request(task_id) VALUES (1)",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+    reopened
+        .execute(
+            "INSERT INTO task_result_request(task_id) VALUES ('legacy-task')",
+            [],
+        )
+        .unwrap();
+    assert!(
+        reopened
+            .execute(
+                "INSERT INTO task_result_request(task_id) VALUES ('legacy-task')",
+                [],
+            )
+            .is_err()
     );
 }

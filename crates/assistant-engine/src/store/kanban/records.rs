@@ -42,6 +42,8 @@ pub(in crate::store) struct CheckedTask {
     external_text: bool,
     /// The task's workflow asked for an automatic start.
     auto_start: bool,
+    /// The task's creation asked for its result to be sent to the owner on Telegram.
+    result_request: bool,
 }
 
 impl CheckedTask {
@@ -58,6 +60,7 @@ pub(in crate::store) fn check_task(
     external_text: bool,
     auto_start: bool,
 ) -> Result<CheckedTask, CreateResult> {
+    let result_request = input.result_request;
     let task = input.task;
     if task.creator != input.creator
         || !may_create(
@@ -144,6 +147,7 @@ pub(in crate::store) fn check_task(
         incident_generation,
         external_text,
         auto_start,
+        result_request,
     })
 }
 
@@ -162,6 +166,7 @@ pub(in crate::store) fn insert_task(
         incident_generation,
         external_text,
         auto_start,
+        result_request,
     } = checked;
     if tx
         .query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(()))
@@ -212,6 +217,12 @@ pub(in crate::store) fn insert_task(
     if *auto_start {
         tx.execute(
             "INSERT INTO task_auto_start(task_id) VALUES (?1)",
+            [&task.id],
+        )?;
+    }
+    if *result_request {
+        tx.execute(
+            "INSERT INTO task_result_request(task_id) VALUES (?1)",
             [&task.id],
         )?;
     }

@@ -707,6 +707,20 @@ describe("Automatic task reporting", () => {
     expect(line.textContent).toBe("Lancement automatique : désactivé pour ce persona")
     expect(within(line).getByRole("link", { name: "désactivé pour ce persona" }).getAttribute("href")).toBe("#personas/budget")
   })
+
+  it("shows the requested Telegram result on a task's detail only when asked", async () => {
+    const tasks = host()
+    const marked = t("t-asked", { title: "Tâche avec résultat demandé", result_request: true })
+    const plain = t("t-plain-result", { title: "Tâche sans résultat demandé" })
+    tasks.push(marked, plain)
+    await open(`taches/${marked.id}`)
+    await screen.findByRole("heading", { level: 1, name: marked.title })
+    const line = document.querySelector<HTMLElement>('[data-section="result-request"]')!
+    expect(line.textContent).toBe("Résultat demandé sur Telegram")
+    await go(`taches/${plain.id}`)
+    await screen.findByRole("heading", { level: 1, name: plain.title })
+    expect(document.querySelector('[data-section="result-request"]')).toBeNull()
+  })
 })
 
 describe("Explicit task launch", () => {

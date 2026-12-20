@@ -47,6 +47,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
         creator: Creator::Owner,
         coordinator: "coord".into(),
         incident: None,
+        result_request: false,
     };
     assert_eq!(
         store.create_task(input.clone()).await.unwrap(),
@@ -69,7 +70,8 @@ async fn task_create_load_round_trip_and_incident_identity() {
                 task: forged,
                 creator: Creator::Owner,
                 coordinator: "coord".into(),
-                incident: None
+                incident: None,
+                result_request: false,
             })
             .await
             .unwrap(),
@@ -83,7 +85,8 @@ async fn task_create_load_round_trip_and_incident_identity() {
                 task: denied,
                 creator: Creator::Owner,
                 coordinator: "coord".into(),
-                incident: None
+                incident: None,
+                result_request: false,
             })
             .await
             .unwrap(),
@@ -113,6 +116,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
         creator: Creator::Watchdog,
         coordinator: "coord".into(),
         incident: Some(incident.clone()),
+        result_request: false,
     };
     assert_eq!(
         store.create_task(build("incident-1")).await.unwrap(),
@@ -572,7 +576,8 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
                 task,
                 creator,
                 coordinator: "coord".into(),
-                incident: None
+                incident: None,
+                result_request: false,
             })
             .await
             .unwrap(),
@@ -612,6 +617,7 @@ fn delegated_input(id: &str) -> CreateTask {
         creator,
         coordinator: "coordinator".into(),
         incident: None,
+        result_request: false,
     }
 }
 

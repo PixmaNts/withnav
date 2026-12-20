@@ -83,6 +83,10 @@ pub struct TaskItem {
     /// The task's workflow asked for an automatic start; absent unless set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_start: bool,
+    /// The task's creation asked for its result to be sent to the owner on Telegram when it
+    /// ends done; absent unless set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub result_request: bool,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
 }
@@ -1008,6 +1012,7 @@ mod tests {
                 started_by: None,
                 board_start: None,
                 auto_start: false,
+                result_request: false,
                 revision: 3,
             },
             required_rights: vec![],
@@ -1046,6 +1051,25 @@ mod tests {
         assert_eq!(serde_json::to_value(&item).unwrap(), marked);
         let mut cleared = marked.clone();
         cleared["auto_start"] = json!(false);
+        let item: TaskItem = serde_json::from_value(cleared).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), base);
+    }
+
+    #[test]
+    fn task_item_serializes_the_result_request_only_when_set() {
+        let base = json!({
+            "id": "t", "title": "Pay EDF", "description": "", "kind": "task", "category": "bills",
+            "state": "todo", "assignee": {"kind": "owner"}, "creator": {"kind": "persona", "id": "coordinator"},
+            "provenance": "persona", "revision": 0
+        });
+        let item: TaskItem = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), base);
+        let mut marked = base.clone();
+        marked["result_request"] = json!(true);
+        let item: TaskItem = serde_json::from_value(marked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), marked);
+        let mut cleared = marked.clone();
+        cleared["result_request"] = json!(false);
         let item: TaskItem = serde_json::from_value(cleared).unwrap();
         assert_eq!(serde_json::to_value(&item).unwrap(), base);
     }

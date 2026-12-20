@@ -2694,6 +2694,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
                 category: "home".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             std::time::SystemTime::now(),
         )
@@ -3034,6 +3035,7 @@ async fn the_owner_schedules_missions_that_run_without_a_browser() {
                 category: "home".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             std::time::SystemTime::now(),
         )
@@ -3221,10 +3223,10 @@ async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the
         "a root parked before publication has no runtime"
     );
     tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::timeout(Duration::from_secs(1), turn)
-        .await
-        .expect("the mission turn did not finish after its opening deadline")
-        .unwrap();
+    // Awaited without a timeout: with the clock paused, tokio jumps to the next timer whenever
+    // the runtime waits on a blocking database call, so any timeout here fired under machine load
+    // (seen twice on 2026-12-19/20 while other builds ran) although the turn was finishing.
+    turn.await.unwrap();
     let listed = json_body(host.read("/api/v1/tasks").await).await;
     let id = listed["items"][0]["id"].as_str().unwrap();
     let task = host.task_detail(id).await;
@@ -4090,6 +4092,25 @@ impl Host {
         .await
         .to_string()
     }
+}
+
+// Given telegram.json still carrying the removed notify.results switch, and a token
+// When the host builds its Telegram channel
+// Then the file is refused with a message naming notify.results and the per-task rule
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_telegram_file_with_the_removed_results_switch_is_refused_naming_it() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "results": true}}));
+    let error = host
+        .personas
+        .telegram_at(Some(BOT_TOKEN.into()), &bot.server.uri(), Duration::ZERO)
+        .unwrap_err();
+    assert!(error.contains("notify.results"), "{error}");
+    assert!(error.contains("send_result"), "{error}");
+    assert_eq!(bot.requests().await, 0);
+    host.personas.close().await;
 }
 
 // Given a fake Bot API and a scripted model, and no telegram.json
@@ -5657,6 +5678,12 @@ async fn failures_are_not_announced_unless_the_file_turns_notify_on() {
 impl Host {
     /// Creates a todo task `title` for Budget as the owner; returns its id.
     async fn budget_todo(&self, title: &str) -> String {
+        self.budget_todo_marked(title, false).await
+    }
+
+    /// Creates a todo task `title` for Budget as the owner, asking for its result on Telegram
+    /// when `result_request` is set; returns its id.
+    async fn budget_todo_marked(&self, title: &str, result_request: bool) -> String {
         self.engine
             .create_owner_task(
                 assistant_engine::NewTask {
@@ -5665,6 +5692,7 @@ impl Host {
                     category: "test".into(),
                     due_at: None,
                     assignee: "persona:budget".into(),
+                    result_request,
                 },
                 SystemTime::now(),
             )
@@ -5677,7 +5705,21 @@ impl Host {
     /// Creates a todo task `title` for Budget and has one automatic claim start it; returns its
     /// id, the claim lock and its generation.
     async fn board_started_task(&self, title: &str) -> (String, String, u64) {
-        let id = self.budget_todo(title).await;
+        self.board_started_task_with(title, false).await
+    }
+
+    /// A task asking for its result on Telegram that one automatic claim starts; returns its
+    /// id, the claim lock and its generation.
+    async fn board_started_marked_task(&self, title: &str) -> (String, String, u64) {
+        self.board_started_task_with(title, true).await
+    }
+
+    async fn board_started_task_with(
+        &self,
+        title: &str,
+        result_request: bool,
+    ) -> (String, String, u64) {
+        let id = self.budget_todo_marked(title, result_request).await;
         let (lock, started) = self
             .engine
             .claim_auto_task(
@@ -5716,6 +5758,12 @@ impl Host {
 
     /// Claims the todo task `id` by hand for Budget and closes it done.
     async fn finish_manual_task(&self, id: &str, revision: u64) {
+        self.finish_manual_task_with(id, revision, "manual answer")
+            .await;
+    }
+
+    /// Claims the todo task `id` by hand for Budget and closes it done with `answer`.
+    async fn finish_manual_task_with(&self, id: &str, revision: u64, answer: &str) {
         let (lock, started) = self
             .engine
             .claim_owner_task(id, revision, "budget", "manual", Duration::from_secs(60))
@@ -5729,7 +5777,7 @@ impl Host {
                 &lock,
                 started.generation,
                 assistant_engine::DelegationEnd::Done {
-                    answer: "manual answer".into(),
+                    answer: answer.into(),
                     evidence: vec!["conversation:budget/manual".into()],
                 },
             )
@@ -5762,6 +5810,8 @@ async fn an_automatic_task_ending_done_is_announced_once_without_its_result() {
     );
     assert!(!sent[0].contains("SECRET"), "{sent:?}");
     assert!(!sent[0].contains("secret"), "{sent:?}");
+    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
+    assert!(!state.contains("SECRET"), "{state}");
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await.len(), 1, "announced once");
     host.personas.close().await;
@@ -5801,9 +5851,9 @@ async fn an_automatic_task_result_is_sent_once_as_its_own_message() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Pay the invoice").await;
+    let (id, lock, generation) = host.board_started_marked_task("Pay the invoice").await;
     let answer = "Première ligne\nDeuxième ligne\nTroisième ligne";
     host.finish_board_task(&id, &lock, generation, answer).await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -5830,9 +5880,9 @@ async fn an_automatic_task_result_links_the_web_app_when_configured() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
                                "web_url": "https://assistant.example/",
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Pay the invoice").await;
+    let (id, lock, generation) = host.board_started_marked_task("Pay the invoice").await;
     host.finish_board_task(&id, &lock, generation, "first line\nsecond line")
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -5855,9 +5905,9 @@ async fn an_automatic_task_result_clips_a_long_answer() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Long task").await;
+    let (id, lock, generation) = host.board_started_marked_task("Long task").await;
     host.finish_board_task(&id, &lock, generation, &"y".repeat(2000))
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -5880,9 +5930,9 @@ async fn an_automatic_task_result_drops_control_characters_but_keeps_line_breaks
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Cleaned task").await;
+    let (id, lock, generation) = host.board_started_marked_task("Cleaned task").await;
     host.finish_board_task(&id, &lock, generation, "ligne un\r\nligne\tdeux\u{7}\nfin")
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -5895,7 +5945,44 @@ async fn an_automatic_task_result_drops_control_characters_but_keeps_line_breaks
     host.personas.close().await;
 }
 
-// Given notify on with results, a task the owner started by hand and ended done with an answer
+// Given notify on, a marked task the owner started by hand and ended done with an answer
+// When the channel polls, then polls again
+// Then one result message carries the persona, the title and the answer, the state keys it by
+//   the attempt's last lock generation, and it is not sent again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_hand_started_task_sends_its_result_once() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let manual = host.budget_todo_marked("Asked task", true).await;
+    host.finish_manual_task_with(&manual, 0, "the asked answer")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(
+        sent,
+        [format!(
+            "budget — Asked task\n\nthe asked answer\n\nvoir la fiche dans l'application ({manual})"
+        )]
+    );
+    assert!(!sent[0].contains("finished"), "{sent:?}");
+    let state = host.state();
+    assert_eq!(
+        state["notified"],
+        json!([
+            format!("task-result:{manual}:1"),
+            format!("task-end:{manual}:1")
+        ]),
+        "{state}"
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "sent once");
+    host.personas.close().await;
+}
+
+// Given notify on, an unmarked task the owner started by hand and ended done with an answer
 // When the channel polls
 // Then nothing is sent
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5903,7 +5990,7 @@ async fn a_hand_started_done_task_sends_no_result() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let manual = host.budget_todo("Manual task").await;
     host.finish_manual_task(&manual, 0).await;
@@ -5912,17 +5999,17 @@ async fn a_hand_started_done_task_sends_no_result() {
     host.personas.close().await;
 }
 
-// Given notify on with results, a board-started task that ended blocked with a reason
+// Given notify on, a marked board-started task that ended blocked with a reason
 // When the channel polls
-// Then only the usual finished line is sent
+// Then no result is sent and only the usual finished line is
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_blocked_board_task_keeps_its_finished_line_only() {
+async fn a_blocked_marked_board_task_keeps_its_finished_line_only() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Blocked task").await;
+    let (id, lock, generation) = host.board_started_marked_task("Blocked task").await;
     let ended = host
         .engine
         .close_delegated_task(
@@ -5946,32 +6033,6 @@ async fn a_blocked_board_task_keeps_its_finished_line_only() {
     host.personas.close().await;
 }
 
-// Given notify on with results explicitly false, a board-started task ended done with a secret
-//   answer
-// When the channel polls
-// Then the usual finished line alone is sent and the answer is in neither a message nor the state
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn results_off_keeps_the_finished_line_without_the_answer() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": false, "max_per_hour": 5}}));
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Hidden result").await;
-    host.finish_board_task(&id, &lock, generation, "SECRET ANSWER")
-        .await;
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let sent = bot.sent().await;
-    assert_eq!(
-        sent,
-        ["budget finished: Hidden result (done); see the task in the web app."]
-    );
-    assert!(!sent[0].contains("SECRET"), "{sent:?}");
-    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
-    assert!(!state.contains("SECRET"), "{state}");
-    host.personas.close().await;
-}
-
 // Given notify on with results and one message an hour, two board-started tasks ended done with
 //   answers, one older than the other
 // When the channel polls, polls again within the hour, then polls after the hour is free again
@@ -5981,12 +6042,12 @@ async fn a_result_waits_for_the_hourly_budget_oldest_first() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 1}}));
+                               "notify": {"enabled": true, "max_per_hour": 1}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (first, lock, generation) = host.board_started_task("First task").await;
+    let (first, lock, generation) = host.board_started_marked_task("First task").await;
     host.finish_board_task(&first, &lock, generation, "first answer")
         .await;
-    let (second, lock, generation) = host.board_started_task("Second task").await;
+    let (second, lock, generation) = host.board_started_marked_task("Second task").await;
     host.finish_board_task(&second, &lock, generation, "second answer")
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -6020,66 +6081,13 @@ async fn a_result_ended_before_notifications_were_first_on_is_not_sent() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "notify": {"enabled": true, "results": true, "max_per_hour": 5}}));
-    let (id, lock, generation) = host.board_started_task("Old result").await;
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    let (id, lock, generation) = host.board_started_marked_task("Old result").await;
     host.finish_board_task(&id, &lock, generation, "old answer")
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
-    host.personas.close().await;
-}
-
-// Given notify on with results off and a board-started task ended done with a secret answer
-//   when the channel first polls, so its ending is seeded as already seen
-// When results are switched on and the channel polls
-// Then nothing is sent: enabling results never exports old answers
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enabling_results_does_not_export_previously_seen_answers() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    let configure = |results: bool| {
-        host.telegram_file(&json!({
-            "owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-            "notify": {"enabled": true, "results": results}
-        }));
-    };
-    configure(false);
-    let (id, lock, generation) = host.board_started_task("Old").await;
-    host.finish_board_task(&id, &lock, generation, "PRIVATE")
-        .await;
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    configure(true);
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    assert!(bot.sent().await.is_empty());
-    host.personas.close().await;
-}
-
-// Given notify on with results on, a board-started task ended done whose result was sent
-// When results are switched off and the channel polls
-// Then no finished line is sent for that attempt
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn disabling_results_does_not_announce_a_sent_result_line() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    let configure = |results: bool| {
-        host.telegram_file(&json!({
-            "owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-            "notify": {"enabled": true, "results": results}
-        }));
-    };
-    configure(true);
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let (id, lock, generation) = host.board_started_task("Answered").await;
-    host.finish_board_task(&id, &lock, generation, "the answer")
-        .await;
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    assert_eq!(bot.sent().await.len(), 1);
-    configure(false);
-    host.notifying_channel(&bot).poll_once().await.unwrap();
-    let sent = bot.sent().await;
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(!sent.iter().any(|m| m.contains("finished")), "{sent:?}");
     host.personas.close().await;
 }
 

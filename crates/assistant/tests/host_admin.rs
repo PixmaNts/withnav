@@ -873,7 +873,7 @@ async fn settings_round_trip_writes_assistant_json_without_creating_telegram_jso
     assert_eq!(second["auto_tasks"], saved["auto_tasks"]);
 }
 
-// Given a home whose telegram.json opts in with notify.results and a web_url, and whose
+// Given a home whose telegram.json sets notify and a web_url, and whose
 //   assistant.json moves the persona roots
 // When the owner reads the settings, then writes new Telegram settings and bounds
 // Then the defaults show first, the write updates only the fields it owns, keeps the other
@@ -893,7 +893,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
         serde_json::to_vec_pretty(&json!({
             "owner_user_id": 7,
             "chat_id": 7,
-            "notify": {"enabled": false, "max_per_hour": 3, "results": true},
+            "notify": {"enabled": false, "max_per_hour": 3},
             "web_url": "https://old.example/"
         }))
         .unwrap(),
@@ -957,7 +957,6 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
     assert_eq!(telegram["chat_id"], json!(7));
     assert_eq!(telegram["notify"]["enabled"], json!(true));
     assert_eq!(telegram["notify"]["max_per_hour"], json!(12));
-    assert_eq!(telegram["notify"]["results"], json!(true));
     assert_eq!(telegram["web_url"], json!("https://assistant.example"));
     assert_eq!(telegram["quiet_start"], json!("21:30"));
     assert_eq!(telegram["quiet_end"], json!("07:15"));
@@ -974,7 +973,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
     let parsed = assistant::telegram::config(&home.dirs().config_dir)
         .unwrap()
         .unwrap();
-    assert!(parsed.notify.enabled && parsed.notify.results);
+    assert!(parsed.notify.enabled);
     assert_eq!(parsed.notify.max_per_hour, 12);
     assert_eq!(parsed.web_url.as_deref(), Some("https://assistant.example"));
     let configured = home.dirs().configured().unwrap();

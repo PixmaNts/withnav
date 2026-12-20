@@ -712,7 +712,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
     "chat_id": -1001234567890,
     "topics": {"3": "budget", "5": "ops", "7": "shopper"}
   },
-  "notify": {"enabled": true, "max_per_hour": 6, "results": false},
+  "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://assistant.example"
 }
 ```
@@ -728,9 +728,8 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   extraction) is refused at start, naming the topic and the personas that run. The General topic
   has no id of its own and is always the Coordinator's; it need not be listed.
 - `notify`: notifications to the owner's private chat, off unless `"enabled": true`.
-  `max_per_hour` (1 to 60, default 6) bounds the messages per hour. `results` (default `false`)
-  also sends the answer of a task the board started and that ended `done` (see below): its text
-  then goes through Telegram's servers.
+  `max_per_hour` (1 to 60, default 6) bounds the messages per hour. (A task's answer is sent only
+  for a task that asked for it, see below; the former `results` switch is refused.)
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
   characters), optional; when set,
   a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
@@ -781,8 +780,10 @@ the failure episode), and when
 a task the board started ends
 (`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
 characters, never its result or data; with `web_url`, the line ends with the task's link instead).
-With `results` on, a board-started task that ended `done` with a text answer sends instead a
-message of its own: `<persona> — <title>`, the answer (control characters removed except line
+A task whose result the owner asked for (the Coordinator's `task_create` with `send_result`,
+set only on the owner's own words, or a workflow's `task.create` with `"send_result":
+"telegram"`, shown on the approval card) that ended `done` with a text answer sends, whoever
+started it, a message of its own instead of the line: `<persona> — <title>`, the answer (control characters removed except line
 breaks, clipped to 1 500 characters, then « … (suite dans l'application) »), and the task's link
 or « voir la fiche dans l'application (<task id>) »; each such message counts against
 `max_per_hour`, and results wait their turn when the hour's budget is spent. An attempt started by the board is recorded in the task's

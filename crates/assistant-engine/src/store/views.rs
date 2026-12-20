@@ -29,7 +29,7 @@ pub(crate) struct CardFilter {
 // The creation sequence is the row id. Tasks and cards are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
-const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation";
+const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation,EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
 const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition,bv.definition";
 /// A change card's change and the version it proposes, joined on that exact version; the base
 /// version's definition is joined for a modification's card.
@@ -63,21 +63,31 @@ pub(crate) struct CardRecord {
 }
 
 impl Store {
-    /// Terminal tasks whose last attempt was started by the board (its evidence holds
-    /// `start:board:<last_lock_generation>`), newest created first, at most `limit`. The state
-    /// and mark filters run before the limit, so a task created long ago that ends now is not
-    /// pushed out by newer tasks; the table records no ended instant, so creation order is the
-    /// only available order.
-    pub(crate) fn terminal_board_tasks(&self, limit: u32) -> Result<Vec<TaskItem>, StoreError> {
+    /// Terminal tasks a Telegram notification may tell the owner about: the tasks whose last
+    /// attempt was started by the board (its evidence holds `start:board:<last_lock_generation>`)
+    /// and the tasks whose creation asked for their result on Telegram, newest created first,
+    /// at most `limit`, each with the lock generation of its last attempt. The state and mark
+    /// filters run before the limit, so a task created long ago that ends now is not pushed out
+    /// by newer tasks; the table records no ended instant, so creation order is the only
+    /// available order.
+    pub(crate) fn terminal_notice_tasks(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
             tx.prepare(&format!(
                 "SELECT {TASK_COLUMNS} FROM task
                  WHERE state IN ('done','blocked','failure','cancelled')
-                   AND EXISTS(SELECT 1 FROM json_each(task.evidence) entry
-                              WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                   AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
+                               WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                        OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id))
                  ORDER BY rowid DESC LIMIT ?1"
             ))?
-            .query_map([i64::from(limit)], task_item)?
+            .query_map([i64::from(limit)], |row| {
+                let generation = u64::try_from(row.get::<_, i64>(27)?)
+                    .map_err(|_| invalid(27, "negative lock generation"))?;
+                Ok((task_item(row)?, generation))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })
     }
@@ -310,6 +320,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         started_by,
         board_start,
         auto_start: row.get(26)?,
+        result_request: row.get(28)?,
         revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
     })
 }

@@ -761,6 +761,7 @@ async fn a_pause_preview_names_one_sentence_per_trigger() {
                 category: "divers".into(),
                 due_at: None,
                 assignee: "owner".into(),
+                result_request: false,
             },
             SystemTime::now(),
         )

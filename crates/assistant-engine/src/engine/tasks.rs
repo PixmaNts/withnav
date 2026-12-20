@@ -42,6 +42,8 @@ pub struct NewTask {
     pub due_at: Option<String>,
     /// `owner` or `persona:<id>`. A task nobody is assigned to is never created this way.
     pub assignee: String,
+    /// The owner asked for this task's result to be sent on Telegram when it ends done.
+    pub result_request: bool,
 }
 
 /// A new task's fields after every creation check passed, before an id is drawn.
@@ -52,6 +54,7 @@ pub(super) struct NewTaskFields {
     category: String,
     due_at_ms: Option<i64>,
     assignee: Assignee,
+    result_request: bool,
 }
 
 impl NewTaskFields {
@@ -236,6 +239,7 @@ impl Engine {
             category: category.to_owned(),
             due_at_ms,
             assignee,
+            result_request: task.result_request,
         })
     }
 
@@ -250,6 +254,7 @@ impl Engine {
             creator: creator.clone(),
             coordinator: COORDINATOR.into(),
             incident: None,
+            result_request: fields.result_request,
         }
     }
 }

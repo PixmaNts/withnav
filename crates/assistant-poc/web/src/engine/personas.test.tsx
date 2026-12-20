@@ -277,11 +277,72 @@ describe("Personas", () => {
     host({ override: (c) => (c.method === "PUT" ? { status: 422, body: { status: 422, code: "definition_invalid", title: "x", errors: [{ code: "definition_invalid", path: "/auto_tasks_per_hour", message: "auto_tasks_per_hour must be an integer from 1 to 100" }] } } : undefined) })
     await open("personas/shopper")
     const hourly = await screen.findByLabelText("Tâches par heure")
-    fireEvent.change(hourly, { target: { value: "101" } })
+    fireEvent.change(hourly, { target: { value: "3" } })
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(screen.getByRole("alert").textContent).toMatch(/Modification refusée\/auto_tasks_per_hour : auto_tasks_per_hour must be an integer from 1 to 100/)
+    expect(screen.getAllByRole("alert").map((el) => el.textContent).join(" ")).toMatch(/Modification refusée\/auto_tasks_per_hour : auto_tasks_per_hour must be an integer from 1 to 100/)
     expect(screen.getByRole("heading", { name: "Tâches automatiques" }).closest("section")!.dataset.invalid).toBe("true")
+  })
+
+  it.each([
+    ["Tâches simultanées", "auto_tasks_concurrent"],
+    ["Tâches par heure", "auto_tasks_per_hour"],
+  ] as const)("keeps a malformed %s input out of an unrelated save and lets it be corrected or cleared", async (label, field) => {
+    host({
+      view: (persona, rev) => viewOf(persona, rev, {
+        auto_tasks_concurrent: field === "auto_tasks_concurrent" ? 1 : null,
+        auto_tasks_per_hour: field === "auto_tasks_per_hour" ? 1 : null,
+      }),
+    })
+    await open("personas/shopper")
+    const input = await screen.findByLabelText(label) as HTMLInputElement
+    expect(input.value).toBe("1")
+    Object.defineProperty(input, "validity", { configurable: true, value: { badInput: true, valid: false } })
+    fireEvent.change(input, { target: { value: "" } })
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+    expect(screen.getAllByRole("alert").some((el) => /entier de 1 à 100/.test(el.textContent ?? ""))).toBe(true)
+    fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: "Aide aux achats" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(puts()).toHaveLength(0)
+    // Correcting the malformed input to a valid integer saves it.
+    Object.defineProperty(input, "validity", { configurable: true, value: { badInput: false, valid: true } })
+    fireEvent.change(input, { target: { value: "2" } })
+    expect(input.getAttribute("aria-invalid")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(puts()).toHaveLength(1)
+    expect(lastEdit()[field]).toBe(2)
+    // A genuine blank inherits the shared default.
+    fireEvent.change(input, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(puts()).toHaveLength(2)
+    expect(lastEdit()[field]).toBeNull()
+  })
+
+  it.each([
+    ["Tâches simultanées", "auto_tasks_concurrent"],
+    ["Tâches par heure", "auto_tasks_per_hour"],
+  ] as const)("refuses %s values outside whole 1 to 100 without writing", async (label, field) => {
+    host()
+    await open("personas/shopper")
+    const input = await screen.findByLabelText(label) as HTMLInputElement
+    for (const bad of ["0", "101", "1.5", "-1"]) {
+      fireEvent.change(input, { target: { value: bad } })
+      expect(input.getAttribute("aria-invalid")).toBe("true")
+      expect(screen.getAllByRole("alert").some((el) => /entier de 1 à 100/.test(el.textContent ?? ""))).toBe(true)
+      fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: `Aide ${bad}` } })
+      fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+      await settle()
+      expect(puts()).toHaveLength(0)
+    }
+    fireEvent.change(input, { target: { value: "1" } })
+    expect(input.getAttribute("aria-invalid")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(puts()).toHaveLength(1)
+    expect(lastEdit()[field]).toBe(1)
   })
 
   it("edits the role with a preview, keeps the draft across personas, and saves it whole on its revision", async () => {

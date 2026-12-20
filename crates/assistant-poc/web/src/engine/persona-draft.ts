@@ -14,6 +14,8 @@ import type { DefinitionEdit, DefinitionField, DefinitionGroup, DefinitionServer
  */
 export type GroupDraft = { whole: boolean; granted: string[] }
 export type ServerDraft = { whole: boolean; tools: string[] }
+/** One optional numeric limit as the input holds it: blank inherits, invalid is distinct from blank. */
+export type LimitDraft = { text: string; invalid: boolean }
 export type Draft = {
   description: string
   role: string
@@ -24,8 +26,36 @@ export type Draft = {
   mcp: Record<string, ServerDraft>
   memory: boolean
   autoTasks: boolean
-  autoConcurrent: number | null
-  autoPerHour: number | null
+  autoConcurrent: LimitDraft
+  autoPerHour: LimitDraft
+}
+
+export const LIMIT_MESSAGE = "Saisissez un entier de 1 à 100, ou laissez vide pour hériter de la limite globale."
+
+export const limitOf = (value: number | null | undefined): LimitDraft => ({
+  text: value === null || value === undefined ? "" : String(value),
+  invalid: false,
+})
+
+/** The limit a draft sets: null inherits; `undefined` refuses an invalid or out-of-range value. */
+export function limitValue(limit: LimitDraft): number | null | undefined {
+  if (limit.invalid) return undefined
+  const text = limit.text.trim()
+  if (text === "") return null
+  if (!/^[0-9]+$/.test(text)) return undefined
+  const value = Number(text)
+  return Number.isInteger(value) && value >= 1 && value <= 100 ? value : undefined
+}
+
+/** Why a limit cannot be saved, or null when blank inherits or it is a whole number from 1 to 100. */
+export const limitError = (limit: LimitDraft): string | null =>
+  limitValue(limit) === undefined ? LIMIT_MESSAGE : null
+
+/** Reads a number input as a limit draft, keeping browser `badInput` distinct from a genuine blank. */
+export function readLimitInput(input: HTMLInputElement): LimitDraft {
+  const text = input.value
+  if (input.validity?.badInput === true) return { text, invalid: true }
+  return { text, invalid: limitValue({ text, invalid: false }) === undefined }
 }
 
 const available = (g: DefinitionGroup) => g.tools.filter((t) => t.available).map((t) => t.name)
@@ -41,7 +71,7 @@ export function draftOf(view: DefinitionView): Draft {
   return {
     description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp,
     memory: view.memory === true, autoTasks: view.auto_tasks === true,
-    autoConcurrent: view.auto_tasks_concurrent ?? null, autoPerHour: view.auto_tasks_per_hour ?? null,
+    autoConcurrent: limitOf(view.auto_tasks_concurrent), autoPerHour: limitOf(view.auto_tasks_per_hour),
   }
 }
 
@@ -150,8 +180,8 @@ export function changed(base: Draft, d: Draft): DefinitionField[] {
   if ((d.root ?? null) !== (base.root ?? null)) out.push("root")
   if (d.memory !== base.memory) out.push("memory")
   if (d.autoTasks !== base.autoTasks) out.push("auto_tasks")
-  if ((d.autoConcurrent ?? null) !== (base.autoConcurrent ?? null)) out.push("auto_tasks_concurrent")
-  if ((d.autoPerHour ?? null) !== (base.autoPerHour ?? null)) out.push("auto_tasks_per_hour")
+  if (d.autoConcurrent.text !== base.autoConcurrent.text || d.autoConcurrent.invalid !== base.autoConcurrent.invalid) out.push("auto_tasks_concurrent")
+  if (d.autoPerHour.text !== base.autoPerHour.text || d.autoPerHour.invalid !== base.autoPerHour.invalid) out.push("auto_tasks_per_hour")
   return out
 }
 
@@ -169,6 +199,9 @@ export function mcpAdds(base: Draft, d: Draft): boolean {
 
 /** The whole edit the server wants: every group once, in its order, and each server granted whole or by name. */
 export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
+  const concurrent = limitValue(d.autoConcurrent)
+  const perHour = limitValue(d.autoPerHour)
+  if (concurrent === undefined || perHour === undefined) throw new Error("invalid automatic task limit")
   return {
     revision: view.revision,
     description: d.description,
@@ -189,8 +222,8 @@ export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
     ...(d.memory !== (view.memory === true) ? { memory: d.memory } : {}),
     // The same rule for automatic tasks and their per-persona limits; null clears a limit.
     ...(d.autoTasks !== (view.auto_tasks === true) ? { auto_tasks: d.autoTasks } : {}),
-    ...((d.autoConcurrent ?? null) !== (view.auto_tasks_concurrent ?? null) ? { auto_tasks_concurrent: d.autoConcurrent } : {}),
-    ...((d.autoPerHour ?? null) !== (view.auto_tasks_per_hour ?? null) ? { auto_tasks_per_hour: d.autoPerHour } : {}),
+    ...(concurrent !== (view.auto_tasks_concurrent ?? null) ? { auto_tasks_concurrent: concurrent } : {}),
+    ...(perHour !== (view.auto_tasks_per_hour ?? null) ? { auto_tasks_per_hour: perHour } : {}),
   }
 }
 

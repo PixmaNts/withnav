@@ -259,21 +259,23 @@ pub struct DefinitionEdit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tasks: Option<bool>,
     /// Sets the persona's concurrent automatic-task limit; `null` inherits the global default,
-    /// absent keeps it as it is.
+    /// absent keeps it as it is. A signed integer is read so negatives reach the field's
+    /// range refusal instead of failing body deserialization.
     #[serde(
         default,
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub auto_tasks_concurrent: Option<Option<usize>>,
+    pub auto_tasks_concurrent: Option<Option<i64>>,
     /// Sets the persona's UTC-hour automatic-start limit; `null` inherits the global default,
-    /// absent keeps it as it is.
+    /// absent keeps it as it is. A signed integer is read so negatives reach the field's
+    /// range refusal instead of failing body deserialization.
     #[serde(
         default,
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub auto_tasks_per_hour: Option<Option<usize>>,
+    pub auto_tasks_per_hour: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1218,27 +1220,33 @@ fn edit_mcp(
 }
 
 /// The automatic-task limit an edit writes: absent keeps `before`; `null` inherits the shared
-/// default; a number must be an integer from 1 to [`crate::dirs::AUTO_TASK_BOUND_MAX`].
+/// default; a signed integer must fall from 1 to [`crate::dirs::AUTO_TASK_BOUND_MAX`] before
+/// conversion to `usize`.
 fn edit_auto_task_limit(
     field: &str,
-    edit: Option<Option<usize>>,
+    edit: Option<Option<i64>>,
     before: Option<usize>,
 ) -> Result<Option<usize>, EditError> {
+    let max = i64::try_from(crate::dirs::AUTO_TASK_BOUND_MAX).unwrap_or(i64::MAX);
     let limit = match edit {
-        Some(limit) => limit,
+        Some(None) => None,
+        Some(Some(value)) => {
+            let invalid = || {
+                EditError::invalid(
+                    field,
+                    format!(
+                        "{field} must be an integer from 1 to {}",
+                        crate::dirs::AUTO_TASK_BOUND_MAX
+                    ),
+                )
+            };
+            if !(1..=max).contains(&value) {
+                return Err(invalid());
+            }
+            Some(usize::try_from(value).map_err(|_| invalid())?)
+        }
         None => before,
     };
-    if let Some(value) = limit
-        && !(1..=crate::dirs::AUTO_TASK_BOUND_MAX).contains(&value)
-    {
-        return Err(EditError::invalid(
-            field,
-            format!(
-                "{field} must be an integer from 1 to {}",
-                crate::dirs::AUTO_TASK_BOUND_MAX
-            ),
-        ));
-    }
     Ok(limit)
 }
 

@@ -6,7 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
@@ -24,7 +24,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./pers
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import {
-  changed, draftOf, editOf, fieldsFr, groupState, mcpAdds, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
+  changed, draftOf, editOf, fieldsFr, groupState, limitError, mcpAdds, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
   type Draft, type GroupState, type ServerDraft,
 } from "./persona-draft"
 
@@ -238,6 +238,8 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
   const autoSwitch = useId()
   const autoConcurrentId = useId()
   const autoHourId = useId()
+  const autoConcurrentErrorId = useId()
+  const autoHourErrorId = useId()
   const refreshAutoStatus = useCallback(async () => {
     try {
       setAutoStatus(await getAutoTasks())
@@ -255,7 +257,9 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
     setAutoStatus(null)
     void refreshAutoStatus()
   }, [persona, refreshAutoStatus])
-  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({ ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" ? null : x.notice })), [persona])
+  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({
+    ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" || x.notice?.kind === "invalid" ? null : x.notice,
+  })), [persona])
 
   if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
   if (e.status === "error") return (
@@ -275,8 +279,30 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
     ? `En cours : ${autoEntry.running} sur ${concurrentLimit} · lancées cette heure : ${autoEntry.started_this_hour} sur ${hourlyLimit}${autoEntry.paused ? " · en pause" : ""}${autoEntry.served ? "" : " · non servi par cette instance"}`
     : null
   const invalidField = notice?.kind === "invalid" ? notice.field.replace(/^\//, "") : null
+  const concurrentError = limitError(draft.autoConcurrent)
+  const hourlyError = limitError(draft.autoPerHour)
+  const invalidLimit = concurrentError
+    ? { field: "auto_tasks_concurrent" as const, message: concurrentError }
+    : hourlyError
+      ? { field: "auto_tasks_per_hour" as const, message: hourlyError }
+      : null
+  const limitRefusal = (field: "auto_tasks_concurrent" | "auto_tasks_per_hour") => {
+    const local = field === "auto_tasks_concurrent" ? concurrentError : hourlyError
+    if (local) return local
+    return invalidField === field && notice?.kind === "invalid" ? notice.message : null
+  }
+  const concurrentRefusal = limitRefusal("auto_tasks_concurrent")
+  const hourlyRefusal = limitRefusal("auto_tasks_per_hour")
 
   const save = async () => {
+    if (invalidLimit) {
+      store.update(persona, (x) => ({
+        ...x,
+        saving: false,
+        notice: { kind: "invalid", field: `/${invalidLimit.field}`, message: invalidLimit.message },
+      }))
+      return
+    }
     store.update(persona, (x) => ({ ...x, saving: true }))
     // The definition and the memory are saved apart: what one refuses does not undo the other, and only what failed
     // stays to be saved again.
@@ -286,6 +312,7 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
     store.update(persona, (x) => ({ ...x, saving: false }))
   }
   const saveDefinition = async () => {
+    if (invalidLimit) return
     const mcpAdded = mcpAdds(base, draft)
     try {
       const saved = await putDefinition(persona, editOf(view, draft), onUnauthorized)
@@ -398,7 +425,7 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
           : <MemorySection persona={persona} enabled={draft.memory} onToggle={(memory) => edit((d) => ({ ...d, memory }))} onUnauthorized={onUnauthorized} />}
       </Section>
 
-      <Section id="pz-h-auto" title="Tâches automatiques" invalid={invalid === "auto_tasks"}>
+      <Section id="pz-h-auto" title="Tâches automatiques" invalid={invalid === "auto_tasks" || !!invalidLimit}>
         <div className="flex flex-wrap items-center gap-3">
           <Switch id={autoSwitch} checked={draft.autoTasks} onCheckedChange={(on) => edit((d) => ({ ...d, autoTasks: on === true }))} data-action="auto-tasks-toggle" />
           <label htmlFor={autoSwitch} className="font-medium">Tâches automatiques activées</label>
@@ -408,18 +435,20 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
           <Field>
             <FieldLabel htmlFor={autoConcurrentId}>Tâches simultanées</FieldLabel>
             <Input id={autoConcurrentId} data-limit="concurrent" type="number" min={1} max={100} step={1} inputMode="numeric"
-              value={draft.autoConcurrent === null ? "" : String(draft.autoConcurrent)} placeholder={autoStatus ? `Défaut : ${autoStatus.per_persona}` : "Défaut global"}
-              aria-invalid={invalidField === "auto_tasks_concurrent" || undefined}
-              onChange={(ev) => { const v = ev.currentTarget.value.trim(); edit((d) => ({ ...d, autoConcurrent: v === "" ? null : Number(v) })) }} />
+              value={draft.autoConcurrent.text} placeholder={autoStatus ? `Défaut : ${autoStatus.per_persona}` : "Défaut global"}
+              aria-invalid={!!concurrentRefusal || undefined} aria-describedby={concurrentRefusal ? autoConcurrentErrorId : undefined}
+              onChange={(ev) => { const next = readLimitInput(ev.currentTarget); edit((d) => ({ ...d, autoConcurrent: next })) }} />
             <FieldDescription>Nombre de tâches automatiques de ce persona en cours en même temps (1 à 100). Vide : la limite globale.</FieldDescription>
+            {concurrentRefusal && <FieldError id={autoConcurrentErrorId}>{concurrentRefusal}</FieldError>}
           </Field>
           <Field>
             <FieldLabel htmlFor={autoHourId}>Tâches par heure</FieldLabel>
             <Input id={autoHourId} data-limit="hourly" type="number" min={1} max={100} step={1} inputMode="numeric"
-              value={draft.autoPerHour === null ? "" : String(draft.autoPerHour)} placeholder={autoStatus ? `Défaut : ${autoStatus.per_hour}` : "Défaut global"}
-              aria-invalid={invalidField === "auto_tasks_per_hour" || undefined}
-              onChange={(ev) => { const v = ev.currentTarget.value.trim(); edit((d) => ({ ...d, autoPerHour: v === "" ? null : Number(v) })) }} />
+              value={draft.autoPerHour.text} placeholder={autoStatus ? `Défaut : ${autoStatus.per_hour}` : "Défaut global"}
+              aria-invalid={!!hourlyRefusal || undefined} aria-describedby={hourlyRefusal ? autoHourErrorId : undefined}
+              onChange={(ev) => { const next = readLimitInput(ev.currentTarget); edit((d) => ({ ...d, autoPerHour: next })) }} />
             <FieldDescription>Nombre de démarrages automatiques de ce persona dans l’heure UTC (1 à 100). Vide : la limite globale.</FieldDescription>
+            {hourlyRefusal && <FieldError id={autoHourErrorId}>{hourlyRefusal}</FieldError>}
           </Field>
         </div>
         <p className="m-0 text-meta text-muted-foreground">Ces limites sont propres à ce persona ; la limite totale en cours reste commune à tous les personas.</p>

@@ -2751,11 +2751,12 @@ async fn a_todo_task_after_the_hourly_bound_says_hourly_bound_and_is_not_claimed
     host.personas.close().await;
 }
 
-// Given the global defaults of 1 concurrent and 6 hourly starts, Budget allowed 2 concurrent
-//   and 3 hourly starts and Ops 1 concurrent and 1 hourly start, with held model replies
-// When the real automatic-task loop runs over two tasks for each persona
-// Then two Budget turns and one Ops turn run at once, the second Ops task is held as
-//   persona_busy, and GET /api/v1/auto-tasks reports each persona's resolved limits
+// Given global defaults of 2 concurrent and 9 hourly starts with a ceiling of 3, Budget allowed
+//   1 concurrent and 2 hourly starts, Ops inheriting the defaults, and held model replies
+// When the real automatic-task loop runs over three Budget tasks and one Ops task, then the
+//   owner clears Budget's concurrent limit
+// Then Budget's second task waits as persona_busy until the clear, the third then waits as
+//   total_bound, and GET /api/v1/auto-tasks reports each persona's resolved limits
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
     let provider = MockServer::start().await;
@@ -2770,41 +2771,56 @@ async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
         &[Persona::Coordinator, Persona::Budget, Persona::Ops],
         ServingSettings {
             assistant_json: Some(
-                json!({"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}}),
+                json!({"auto_tasks": {"per_persona": 2, "total": 3, "per_hour": 9}}),
             ),
             ..ServingSettings::default()
         },
         |roster| roster,
     )
     .await;
-    host.set_auto_limits("budget", Some(2), Some(3)).await;
-    host.set_auto_limits("ops", Some(1), Some(1)).await;
-    let budget_one = host.new_task("Budget one", "", "persona:budget").await;
-    let budget_two = host.new_task("Budget two", "", "persona:budget").await;
-    let ops_one = host.new_task("Ops one", "", "persona:ops").await;
-    let ops_two = host.new_task("Ops two", "", "persona:ops").await;
+    host.set_auto_limits("budget", Some(1), Some(2)).await;
+    host.save_auto_tasks("ops", true).await;
+    let budget_first = host.new_task("Budget first", "", "persona:budget").await;
+    let budget_second = host.new_task("Budget second", "", "persona:budget").await;
+    let budget_third = host.new_task("Budget third", "", "persona:budget").await;
+    let ops_spare = host.new_task("Ops spare", "", "persona:ops").await;
     let worker = host.start_auto_tasks();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let one = host.task_detail(&budget_one).await;
-            let two = host.task_detail(&budget_two).await;
-            let three = host.task_detail(&ops_one).await;
-            if one["state"] == "running"
-                && two["state"] == "running"
-                && three["state"] == "running"
-                && support::model_requests(&host.provider).await.len() >= 3
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let held = host.task_detail(&ops_two).await;
+    for id in [&budget_first, &ops_spare] {
+        wait_task(
+            &host,
+            &format!("/api/v1/tasks/{id}"),
+            Duration::from_secs(5),
+            |task| task["state"] == "running",
+        )
+        .await;
+    }
+    let held = wait_task(
+        &host,
+        &format!("/api/v1/tasks/{budget_second}"),
+        Duration::from_secs(5),
+        |task| task["auto_hold"] == "persona_busy",
+    )
+    .await;
     assert_eq!(held["state"], "todo", "{held}");
-    assert_eq!(held["auto_hold"], "persona_busy", "{held}");
+    host.set_auto_limits("budget", None, Some(2)).await;
+    wait_task(
+        &host,
+        &format!("/api/v1/tasks/{budget_second}"),
+        Duration::from_secs(5),
+        |task| task["state"] == "running",
+    )
+    .await;
+    let total_held = wait_task(
+        &host,
+        &format!("/api/v1/tasks/{budget_third}"),
+        Duration::from_secs(5),
+        |task| task["auto_hold"] == "total_bound",
+    )
+    .await;
+    assert_eq!(total_held["state"], "todo", "{total_held}");
     let status = json_body(host.read("/api/v1/auto-tasks").await).await;
+    assert_eq!(status["total_running"], 3, "{status}");
+    assert_eq!(status["total"], 3, "{status}");
     let entry = |persona: &str| {
         status["personas"]
             .as_array()
@@ -2817,14 +2833,13 @@ async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
     assert_eq!(
         entry("budget"),
         json!({"persona": "budget", "served": true, "on": true, "paused": false,
-               "running": 2, "started_this_hour": 2, "concurrent": 2, "per_hour": 3})
+               "running": 2, "started_this_hour": 2, "concurrent": 2, "per_hour": 2})
     );
     assert_eq!(
         entry("ops"),
         json!({"persona": "ops", "served": true, "on": true, "paused": false,
-               "running": 1, "started_this_hour": 1, "concurrent": 1, "per_hour": 1})
+               "running": 1, "started_this_hour": 1, "concurrent": 2, "per_hour": 9})
     );
-    assert_eq!(status["total_running"], 3, "{status}");
     worker.abort();
     let _ = worker.await;
     host.state.stop_auto_tasks().await;
@@ -2833,9 +2848,10 @@ async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
 
 // Given Budget allowed 1 hourly start (global default 6) with one closed start this hour, and
 //   Ops inheriting the defaults with an eligible task
-// When the task details and one real automatic start are read
-// Then Budget's task waits as hourly_bound, Ops's says queued, and the start claims Ops's task
-//   without touching Budget's
+// When the task details and one real automatic start are read, then the owner clears Budget's
+//   hourly limit and the next automatic start runs
+// Then Budget's task waits as hourly_bound, Ops's says queued and starts, then Budget's runs
+//   with its own model turn after the clear
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_personas_hourly_auto_task_limit_holds_its_task_while_another_persona_is_still_queued() {
     let provider = support::scripted_model().await;
@@ -2884,6 +2900,20 @@ async fn a_personas_hourly_auto_task_limit_holds_its_task_while_another_persona_
     .await;
     assert_eq!(done["state"], "done", "{done}");
     assert_auto_hold(&host, &held, "hourly_bound").await;
+    host.set_auto_limits("budget", None, None).await;
+    assert!(
+        host.state.start_auto_task().await,
+        "Budget's task starts after its hourly limit is cleared"
+    );
+    let done = wait_task(
+        &host,
+        &format!("/api/v1/tasks/{held}"),
+        Duration::from_secs(5),
+        |task| task["state"] == "done",
+    )
+    .await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(support::model_requests(&host.provider).await.len(), 2);
     host.personas.close().await;
 }
 

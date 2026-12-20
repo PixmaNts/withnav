@@ -2020,6 +2020,7 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     assert_eq!(saved["auto_tasks_concurrent"], json!(100), "{saved}");
     assert_eq!(saved["auto_tasks_per_hour"], json!(1), "{saved}");
 
+    let prior_revision = saved["revision"].clone();
     let mut unrelated = edit_of(&saved);
     unrelated["description"] = json!("Budgets du mois");
     let saved = host.save("budget", &unrelated).await;
@@ -2033,32 +2034,47 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     );
 
     let before = std::fs::read(&file).unwrap();
-    for (field, value) in [
-        ("auto_tasks_concurrent", json!(0)),
-        ("auto_tasks_per_hour", json!(101)),
-        ("auto_tasks_concurrent", json!("2")),
-    ] {
-        let mut invalid = edit_of(&host.definition().await);
-        invalid[field] = value;
-        let response = host.owner("PUT", BUDGET, &invalid).await;
-        let status = response.status();
-        assert!(
-            matches!(
+    let mut stale = edit_of(&saved);
+    stale["revision"] = prior_revision;
+    stale["auto_tasks_concurrent"] = json!(7);
+    let response = host.owner("PUT", BUDGET, &stale).await;
+    let status = response.status();
+    let body = json_body(response).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "definition_changed", "{body}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    for field in ["auto_tasks_concurrent", "auto_tasks_per_hour"] {
+        for value in [json!(0), json!(101), json!(-1)] {
+            let mut invalid = edit_of(&host.definition().await);
+            invalid[field] = value.clone();
+            let response = host.owner("PUT", BUDGET, &invalid).await;
+            let status = response.status();
+            let body = json_body(response).await;
+            assert_eq!(
                 status,
-                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
-            ),
-            "{field}: {status}"
-        );
-        let body = json_body(response).await;
-        if status == StatusCode::UNPROCESSABLE_ENTITY {
-            assert_eq!(body["code"], "definition_invalid", "{body}");
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{field}={value}: {body}"
+            );
+            assert_eq!(
+                body["code"], "definition_invalid",
+                "{field}={value}: {body}"
+            );
             assert_eq!(
                 body["errors"][0]["path"],
                 json!(format!("/{field}")),
-                "{body}"
+                "{field}={value}: {body}"
             );
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{field}={value}");
         }
-        assert_eq!(std::fs::read(&file).unwrap(), before, "{field}");
+        for value in [json!(1.5), json!("2"), json!(false)] {
+            let mut invalid = edit_of(&host.definition().await);
+            invalid[field] = value.clone();
+            let response = host.owner("PUT", BUDGET, &invalid).await;
+            let status = response.status();
+            let body = json_body(response).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field}={value}: {body}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{field}={value}");
+        }
     }
     host.personas.close().await;
 }

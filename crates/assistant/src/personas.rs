@@ -268,6 +268,7 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
             "runs_read",
             "cards_read",
             "workflow_propose",
+            "source_propose",
         ],
         whole: true,
         coordinator_only: true,
@@ -1056,6 +1057,7 @@ mod tests {
                     "cards_read",
                     "task_create",
                     "workflow_propose",
+                    "source_propose",
                 ]
                 .into_iter()
                 .chain(files)
@@ -1197,6 +1199,7 @@ mod tests {
             (ops("tools:\n  Read: false"), "unknown tool"),
             (ops("tools:\n  workflows_read: true"), "Coordinator only"),
             (ops("tools:\n  workflow_propose: true"), "Coordinator only"),
+            (ops("tools:\n  source_propose: true"), "Coordinator only"),
             (ops("tools:\n  request_secret: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (

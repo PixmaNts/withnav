@@ -328,6 +328,68 @@ async fn workflow_propose_returns_the_pending_card() {
     );
 }
 
+// Given an empty engine
+// When the Coordinator proposes a valid source as a JSON string
+// Then the result names the pending card with its net origin right and schedule sentence, and no
+//   source is installed before the owner approves the card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_propose_returns_the_pending_card_with_its_network_right() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let propose = tool(Kind::SourcePropose, &engine);
+    let schema = propose.schema();
+    let description = schema["description"].as_str().unwrap();
+    for phrase in ["HTTPS GET", "N1 program", "network access"] {
+        assert!(description.contains(phrase), "{phrase}: {description}");
+    }
+    let definition = json!({
+        "lang": 1, "kind": "source", "id": "prices",
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "*/5 * * * *", "timezone": "UTC"},
+        "fetch": {"url": "https://Example.org/feed.json"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    });
+    let result = call(&propose, json!({"definition": definition.to_string()})).await;
+    assert_eq!(
+        result.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{result:?}"
+    );
+    let output: Value = serde_json::from_str(&result.output).unwrap();
+    let body = &output["result"];
+    let card = engine
+        .card(body["card_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.state, "pending");
+    assert_eq!(body["version"], 1);
+    assert_eq!(body["binding_short"], &card.binding[..8]);
+    let change = card.change.as_ref().unwrap();
+    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_id, "source.prices");
+    assert_eq!(
+        change.rights_delta,
+        json!({"added": ["net:https://example.org"], "removed": []})
+    );
+    assert_eq!(
+        change.schedule.as_deref(),
+        Some("toutes les 5 minutes (UTC)")
+    );
+    assert!(engine.sources().unwrap().is_empty());
+
+    let refused = call(&propose, json!({"definition": json!({"lang": 1})})).await;
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, "invalid_arguments");
+}
+
 // Given an approved workflow
 // When the Coordinator reads that workflow by id
 // Then the record includes its active definition, so a modification can be proposed with the same

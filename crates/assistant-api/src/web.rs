@@ -287,6 +287,10 @@ pub struct CardChange {
     pub affected_readers: Vec<String>,
     /// The proposed definition in one sentence.
     pub sentence: String,
+    /// For a source change, its schedule in one sentence (the cron sentence the server renders);
+    /// absent for a workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     /// The whole proposed definition, as indented canonical JSON. For a new target every line
     /// is an addition.
     pub definition: String,

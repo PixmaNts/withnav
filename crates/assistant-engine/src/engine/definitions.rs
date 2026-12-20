@@ -359,11 +359,14 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         .as_deref()
         .and_then(|text| definitions::parse(text.as_bytes()).ok())
         .and_then(|(base, _)| serde_json::to_string_pretty(&base).ok());
-    let sentence = match (change.target_kind.as_str(), value["kind"].as_str()) {
-        ("workflow", Some("workflow")) => workflows::sentence(&value, &subscriptions(&value)),
-        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => {
-            crate::source::sentence(&value)
+    let (sentence, schedule) = match (change.target_kind.as_str(), value["kind"].as_str()) {
+        ("workflow", Some("workflow")) => {
+            (workflows::sentence(&value, &subscriptions(&value)), None)
         }
+        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => (
+            crate::source::sentence(&value),
+            crate::source::schedule_sentence(&value),
+        ),
         _ => return None,
     };
     Some(CardChange {
@@ -379,6 +382,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             .unwrap_or(Value::Null),
         affected_readers: vec![],
         sentence,
+        schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         base_definition,
     })

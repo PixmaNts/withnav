@@ -65,6 +65,8 @@ export type CardChange = {
   rights_delta?: { added: string[]; removed: string[] }
   affected_readers: string[]
   sentence: string
+  /** For a source change, its schedule in plain French; absent for a workflow. */
+  schedule?: string
   definition: string
   /** For a modification, the active version's definition the change would replace. */
   base_definition?: string
@@ -118,6 +120,45 @@ export async function stopWebhook(generation: number): Promise<void> {
     throw error
   }
 }
+export type EngineSource = {
+  id: string
+  active_version: number
+  generation: number
+  state: string
+  health: string
+  last_success?: string
+  last_error?: string
+}
+
+/** The home's approved HTTP input sources, from `GET /api/v1/sources`. */
+export async function listSources(): Promise<EngineSource[]> {
+  const body = await getOne("/api/v1/sources")
+  if (!body) throw new EngineError(404, "not_found")
+  if (!Array.isArray(body.sources)) throw new EngineError(200, "réponse illisible")
+  return body.sources.flatMap((raw) => {
+    if (!isObject(raw) || typeof raw.id !== "string" || !Number.isSafeInteger(raw.active_version)
+      || !Number.isSafeInteger(raw.generation) || typeof raw.state !== "string" || typeof raw.health !== "string") return []
+    return [{
+      id: raw.id, active_version: raw.active_version as number, generation: raw.generation as number,
+      state: raw.state, health: raw.health, last_success: str(raw.last_success), last_error: str(raw.last_error),
+    }]
+  })
+}
+
+/** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
+export async function stopSource(id: string, generation: number): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/sources/${encodeURIComponent(id)}/stop`, { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ generation }) })
+  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    error.unknown = response.status >= 500
+    throw error
+  }
+}
+
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
 /**
@@ -268,7 +309,7 @@ function change(v: unknown): CardChange | undefined {
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
-    affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", definition: v.definition,
+    affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition),
   }
 }
@@ -802,6 +843,88 @@ export function decisions(definition: string): DecisionSpec[] | null {
   return malformed ? null : found
 }
 
+/** One event payload field of a source definition, in the result-shape formatter's words. */
+export type SourceField = { name: string; text: string; optional: boolean }
+
+/** A source definition as a change card shows it, parsed from the definition JSON. */
+export type SourceDefinition = {
+  id: string
+  description: string
+  url: string
+  schedule: string
+  program: string
+  eventKind: string
+  idField: string
+  fields: SourceField[]
+}
+
+/** The canonical origin of a source fetch URL, or null when it breaks the broker's URL rules. */
+function sourceOrigin(raw: string): string | null {
+  if (!raw || raw.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(raw) || raw.includes("#")) return null
+  let url: URL
+  try { url = new URL(raw) } catch { return null }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null
+  return `https://${url.hostname}${url.port ? `:${url.port}` : ""}`
+}
+
+/** The source a change card would install, or null when its definition is outside the source shape. */
+export function sourceCard(change: CardChange): SourceDefinition | null {
+  if (change.target_kind !== "extension") return null
+  let parsed: unknown
+  try { parsed = JSON.parse(change.definition) } catch { return null }
+  if (!isObject(parsed) || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
+  if (typeof parsed.description !== "string" || !parsed.description.trim()) return null
+  const fetch = isObject(parsed.fetch) ? parsed.fetch : undefined
+  const url = fetch && typeof fetch.url === "string" ? fetch.url : undefined
+  if (!url || !sourceOrigin(url)) return null
+  const schedule = isObject(parsed.schedule) ? parsed.schedule : undefined
+  if (!schedule || typeof schedule.expression !== "string" || typeof schedule.timezone !== "string") return null
+  if (typeof parsed.program !== "string" || !parsed.program.trim()) return null
+  const event = isObject(parsed.event) ? parsed.event : undefined
+  if (!event || typeof event.id_field !== "string" || !isObject(event.payload)) return null
+  const shape = readResultField(event.payload, 0)
+  if (!shape || shape.kind !== "object") return null
+  const fields = shape.properties.map(({ name, shape: child, optional }) => ({ name, text: formatResultShape(child), optional }))
+  const id = shape.properties.find((field) => field.name === event.id_field)
+  if (!id || id.optional || id.shape.kind !== "primitive" || id.shape.type !== "string") return null
+  return {
+    id: parsed.id, description: parsed.description, url,
+    schedule: change.schedule ?? `${schedule.expression} (${schedule.timezone})`,
+    program: parsed.program, eventKind: `source.${parsed.id}@1`, idField: event.id_field, fields,
+  }
+}
+
+/** Whether a source change card's rights ask for exactly the origin its fetch URL names (and drop the base's). */
+export function sourceRightsCheck(c: EngineCard): { kind: "ok" } | { kind: "mismatch"; why: string } {
+  const change = c.change
+  const source = change ? sourceCard(change) : null
+  if (!change || !source) return { kind: "mismatch", why: "la définition de la source est illisible" }
+  const delta = change.rights_delta
+  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
+  const now = `net:${sourceOrigin(source.url)}`
+  let before: string | undefined
+  if (change.base_version !== undefined) {
+    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie" }
+    let base: unknown
+    try { base = JSON.parse(change.base_definition) } catch { return { kind: "mismatch", why: "la version précédente est illisible" } }
+    if (!isObject(base) || !isObject(base.fetch) || typeof base.fetch.url !== "string") return { kind: "mismatch", why: "la version précédente est illisible" }
+    const origin = sourceOrigin(base.fetch.url)
+    if (!origin) return { kind: "mismatch", why: "l’URL de la version précédente est illisible" }
+    before = `net:${origin}`
+  }
+  const expectedAdded = before === now ? [] : [now]
+  const expectedRemoved = before !== undefined && before !== now ? [before] : []
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
+  if (!same(delta.added, expectedAdded) || !same(delta.removed, expectedRemoved)) {
+    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas à l’accès réseau de la source (${now})` }
+  }
+  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
+  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
+    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
+  }
+  return { kind: "ok" }
+}
+
 /** The right one MCP call asks for, as the card's `rights_delta` writes it. */
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
@@ -848,10 +971,12 @@ export function rightsCheck(c: EngineCard): RightsCheck {
  * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the MCP calls its
  * tool steps declare ([rightsCheck]), and every agent step readable so the card shows what it asks ([agentsReadable]).
  */
-export const activatable = (c: EngineCard) =>
-  c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
-  && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+export const activatable = (c: EngineCard) => {
+  if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
+  if (c.change.target_kind === "extension") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
+  return c.change.target_kind === "workflow"
+    && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+}
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {

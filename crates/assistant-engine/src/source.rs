@@ -88,6 +88,17 @@ pub(crate) fn kind_definition(
     StoredDefinition::of(target_id, &value)
 }
 
+/// The source's schedule in the same plain-French sentence a workflow's card shows.
+pub(crate) fn schedule_sentence(definition: &Value) -> Option<String> {
+    let schedule = Schedule::parse(
+        definition["schedule"]["expression"].as_str()?,
+        definition["schedule"]["timezone"].as_str()?,
+        None,
+    )
+    .ok()?;
+    Some(crate::cron::sentence(&schedule))
+}
+
 /// The source in one sentence the card shows: what it reads, from where and when.
 pub(crate) fn sentence(definition: &Value) -> String {
     let description = definition["description"].as_str().unwrap_or_default();

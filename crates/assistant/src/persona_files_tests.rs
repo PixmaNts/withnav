@@ -79,7 +79,7 @@ fn define(dirs: &AssistantDirs) {
         crate::personas::definition_file(&dirs.personas_dir, Persona::Coordinator),
         format!(
             "---\ndescription: Coordinates\ntools:\n  skill: true\n  task_create: true\n  \
-             workflow_propose: true\n{FILE_TOOLS}---\nCoordinate.\n"
+             workflow_propose: true\n  source_propose: true\n{FILE_TOOLS}---\nCoordinate.\n"
         ),
     )
     .unwrap();
@@ -679,8 +679,8 @@ async fn a_revoked_write_is_refused_in_the_root() {
 
 // Given the Coordinator granted the engine's writes, in an owner host and in an unattended one
 // When a conversation starts in its root
-// Then only the owner's offers task_create and workflow_propose: an unattended Coordinator has
-//   neither, whatever its access and workspace
+// Then only the owner's offers task_create, workflow_propose and source_propose: an unattended
+//   Coordinator has none of them, whatever its access and workspace
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_an_owner_coordinator_gets_the_engine_writes() {
     for (presence, writes) in [(Presence::Owner, true), (Presence::Unattended, false)] {
@@ -697,6 +697,7 @@ async fn only_an_owner_coordinator_gets_the_engine_writes() {
         for write in [
             crate::engine_tools::TASK_CREATE,
             crate::engine_tools::WORKFLOW_PROPOSE,
+            crate::engine_tools::SOURCE_PROPOSE,
         ] {
             assert_eq!(
                 offered.iter().any(|name| name == write),

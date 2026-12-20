@@ -814,7 +814,7 @@ mod tests {
         };
         assert_eq!(check("owner", "task_create"), GateVerdict::Run);
         files.mark_unattended("s");
-        for tool in ["task_create", "workflow_propose"] {
+        for tool in ["task_create", "workflow_propose", "source_propose"] {
             match check("s", tool) {
                 GateVerdict::Refuse(reason) => assert!(
                     reason.contains("only in the owner's own conversations"),

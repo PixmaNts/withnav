@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
@@ -495,9 +495,38 @@ function AskStepsRequest({ card }: { card: EngineCard }) {
   )
 }
 
+/** The source a change card would install: what it reads, its network access, schedule, program and event fields. */
+function SourceRequest({ card }: { card: EngineCard }) {
+  if (!card.change || card.change.target_kind !== "extension") return null
+  const source = sourceCard(card.change)
+  if (!source) {
+    return <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette carte ne peut pas être activée.</p>
+  }
+  const rights = sourceRightsCheck(card)
+  return (
+    <section data-section="card-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Source HTTP</p>
+      <p data-source-description className="m-0 [overflow-wrap:anywhere]">{source.description}</p>
+      <p data-source-access className="m-0 [overflow-wrap:anywhere]">Accès réseau : <code className="font-mono">{source.url}</code> (lecture seule, GET)</p>
+      <p data-source-schedule className="m-0">Planification : {source.schedule}</p>
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
+        <dt className="text-muted-foreground">Programme</dt>
+        <dd data-source-program className="m-0"><pre className="m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{source.program}</pre></dd>
+        <dt className="text-muted-foreground">Événement</dt>
+        <dd data-source-event className="m-0"><code className="font-mono">{source.eventKind}</code></dd>
+        <dt className="text-muted-foreground">Champs</dt>
+        <dd data-source-fields className="m-0">
+          {source.fields.map((field) => <span key={field.name} data-source-field={field.name} className="block"><code className="font-mono">{field.name}</code> ({field.text}{field.optional ? ", facultatif" : ""})</span>)}
+        </dd>
+      </dl>
+      {rights.kind === "mismatch" && <p data-source-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {rights.why}. Cette page ne peut pas activer cette carte.</p>}
+    </section>
+  )
+}
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
-  if (!card.change?.rights_delta) return null
+  if (!card.change?.rights_delta || card.change.target_kind !== "workflow") return null
   const check = rightsCheck(card)
   if (check.kind === "none") return null
   if (check.kind === "mismatch") {
@@ -543,9 +572,13 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
     <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
-        {change && (change.base_version !== undefined
-          ? <Pill>modification de {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
-          : <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>)}
+        {change && (change.target_kind === "extension"
+          ? (change.base_version !== undefined
+            ? <Pill>modification de la source {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
+            : <Pill>nouvelle source {change.target_id} · version {change.version}</Pill>)
+          : (change.base_version !== undefined
+            ? <Pill>modification de {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
+            : <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>))}
         {card.urgent && <Pill tone="bad">Urgent</Pill>}
       </div>
       {change ? (
@@ -555,6 +588,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
             ? <DefinitionDiff before={change.base_definition} after={change.definition} baseVersion={change.base_version} />
             : <Additions text={change.definition} />}
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <SourceRequest card={card} />
           <ClockRequest card={card} />
           <CronRequest card={card} />
           <OwnerDoneRequest card={card} />
@@ -656,6 +690,9 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
           : { text: `la carte : ${cardStateFr(answered)}.`, bad: false }
     }
     if (answered.state === "approved" && card.change) {
+      if (card.change.target_kind === "extension") {
+        return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
+      }
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)
       const cron = cronSchedule(card.change.definition)

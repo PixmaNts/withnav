@@ -53,6 +53,7 @@ pub const RUNS_READ: &str = "runs_read";
 pub const CARDS_READ: &str = "cards_read";
 pub const TASK_CREATE: &str = "task_create";
 pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
+pub const SOURCE_PROPOSE: &str = "source_propose";
 pub const TIMERS_READ: &str = "timers_read";
 pub const TIMER_CREATE: &str = "timer_create";
 pub const TIMER_CANCEL: &str = "timer_cancel";
@@ -66,7 +67,13 @@ pub const READS: [&str; 5] = [
     TIMERS_READ,
 ];
 /// The writes, offered to the owner's conversations only.
-pub const WRITES: [&str; 4] = [TASK_CREATE, WORKFLOW_PROPOSE, TIMER_CREATE, TIMER_CANCEL];
+pub const WRITES: [&str; 5] = [
+    TASK_CREATE,
+    WORKFLOW_PROPOSE,
+    SOURCE_PROPOSE,
+    TIMER_CREATE,
+    TIMER_CANCEL,
+];
 /// The task board's tools.
 pub const BOARD: [&str; 2] = [TASKS_READ, TASK_CREATE];
 /// The reminders' tools: passive timers a persona sets for the owner.
@@ -93,13 +100,14 @@ enum Kind {
     CardsRead,
     TaskCreate,
     WorkflowPropose,
+    SourcePropose,
     TimersRead,
     TimerCreate,
     TimerCancel,
 }
 
 impl Kind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::TasksRead,
         Self::WorkflowsRead,
         Self::RunsRead,
@@ -107,6 +115,7 @@ impl Kind {
         Self::TimersRead,
         Self::TaskCreate,
         Self::WorkflowPropose,
+        Self::SourcePropose,
         Self::TimerCreate,
         Self::TimerCancel,
     ];
@@ -119,6 +128,7 @@ impl Kind {
             Self::CardsRead => CARDS_READ,
             Self::TaskCreate => TASK_CREATE,
             Self::WorkflowPropose => WORKFLOW_PROPOSE,
+            Self::SourcePropose => SOURCE_PROPOSE,
             Self::TimersRead => TIMERS_READ,
             Self::TimerCreate => TIMER_CREATE,
             Self::TimerCancel => TIMER_CANCEL,
@@ -191,6 +201,17 @@ impl Kind {
                     "additionalProperties": false
                 }),
             ),
+            Self::SourcePropose => (
+                "Propose a new HTTP input source, or a new version of one when the definition keeps its `id`, to the owner. A source performs one HTTPS GET of a fixed URL on a recurring schedule, runs a sandboxed N1 program over the decoded JSON body (`source` = {body, status, fetched_at}) and admits one event of the kind `source.<id>@1` from the program's object result; the host broker performs the GET and the program has no network access. The engine validates the definition and puts a card in the owner's Today screen (Aujourd'hui) showing the exact network access (one URL, read-only GET), the schedule, the program and the event fields; the owner approves the network access on that card and nothing is fetched until then. A modification is based on the active version: if that version moves before the owner answers, the card is withdrawn as stale and nothing is applied. Use it only when the owner asks for a new source or a change to one. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review the network access and approve it in Aujourd'hui, and never say the source is active before the sources list shows it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "definition": {"type": "string", "maxLength": assistant_engine::MAX_DEFINITION_BYTES, "description": "the whole source definition as JSON text (lang 1): id, description, schedule (five-field cron expression and timezone), fetch.url (one HTTPS URL), program (N1 Monty code), event.payload (closed object result schema) and event.id_field"}
+                    },
+                    "required": ["definition"],
+                    "additionalProperties": false
+                }),
+            ),
             Self::TimersRead => (
                 "Read the reminders you set that are still active, and the owner's unread reminder notices you set. Each timer gives its id, label, next due time and how often it repeats.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
@@ -221,7 +242,11 @@ impl Kind {
         };
         let description = if matches!(
             self,
-            Self::TaskCreate | Self::WorkflowPropose | Self::TimerCreate | Self::TimerCancel
+            Self::TaskCreate
+                | Self::WorkflowPropose
+                | Self::SourcePropose
+                | Self::TimerCreate
+                | Self::TimerCancel
         ) {
             description.to_owned()
         } else {
@@ -315,7 +340,8 @@ impl Tool for EngineTool {
                     .await
                 }
                 Kind::TaskCreate => self.create(args, now).await,
-                Kind::WorkflowPropose => self.propose(args).await,
+                Kind::WorkflowPropose => self.propose(args, false).await,
+                Kind::SourcePropose => self.propose(args, true).await,
                 Kind::TimersRead => self.read_timers(args),
                 Kind::TimerCreate => self.set_timer(args).await,
                 Kind::TimerCancel => self.cancel_timer(args).await,
@@ -406,9 +432,14 @@ impl EngineTool {
 }
 
 impl EngineTool {
-    async fn propose(&self, args: Value) -> Result<Value, Refusal> {
+    async fn propose(&self, args: Value, source: bool) -> Result<Value, Refusal> {
+        let tool = if source {
+            SOURCE_PROPOSE
+        } else {
+            WORKFLOW_PROPOSE
+        };
         let args: ProposeArgs = serde_json::from_value(args)
-            .map_err(|error| Refusal::invalid(format!("workflow_propose: {error}")))?;
+            .map_err(|error| Refusal::invalid(format!("{tool}: {error}")))?;
         let limit = assistant_engine::MAX_DEFINITION_BYTES;
         if args.definition.len() > limit {
             return Err(Refusal::invalid(format!(
@@ -418,12 +449,16 @@ impl EngineTool {
         }
         // The text goes to the engine's strict parser as bytes: a JSON value decoded here would
         // already have folded duplicate keys.
-        match self
-            .engine
-            .propose_workflow(args.definition.into_bytes())
-            .await
-            .map_err(failure)?
-        {
+        let proposed = if source {
+            self.engine
+                .propose_source(args.definition.into_bytes())
+                .await
+        } else {
+            self.engine
+                .propose_workflow(args.definition.into_bytes())
+                .await
+        };
+        match proposed.map_err(failure)? {
             Proposal::Proposed {
                 card,
                 version,
@@ -550,7 +585,7 @@ struct CancelArgs {
     id: String,
 }
 
-/// `workflow_propose`'s arguments: the definition as JSON text, nothing else.
+/// `workflow_propose` and `source_propose` arguments: the definition as JSON text, nothing else.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeArgs {

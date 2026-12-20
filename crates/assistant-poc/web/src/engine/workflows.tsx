@@ -9,8 +9,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords,
-  type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords,
+  type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts, loopLimits } from "./cards"
@@ -66,6 +66,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
   const id = useHashArg()
   const [load, retry] = useRead(listWorkflows, onSignedOut)
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
+  const [sources, readSources] = useRead(listSources, onSignedOut)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
   // Bumped once the owner's stop of the source has answered, whatever the status re-read then says (it may fail): the
@@ -89,6 +90,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
           <WebhookSourceStatus load={webhook} retry={() => void readWebhook()} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
+          <HttpSources load={sources} retry={() => void readSources()} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
           {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
@@ -145,6 +147,55 @@ function WebhookSourceStatus({ load, retry, onSignedOut, onStopAnswered }: { loa
         </>}
     {source && load.status === "ready" && <Button size="sm" variant="outline" data-action="webhook-stop" disabled={!load.data.accepting || busy} onClick={() => void stop()}>{busy ? "Arrêt…" : "Arrêter la source"}</Button>}
     <p role="status" className="m-0 text-meta text-muted-foreground">{note}</p>
+  </section>
+}
+
+const SOURCE_STATE_FR: Record<string, string> = { active: "Active", stopped: "Arrêtée" }
+
+function whenFr(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })
+}
+
+/** One health line: what the last run proved, with the fixed reason and the last success time. */
+function sourceHealth(source: EngineSource) {
+  const success = source.last_success ? <> · dernière réussite <time dateTime={source.last_success}>{whenFr(source.last_success)}</time></> : null
+  if (source.health === "checked") return <>Vérifiée{success}</>
+  if (source.health === "could_not_check") return <>Vérification impossible{source.last_error ? ` : ${source.last_error}` : ""}{success}</>
+  return <>Inconnue{success}</>
+}
+
+/** The approved HTTP input sources: state, health with its time and reason, and the owner's stop. */
+function HttpSources({ load, retry, onSignedOut, onStopAnswered }: { load: Load<EngineSource[]>; retry: () => void; onSignedOut: () => void; onStopAnswered: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [note, setNote] = useState("")
+  const stop = async (source: EngineSource) => {
+    if (!window.confirm(`Arrêter la source ${source.id} ? Les occurrences à venir ne seront plus interrogées. Les exécutions déjà admises peuvent se terminer.`)) return
+    setBusy(source.id); setNote("")
+    try { await stopSource(source.id, source.generation); setNote(`Source ${source.id} arrêtée.`); retry(); onStopAnswered() }
+    catch (error) {
+      if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
+      if (error instanceof EngineError && error.code === "generation_changed") {
+        setNote(`La source ${source.id} a changé de génération depuis la lecture : liste rechargée, vérifiez avant de réessayer.`)
+      } else {
+        setNote(`Arrêt non confirmé : ${describe(error)}. Liste relue avant de réessayer.`)
+      }
+      retry(); onStopAnswered()
+    } finally { setBusy(null) }
+  }
+  return <section data-section="http-sources" aria-label="Sources HTTP" className="mx-2 mb-3 flex flex-col gap-2 rounded-xl border bg-card p-3">
+    <h2 className="m-0 text-meta font-semibold">Sources HTTP</h2>
+    {load.status === "loading" ? <p className="m-0 text-meta text-muted-foreground">Lecture des sources…</p>
+      : load.status === "error" ? <p data-sources-error className="m-0 text-meta text-destructive">Sources indisponibles : {load.error}.</p>
+        : load.data.length === 0 ? <p className="m-0 text-meta text-muted-foreground">Aucune source HTTP approuvée.</p>
+          : <ul className="m-0 flex list-none flex-col gap-2 p-0">{load.data.map((source) => (
+            <li key={source.id} data-source-id={source.id} className="flex flex-col gap-1 border-t pt-2 first:border-t-0 first:pt-0">
+              <p className="m-0 text-meta"><code className="font-mono [overflow-wrap:anywhere]">{source.id}</code> · {SOURCE_STATE_FR[source.state] ?? source.state} · génération <code className="font-mono">{source.generation}</code></p>
+              <p data-source-health={source.health} className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{sourceHealth(source)}</p>
+              {source.state === "active" && <Button size="sm" variant="outline" data-action="source-stop" data-source-generation={source.generation} disabled={busy !== null} onClick={() => void stop(source)}>{busy === source.id ? "Arrêt…" : "Arrêter"}</Button>}
+            </li>
+          ))}</ul>}
+    <p role="status" data-sources-note className="m-0 text-meta text-muted-foreground">{note}</p>
   </section>
 }
 

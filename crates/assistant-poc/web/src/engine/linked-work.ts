@@ -3,7 +3,7 @@ import type { EngineCard, EngineTask } from "./api"
 
 /**
  * What one conversation created in the engine, read from its own finished tool calls: `task_create` answers
- * `{result: {created, task}}` and `workflow_propose` answers `{result: {card_id, version, sentence}}`
+ * `{result: {created, task}}` and `workflow_propose` and `source_propose` answer `{result: {card_id, version, sentence}}`
  * (crates/assistant/src/engine_tools.rs). Nothing else links a task or a card to a conversation: a task merely read
  * there, or one with a similar title, is not this conversation's work and is never shown as linked.
  */
@@ -34,7 +34,7 @@ export function createdIn(view: SessionView): Created[] {
       if (seen.has(key)) continue
       seen.add(key)
       out.push({ kind: "task", id: result.task.id, title: typeof result.task.title === "string" ? result.task.title : result.task.id })
-    } else if (call.name === "workflow_propose" && typeof result.card_id === "string") {
+    } else if ((call.name === "workflow_propose" || call.name === "source_propose") && typeof result.card_id === "string") {
       const key = `card:${result.card_id}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -62,7 +62,7 @@ export type CardsById = Record<string, EngineCard | null>
 export function linkedWork(created: Created[], tasks: EngineTask[] | null, cards: EngineCard[] | null, byId: CardsById = {}): Linked[] {
   return created.map((c) => c.kind === "task"
     ? { kind: "task", id: c.id, title: tasks?.find((t) => t.id === c.id)?.title ?? c.title, now: tasks?.find((t) => t.id === c.id) ?? null }
-    : { kind: "card", id: c.id, title: c.sentence ?? `Proposition de workflow${c.version !== null ? ` (version ${c.version})` : ""}`, now: cards?.find((k) => k.id === c.id) ?? byId[c.id] ?? null, gone: byId[c.id] === null })
+    : { kind: "card", id: c.id, title: c.sentence ?? `Proposition${c.version !== null ? ` (version ${c.version})` : ""}`, now: cards?.find((k) => k.id === c.id) ?? byId[c.id] ?? null, gone: byId[c.id] === null })
 }
 
 /**

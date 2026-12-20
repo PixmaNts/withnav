@@ -4330,7 +4330,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 12] = [
+const COORDINATOR_OFFERED: [&str; 13] = [
     "cards_read",
     "edit",
     "glob",
@@ -4338,6 +4338,7 @@ const COORDINATOR_OFFERED: [&str; 12] = [
     "read",
     "runs_read",
     "skill",
+    "source_propose",
     "task_create",
     "tasks_read",
     "workflow_propose",
@@ -5043,6 +5044,78 @@ async fn a_workflow_proposal_the_flow_allows_is_one_pending_card() {
     assert_eq!(output["result"]["version"], 1, "{output}");
     assert_eq!(output["result"]["state"], "pending", "{output}");
     assert_eq!(proposal_rows(&host), (1, waiting_card(), 0));
+    host.personas.close().await;
+}
+
+/// The owner's request the scripted model turns into a `source_propose` call: a source `id`
+/// fetching `url` on a daily schedule.
+fn propose_source(id: &str, url: &str) -> String {
+    let definition = json!({
+        "lang": 1, "kind": "source", "id": id,
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": url},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    });
+    format!(
+        "call source_propose {}",
+        json!({"definition": definition.to_string()})
+    )
+}
+
+// Given a permission flow that finds the proposal requested and harmless
+// When the Coordinator's model calls source_propose
+// Then the call runs without a permission card and leaves one pending card whose rights hold the
+//   canonical network origin, with no source installed until the owner approves it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_right() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let result = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                &propose_source("prices", "https://Example.org/feed.json"),
+            )
+            .await,
+    );
+    assert_eq!(result["status"], "ok", "{result}");
+    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["result"]["version"], 1, "{output}");
+    assert_eq!(output["result"]["state"], "pending", "{output}");
+    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
+    let card = json_body(
+        host.owner("GET", &format!("/api/v1/cards/{card_id}"), json!({}))
+            .await,
+    )
+    .await;
+    assert_eq!(card["state"], "pending", "{card}");
+    assert_eq!(card["change"]["target_kind"], "extension", "{card}");
+    assert_eq!(card["change"]["target_id"], "source.prices", "{card}");
+    assert_eq!(
+        card["change"]["rights_delta"],
+        json!({"added": ["net:https://example.org"], "removed": []}),
+        "{card}"
+    );
+    assert_eq!(
+        card["change"]["schedule"], "chaque jour à 08:00 (Europe/Paris)",
+        "{card}"
+    );
+    let sources = json_body(host.owner("GET", "/api/v1/sources", json!({})).await).await;
+    assert_eq!(sources["sources"], json!([]), "{sources}");
     host.personas.close().await;
 }
 

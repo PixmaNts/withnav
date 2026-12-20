@@ -359,6 +359,7 @@ mod tests {
             category: "delegation".into(),
             due_at: None,
             assignee: "persona:shopper".into(),
+            result_request: false,
         }
     }
 
@@ -827,6 +828,7 @@ mod tests {
                     category: "test".into(),
                     due_at: None,
                     assignee: format!("persona:{assignee}"),
+                    result_request: false,
                 },
                 SystemTime::now(),
             )

@@ -393,6 +393,7 @@ impl EngineTool {
             category: args.category,
             due_at: args.due_at,
             assignee,
+            result_request: false,
         };
         let created = self
             .engine

@@ -800,6 +800,59 @@ fn a_task_create_inside_a_loop_body_checks_its_automatic_start_too() {
     );
 }
 
+/// A task step `invoice_task` creating a literal title with the given assignee and optional
+/// `send_result` value.
+fn task_send_result_step(assignee: &str, send_result: Option<serde_json::Value>) -> String {
+    let mut create = serde_json::json!({
+        "assignee": assignee,
+        "title": "'x'",
+        "category": "factures",
+        "data": {}
+    });
+    if let Some(send_result) = send_result {
+        create["send_result"] = send_result;
+    }
+    serde_json::json!([{"id": "invoice_task", "task": {"create": create}}]).to_string()
+}
+
+// Given an engine that runs `task` and `output` steps
+// When a task step asks for its result to be sent on Telegram, for the owner or a persona, or
+//   sets no request at all
+// Then it validates; every other value is refused by the schema
+#[test]
+fn a_task_step_may_request_its_result_on_telegram_for_any_assignee() {
+    let ctx = task_context(&[]);
+    for (assignee, send_result) in [
+        ("owner", Some(serde_json::json!("telegram"))),
+        ("persona:shopper", Some(serde_json::json!("telegram"))),
+        ("owner", None),
+    ] {
+        let doc = document(&task_send_result_step(assignee, send_result), "{}", "[]");
+        assert_eq!(validate(&doc, &ctx), vec![], "{assignee}");
+    }
+    for send_result in [
+        serde_json::json!("email"),
+        serde_json::json!(true),
+        serde_json::json!("'telegram'"),
+        serde_json::json!(["telegram"]),
+    ] {
+        let errors = validate(
+            &document(
+                &task_send_result_step("owner", Some(send_result)),
+                "{}",
+                "[]",
+            ),
+            &ctx,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "schema" && e.path == "/steps/0"),
+            "{errors:?}"
+        );
+    }
+}
+
 // Given a workflow with no readable event
 // When an expression reads the event after another unknown name
 // Then the refusal still names the missing event schema: the read is found in the expression's

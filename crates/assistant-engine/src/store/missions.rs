@@ -231,6 +231,7 @@ impl Store {
                         creator: Creator::Owner,
                         coordinator: "coordinator".into(),
                         incident: None,
+                        result_request: false,
                     },
                     false,
                     false,

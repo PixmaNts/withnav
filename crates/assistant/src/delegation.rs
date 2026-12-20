@@ -194,6 +194,7 @@ async fn delegate(
         category: "delegation".into(),
         due_at: None,
         assignee: format!("persona:{}", target.id()),
+        result_request: false,
     };
     let started = match engine
         .start_delegated_task(
@@ -660,6 +661,7 @@ mod tests {
                 started_by: None,
                 board_start: None,
                 auto_start: false,
+                result_request: false,
                 revision: 0,
             },
             required_rights: vec![],

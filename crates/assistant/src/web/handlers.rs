@@ -399,6 +399,7 @@ pub(super) async fn create_task(
         category: task.category,
         due_at: task.due_at,
         assignee: task.assignee.unwrap_or_else(|| "owner".into()),
+        result_request: false,
     };
     match state
         .engine

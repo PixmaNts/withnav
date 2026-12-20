@@ -2694,6 +2694,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
                 category: "home".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             std::time::SystemTime::now(),
         )
@@ -3034,6 +3035,7 @@ async fn the_owner_schedules_missions_that_run_without_a_browser() {
                 category: "home".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             std::time::SystemTime::now(),
         )
@@ -5400,6 +5402,7 @@ impl Host {
                     category: "test".into(),
                     due_at: None,
                     assignee: "persona:budget".into(),
+                    result_request: false,
                 },
                 SystemTime::now(),
             )

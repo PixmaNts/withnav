@@ -223,6 +223,7 @@ async fn a_firing_interrupted_by_a_restart_is_failed_never_replayed() {
                 category: "home".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             morning(),
         )

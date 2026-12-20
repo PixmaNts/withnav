@@ -168,6 +168,7 @@ async fn seed_store(
                 creator: demo.creator,
                 coordinator: COORDINATOR.into(),
                 incident: None,
+                result_request: false,
             })
             .await?;
         match created {

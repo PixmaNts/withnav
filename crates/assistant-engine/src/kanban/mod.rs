@@ -16,6 +16,9 @@ pub struct CreateTask {
     pub creator: assistant_core::kanban::Creator,
     pub coordinator: String,
     pub incident: Option<IncidentIdentity>,
+    /// The creating workflow or the engine asked for the task's result to be sent to the owner
+    /// on Telegram when the task ends done.
+    pub result_request: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

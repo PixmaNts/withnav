@@ -180,6 +180,7 @@ async fn a_long_list_is_paged_whole_instead_of_cut() {
             category: "test".into(),
             due_at: None,
             assignee: "owner".into(),
+            result_request: false,
         };
         let detail = engine
             .create_task("coordinator", task, SystemTime::now())

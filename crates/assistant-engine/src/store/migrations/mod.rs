@@ -135,6 +135,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 22,
         sql: include_str!("run_finished_sequence.sql"),
     },
+    Migration {
+        version: 23,
+        sql: include_str!("task_result_request.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

@@ -28,6 +28,7 @@ async fn owner_task(engine: &Engine, clock: &ControlledClock) -> String {
                 category: "private-category".into(),
                 due_at: None,
                 assignee: "owner".into(),
+                result_request: false,
             },
             crate::ports::clock::Clock::now(clock),
         )
@@ -301,6 +302,7 @@ async fn only_the_owner_finishing_the_task_to_do_at_its_revision_wakes() {
                 category: "delegation".into(),
                 due_at: None,
                 assignee: "persona:shopper".into(),
+                result_request: false,
             },
             crate::ports::clock::Clock::now(&clock),
         )

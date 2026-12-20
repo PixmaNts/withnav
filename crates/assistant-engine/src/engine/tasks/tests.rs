@@ -28,6 +28,7 @@ fn edf() -> NewTask {
         category: "factures".into(),
         due_at: Some("2026-12-11".into()),
         assignee: "owner".into(),
+        result_request: false,
     }
 }
 
@@ -94,6 +95,52 @@ fn a_persona_creates_a_task_for_the_owner() {
     assert_eq!(listed.items.len(), 1);
     assert_eq!(listed.items[0], created.item);
     assert_eq!(engine.task(&item.id).unwrap().unwrap(), created);
+}
+
+// Given an empty engine
+// When the coordinator creates a task asking for its result to be sent on Telegram, then
+//   another without the request
+// Then only the first carries the stored mark, its view exposes it, and the second keeps no
+//   mark and no field
+#[test]
+fn the_coordinator_requests_the_result_on_telegram_when_creating_a_task() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let marked = rt
+        .block_on(engine.create_task(
+            "coordinator",
+            NewTask {
+                result_request: true,
+                ..edf()
+            },
+            morning(),
+        ))
+        .unwrap();
+    let detail = serde_json::to_value(&marked).unwrap();
+    assert_eq!(
+        detail["result_request"],
+        serde_json::json!(true),
+        "{detail}"
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT (SELECT count(*) FROM task) || ':' || (SELECT count(*) FROM task_result_request)")
+            .as_deref(),
+        Some("1:1")
+    );
+    let plain = rt
+        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .unwrap();
+    let detail = serde_json::to_value(&plain).unwrap();
+    assert!(detail.get("result_request").is_none(), "{detail}");
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT (SELECT count(*) FROM task) || ':' || (SELECT count(*) FROM task_result_request)")
+            .as_deref(),
+        Some("2:1")
+    );
 }
 
 // Given an engine

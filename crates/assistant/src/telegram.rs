@@ -37,13 +37,15 @@
 //!
 //! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
 //! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
-//! with one reminder after six hours and one line when the workflow works again; an effect's
-//! outcome unknown or a workflow disabled after three failures is an incident to resolve in the
-//! web app, a stopped webhook source is told once per stop, a running run whose claim expired
-//! long ago with no taker is told once, and board-started task endings are told too. Lines carry no message text and no data, only ids, counts and causes; events are
-//! grouped into one message, and at most `max_per_hour` messages go out per hour (the rest wait
-//! for the next one). What already existed when notifications were first switched on is never
-//! announced.
+//! with one reminder after six hours and one line when the workflow works again; unresolved tool
+//! calls whose outcome is unknown are grouped per workflow into one line, keyed by the oldest
+//! incident, with one reminder after six hours and nothing when they are resolved; a workflow
+//! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
+//! source is told once per stop, a running run whose claim expired long ago with no taker is told
+//! once, and board-started task endings are told too. Lines carry no message text and no data,
+//! only ids, counts and causes; events are grouped into one message, and at most `max_per_hour`
+//! messages go out per hour (the rest wait for the next one). What already existed when
+//! notifications were first switched on is never announced.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -168,6 +170,8 @@ const NOTIFIED_KEPT: usize = 500;
 const FINISHED_BATCH: u32 = 500;
 /// How long an announced episode waits before one reminder with its new count, in seconds.
 const EPISODE_REMINDER: u64 = 6 * 60 * 60;
+/// How long an announced unknown-outcome group waits before one reminder with its new count.
+const UNKNOWN_REMINDER: u64 = 6 * 60 * 60;
 /// How many of each kind of event one scan reads, newest first.
 const ALERT_SCAN: u32 = 50;
 /// The key of the private chat's thread in the state.
@@ -435,6 +439,9 @@ struct State {
     /// Recovery lines a success closed but no message has carried yet, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recoveries: Vec<Recovery>,
+    /// Workflows with unresolved unknown-outcome tool calls, one group each, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unknown_incidents: Vec<UnknownIncidentGroup>,
     /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
     /// answered from the web never sends the same question twice. Kept to the cards that are still
     /// pending, so it never grows with the card history.
@@ -463,6 +470,30 @@ struct Episode {
 struct Recovery {
     workflow: String,
     since: u64,
+}
+
+/// The unresolved unknown-outcome tool calls of one workflow, tracked while any incident of
+/// the workflow stays unresolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct UnknownIncidentGroup {
+    workflow: String,
+    oldest_incident: String,
+    /// When the first unresolved incident of the group was observed, in unix seconds.
+    since: u64,
+    /// How many unresolved unknown-outcome incidents the workflow has now.
+    count: u64,
+    /// When (unix seconds) the last announcement went out; absent until one did.
+    announced_at: Option<u64>,
+    /// The count the last announcement carried.
+    announced_count: u64,
+}
+
+/// One scan's unresolved unknown-outcome incidents of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnknownScan {
+    workflow: String,
+    oldest_incident: String,
+    count: u64,
 }
 
 /// A failure the channel reports, never holding the token.
@@ -519,6 +550,7 @@ struct Alert {
 struct Alerts {
     lines: Vec<Alert>,
     results: Vec<Alert>,
+    unknown: Vec<UnknownScan>,
 }
 
 /// The other key a board-started task attempt can be announced under: its finished line
@@ -1004,6 +1036,7 @@ impl Inner {
             return Ok(());
         };
         let web_url = self.config.web_url.clone();
+        let link_base = web_url.clone();
         let results = notify.results;
         let snapshot = self.snapshot_state()?;
         let first_time = snapshot.notified.is_none();
@@ -1031,11 +1064,25 @@ impl Inner {
             if state.notified.is_none() {
                 // First time on: what already exists is the owner's to find in the web app, not
                 // a burst of old news. Both keys of a task attempt are seeded so switching
-                // results later neither exports an old answer nor repeats its line.
+                // results later neither exports an old answer nor repeats its line. Unresolved
+                // unknown-outcome groups already present are recorded as announced so they open
+                // nothing now and only a later reminder can carry a new count.
                 let mut seeded = Vec::new();
                 for alert in found.lines.iter().chain(found.results.iter()) {
                     mark_seen(&mut seeded, &alert.key);
                 }
+                state.unknown_incidents = found
+                    .unknown
+                    .iter()
+                    .map(|scan| UnknownIncidentGroup {
+                        workflow: scan.workflow.clone(),
+                        oldest_incident: scan.oldest_incident.clone(),
+                        since: now,
+                        count: scan.count,
+                        announced_at: Some(now),
+                        announced_count: scan.count,
+                    })
+                    .collect();
                 state.notified = Some(seeded);
                 state.finished_cursor = latest;
                 return Vec::new();
@@ -1044,6 +1091,28 @@ impl Inner {
                 state.finished_cursor = Some(last.finished_sequence);
             }
             apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
+            // Keep one group per workflow with unresolved incidents, preserving the opening
+            // time and announcement history across polls while any incident stays unresolved.
+            let previous = std::mem::take(&mut state.unknown_incidents);
+            let mut groups = Vec::with_capacity(found.unknown.len());
+            for scan in &found.unknown {
+                let mut group = previous
+                    .iter()
+                    .find(|group| group.workflow == scan.workflow)
+                    .cloned()
+                    .unwrap_or_else(|| UnknownIncidentGroup {
+                        workflow: scan.workflow.clone(),
+                        oldest_incident: scan.oldest_incident.clone(),
+                        since: now,
+                        count: scan.count,
+                        announced_at: None,
+                        announced_count: 0,
+                    });
+                group.oldest_incident = scan.oldest_incident.clone();
+                group.count = scan.count;
+                groups.push(group);
+            }
+            state.unknown_incidents = groups;
             // Lines the state owes: pending recoveries first, then open episodes due an
             // opening or a reminder. They come from state, not from `seen`, so a new episode
             // whose key repeats an earlier one still goes out.
@@ -1076,11 +1145,31 @@ impl Inner {
                     due_episodes.push(index);
                 }
             }
+            let mut due_unknown: Vec<usize> = Vec::new();
+            for (index, group) in state.unknown_incidents.iter().enumerate() {
+                if group.announced_at.is_none() {
+                    owed.push(Alert {
+                        key: unknown_key(group),
+                        line: unknown_line(group, link_base.as_deref()),
+                    });
+                    due_unknown.push(index);
+                } else if group
+                    .announced_at
+                    .is_some_and(|at| now.saturating_sub(at) >= UNKNOWN_REMINDER)
+                {
+                    owed.push(Alert {
+                        key: unknown_reminder_key(group),
+                        line: unknown_line(group, link_base.as_deref()),
+                    });
+                    due_unknown.push(index);
+                }
+            }
             let State {
                 notified,
                 notices,
                 episodes,
                 recoveries,
+                unknown_incidents,
                 ..
             } = state;
             let seen = notified.as_mut().expect("notified checked above");
@@ -1119,6 +1208,11 @@ impl Inner {
                     let episode = &mut episodes[index];
                     episode.announced_at = Some(now);
                     episode.announced_count = episode.count;
+                }
+                for index in due_unknown {
+                    let group = &mut unknown_incidents[index];
+                    group.announced_at = Some(now);
+                    group.announced_count = group.count;
                 }
                 recoveries.retain(|recovery| !recovery_keys.contains(&recovery_key(recovery)));
                 notices.push(now);
@@ -1580,6 +1674,30 @@ fn incident_workflow(detail: &TaskDetail) -> Option<String> {
         })
 }
 
+/// The workflow an unresolved `effect_recovery` incident belongs to: the run named in its
+/// evidence (`run=<id> ...`) read through the engine. A run id may contain colons, so the effect
+/// id is not parsed. Evidence or data naming `workflow=` directly is read as a fallback.
+fn unknown_incident_workflow(
+    engine: &Engine,
+    detail: &TaskDetail,
+) -> Result<Option<String>, ChannelError> {
+    let run = detail.evidence.iter().find_map(|entry| {
+        entry.split_whitespace().find_map(|token| {
+            token
+                .strip_prefix("run=")
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    if let Some(run) = run {
+        return Ok(engine
+            .run(&run)
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?
+            .map(|detail| detail.item.workflow_id));
+    }
+    Ok(incident_workflow(detail))
+}
+
 /// The line announcing that a workflow was disabled after three failures: its id, or the
 /// incident's title with a note that the id is missing, then where to open the incident.
 fn workflow_failure_line(
@@ -1611,33 +1729,56 @@ fn workflow_failure_line(
 fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
-    for category in ["effect_recovery", "workflow_failure"] {
-        let page = engine
-            .tasks(&TaskQuery {
-                category: Some(category.to_owned()),
-                limit: Some(ALERT_SCAN),
-                ..TaskQuery::default()
-            })
-            .map_err(failed)?;
-        for task in page
-            .items
-            .into_iter()
-            .rev()
-            .filter(|t| t.kind == "incident")
+    let page = engine
+        .tasks(&TaskQuery {
+            category: Some("workflow_failure".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in page
+        .items
+        .into_iter()
+        .rev()
+        .filter(|t| t.kind == "incident")
+    {
+        let detail = engine.task(&task.id).map_err(failed)?;
+        let workflow = detail.as_ref().and_then(incident_workflow);
+        found.lines.push(Alert {
+            key: format!("incident:{}", task.id),
+            line: workflow_failure_line(workflow.as_deref(), &task.title, &task.id, web_url),
+        });
+    }
+    let incidents = engine
+        .tasks(&TaskQuery {
+            category: Some("effect_recovery".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in incidents
+        .items
+        .into_iter()
+        .rev()
+        .filter(|t| t.kind == "incident" && !matches!(t.state.as_str(), "done" | "cancelled"))
+    {
+        let Some(detail) = engine.task(&task.id).map_err(failed)? else {
+            continue;
+        };
+        let Some(workflow) = unknown_incident_workflow(engine, &detail)? else {
+            continue;
+        };
+        if let Some(group) = found
+            .unknown
+            .iter_mut()
+            .find(|group| group.workflow == workflow)
         {
-            let line = if category == "effect_recovery" {
-                format!(
-                    "Incident: an effect's outcome is unknown ({}); resolve it in the web app.",
-                    clip(&task.id, 60)
-                )
-            } else {
-                let detail = engine.task(&task.id).map_err(failed)?;
-                let workflow = detail.as_ref().and_then(incident_workflow);
-                workflow_failure_line(workflow.as_deref(), &task.title, &task.id, web_url)
-            };
-            found.lines.push(Alert {
-                key: format!("incident:{}", task.id),
-                line,
+            group.count = group.count.saturating_add(1);
+        } else {
+            found.unknown.push(UnknownScan {
+                workflow,
+                oldest_incident: task.id.clone(),
+                count: 1,
             });
         }
     }
@@ -1921,6 +2062,33 @@ fn episode_line(episode: &Episode) -> String {
 /// The line saying a workflow works again.
 fn recovery_line(recovery: &Recovery) -> String {
     format!("{} fonctionne de nouveau", clip(&recovery.workflow, 60))
+}
+
+fn unknown_key(group: &UnknownIncidentGroup) -> String {
+    format!("unknown:{}:{}", group.workflow, group.oldest_incident)
+}
+
+fn unknown_reminder_key(group: &UnknownIncidentGroup) -> String {
+    format!(
+        "unknown:{}:{}:{}",
+        group.workflow, group.oldest_incident, group.announced_count
+    )
+}
+
+/// The opening or reminder line of a workflow with unresolved unknown-outcome tool calls: the
+/// workflow, the count, the Paris minute the group was first seen, then the oldest incident's
+/// page when `web_url` is set or the hint to check the app.
+fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>) -> String {
+    let head = format!(
+        "{} : {} appel(s) d'outil à l'issue inconnue depuis {}",
+        clip(&group.workflow, 60),
+        group.count,
+        paris_minute(group.since)
+    );
+    match web_url {
+        Some(base) => format!("{head} ; {}", task_link(base, &group.oldest_incident)),
+        None => format!("{head} ; à vérifier dans l'application"),
+    }
 }
 
 fn unix_now() -> u64 {

@@ -762,7 +762,8 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   late. It does not count against `max_per_hour`.
 
 Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
-token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. For a test's local fake Bot API,
+token comes from `ASSISTANT_TELEGRAM_BOT_TOKEN`, or else from the named secret `telegram_bot_token`
+(Administration › Secrets), never from `telegram.json`. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
 (`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
 anything else refuses to start. While `serve` runs, it

@@ -14,12 +14,21 @@ pub(crate) struct DiscoverySnapshot {
     pub ids: BTreeSet<String>,
     pub new: Vec<String>,
     pub gone: Vec<String>,
+    /// Every id announced at some point and absent now, however many listings ago it left. An id
+    /// the provider never listed is not here: some answer for models they do not announce.
+    pub lost: BTreeSet<String>,
     pub fetched_at_ms: i64,
 }
 
 fn decode_snapshot(value: &str) -> serde_json::Result<DiscoverySnapshot> {
     let mut value: Value = serde_json::from_str(value)?;
+    // A row written before `lost` existed only knows what left between its last two listings.
+    let lost = match value["lost"].take() {
+        Value::Null => value["gone"].clone(),
+        lost => lost,
+    };
     Ok(DiscoverySnapshot {
+        lost: serde_json::from_value(lost)?,
         ids: serde_json::from_value(value["ids"].take())?,
         new: serde_json::from_value(value["new"].take())?,
         gone: serde_json::from_value(value["gone"].take())?,
@@ -61,16 +70,17 @@ impl Store {
                         })
                         .ok()
                 })
-                .map(|snapshot| snapshot.ids)
-                .unwrap_or_default();
+                .map(|snapshot| (snapshot.ids, snapshot.lost));
+            let (old, lost) = old.unwrap_or_default();
             let snapshot = DiscoverySnapshot {
                 new: ids.difference(&old).cloned().collect(),
                 gone: old.difference(&ids).cloned().collect(),
+                lost: lost.union(&old).filter(|id| !ids.contains(*id)).cloned().collect(),
                 ids,
                 fetched_at_ms,
             };
             let encoded = serde_json::json!({"ids": snapshot.ids, "new": snapshot.new,
-                "gone": snapshot.gone, "fetched_at_ms": snapshot.fetched_at_ms})
+                "gone": snapshot.gone, "lost": snapshot.lost, "fetched_at_ms": snapshot.fetched_at_ms})
             .to_string();
             tx.execute(
                 "INSERT INTO admin_discovery(provider,snapshot) VALUES(?1,?2)

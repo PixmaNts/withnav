@@ -21,7 +21,6 @@ mod conversations;
 mod events;
 mod handlers;
 mod limit;
-mod mail_intake;
 mod missions;
 mod page;
 mod pause;
@@ -110,6 +109,7 @@ const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggesti
 const ADMIN_REPLACE_PREVIEW: &str = "/api/v1/admin/models/{alias}/replace-preview";
 const ADMIN_REPLACE: &str = "/api/v1/admin/models/{alias}/replace";
 const ADMIN_REPLACE_UNDO: &str = "/api/v1/admin/models/replace/{token}/undo";
+const ADMIN_DECISION_TEST: &str = "/api/v1/admin/models/{alias}/decision-test";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const ADMIN_UPDATE: &str = "/api/v1/admin/update";
@@ -148,13 +148,6 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/notices", Class::Read),
     route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
-    route("GET", "/api/v1/mail/intake", Class::Owner),
-    route("GET", "/api/v1/mail/quarantine", Class::Owner),
-    route(
-        "POST",
-        "/api/v1/mail/quarantine/{ref}/dismiss",
-        Class::Owner,
-    ),
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
@@ -182,6 +175,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
     route("POST", ADMIN_REPLACE, Class::Owner),
+    route("POST", ADMIN_DECISION_TEST, Class::Owner),
     route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
@@ -274,12 +268,12 @@ pub struct HostState {
     /// The automatic-task loop's running turns, so a stopping host stops them before its
     /// personas close and leaves their tasks for the next start's recovery.
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
-    /// The inbound mail intake `serve` runs, when configured.
-    mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
+    /// At most one decision-model test runs at a time per host.
+    decision_tests: Arc<tokio::sync::Semaphore>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
@@ -314,9 +308,9 @@ impl HostState {
             conversations: None,
             owner_turns: Default::default(),
             auto_turns: Default::default(),
-            mail_intake: None,
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             previews: Arc::new(tokio::sync::Semaphore::new(1)),
+            decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
@@ -332,12 +326,6 @@ impl HostState {
     /// Serve the owner's persona conversations from `conversations`.
     pub fn with_conversations(mut self, conversations: Conversations) -> Self {
         self.conversations = Some(conversations);
-        self
-    }
-
-    /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
-    pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
-        self.mail_intake = Some(info);
         self
     }
 
@@ -399,9 +387,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
         ("GET", "/api/v1/notices") => get(timers::notices),
         ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
-        ("GET", "/api/v1/mail/intake") => get(mail_intake::status),
-        ("GET", "/api/v1/mail/quarantine") => get(mail_intake::quarantine),
-        ("POST", "/api/v1/mail/quarantine/{ref}/dismiss") => post(mail_intake::dismiss),
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
@@ -430,6 +415,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_REPLACE_PREVIEW) => post(admin::replace_preview),
         ("POST", ADMIN_REPLACE) => post(admin::replace),
         ("POST", ADMIN_REPLACE_UNDO) => post(admin::replace_undo),
+        ("POST", ADMIN_DECISION_TEST) => post(admin::decision_test),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),
         ("GET", ADMIN_UPDATE) => get(update::view),

@@ -2,8 +2,13 @@
 { pkgs, src }:
 let
   inherit (pkgs) lib rustPlatform buildNpmPackage importNpmLock;
-  version = (lib.importTOML "${src}/Cargo.toml").package.version;
+  manifest = lib.importTOML "${src}/Cargo.toml";
+  # The root package inherits its version (`version.workspace = true`).
+  version = manifest.workspace.package.version;
+  rustVersion = manifest.package.rust-version;
 in
+assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
+  "WithNav needs Rust ${rustVersion} or later and this nixpkgs has ${pkgs.rustc.version}: do not make its nixpkgs input follow an older one.";
 {
   # Single binary `nav`; the language server is `nav lsp`. The WebUI is embedded from the
   # committed `webui/dist`, so no npm build is needed here.

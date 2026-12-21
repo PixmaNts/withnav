@@ -2,7 +2,7 @@
 
 use assistant_engine::test_support::definition_loader::DefinitionFixtures;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,6 +35,14 @@ impl Fixture {
     }
 
     fn check(&self, profile: &str, release_debug_assertions: bool) -> Output {
+        // The fixture resolves against the workspace's lock: without it an offline resolution
+        // picks the newest cached versions, and fails when one of them was yanked since (seen in
+        // CI on 2026-12-21 with pin-project-lite 0.2.17), though the locked build is fine.
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
+            self.0.join("Cargo.lock"),
+        )
+        .expect("copy the workspace lock into the fixture");
         let mut command = Command::new(env!("CARGO"));
         command
             .arg("check")

@@ -180,7 +180,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           ASSISTANT_RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.version || '' }}
           CARGO_PROFILE_RELEASE_STRIP: symbols
-        run: cargo zigbuild --release --locked --bin assistant --bin assistant-n1-worker --target "$TARGET"
+        run: cargo zigbuild --release --locked -p assistant -p assistant-n1-worker --target "$TARGET"
       - name: Tar the binaries
         env:
           TARGET: ${{ matrix.target }}

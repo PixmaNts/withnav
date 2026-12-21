@@ -240,6 +240,27 @@ fn claim_owner_task_from(
 }
 
 impl Store {
+    pub(crate) async fn open_delegation_attempt(
+        &self,
+        task: String,
+        generation: u64,
+        session: String,
+        conversation: String,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(tx.execute(
+                "INSERT INTO delegation_attempt(task_id,generation,persona,conversation_id,started_at)
+                 SELECT id,last_lock_generation,assignee_id,?4,?5 FROM task
+                 WHERE id=?1 AND last_lock_generation=?2 AND lock_owner=?3 AND state='running'
+                   AND assignee_kind='persona'
+                 ON CONFLICT(task_id,generation) DO NOTHING",
+                params![task, generation, lock_owner(&session), conversation, now],
+            )? == 1)
+        })
+        .await
+    }
     /// Reads the automatic-task counts in one transaction: tasks running under automatic locks
     /// in total and per persona, counted starts in `dispatcher_usage` for `bucket`, and the
     /// paused personas.

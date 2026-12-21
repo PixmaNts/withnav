@@ -155,6 +155,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 27,
         sql: include_str!("workflow_call_output_contract.sql"),
     },
+    Migration {
+        version: 28,
+        sql: include_str!("delegation_attempt.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.

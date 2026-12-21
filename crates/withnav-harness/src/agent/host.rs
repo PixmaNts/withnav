@@ -122,6 +122,10 @@ pub enum GateVerdict {
 pub trait ToolGate: Send + Sync + std::fmt::Debug {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
 
+    /// Observes a tool result before the runtime publishes it. A result can
+    /// represent a refusal or cancellation, not necessarily a dispatched call.
+    fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}
+
     /// Whether `tool` may be offered in this session, before a call exists. The default asks
     /// [`Self::check`] at the offer point; a host may narrow it to the session rule its
     /// call-time check shares, without the argument or grant checks.

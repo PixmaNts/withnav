@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn version_28_preserves_tasks_and_adds_empty_attempt_journal() {
+    // Given a version 27 database with a task.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..27]).unwrap();
+    db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES ('task','title','description','task','general','todo','owner','owner','[]','[]')").unwrap();
+    let before = rows(&db, "SELECT * FROM task");
+    // When upgraded, then the task is unchanged and no attempt is invented.
+    apply(&mut db, &path, MIGRATIONS).unwrap();
+    assert_eq!(version(&db), 28);
+    assert_eq!(rows(&db, "SELECT * FROM task"), before);
+    assert!(rows(&db, "SELECT * FROM delegation_attempt").is_empty());
+    assert!(rows(&db, "SELECT * FROM delegation_attempt_call").is_empty());
+}
+
+#[test]
 fn version_27_keeps_existing_nested_calls() {
     // Given a version 26 database containing an admitted nested call.
     let dir = tempfile::tempdir().unwrap();
@@ -16,7 +33,7 @@ fn version_27_keeps_existing_nested_calls() {
     .unwrap();
     let before = rows(&db, "SELECT * FROM nested_call");
     // When upgraded, then older links survive and have no fabricated output snapshot.
-    apply(&mut db, &path, MIGRATIONS).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..27]).unwrap();
     assert_eq!(version(&db), 27);
     assert_eq!(rows(&db, "SELECT * FROM nested_call"), before);
     assert!(rows(&db, "SELECT * FROM workflow_call_output_contract").is_empty());

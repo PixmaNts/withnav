@@ -188,6 +188,26 @@ const TURN_ENDED_UNRECORDED: &str = "the task's turn ended without recording an 
 const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
 
 impl Engine {
+    /// Record the conversation before sending the delegated turn. Returns false if
+    /// the task no longer holds the claim or the attempt was already opened.
+    pub async fn open_delegation_attempt(
+        &self,
+        task: &str,
+        generation: u64,
+        lock: &str,
+        conversation: &str,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .store
+            .open_delegation_attempt(
+                task.into(),
+                generation,
+                lock.into(),
+                conversation.into(),
+                self.clock_now_ms()?,
+            )
+            .await?)
+    }
     /// Claims the existing ordinary `todo` task, whoever created it, under a turn fence. The
     /// serving host has authenticated the owner and checked the target service before calling
     /// this.

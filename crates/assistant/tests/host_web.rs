@@ -525,7 +525,7 @@ async fn mcp_every_way_to_change_or_start_a_command_is_confirmed() {
     let file = mcp_file(dir.path(), &declared(true));
     let (host, cookie) = mcp_host(dir.path()).await;
     for (enabled, method, body, asks) in [
-        (true, "PUT", json!({"env": {"LD_PRELOAD": "{env:X}"}}), true),
+        (true, "PUT", json!({"env": {"MODE": "{env:X}"}}), true),
         (true, "PUT", json!({"env": {"K": "{env:OTHER}"}}), true),
         (true, "PUT", json!({"remove_env": ["K"]}), true),
         (true, "PUT", json!({"command": ["/bin/echo", "b"]}), true),
@@ -651,15 +651,15 @@ async fn mcp_refusals_name_their_reason_and_write_nothing() {
         (json!({"id": "x"}), "url"),
         (
             json!({"id": "x", "url": url, "headers": {"A": "PLANTED"}}),
-            "literal_value",
+            "value_form",
         ),
         (
             json!({"id": "x", "url": url, "headers": {"A": "PLANTED{env:"}}),
-            "reference",
+            "value_form",
         ),
         (
             json!({"id": "x", "url": url, "headers": {"A": "{secret:PLANTED}"}}),
-            "reference",
+            "value_form",
         ),
         (
             json!({"id": "x", "url": url, "headers": {"A": "{secret:absent}"}}),
@@ -706,6 +706,289 @@ async fn mcp_refusals_name_their_reason_and_write_nothing() {
         assert_eq!(answer["code"], "not_found", "{id}");
     }
     assert!(!file.exists());
+}
+
+// Given hand-written entries whose values mix text and a reference
+// When a value is typed for a header or a variable
+// Then only one reference, alone or after Bearer, Basic or Token and one space, is accepted; the
+//   refusal repeats nothing, and what the file already holds is kept
+#[tokio::test]
+async fn mcp_a_typed_value_is_one_reference_alone_or_after_a_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let declared = json!({
+        "remote": {"withnav": {"type": "http", "url": "https://one.test/",
+            "headers": {"X-Old": "abc{env:X}"}}},
+        "local": {"withnav": {"type": "stdio", "command": ["/bin/echo"], "env": {"OLD": "abc{env:X}"}}}
+    });
+    let file = mcp_file(dir.path(), &declared);
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let before = std::fs::read(&file).unwrap();
+    for value in [
+        "PLANTED{env:X}",
+        "{env:X}PLANTED",
+        "{env:X}{env:Y}",
+        "Bearer PLANTED{env:X}",
+        "PLANTED {env:X}",
+        "Bearer  {env:X}",
+        "Bearer{env:X}",
+        "bearer {env:X}",
+        " {env:X}",
+        "{env:X}\n",
+        "{env:}",
+        "{env:A-B}",
+        "{secret:}",
+        "{secret:Upper}",
+        "Bearer ",
+        "",
+    ] {
+        for (id, body) in [
+            ("remote", json!({"headers": {"X-New": value}})),
+            ("remote", json!({"headers": {"X-Old": value}})),
+            (
+                "local",
+                json!({"env": {"NEW": value}, "confirm_command": true}),
+            ),
+        ] {
+            let path = format!("{MCP_ADMIN}/{id}");
+            let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert_eq!(answer["errors"][0]["code"], "value_form", "{body}");
+            assert!(!answer.to_string().contains("PLANTED"), "{answer}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+        }
+    }
+    for value in [
+        "{env:X}",
+        "Bearer {env:X}",
+        "Basic {env:X}",
+        "Token {env:x_1}",
+    ] {
+        let (status, answer) = mcp_write(
+            &host,
+            &cookie,
+            "PUT",
+            &format!("{MCP_ADMIN}/remote"),
+            json!({"headers": {"X-New": value}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}: {answer}");
+        assert_eq!(
+            stored(&file)["remote"]["withnav"]["headers"],
+            json!({"X-Old": "abc{env:X}", "X-New": value})
+        );
+    }
+}
+
+// Given a program, and one the owner wrote by hand with LD_PRELOAD
+// When a variable that changes how a program is found or loaded is added or replaced
+// Then it is refused by name whatever its case, confirmed or not; the hand-written one is listed,
+//   disabled, enabled once confirmed, edited elsewhere and removed
+#[tokio::test]
+async fn mcp_variables_that_change_how_a_program_loads_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = mcp_file(
+        dir.path(),
+        &json!({"local": {"withnav": {"type": "stdio", "command": ["/bin/echo"],
+            "env": {"LD_PRELOAD": "{env:X}"}}}}),
+    );
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let path = format!("{MCP_ADMIN}/local");
+    let before = std::fs::read(&file).unwrap();
+    for name in [
+        "PATH",
+        "path",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_ANYTHING",
+        "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PERL5OPT",
+        "PERL5LIB",
+        "RUBYOPT",
+        "RUBYLIB",
+        "BASH_ENV",
+        "ENV",
+        "JAVA_TOOL_OPTIONS",
+    ] {
+        let env = json!({name: "{env:X}"});
+        for (method, path, body) in [
+            ("PUT", path.as_str(), json!({"env": env})),
+            (
+                "PUT",
+                path.as_str(),
+                json!({"env": env, "confirm_command": true}),
+            ),
+            (
+                "POST",
+                MCP_ADMIN,
+                json!({"id": "new", "type": "stdio", "command": ["/bin/echo"], "env": env,
+                    "confirm_command": true}),
+            ),
+        ] {
+            let (status, answer) = mcp_write(&host, &cookie, method, path, body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert_eq!(answer["code"], "mcp_invalid", "{body}");
+            assert_eq!(answer["errors"][0]["code"], "loader_name", "{body}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+        }
+    }
+    let confirmed = |mut body: Value| {
+        body["confirm_command"] = json!(true);
+        body
+    };
+    for (method, body, env) in [
+        ("PATCH", json!({"enabled": false}), json!(["LD_PRELOAD"])),
+        (
+            "PATCH",
+            confirmed(json!({"enabled": true})),
+            json!(["LD_PRELOAD"]),
+        ),
+        (
+            "PUT",
+            confirmed(json!({"env": {"PYTHONUNBUFFERED": "{env:X}"}})),
+            json!(["LD_PRELOAD", "PYTHONUNBUFFERED"]),
+        ),
+        (
+            "PUT",
+            confirmed(json!({"remove_env": ["LD_PRELOAD"]})),
+            json!(["PYTHONUNBUFFERED"]),
+        ),
+    ] {
+        let (status, answer) = mcp_write(&host, &cookie, method, &path, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        let names: Vec<_> = answer["servers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].clone())
+            .collect();
+        assert_eq!(json!(names), env, "{body}");
+    }
+}
+
+// Given a well-formed file where two servers name a secret that is not stored and one does not
+// When the owner reads it and acts on each server
+// Then every server is listed with the unresolved ones marked; those alone can be disabled and
+//   removed as they are, or given another reference; any other write still needs the whole file to
+//   resolve, and so does a start. A locked vault and an unusable value are marked too, while a
+//   malformed reference still refuses the file
+#[tokio::test]
+async fn mcp_a_server_with_an_unresolved_reference_can_be_withdrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("vault/key");
+    vault_support::install_key(dir.path(), &key, 7);
+    vault_support::store_secret(dir.path(), "known", "value");
+    vault_support::store_secret(dir.path(), "broken", "PLANTED\nvalue");
+    let with = |reference: &str| {
+        json!({"withnav": {"type": "http", "url": "https://one.test/",
+            "headers": {"Authorization": format!("Bearer {reference}")}}})
+    };
+    let file = mcp_file(
+        dir.path(),
+        &json!({"gone": with("{secret:absent}"), "odd": with("{secret:other}"),
+            "well": with("{secret:known}")}),
+    );
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let listed = || async {
+        let response = host.get(MCP_ADMIN, &[("cookie", &cookie)]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let marks: Vec<_> = body["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|server| json!([server["id"], server["unresolved"]]))
+            .collect();
+        assert!(!body.to_string().contains("PLANTED"), "{body}");
+        json!(marks)
+    };
+    let missing = |name: &str| json!({"code": "secret_missing", "secret": name});
+    assert_eq!(
+        listed().await,
+        json!([
+            ["gone", missing("absent")],
+            ["odd", missing("other")],
+            ["well", null]
+        ])
+    );
+    assert!(assistant::persona_mcp::catalog_scope(dir.path()).is_err());
+    let before = std::fs::read(&file).unwrap();
+    for (method, id, body) in [
+        ("PATCH", "gone", json!({"enabled": true})),
+        ("PUT", "gone", json!({"call_timeout_ms": 5})),
+        ("PUT", "gone", json!({"enabled": false})),
+        ("PATCH", "well", json!({"enabled": false})),
+        ("DELETE", "well", json!({})),
+        ("PUT", "well", json!({"call_timeout_ms": 5})),
+    ] {
+        let path = format!("{MCP_ADMIN}/{id}");
+        let (status, answer) = mcp_write(&host, &cookie, method, &path, body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{method} {id} {body}: {answer}"
+        );
+        assert_eq!(answer["code"], "mcp_invalid");
+        assert_eq!(answer["errors"][0]["code"], "secret_missing");
+        assert_eq!(answer["errors"][0]["path"], "/gone");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    let gone = format!("{MCP_ADMIN}/gone");
+    let odd = format!("{MCP_ADMIN}/odd");
+    let (status, answer) =
+        mcp_write(&host, &cookie, "PATCH", &gone, json!({"enabled": false})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["servers"][0]["enabled"], false);
+    assert_eq!(
+        answer["servers"][0]["unresolved"],
+        missing("absent"),
+        "a disabled server's reference still stops the start"
+    );
+    assert!(assistant::persona_mcp::catalog_scope(dir.path()).is_err());
+    let (status, answer) = mcp_write(&host, &cookie, "DELETE", &gone, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = mcp_write(
+        &host,
+        &cookie,
+        "PUT",
+        &odd,
+        json!({"headers": {"Authorization": "Bearer {secret:known}"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(listed().await, json!([["odd", null], ["well", null]]));
+    assert!(assistant::persona_mcp::catalog_scope(dir.path()).is_ok());
+
+    mcp_file(dir.path(), &json!({"odd": with("{secret:broken}")}));
+    assert_eq!(
+        listed().await,
+        json!([["odd", {"code": "secret_invalid", "secret": null}]])
+    );
+    mcp_file(
+        dir.path(),
+        &json!({"odd": with("{secret:known}"), "plain": {"type": "http", "url": "https://two.test/"}}),
+    );
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(
+        listed().await,
+        json!([["odd", {"code": "secret_unreadable", "secret": "known"}], ["plain", null]])
+    );
+    let (status, answer) = mcp_write(&host, &cookie, "DELETE", &odd, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    for malformed in ["{secret:BAD NAME}", "{secret:known"] {
+        mcp_file(dir.path(), &json!({"odd": with(malformed)}));
+        let response = host.get(MCP_ADMIN, &[("cookie", &cookie)]).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{malformed}");
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "mcp_unreadable");
+        assert_eq!(body["errors"][0]["code"], "reference");
+    }
 }
 
 // Given persona-mcp.json as a link to a file kept elsewhere, a dangling link, then a folder

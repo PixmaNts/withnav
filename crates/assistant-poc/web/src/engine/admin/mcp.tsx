@@ -22,19 +22,30 @@ const REASONS: Record<string, string> = {
   command: "Le programme est indiqué par son chemin absolu, par exemple /usr/bin/node, et la commande ne contient pas de référence {env:…}.",
   literal_value: "Chaque valeur est une référence, {env:NOM} ou {secret:nom} : n’y écrivez pas le secret lui-même.",
   reference: "Une référence est mal écrite. Utilisez {env:NOM} ou {secret:nom} ; un nom de secret est en minuscules.",
+  value_form: "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace. Aucun autre texte n’est accepté : il serait enregistré en clair.",
+  loader_name: "Une variable qui change la façon dont un programme est trouvé ou chargé (PATH, LD_PRELOAD, NODE_OPTIONS, PYTHONPATH…) n’est pas acceptée. Indiquez plutôt le chemin complet du programme.",
   secret_missing: "Un secret nommé dans une référence n’est pas enregistré. Ajoutez-le dans l’écran Secrets.",
   secret_unreadable: "Le coffre des secrets ne peut pas être lu. Consultez l’écran Secrets.",
+  secret_invalid: "Un secret enregistré contient des caractères refusés à cet endroit. Remplacez-le dans l’écran Secrets.",
   header_name: "Un nom d’en-tête est invalide ou réservé à la connexion elle-même (Host, Accept, Content-Type…).",
   env_name: "Un nom de variable est invalide.",
   timeout: "Un délai est un nombre entier de millisecondes, au moins 1.",
   duplicate_name: "Un même nom est indiqué deux fois. Pour changer une valeur, saisissez sa nouvelle référence sans cocher son retrait.",
   unknown_name: "Un nom à retirer n’existe plus. Rechargez la liste.",
 }
-const reasonOf = (details: McpDetail[]) => REASONS[details[0]?.code ?? ""] ?? "La déclaration ne respecte pas le format attendu."
+const reasonOf = (details: McpDetail[]) => (REASONS[details[0]?.code ?? ""] ?? "La déclaration ne respecte pas le format attendu.")
+  + (details[0]?.path ? ` Serveur concerné : ${details[0].path.slice(1)}.` : "")
 
-/** The argv as JSON: exact, with the characters that would not show (a direction override, a zero-width one) escaped. */
-const argvText = (argv: unknown) => JSON.stringify(argv).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu,
-  (char) => Array.from({ length: char.length }, (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`).join(""))
+/** A letter drawn as it is: a basic Latin one with its accents in one character, or a French ligature. */
+const accented = (char: string) => /^[œŒæÆ]$/.test(char) || (char.normalize("NFC") === char && /^[A-Za-z]\p{M}+$/u.test(char.normalize("NFD")))
+
+/**
+ * `value` as JSON, exact, where only printable ASCII and accented letters are drawn as they are. Anything else could be
+ * invisible, reorder the line or look like another letter, and the owner approves a command by reading it.
+ */
+const visible = (value: unknown) => (JSON.stringify(value) ?? "").replace(/[^\x20-\x7e]/gu, (char) => accented(char)
+  ? char : Array.from({ length: char.length }, (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`).join(""))
+const visibleName = (name: string) => visible(name).slice(1, -1)
 
 /** Shown where the owner may have scrolled past it, so it takes the focus and comes into view. */
 function Focused({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) {
@@ -97,8 +108,8 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
       return {
         title: "Autoriser cette commande ?", action: "Autoriser la commande", request: again("confirm_command"),
         body: <>
-          <code data-argv className="block rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{argvText(request.body.command ?? server?.command)}</code>
-          <p className="m-0">{variables.length > 0 ? `Variables transmises : ${variables.join(", ")}.` : "Aucune variable transmise."}</p>
+          <code data-argv className="block rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(request.body.command ?? server?.command)}</code>
+          <p className="m-0">{variables.length > 0 ? `Variables transmises : ${variables.map(visibleName).join(", ")}.` : "Aucune variable transmise."}</p>
           <p className="m-0">{HOST_WARNING}</p>
         </>,
       }
@@ -106,18 +117,20 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     if (reason.code === "mcp_in_use") {
       const named = (code: string) => reason.details.filter((item) => item.code === code).map((item) => item.message).join(", ")
       const personas = named("persona"), workflows = named("workflow")
+      const incomplete = reason.details.some((item) => item.code === "incomplete")
       return {
-        title: "Ce serveur est utilisé", action: "Confirmer quand même", destructive: true, request: again("confirm_in_use"),
+        title: personas || workflows ? "Ce serveur est utilisé" : "Usage impossible à vérifier", action: "Confirmer quand même", destructive: true, request: again("confirm_in_use"),
         body: <>
           {personas && <p className="m-0">Personas : {personas}.</p>}
           {workflows && <p className="m-0">Workflows : {workflows}.</p>}
-          <p className="m-0">Ils n’auront plus ses outils après le redémarrage.</p>
+          {(personas || workflows) && <p className="m-0">Ils n’auront plus ses outils après le redémarrage.</p>}
+          {incomplete && <p className="m-0">La vérification est incomplète : des définitions de personas sont illisibles. D’autres personas utilisent peut-être ce serveur.</p>}
         </>,
       }
     }
     if (reason.code === "mcp_origin_changed") return {
       title: "Envoyer les en-têtes à la nouvelle adresse ?", action: "Envoyer à la nouvelle adresse", request: again("confirm_origin"),
-      body: <p className="m-0">Les en-têtes de ce serveur, et les secrets qu’ils désignent, seront envoyés à {String(request.body.url)} au lieu de {server?.origin}.</p>,
+      body: <p className="m-0">Les en-têtes de ce serveur, et les secrets qu’ils désignent, seront envoyés à {visibleName(String(request.body.url))} au lieu de {server?.origin}.</p>,
     }
   }
 
@@ -127,9 +140,12 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     setError(undefined)
     setConfirmation(undefined)
     try {
-      setState(await mcpRequest(request.method, request.id, { revision: state.revision, ...request.body }))
+      const next = await mcpRequest(request.method, request.id, { revision: state.revision, ...request.body })
+      setState(next)
       setEdit(undefined)
-      notify({ tone: "ok", text: "Enregistré. Redémarrez l’assistant pour l’appliquer aux personas." })
+      notify(next.servers.some((server) => server.unresolved)
+        ? { tone: "warn", text: "Enregistré. Ne redémarrez pas encore l’assistant : une référence de secret reste à corriger." }
+        : { tone: "ok", text: "Enregistré. Redémarrez l’assistant pour l’appliquer aux personas." })
     } catch (reason) {
       if (!(reason instanceof McpError)) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
       else if (reason.status === 401) onSignedOut()
@@ -154,16 +170,17 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     const raw = (name: string) => String(form.get(name) ?? "").replaceAll("\r\n", "\n")
     const stored = typeof edit === "object" ? edit : undefined
     const local = (stored?.type ?? edit) === "stdio"
-    const references: Record<string, string> = {}
+    // A map, not an object: `__proto__` is a name like another, and assigning it to an object would lose it.
+    const references = new Map<string, string>()
     for (const line of raw("references").split("\n").filter((text) => text.trim())) {
       const equals = line.indexOf("=")
       const name = line.slice(0, Math.max(equals, 0)).trim(), value = line.slice(equals + 1).trim()
       if (!name || !value) return setError({ text: "Saisissez un nom et une référence par ligne : Nom={secret:nom}.", reload: false })
-      if (Object.hasOwn(references, name)) return setError({ text: REASONS.duplicate_name, reload: false })
-      references[name] = value
+      if (references.has(name)) return setError({ text: REASONS.duplicate_name, reload: false })
+      references.set(name, value)
     }
     const body: Record<string, unknown> = stored ? {} : { id: raw("id").trim(), type: edit }
-    if (Object.keys(references).length > 0) body[local ? "env" : "headers"] = references
+    if (references.size > 0) body[local ? "env" : "headers"] = Object.fromEntries(references)
     const removed = form.getAll("remove").map(String)
     if (removed.length > 0) body[local ? "remove_env" : "remove_headers"] = removed
     if (local) {
@@ -235,12 +252,22 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
                 {server.enabled ? "Activé" : "Désactivé"}
               </label>
             </div>
+            {server.unresolved && (
+              <Callout tone="warn" title={server.unresolved.secret && server.unresolved.code === "secret_missing"
+                ? `Le secret « ${server.unresolved.secret} » n’est pas enregistré.` : REASONS[server.unresolved.code] ?? "Une référence ne peut pas être résolue."}>
+                <p className="m-0">Les personas ne pourront pas démarrer, même si ce serveur est désactivé, tant que sa référence n’est pas corrigée. Corrigez le secret, remplacez la référence ou supprimez ce serveur.</p>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={goSecrets}>Ouvrir l’écran Secrets</Button>
+                  <Button size="sm" variant="outline" disabled={elsewhere} onClick={() => setReload((n) => n + 1)}>Vérifier à nouveau</Button>
+                </div>
+              </Callout>
+            )}
             {server.type === "stdio" ? <>
               <span className="text-meta text-muted-foreground">Programme lancé sur la machine qui héberge l’assistant</span>
-              <code className="font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{argvText(server.command)}</code>
+              <code className="font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(server.command)}</code>
             </> : <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">HTTP : {server.origin}</span>}
             {server.headers.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">En-têtes définis : {server.headers.map((item) => item.name).join(", ")}</span>}
-            {server.env.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">Variables définies : {server.env.map((item) => item.name).join(", ")}</span>}
+            {server.env.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">Variables définies : {server.env.map((item) => visibleName(item.name)).join(", ")}</span>}
             {typeof edit === "object" && edit.id === server.id ? form : (
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" disabled={elsewhere} aria-label={`Modifier ${server.id}`} onClick={() => { setError(undefined); setEdit(server) }}>Modifier</Button>
@@ -288,7 +315,8 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           </Field>
           <Field>
             <FieldLabel htmlFor="mcp-args">Arguments (un par ligne)</FieldLabel>
-            <Textarea id="mcp-args" name="args" autoCapitalize="none" spellCheck={false} defaultValue={stored && argsText(stored)} />
+            <Textarea id="mcp-args" name="args" aria-describedby="mcp-args-clear" autoCapitalize="none" spellCheck={false} defaultValue={stored && argsText(stored)} />
+            <p id="mcp-args-clear" className="m-0 text-meta text-muted-foreground">Les arguments sont enregistrés et affichés en clair : n’y mettez pas de mot de passe. Passez un secret par une variable.</p>
           </Field>
         </> : <Field>
           <FieldLabel htmlFor="mcp-url">Adresse</FieldLabel>
@@ -300,7 +328,7 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           {names.map(({ name }) => (
             <label key={name} className="flex items-start gap-2 pointer-coarse:min-h-11">
               <input type="checkbox" name="remove" value={name} className="mt-1" />
-              <span className="min-w-0 [overflow-wrap:anywhere]">Retirer {name}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">Retirer {visibleName(name)}</span>
             </label>
           ))}
           <p className="m-0 text-meta text-muted-foreground">Leurs références ne sont pas réaffichées. Ce que vous ne retirez pas et ne ressaisissez pas est conservé.</p>

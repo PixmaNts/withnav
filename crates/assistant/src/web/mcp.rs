@@ -30,6 +30,54 @@ use serde_json::{Map, Value, json};
 use super::{HostState, problem};
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
 
+/// Variables that decide which program, library or start-up code an interpreter or the loader runs.
+/// A confirmed command would run something else as soon as the secret or variable they reference
+/// changed, with nothing asked again. The common ones only: the list cannot be complete, and the
+/// confirmation still names every variable.
+const LOADER_NAMES: [&str; 39] = [
+    "PATH",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "IFS",
+    "ZDOTDIR",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "PYTHONPLATLIBDIR",
+    "PYTHONWARNINGS",
+    "PYTHONBREAKPOINT",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "GEM_PATH",
+    "GEM_HOME",
+    "BUNDLE_GEMFILE",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "CLASSPATH",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "DOTNET_STARTUP_HOOKS",
+    "DOTNET_ADDITIONAL_DEPS",
+    "DOTNET_SHARED_STORE",
+];
+/// The same, by prefix: the loaders' own, functions exported to bash, Lua's and .NET's.
+const LOADER_PREFIXES: [&str; 5] = ["LD_", "DYLD_", "BASH_FUNC_", "LUA_", "CORECLR_"];
+
 /// One declaration is a few references and a command; anything larger is not this body.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
@@ -139,9 +187,32 @@ fn reason(why: &str) -> &'static str {
     }
 }
 
-fn parsed(dir: &Path, text: &str) -> Result<Map<String, Value>, String> {
-    let raw = serde_json::from_str::<Map<String, Value>>(text);
-    persona_mcp::validated_catalogue(dir, text).map_err(|why| {
+/// The file as read: its bytes, its declarations, and why the references of some servers cannot be
+/// resolved now, by server id.
+struct Found {
+    text: Option<String>,
+    entries: Map<String, Value>,
+    unresolved: BTreeMap<String, String>,
+}
+
+impl Found {
+    fn revision(&self) -> String {
+        revision_of(self.text.as_deref().map(str::as_bytes), None)
+    }
+}
+
+/// The stable code of an unresolved reference: the secret is not stored, the vault cannot be read,
+/// or the stored value cannot be used there.
+fn unresolved_code(why: &str) -> &'static str {
+    match reason(why) {
+        code @ ("secret_missing" | "secret_unreadable") => code,
+        _ => "secret_invalid",
+    }
+}
+
+fn parsed(dir: &Path, text: String) -> Result<Found, String> {
+    let raw = serde_json::from_str::<Map<String, Value>>(&text);
+    let unresolved = persona_mcp::well_formed(dir, &text).map_err(|why| {
         // Loader diagnostics can prefix the reason with an arbitrary, invalid server id.
         if let Ok(entries) = &raw
             && let Some(id) = entries
@@ -156,15 +227,23 @@ fn parsed(dir: &Path, text: &str) -> Result<Map<String, Value>, String> {
         }
         why
     })?;
-    raw.map_err(|_| "expected one JSON object of server declarations".into())
+    let entries = raw.map_err(|_| "expected one JSON object of server declarations")?;
+    Ok(Found {
+        text: Some(text),
+        entries,
+        unresolved,
+    })
 }
 
-fn read(dir: &Path) -> Result<(Map<String, Value>, String), Box<Response>> {
+fn read(dir: &Path) -> Result<Found, Box<Response>> {
     match std::fs::read_to_string(dir.join(persona_mcp::FILE)) {
-        Ok(text) => parsed(dir, &text)
-            .map(|entries| (entries, revision_of(Some(text.as_bytes()), None)))
+        Ok(text) => parsed(dir, text)
             .map_err(|why| Box::new(refused(StatusCode::CONFLICT, "mcp_unreadable", why))),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok((Map::new(), revision_of(None, None))),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(Found {
+            text: None,
+            entries: Map::new(),
+            unresolved: BTreeMap::new(),
+        }),
         Err(_) => Err(Box::new(issue(
             StatusCode::CONFLICT,
             "mcp_unreadable",
@@ -186,18 +265,24 @@ fn origin(url: &Value) -> Option<String> {
     )
 }
 
-fn view(entries: &Map<String, Value>, revision: String) -> Value {
-    let servers: Vec<_> = entries.iter().map(|(id, entry)| {
+fn view(found: &Found) -> Value {
+    let servers: Vec<_> = found.entries.iter().map(|(id, entry)| {
         let fields = fields(entry);
         let names = |key| fields.get(key).and_then(Value::as_object).into_iter().flat_map(Map::keys)
             .map(|name| json!({"name": name, "set": true})).collect::<Vec<_>>();
         let program = fields["command"][0].as_str().and_then(|path| Path::new(path).file_name());
+        let unresolved = found.unresolved.get(id).map(|why| {
+            // The loader names the secret, which the owner needs to store it; its name is no secret.
+            let secret = why.split_once("names the secret ").and_then(|(_, rest)| rest.split_once(','));
+            json!({"code": unresolved_code(why), "secret": secret.map(|(name, _)| name)})
+        });
         json!({"id": id, "type": fields["type"], "enabled": fields["enabled"].as_bool().unwrap_or(true),
             "origin": origin(&fields["url"]), "program": program.and_then(|name| name.to_str()), "command": fields["command"],
             "headers": names("headers"), "env": names("env"),
-            "startup_timeout_ms": fields["startup_timeout_ms"], "call_timeout_ms": fields["call_timeout_ms"]})
+            "startup_timeout_ms": fields["startup_timeout_ms"], "call_timeout_ms": fields["call_timeout_ms"],
+            "unresolved": unresolved})
     }).collect();
-    json!({"revision": revision, "applies": "restart", "servers": servers})
+    json!({"revision": found.revision(), "applies": "restart", "servers": servers})
 }
 
 pub(super) async fn get(State(state): State<HostState>) -> Response {
@@ -205,7 +290,7 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
         return problem::internal();
     };
     match read(dir) {
-        Ok((entries, revision)) => Json(view(&entries, revision)).into_response(),
+        Ok(found) => Json(view(&found)).into_response(),
         Err(response) => *response,
     }
 }
@@ -237,16 +322,18 @@ pub(super) async fn remove(State(state): State<HostState>, target: Target, body:
 
 /// The personas and workflows that would lose server `id`. A persona counts by its definition in
 /// effect, by the one its running service started with, and by its file, which a persona created
-/// since then waits in until the next start.
+/// since then waits in until the next start. Definition files that cannot be read are one more entry,
+/// `incomplete`: an unknown user is asked about like a known one.
 async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Response>> {
     let mut personas = BTreeSet::new();
+    let mut incomplete = false;
     if let Some(conversations) = &state.conversations {
         let host = &conversations.host;
-        // A definition the next start would refuse has no usable grant, and its own page says so.
-        let on_disk = crate::personas::Roster::load(&host.dirs.personas_dir).ok();
+        let on_disk = crate::personas::Roster::load(&host.dirs.personas_dir);
+        incomplete = on_disk.is_err();
         for roster in [host.live.current(), host.started.clone()]
             .into_iter()
-            .chain(on_disk.map(std::sync::Arc::new))
+            .chain(on_disk.ok().map(std::sync::Arc::new))
         {
             for persona in roster.personas() {
                 if roster.definition(persona).is_some_and(|definition| {
@@ -288,7 +375,45 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Box<Respo
         .into_iter()
         .map(|id| diagnostic("persona", id))
         .chain(workflows.into_iter().map(|id| diagnostic("workflow", id)))
+        .chain(incomplete.then(|| {
+            diagnostic(
+                "incomplete",
+                "some persona definitions could not be read; others may use this server",
+            )
+        }))
         .collect())
+}
+
+/// Whether `value` is what the owner may type for a header or a variable: one reference, alone or
+/// after an authentication scheme and one space. The loader also accepts text around a reference;
+/// typed here, that text could be a piece of a credential, stored in clear.
+fn one_reference(value: &str) -> bool {
+    let reference = ["Bearer ", "Basic ", "Token "]
+        .iter()
+        .find_map(|scheme| value.strip_prefix(scheme))
+        .unwrap_or(value);
+    let named = |marker: &str| {
+        reference
+            .strip_prefix(marker)
+            .and_then(|rest| rest.strip_suffix('}'))
+    };
+    named("{secret:").is_some_and(crate::secrets::valid_name)
+        || named("{env:").is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+}
+
+/// Whether the variable `name` changes how a program is found or loaded, whatever its case: Windows
+/// ignores it.
+fn changes_loading(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    LOADER_NAMES.contains(&name.as_str())
+        || LOADER_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Applies the references `set` and the names `remove` to `fields[key]`, keeping every other one.
@@ -307,6 +432,15 @@ fn change_references(
     let same = |a: &str, b: &str| a == b || (fold && a.eq_ignore_ascii_case(b));
     let set = set.unwrap_or_default();
     let remove = remove.unwrap_or_default();
+    if set.values().any(|value| !one_reference(value)) {
+        return Err(diagnostic(
+            "value_form",
+            format!(
+                "a \"{key}\" value is one reference, {{env:NAME}} or {{secret:NAME}}, optionally \
+                 after Bearer, Basic or Token and one space (value omitted)"
+            ),
+        ));
+    }
     let mut held = fields[key].as_object().cloned().unwrap_or_default();
     let twice = set.keys().enumerate().any(|(at, name)| {
         set.keys().skip(at + 1).any(|other| same(name, other))
@@ -385,6 +519,19 @@ fn declare(previous: Option<&Value>, kind: &str, edit: Edit) -> Result<Value, Di
         }
     }
     change_references(inner, "headers", edit.headers, edit.remove_headers, true)?;
+    // One the owner wrote by hand stays and can be removed; none is added or replaced from here.
+    if edit
+        .env
+        .iter()
+        .flatten()
+        .any(|(name, _)| changes_loading(name))
+    {
+        return Err(diagnostic(
+            "loader_name",
+            "this variable changes how a program is found or loaded; name the program by its full \
+             path instead (name omitted)",
+        ));
+    }
     change_references(inner, "env", edit.env, edit.remove_env, false)?;
     Ok(declaration)
 }
@@ -400,7 +547,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         Some(conversations) => Some(conversations.host.edits.lock().await),
         None => None,
     };
-    let (mut entries, revision) = match read(dir) {
+    let current = match read(dir) {
         Ok(found) => found,
         Err(response) => return *response,
     };
@@ -413,7 +560,8 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     let Some(mut edit) = edit else {
         return problem::malformed();
     };
-    if edit.revision != revision {
+    let mut entries = current.entries.clone();
+    if edit.revision != current.revision() {
         return issue(
             StatusCode::CONFLICT,
             "mcp_changed",
@@ -478,6 +626,10 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         edit.confirm_origin,
         edit.confirm_in_use,
     );
+    // A server whose reference cannot be resolved stops every start: it can be withdrawn as it is.
+    let withdraws =
+        action == Action::Remove || (action == Action::Toggle && edit.enabled == Some(false));
+    let withdraws_stuck = withdraws && current.unresolved.contains_key(&id);
     if action == Action::Remove {
         entries.remove(&id);
     } else {
@@ -492,9 +644,21 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
     let Ok(text) = serde_json::to_string_pretty(&entries) else {
         return problem::internal();
     };
-    if let Err(why) = parsed(dir, &text) {
-        return refused(StatusCode::BAD_REQUEST, "mcp_invalid", why);
+    let next = match parsed(dir, text) {
+        Ok(next) => next,
+        Err(why) => return refused(StatusCode::BAD_REQUEST, "mcp_invalid", why),
+    };
+    if !withdraws_stuck
+        && let Some((server, why)) = next
+            .unresolved
+            .get_key_value(&id)
+            .or_else(|| next.unresolved.iter().next())
+    {
+        let mut unresolved = diagnostic(unresolved_code(why), why.as_str());
+        unresolved.path = format!("/{server}");
+        return problem::problem(StatusCode::BAD_REQUEST, "mcp_invalid", vec![unresolved]);
     }
+    let entries = &next.entries;
     let after = entries.get(&id).map(fields);
     let enabled = |entry: &Value| entry["enabled"] != false;
     let was_enabled = before.as_ref().is_some_and(enabled);
@@ -538,25 +702,29 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
             Err(response) => return *response,
         }
     }
-    if !matches!(read(dir), Ok((_, current)) if current == revision) {
-        return issue(
-            StatusCode::CONFLICT,
-            "mcp_changed",
-            "MCP configuration changed; reload before saving",
-        );
-    }
-    if let Err(error) = crate::persona_editor::write_atomically(&file, text.as_bytes()) {
-        tracing::error!(%error, "writing persona-mcp.json failed");
-        return problem::internal();
+    let text = next.text.as_deref().unwrap_or_default();
+    match crate::persona_editor::replace_unchanged(
+        &file,
+        current.text.as_deref().map(str::as_bytes),
+        text.as_bytes(),
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            return issue(
+                StatusCode::CONFLICT,
+                "mcp_changed",
+                "MCP configuration changed; reload before saving",
+            );
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing persona-mcp.json failed");
+            return problem::internal();
+        }
     }
     let status = if action == Action::Create {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    (
-        status,
-        Json(view(&entries, revision_of(Some(text.as_bytes()), None))),
-    )
-        .into_response()
+    (status, Json(view(&next))).into_response()
 }

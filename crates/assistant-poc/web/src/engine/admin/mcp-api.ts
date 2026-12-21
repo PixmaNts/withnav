@@ -3,12 +3,14 @@ export type McpServer = {
   command: string[] | null
   headers: { name: string; set: boolean }[]; env: { name: string; set: boolean }[]
   startup_timeout_ms: number | null; call_timeout_ms: number | null
+  /** A reference of this server cannot be resolved now: why, and the secret it names when that is the cause. */
+  unresolved?: { code: string; secret: string | null } | null
 }
 
 export type McpState = { revision: string; applies: "restart"; servers: McpServer[] }
 
 /** One entry of a refusal: the reason of a refused declaration, or one user (`persona`, `workflow`) of a server. */
-export type McpDetail = { code: string; message: string }
+export type McpDetail = { code: string; message: string; path?: string }
 
 export class McpError extends Error {
   constructor(readonly status: number, readonly code: string, readonly details: McpDetail[]) { super(code || String(status)) }

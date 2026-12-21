@@ -8481,3 +8481,44 @@ async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
     assert_eq!(answer["servers"], json!([]));
     host.personas.close().await;
 }
+
+// Given a server no persona is granted, and a persona definition file that cannot be read
+// When the owner disables or removes the server
+// Then the refusal says the check of who uses it is incomplete and asks for the same confirmation,
+//   with nothing written; confirmed, it is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
+    let host = Host::declaring(Some(
+        json!({"searxng": {"type": "http", "url": "http://127.0.0.1:9/"}}),
+    ))
+    .await;
+    let shopper = with_mcp(&host.definition_of("shopper").await, json!([]));
+    host.save("shopper", &shopper).await;
+    // Shopper's running service still holds its grant until a restart.
+    let host = host.restart().await;
+    std::fs::write(
+        host.dirs.personas_dir.join("nouvelle.md"),
+        "not a definition",
+    )
+    .unwrap();
+    let file = host.dirs.config_dir.join("persona-mcp.json");
+    let before = std::fs::read(&file).unwrap();
+    for (method, body) in [("PATCH", json!({"enabled": false})), ("DELETE", json!({}))] {
+        let (status, answer) = host.change_searxng(method, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method}: {answer}");
+        assert_eq!(answer["code"], "mcp_in_use");
+        let codes: Vec<_> = answer["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["code"].clone())
+            .collect();
+        assert_eq!(codes, [json!("incomplete")], "{method}: {answer}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    let (status, answer) = host
+        .change_searxng("DELETE", json!({"confirm_in_use": true}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    host.personas.close().await;
+}

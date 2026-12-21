@@ -174,6 +174,45 @@ pub(crate) fn validated_catalogue(config_dir: &Path, text: &str) -> Result<ToolS
     Ok(scope)
 }
 
+/// Checks that `text` is well formed, its `{secret:…}` references included, and returns why each
+/// server whose references cannot be resolved now is refused, by server id. A start
+/// ([`scope`]) refuses the whole file for one of them; only the owner's screen reads it this far, to
+/// show and withdraw the server at fault.
+///
+/// # Errors
+/// A malformed file, refused as [`scope`] refuses it.
+pub(crate) fn well_formed(
+    config_dir: &Path,
+    text: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let declarations = declarations(text)?;
+    for (id, declaration) in &declarations {
+        for field in ["headers", "env"] {
+            let values = declaration.get(field).and_then(Value::as_object);
+            for value in values.into_iter().flat_map(serde_json::Map::values) {
+                let mut rest = value.as_str().unwrap_or_default();
+                while let Some((_, _, after)) = next_secret(id, field, rest)? {
+                    rest = after;
+                }
+            }
+        }
+    }
+    Ok(declarations
+        .into_iter()
+        .filter_map(|(id, declaration)| {
+            let mut alone = serde_json::Map::from_iter([(id.clone(), declaration)]);
+            resolve_secrets(&mut alone, config_dir)
+                .and_then(|()| {
+                    ToolScope::default()
+                        .add_configured(&Value::Object(alone))
+                        .map(drop)
+                })
+                .err()
+                .map(|why| (id, why))
+        })
+        .collect())
+}
+
 /// The server ids `config/persona-mcp.json` declares, in id order; none when it is absent.
 /// Only ids: a declaration's URL is never shown.
 ///
@@ -334,6 +373,26 @@ fn resolve_secrets(
     Ok(())
 }
 
+/// The first `{secret:NAME}` of `text`: what precedes it, its name and what follows.
+fn next_secret<'t>(
+    id: &str,
+    field: &str,
+    text: &'t str,
+) -> Result<Option<(&'t str, &'t str, &'t str)>, String> {
+    let Some((before, rest)) = text.split_once("{secret:") else {
+        return Ok(None);
+    };
+    let (name, after) = rest
+        .split_once('}')
+        .ok_or_else(|| format!("{id}: \"{field}\" has an unterminated secret reference"))?;
+    if !crate::secrets::valid_name(name) {
+        return Err(format!(
+            "{id}: \"{field}\" has an invalid secret reference name"
+        ));
+    }
+    Ok(Some((before, name, after)))
+}
+
 fn substitute_secrets(
     id: &str,
     field: &str,
@@ -341,21 +400,10 @@ fn substitute_secrets(
     config_dir: &Path,
     stored: &mut Option<BTreeMap<String, String>>,
 ) -> Result<String, String> {
-    const MARKER: &str = "{secret:";
     let mut resolved = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(MARKER) {
-        resolved.push_str(&rest[..start]);
-        rest = &rest[start + MARKER.len()..];
-        let end = rest
-            .find('}')
-            .ok_or_else(|| format!("{id}: \"{field}\" has an unterminated secret reference"))?;
-        let name = &rest[..end];
-        if !crate::secrets::valid_name(name) {
-            return Err(format!(
-                "{id}: \"{field}\" has an invalid secret reference name"
-            ));
-        }
+    while let Some((before, name, after)) = next_secret(id, field, rest)? {
+        resolved.push_str(before);
         if stored.is_none() {
             match crate::secrets::values(config_dir) {
                 Ok(values) => *stored = Some(values),
@@ -373,7 +421,7 @@ fn substitute_secrets(
                 format!("{id}: \"{field}\" names the secret {name}, which is not set")
             })?;
         resolved.push_str(value);
-        rest = &rest[end + 1..];
+        rest = after;
     }
     resolved.push_str(rest);
     Ok(resolved)

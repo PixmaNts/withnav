@@ -60,6 +60,53 @@ describe("the list", () => {
   })
 
   it.each([
+    ["an invisible combining character", "a\u034fb", "a\\u034fb"],
+    ["a variation selector", "a\ufe0fb", "a\\ufe0fb"],
+    ["a Hangul filler", "a\u3164b", "a\\u3164b"],
+    ["a no-break space", "a\u00a0b", "a\\u00a0b"],
+    ["a Cyrillic look-alike", "p\u0430ypal", "p\\u0430ypal"],
+    ["a mark apart from its letter", "e\u0301", "e\\u0301"],
+    ["a character outside the basic plane", "\u{1d41a}", "\\ud835\\udc1a"],
+    ["a delete character", "a\u007fb", "a\\u007fb"],
+    ["French text as it is", "été Œuvre ça ~", "été Œuvre ça ~"],
+  ])("writes %s visibly in the program, the arguments and the variable names", async (_, raw, shown) => {
+    await open(reply(listing([{ ...local, command: [`/bin/${raw}`, raw], env: [{ name: raw, set: true }] }])), refusal(409, "mcp_confirm_command"))
+    const argv = `["/bin/${shown}","${shown}"]`
+    expect(screen.getByRole("listitem").textContent).toContain(argv)
+    expect(screen.getByRole("listitem").textContent).toContain(`Variables définies : ${shown}`)
+    fireEvent.click(screen.getByRole("switch", { name: "Activer local" }))
+    const asked = await dialog("Autoriser cette commande ?")
+    expect(asked.getByText((text) => text === argv)).toBeTruthy()
+    expect(asked.getByText((text) => text === `Variables transmises : ${shown}.`)).toBeTruthy()
+    fireEvent.click(asked.getByRole("button", { name: "Annuler" }))
+    click("Modifier local")
+    expect(screen.getByRole("checkbox", { name: (name) => name === `Retirer ${shown}` })).toBeTruthy()
+  })
+
+  it("marks the server whose reference cannot be resolved, by name, and lets it be disabled and removed", async () => {
+    const stuck = { ...http, unresolved: { code: "secret_missing", secret: "jeton" } }
+    const { sent } = await open(reply(listing([stuck, local])), reply(listing([{ ...stuck, enabled: false }, local], "second")))
+    const [first, second] = screen.getAllByRole("listitem")
+    expect(first.textContent).toContain("Le secret « jeton » n’est pas enregistré.")
+    expect(first.textContent).toContain("Les personas ne pourront pas démarrer, même si ce serveur est désactivé")
+    expect(second.textContent).not.toContain("démarrer, même")
+    click("Ouvrir l’écran Secrets")
+    expect(goSecrets).toHaveBeenCalledOnce()
+    expect((screen.getByRole("button", { name: "Supprimer remote" }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré. Ne redémarrez pas encore l’assistant : une référence de secret reste à corriger." }))
+    expect(sent(1).body).toEqual({ revision: "first", enabled: false })
+  })
+
+  it.each([
+    ["secret_unreadable", "Le coffre des secrets ne peut pas être lu."],
+    ["secret_invalid", "Un secret enregistré contient des caractères refusés à cet endroit."],
+  ])("says why a reference is unresolved (%s)", async (code, text) => {
+    await open(reply(listing([{ ...http, unresolved: { code, secret: null } }])))
+    expect(screen.getByRole("listitem").textContent).toContain(text)
+  })
+
+  it.each([
     ["not_json", "Le fichier n’est pas un objet JSON valide."],
     ["literal_value", "Chaque valeur est une référence"],
     ["mcp_unreadable", "Il n’a pas pu être lu."],
@@ -84,6 +131,12 @@ describe("the list", () => {
     render(<McpScreen onSignedOut={signedOut} notify={notify} goSecrets={goSecrets} />)
     await waitFor(() => expect(signedOut).toHaveBeenCalledOnce())
   })
+})
+
+it("reads a server's references again once the owner corrected the secret", async () => {
+  await open(reply(listing([{ ...http, unresolved: { code: "secret_missing", secret: "jeton" } }])), reply(listing([http])))
+  click("Vérifier à nouveau")
+  await waitFor(() => expect(screen.getByRole("listitem").textContent).not.toContain("démarrer, même"))
 })
 
 describe("an HTTP server", () => {
@@ -160,18 +213,34 @@ describe("a program", () => {
     expect(sent(2).body).toEqual({ ...first, confirm_command: true })
   })
 
+  it("warns beside the arguments that they are stored and shown in clear", async () => {
+    await open(reply(listing([])))
+    click("Ajouter une commande locale")
+    const field = screen.getByLabelText("Arguments (un par ligne)")
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)!.textContent).toBe("Les arguments sont enregistrés et affichés en clair : n’y mettez pas de mot de passe. Passez un secret par une variable.")
+  })
+
+  it("keeps a variable named like a built-in property of the page", async () => {
+    const { sent, fetch } = await open(reply(listing([local])), reply(listing([local], "second")))
+    click("Modifier local")
+    type("Variables à ajouter ou remplacer", "__proto__={env:X}\nconstructor={env:Y}")
+    click("Enregistrer")
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(Object.entries(sent(1).body.env)).toEqual([["__proto__", "{env:X}"], ["constructor", "{env:Y}"]])
+  })
+
   it("shows the variables an edit leaves it with, and sends no command that was not edited", async () => {
     // One argument holding a line break: the text field alone would read it back as two.
     const odd = { ...local, command: ["/bin/echo", "one\ntwo"] }
     const { sent } = await open(reply(listing([odd])), refusal(409, "mcp_confirm_command"))
     click("Modifier local")
     fireEvent.click(screen.getByRole("checkbox", { name: "Retirer TOKEN" }))
-    type("Variables à ajouter ou remplacer", "LD_PRELOAD={env:X}")
+    type("Variables à ajouter ou remplacer", "LEVEL={env:X}")
     click("Enregistrer")
     const asked = await dialog("Autoriser cette commande ?")
     expect(asked.getByText('["/bin/echo","one\\ntwo"]')).toBeTruthy()
-    expect(asked.getByText("Variables transmises : MODE, LD_PRELOAD.")).toBeTruthy()
-    expect(sent(1).body).toEqual({ revision: "first", remove_env: ["TOKEN"], env: { LD_PRELOAD: "{env:X}" } })
+    expect(asked.getByText("Variables transmises : MODE, LEVEL.")).toBeTruthy()
+    expect(sent(1).body).toEqual({ revision: "first", remove_env: ["TOKEN"], env: { LEVEL: "{env:X}" } })
   })
 
   it("is enabled only once its command is confirmed, and stays off when the owner gives up", async () => {
@@ -215,13 +284,37 @@ describe("withdrawing a server", () => {
   })
 })
 
+describe("an incomplete check of who uses a server", () => {
+  it.each([
+    [[], "Usage impossible à vérifier"],
+    [[{ code: "persona", message: "budget" }], "Ce serveur est utilisé"],
+  ])("is said, and still needs the confirmation (%#)", async (known, title) => {
+    const { sent, fetch } = await open(reply(listing()), refusal(409, "mcp_in_use", ...known, { code: "incomplete", message: "x" }), reply(listing()))
+    fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
+    const asked = await dialog(title)
+    expect(asked.getByText("La vérification est incomplète : des définitions de personas sont illisibles. D’autres personas utilisent peut-être ce serveur.")).toBeTruthy()
+    fireEvent.click(asked.getByRole("button", { name: "Confirmer quand même" }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(sent(2).body.confirm_in_use).toBe(true)
+  })
+})
+
 describe("a refusal", () => {
+  it("names the server whose reference blocks the change of another", async () => {
+    const other = reply({ code: "mcp_invalid", errors: [{ code: "secret_missing", path: "/remote", message: "x" }] }, 400)
+    await open(reply(listing([http, { ...local, enabled: true }])), other)
+    fireEvent.click(screen.getByRole("switch", { name: "Activer local" }))
+    expect(await alertText()).toContain("Serveur concerné : remote.")
+  })
+
   it.each([
     ["server_id", "L’identifiant contient 1 à 24 lettres minuscules"],
     ["url", "L’adresse commence par http:// ou https://"],
     ["command", "Le programme est indiqué par son chemin absolu"],
     ["literal_value", "n’y écrivez pas le secret lui-même"],
     ["reference", "Une référence est mal écrite"],
+    ["value_form", "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace"],
+    ["loader_name", "Indiquez plutôt le chemin complet du programme"],
     ["secret_missing", "Ajoutez-le dans l’écran Secrets"],
     ["secret_unreadable", "Le coffre des secrets ne peut pas être lu"],
     ["header_name", "Un nom d’en-tête est invalide ou réservé"],

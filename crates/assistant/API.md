@@ -119,13 +119,18 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 
 MCP mutations replace `config/persona-mcp.json` atomically (mode 0600, indented JSON) once the
 runtime loader accepts the result; nothing is written on a refusal. Header and environment values
-are `{env:NAME}` or `{secret:NAME}` references. A new value replaces the header of that name whatever
+are `{env:NAME}` or `{secret:NAME}` references; one written here is a single reference, optionally
+after `Bearer`, `Basic` or `Token` and one space, while a hand-written value that mixes text and a
+reference is kept. A variable that changes how a program is found or loaded (`PATH`, `LD_*`, `DYLD_*`,
+`NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV` and the like) is refused; one written by hand is listed and can
+be removed. A new value replaces the header of that name whatever
 its case; a name both set and removed, or stated twice, and an unknown name to remove are refused.
 
 - `400 malformed`: not this body, over 64 KiB, or a field that does not apply to the transport or method.
 - `400 mcp_invalid`, `409 mcp_unreadable` (the file on disk, never rewritten): `errors[0].code` is the
   reason: `not_json`, `server_id`, `url`, `command`, `literal_value`, `reference`, `secret_missing`,
-  `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name` or
+  `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name`,
+  `value_form`, `loader_name`, `secret_invalid` or
   `declaration`; for a file that cannot be read at all, `mcp_unreadable`. No value is repeated.
 - `409 mcp_changed` (stale revision), `409 mcp_exists` (duplicate id), `404` (no such server),
   `409 mcp_linked` (the file is a symbolic link, which is never replaced).
@@ -135,7 +140,17 @@ its case; a name both set and removed, or stated twice, and an unknown name to r
 - `409 mcp_origin_changed`: stored headers would go to another origin; `confirm_origin: true`.
 - `409 mcp_in_use`: removing or disabling a server that a persona is granted or a workflow's active
   version calls needs `confirm_in_use: true`. `errors` holds one entry per user, `code` `persona` or
-  `workflow` and `message` its id.
+  `workflow` and `message` its id, and one of code `incomplete` when the persona definitions could not
+  all be read: the confirmation is then needed even with no known user.
+
+A server whose secret reference cannot be resolved now carries `unresolved: {code, secret}` (`code`
+`secret_missing`, `secret_unreadable` or `secret_invalid`; `null` otherwise). A start refuses the file
+until it is corrected, whether the server is enabled or not. That server can be disabled (`PATCH`) or
+removed as it is; every other write needs all references to resolve, and its refusal's
+`errors[0].path` is `/<server id>` of the one at fault.
+
+The file is compared with what was read just before it is replaced, and a file that appeared meanwhile
+is never replaced; a hand edit made in the instant between that comparison and the rename is lost.
 
 Running personas get the change at the next start of the assistant. The persona editor lists the tools
 of every enabled server from the current file, so an enabled command can run before that restart.

@@ -16,6 +16,8 @@ export type AdminProvider = {
   connect_timeout_ms: number
   request_timeout_ms: number
   catalog_format?: string
+  /** A connection to a proxy (OmniRoute, LiteLLM): its ids are aliases, so what they hide cannot be known. */
+  proxy?: boolean
   enabled: boolean
   credential: AdminCredential | string
   models: number
@@ -172,6 +174,8 @@ export type ProviderDraft = {
   connect_timeout_ms: number
   request_timeout_ms: number
   catalog_format?: "omniroute"
+  /** Sent only when `true`; the engine also counts an `omniroute` catalogue format as a proxy. */
+  proxy?: boolean
   enabled: boolean
   /**
    * Extra headers. The state exposes only their names, never their values, so the form cannot send
@@ -232,7 +236,7 @@ function provider(v: unknown): AdminProvider | null {
   return {
     id: o.id, label: str(o.label), base_url: o.base_url, api_key_env: str(o.api_key_env),
     header_names: strings(o.header_names), connect_timeout_ms: num(o.connect_timeout_ms) ?? 0,
-    request_timeout_ms: num(o.request_timeout_ms) ?? 0, catalog_format: str(o.catalog_format),
+    request_timeout_ms: num(o.request_timeout_ms) ?? 0, catalog_format: str(o.catalog_format), proxy: o.proxy === true,
     enabled: o.enabled === true, credential: str(o.credential) ?? "missing", models: num(o.models) ?? 0,
   }
 }

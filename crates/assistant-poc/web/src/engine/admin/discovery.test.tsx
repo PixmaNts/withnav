@@ -43,7 +43,7 @@ const UNKNOWN = { context_window: "unknown", max_output_tokens: "unknown", suppo
 const STATE = {
   revision: 7,
   providers: [
-    { id: "omniroute", label: "OmniRoute", base_url: "https://omniroute.example/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 3 },
+    { id: "omniroute", label: "OmniRoute", base_url: "https://omniroute.example/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", proxy: true, enabled: true, credential: "stored", models: 3 },
     { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, credential: "missing", models: 0 },
   ],
   models: [
@@ -75,6 +75,11 @@ const ANNOUNCED = [
   announce("gpt-6-astra", { supports_tools: true }),
 ]
 const DISCOVERY = { provider: "omniroute", ok: true, fetched_at: "2026-12-21T14:31:00Z", models: ANNOUNCED, new: ["combo/alpha"], gone: ["cx/gpt-5.6-terra-high"] }
+
+// The same catalogue with its connection as a direct vendor: the one place a models.dev lookup is offered.
+const DIRECT = { ...STATE, providers: STATE.providers.map((provider) => (provider.id === "omniroute" ? { ...provider, catalog_format: undefined, proxy: false } : provider)) }
+const directRoute = (route: (call: Call) => Reply | undefined) => (call: Call): Reply | undefined =>
+  call.path === "/api/v1/admin" ? { status: 200, body: DIRECT } : route(call)
 
 const readState = (call: Call): Reply | undefined => (call.path === "/api/v1/admin" ? { status: 200, body: STATE } : undefined)
 const discoveryRoute = (body: unknown = DISCOVERY) => (call: Call): Reply | undefined =>
@@ -349,12 +354,21 @@ describe("Capacités et leur source", () => {
     expect(screen.queryByRole("button", { name: "Compléter" })).toBeTruthy()
   })
 
-  it("shows every value of a proxy alias as unknown, explains why, and offers to complete or to look it up", async () => {
+  it("shows every value of a proxy alias as unknown, explains why, and offers to complete it but not to look it up", async () => {
     const detail = await open(SONNET)
     for (const key of ["context_window", "max_output_tokens", "supports_tools", "images", "thinking"]) expect(source(key)).toBe("inconnu")
     expect(detail.getByText(/impossible de savoir quel modèle il cache, donc rien n’est deviné/)).toBeTruthy()
+    expect(detail.getByText(/Ses capacités sont saisies par vous/)).toBeTruthy()
     expect(detail.getByRole("button", { name: "Compléter" })).toBeTruthy()
+    expect(detail.queryByRole("button", { name: "Chercher sur models.dev" })).toBeNull()
+    expect(calls.some((call) => call.path.endsWith("/capability-suggestion"))).toBe(false)
+  })
+
+  it("offers the models.dev lookup on a direct connection, with no proxy line", async () => {
+    const detail = await open(SONNET, directRoute(readState))
     expect(detail.getByRole("button", { name: "Chercher sur models.dev" })).toBeTruthy()
+    expect(detail.queryByText(/Ses capacités sont saisies par vous/)).toBeNull()
+    expect(detail.queryByText(/impossible de savoir quel modèle il cache/)).toBeNull()
   })
 
   it("makes the owner the source of a value they type, and sends it so", async () => {
@@ -386,7 +400,7 @@ describe("Capacités et leur source", () => {
 
   const suggestion = { context_window: 200000, max_output_tokens: 64000, supports_tools: true, images: true, capability_sources: { context_window: "models_dev", max_output_tokens: "models_dev", supports_tools: "models_dev", images: "models_dev" } }
   const lookupRoute = (reply: Reply = { status: 200, body: suggestion }) => (call: Call): Reply | undefined =>
-    call.method === "POST" && call.path.endsWith("/capability-suggestion") ? reply : discoveryRoute()(call)
+    call.method === "POST" && call.path.endsWith("/capability-suggestion") ? reply : directRoute(discoveryRoute())(call)
 
   it("looks a model up on models.dev, shows the proposal, and writes nothing until it is accepted", async () => {
     const detail = await open(SONNET, lookupRoute())
@@ -453,10 +467,12 @@ describe("Capacités et leur source", () => {
   })
 
   it.each([
-    [404, "models.dev ne connaît pas cet identifiant : rien n’est proposé."],
-    [503, "models.dev est injoignable pour le moment : réessayez plus tard."],
-  ])("says so when models.dev answers %s", async (status, message) => {
-    const detail = await open(SONNET, lookupRoute({ status, problem: true, body: { code: status === 404 ? "not_found" : "models_dev" } }))
+    [404, "not_found", "models.dev ne connaît pas cet identifiant : rien n’est proposé."],
+    [404, "no_match", "models.dev ne trouve aucun modèle sans ambiguïté pour cet identifiant : rien n’est proposé. Saisissez ses capacités vous-même."],
+    [422, "proxy_alias", "Cet identifiant est un alias de proxy : models.dev ne peut pas savoir quel modèle il cache. Saisissez ses capacités vous-même."],
+    [503, "models_dev", "models.dev est injoignable pour le moment : réessayez plus tard."],
+  ])("says so when models.dev answers %s %s", async (status, code, message) => {
+    const detail = await open(SONNET, lookupRoute({ status, problem: true, body: { code } }))
     fireEvent.click(detail.getByRole("button", { name: "Chercher sur models.dev" }))
     expect(await screen.findByText(message)).toBeTruthy()
     expect(catalogueWrites()).toHaveLength(0)
@@ -465,10 +481,11 @@ describe("Capacités et leur source", () => {
 
 describe("Fournisseurs › Ajouter un fournisseur", () => {
   const PRESETS = [
-    { id: "openai", label: "OpenAI", protocol: "openai", api: "chat", base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY", catalog_format: "openai", proxy: false },
-    { id: "anthropic", label: "Anthropic", protocol: "anthropic", api: "chat", base_url: "https://api.anthropic.com/v1", api_key_env: "ANTHROPIC_API_KEY", catalog_format: "anthropic", proxy: false },
-    { id: "omniroute", label: "OmniRoute", protocol: "openai", api: "chat", base_url: "http://localhost:20128/v1", api_key_env: null, catalog_format: "omniroute", proxy: true },
-    { id: "custom", label: "Compatible OpenAI (personnalisé)", protocol: "openai", api: "chat", base_url: "", api_key_env: "CUSTOM_API_KEY", catalog_format: "openai", proxy: false },
+    { id: "openai", label: "OpenAI", protocol: "openai", api: "chat", base_url: "https://api.openai.com/v1", api_key_env: "OPENAI_API_KEY", proxy: false },
+    { id: "anthropic", label: "Anthropic", protocol: "anthropic", api: "chat", base_url: "https://api.anthropic.com/v1", api_key_env: "ANTHROPIC_API_KEY", proxy: false },
+    { id: "omniroute", label: "OmniRoute", protocol: "openai", api: "chat", base_url: "http://localhost:20128/v1", catalog_format: "omniroute", proxy: true },
+    { id: "litellm", label: "LiteLLM", protocol: "openai", api: "chat", base_url: "http://localhost:4000", proxy: true },
+    { id: "custom", label: "Compatible OpenAI (personnalisé)", protocol: "openai", api: "chat", base_url: "", api_key_env: "CUSTOM_API_KEY", proxy: false },
   ]
   const presetsRoute = (call: Call): Reply | undefined => (call.path === "/api/v1/admin/presets" ? { status: 200, body: PRESETS } : readState(call))
   const start = async (route: Route = presetsRoute) => {
@@ -514,6 +531,31 @@ describe("Fournisseurs › Ajouter un fournisseur", () => {
     expect(written["omniroute-2"].catalog_format).toBe("omniroute")
     expect(written["omniroute-2"].base_url).toBe("http://localhost:20128/v1")
     expect(written["omniroute-2"].api_key_env).toBeUndefined()
+    expect(written["omniroute-2"].proxy).toBe(true)
+  })
+
+  const addedFromPreset = async (label: RegExp) => {
+    const picker = await start()
+    fireEvent.click(picker.getByRole("button", { name: label }))
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer les fournisseurs et les modèles" }))
+    await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
+    const providers = (catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>> } }).catalogue.providers
+    return providers
+  }
+
+  it("sends the proxy flag of a proxy preset that has no catalogue format of its own", async () => {
+    const providers = await addedFromPreset(/^LiteLLM/)
+    expect(providers.litellm.proxy).toBe(true)
+    expect("catalog_format" in providers.litellm).toBe(false)
+    expect(providers.litellm.base_url).toBe("http://localhost:4000")
+  })
+
+  it("sends neither a proxy flag nor a catalogue format for a plain vendor preset", async () => {
+    const providers = await addedFromPreset(/^OpenAI/)
+    expect(providers.openai.base_url).toBe("https://api.openai.com/v1")
+    expect(providers.openai.api_key_env).toBe("OPENAI_API_KEY")
+    expect("proxy" in providers.openai).toBe(false)
+    expect("catalog_format" in providers.openai).toBe(false)
   })
 
   it("keeps the blank form for the custom connection", async () => {

@@ -44,6 +44,8 @@ export function providerOf(draft: ProviderDraft): CatalogueDocument["providers"]
     connect_timeout_ms: draft.connect_timeout_ms,
     request_timeout_ms: draft.request_timeout_ms,
     catalog_format: draft.catalog_format,
+    // Written only when true: a direct connection carries no flag, as in the file the engine keeps.
+    proxy: draft.proxy ? true : undefined,
     enabled: draft.enabled,
     // Omitted unless the form actually holds values: the engine then keeps the stored ones.
     headers: draft.headers && Object.keys(draft.headers).length > 0 ? draft.headers : undefined,
@@ -55,6 +57,7 @@ export function draftOf(provider: AdminProvider): ProviderDraft {
     id: provider.id, label: provider.label, base_url: provider.base_url, api_key_env: provider.api_key_env,
     connect_timeout_ms: provider.connect_timeout_ms, request_timeout_ms: provider.request_timeout_ms,
     catalog_format: provider.catalog_format === "omniroute" ? "omniroute" : undefined,
+    proxy: provider.proxy ? true : undefined,
     enabled: provider.enabled, header_names: provider.header_names,
   }
 }

@@ -215,7 +215,9 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   // A value with no source is one nobody gave: the page says so and never fills it in by guessing.
   const editable = ["context_window", "max_output_tokens", "supports_tools", "images"] as const
   const missing = [...editable, "thinking" as const].filter((key) => sourceOf(model, key) === "unknown")
-  const proxied = providers.find((provider) => provider.id.trim() === model.provider.trim())?.catalog_format !== undefined
+  const owning = providers.find((provider) => provider.id.trim() === model.provider.trim())
+  // A proxy hides what its ids stand for, so a models.dev lookup could only guess; the engine refuses it too (422 proxy_alias).
+  const proxied = owning?.proxy === true || owning?.catalog_format === "omniroute"
   const [proposal, setProposal] = useState<AdminCapabilitySuggestion | null>(null)
   const [looking, setLooking] = useState(false)
   const [lookupNote, setLookupNote] = useState<string | null>(null)
@@ -240,6 +242,8 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
       else setProposal(fresh)
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) onSignedOut()
+      else if (error instanceof EngineError && error.code === "proxy_alias") setLookupNote("Cet identifiant est un alias de proxy : models.dev ne peut pas savoir quel modèle il cache. Saisissez ses capacités vous-même.")
+      else if (error instanceof EngineError && error.code === "no_match") setLookupNote("models.dev ne trouve aucun modèle sans ambiguïté pour cet identifiant : rien n’est proposé. Saisissez ses capacités vous-même.")
       else if (error instanceof EngineError && error.status === 404) setLookupNote("models.dev ne connaît pas cet identifiant : rien n’est proposé.")
       else if (error instanceof EngineError && (error.status === 503 || error.unknown)) setLookupNote("models.dev est injoignable pour le moment : réessayez plus tard.")
       else setLookupNote(explain(error).text)
@@ -355,14 +359,16 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-2.5" data-section="capability-unknown">
             {proxied && (
               <p className="m-0 text-meta text-muted-foreground">
-                Derrière un proxy, l’identifiant est un alias : il est impossible de savoir quel modèle il cache, donc rien n’est deviné.
+                Derrière un proxy, l’identifiant est un alias : il est impossible de savoir quel modèle il cache, donc rien n’est deviné. Ses capacités sont saisies par vous.
               </p>
             )}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={complete}>Compléter</Button>
-              <Button size="sm" variant="outline" disabled={busy || looking || !saved} data-action="lookup-models-dev" onClick={() => void lookup()}>
-                {looking ? "Recherche…" : "Chercher sur models.dev"}
-              </Button>
+              {!proxied && (
+                <Button size="sm" variant="outline" disabled={busy || looking || !saved} data-action="lookup-models-dev" onClick={() => void lookup()}>
+                  {looking ? "Recherche…" : "Chercher sur models.dev"}
+                </Button>
+              )}
             </div>
             {!saved && <p className="m-0 text-meta text-muted-foreground">Enregistrez d’abord ce modèle : models.dev est interrogé sur un modèle existant.</p>}
             {lookupNote && <p className="m-0 text-meta text-muted-foreground" role="status">{lookupNote}</p>}

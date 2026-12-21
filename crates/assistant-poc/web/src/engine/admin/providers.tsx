@@ -57,7 +57,7 @@ const BLANK: ProviderDraft = { id: "", base_url: "", connect_timeout_ms: 5000, r
 
 const PROTOCOL: Record<string, string> = { anthropic: "Anthropic", gemini: "Gemini" }
 
-/** The draft a preset fills in: its address and key variable, and the proxy catalogue format when it has one. `custom` stays blank. */
+/** The draft a preset fills in: its address and key variable, its proxy flag, and the catalogue format when it has one. `custom` stays blank. */
 function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): ProviderDraft {
   if (preset.id === "custom") return { ...BLANK }
   let id = preset.id
@@ -65,8 +65,9 @@ function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): Provide
   return {
     ...BLANK, id, label: preset.label, base_url: preset.base_url,
     api_key_env: preset.api_key_env || undefined,
-    // Only the proxy catalogue format exists in the engine: the other values presets carry describe the vendor, not a setting.
+    // A preset names a catalogue format only when the runtime reads it, so what it names is sent as it is.
     catalog_format: preset.catalog_format === "omniroute" ? "omniroute" : undefined,
+    proxy: preset.proxy ? true : undefined,
   }
 }
 

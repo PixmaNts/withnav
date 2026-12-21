@@ -351,6 +351,54 @@ fn a_connection_that_omits_its_headers_keeps_the_stored_ones() {
     );
 }
 
+// Given a stored connection with two headers
+// When a screen, which never sees a value, keeps one by name, replaces nothing else and adds one
+// Then the named one keeps its stored value, the new one is added and the other is dropped; naming a
+//   header that is not stored (a renamed connection, say) is refused instead of losing it quietly
+#[test]
+fn a_connection_keeps_the_stored_headers_it_names() {
+    let read = |headers: serde_json::Value| {
+        let mut provider = json!({"base_url": "https://openrouter.example/v1"});
+        provider
+            .as_object_mut()
+            .unwrap()
+            .extend(headers.as_object().unwrap().clone());
+        let Checked::Ok(catalogue) =
+            Catalogue::check(json!({"providers": {"openrouter": provider}, "models": []}))
+        else {
+            panic!("refused");
+        };
+        catalogue
+    };
+    let stored = read(json!({"headers": {"X-Keep": "kept-value", "X-Drop": "dropped-value"}}));
+
+    let kept = read(json!({"keep_headers": ["X-Keep"], "headers": {"X-New": "new-value"}}))
+        .with_kept_headers(&stored);
+    assert_eq!(kept.validate(), vec![]);
+    assert_eq!(
+        kept.materialised()["providers"]["openrouter"]["headers"],
+        json!({"X-Keep": "kept-value", "X-New": "new-value"})
+    );
+    assert!(
+        !serde_json::to_string(&kept)
+            .unwrap()
+            .contains("keep_headers"),
+        "the choice is applied, never stored"
+    );
+
+    let only_kept = read(json!({"keep_headers": ["X-Keep"]})).with_kept_headers(&stored);
+    assert_eq!(
+        only_kept.materialised()["providers"]["openrouter"]["headers"],
+        json!({"X-Keep": "kept-value"})
+    );
+
+    let unknown = read(json!({"keep_headers": ["X-Gone"]})).with_kept_headers(&stored);
+    let errors = unknown.validate();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "unknown_kept_header");
+    assert_eq!(errors[0].path, "/providers/openrouter/keep_headers/X-Gone");
+}
+
 // Given a disabled model and a catalogue where its provider is off
 // When a role names it
 // Then the assignment is refused: a role never runs on something switched off

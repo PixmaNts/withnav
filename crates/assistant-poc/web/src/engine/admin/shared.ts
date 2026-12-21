@@ -47,8 +47,11 @@ export function providerOf(draft: ProviderDraft): CatalogueDocument["providers"]
     // Written only when true: a direct connection carries no flag, as in the file the engine keeps.
     proxy: draft.proxy ? true : undefined,
     enabled: draft.enabled,
-    // Omitted unless the form actually holds values: the engine then keeps the stored ones.
-    headers: draft.headers && Object.keys(draft.headers).length > 0 ? draft.headers : undefined,
+    // New values only. An edited set with none is `{}`, which drops what is not named below.
+    headers: draft.headers && Object.keys(draft.headers).length > 0 ? draft.headers : draft.keep_headers ? {} : undefined,
+    // Stored values are asked for by name, even untouched ones: a renamed connection then gets a
+    // refusal from the engine instead of losing them quietly.
+    keep_headers: draft.keep_headers ?? (draft.header_names?.length ? draft.header_names : undefined),
   }
 }
 
@@ -198,6 +201,9 @@ export function assignmentsOf(agents: AdminAssignment[], layers: AdminAssignment
  */
 export function redirectsCredential(draft: ProviderDraft, saved: AdminProvider | undefined): boolean {
   if (!saved) return Boolean(draft.api_key_env?.trim())
+  // A stored header can hold a secret too, and it follows the address.
+  const keepsHeader = (draft.keep_headers ?? draft.header_names ?? []).length > 0
+  if (keepsHeader && draft.base_url.trim() !== saved.base_url) return true
   if (saved.credential === "missing") return false
   return draft.base_url.trim() !== saved.base_url || (draft.api_key_env?.trim() || undefined) !== (saved.api_key_env || undefined)
 }

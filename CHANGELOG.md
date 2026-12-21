@@ -6,11 +6,19 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Assistant, Administration: model variants, extra provider headers, the proxy flag and the
+  advanced model fields can be edited from the page. One header can be changed without entering the
+  others again (`keep_headers` on the catalogue write); a stored value is never shown.
+
 ### Fixed
 
 - Assistant, Administration: a discovered model's API type can be set where it is selected. Every
   discovered model was declared as a chat model, so a SystemOne model never appeared among the
   choices of the decision layer, and the Roles screen did not say why. It now does, with a link.
+- Assistant: moving a connection to another address now asks for confirmation when a stored header
+  would follow it, not only when a key would.
 
 ## [0.10.1] - 2026-12-21
 

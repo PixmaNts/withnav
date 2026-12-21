@@ -179,9 +179,12 @@ export type ProviderDraft = {
   enabled: boolean
   /**
    * Extra headers. The state exposes only their names, never their values, so the form cannot send
-   * them back: `undefined` means "keep the stored ones", `{}` clears them.
+   * them back: it holds new values only. Without `keep_headers` it means "keep the stored ones" when
+   * `undefined` and clears them when `{}`.
    */
   headers?: Record<string, string>
+  /** Stored headers to keep by name beside `headers`; in a draft, `undefined` means all of them. */
+  keep_headers?: string[]
   /** The header names this connection already has, as the state reports them (read-only). */
   header_names?: string[]
 }

@@ -106,6 +106,11 @@ pub struct Provider {
     /// not silently drop them. `Some({})` clears them, `Some({...})` replaces them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
+    /// Stored headers a write keeps by name, beside the new values in `headers`: the only way to
+    /// change one header without knowing the others' values. Applied by
+    /// [`Catalogue::with_kept_headers`] and never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_headers: Vec<String>,
     #[serde(default = "default_connect_timeout")]
     pub connect_timeout_ms: u64,
     #[serde(default = "default_request_timeout")]
@@ -133,6 +138,7 @@ impl Default for Provider {
             base_url: String::new(),
             api_key_env: None,
             headers: None,
+            keep_headers: Vec::new(),
             connect_timeout_ms: default_connect_timeout(),
             request_timeout_ms: default_request_timeout(),
             catalog_format: None,
@@ -461,6 +467,14 @@ impl Catalogue {
                     ));
                 }
             }
+            // Whatever `with_kept_headers` could not find: saving would drop it without a word.
+            for header in &provider.keep_headers {
+                errors.push(diag(
+                    "unknown_kept_header",
+                    pointer(&pointer(&base, "keep_headers"), header),
+                    "no stored value for this header: enter it again or remove it",
+                ));
+            }
             if !(1..=120_000).contains(&provider.connect_timeout_ms) {
                 errors.push(diag(
                     "invalid_timeout",
@@ -590,17 +604,33 @@ impl Catalogue {
         errors
     }
 
-    /// This catalogue with every connection that omits `headers` given the ones `previous` held for
-    /// it. A save from the screen never shows a header value, so it omits the field entirely; keeping
-    /// what is stored is what makes that save lossless instead of destructive.
+    /// This catalogue with the stored header values it asks for. A connection that states neither
+    /// `headers` nor `keep_headers` keeps every header `previous` held for it: a screen never sees a
+    /// value, and a save that omitted them must not drop them. Otherwise the result holds exactly the
+    /// headers it states plus the stored ones it names; a name without a stored value stays in
+    /// `keep_headers`, which [`Catalogue::validate`] refuses.
     pub fn with_kept_headers(mut self, previous: &Self) -> Self {
         for (name, provider) in &mut self.providers {
-            if provider.headers.is_none()
-                && let Some(stored) = previous.providers.get(name)
-                && let Some(headers) = &stored.headers
-            {
-                provider.headers = Some(headers.clone());
+            let stored = previous
+                .providers
+                .get(name)
+                .and_then(|provider| provider.headers.as_ref());
+            if provider.keep_headers.is_empty() {
+                if provider.headers.is_none() {
+                    provider.headers = stored.cloned();
+                }
+                continue;
             }
+            let headers = provider.headers.get_or_insert_default();
+            provider.keep_headers.retain(|header| {
+                let Some(value) = stored.and_then(|stored| stored.get(header)) else {
+                    return true;
+                };
+                headers
+                    .entry(header.clone())
+                    .or_insert_with(|| value.clone());
+                false
+            });
         }
         self
     }

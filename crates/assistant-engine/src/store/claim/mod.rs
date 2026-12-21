@@ -83,6 +83,7 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
     WHERE r.state='queued' AND r.claim_owner IS NULL
     AND ((r.wait_reason='schedule' AND r.cancel_requested<>0) OR (w.state='enabled'
+    AND (r.wait_reason IS NOT 'schedule' OR NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state<>'enabled'))
     AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
       WHERE c.workflow_id=r.workflow_id AND (c.paused=1 OR (w.persona_id IS NOT NULL AND
          NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))))

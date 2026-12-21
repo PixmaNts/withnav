@@ -98,7 +98,7 @@ impl Store {
             return Err(RunError::InvalidTransition);
         }
         let generation = token.stored_generation()?;
-        self.write(move |tx| {
+        let result = self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
             let row: Option<(String,i64,String,i64)> = tx.query_row("SELECT r.workflow_id,w.failure_streak,w.state,r.cancel_requested FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6 AND (?7 OR NOT EXISTS (SELECT 1 FROM effect WHERE run_id=r.id AND state='dispatching'))", params![token.run_id(),token.owner(),generation,now,expected_node,iteration,outcome == FinishOutcome::TimedOut], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
             let Some((workflow,streak,state,cancel_requested)) = row else {
@@ -132,7 +132,11 @@ impl Store {
             if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
             if decision.invalidate_and_create_incident { insert_incident(tx, &format!("workflow-failure:{}:{}",workflow,token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
             Ok(Ok(()))
-        }).await.map_err(map_store_error)?
+        }).await.map_err(map_store_error)?;
+        if result.is_ok() && matches!(outcome, FinishOutcome::Cancelled | FinishOutcome::TimedOut) {
+            self.schedule_changed.notify_one();
+        }
+        result
     }
 }
 

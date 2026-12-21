@@ -22,6 +22,25 @@ async fn start(engine: &Engine, definition: &serde_json::Value) -> crate::engine
 }
 
 #[tokio::test]
+async fn schedule_on_http_source_wakes_without_another_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let run = start(&engine, &workflow(json!({"in_minutes":1}))).await;
+    engine.store.execute_batch_for_test("INSERT INTO source(id,kind) VALUES ('source.prices','http'); UPDATE event SET source_id='source.prices'".into()).await;
+    let worker = tokio::spawn(engine.clone().run_event_runs());
+    clock.advance(Duration::from_secs(60));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while ask::run_state(&engine, &run.run_id) != "succeeded" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+}
+
+#[tokio::test]
 async fn schedule_overdue_at_startup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");

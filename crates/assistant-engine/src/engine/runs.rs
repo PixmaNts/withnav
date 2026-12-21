@@ -141,6 +141,9 @@ impl Engine {
             // Taken before the drive: an answer or a call committed while it drives is driven next.
             let answered = self.answers.notified();
             let called = self.calls.notified();
+            if let Err(error) = self.drive_scheduled_runs().await {
+                tracing::error!(%error, "driving scheduled continuations failed");
+            }
             if let Err(error) = self.drive_event_runs().await {
                 tracing::error!(%error, "driving the runs of notes and demonstrations failed");
             }
@@ -166,6 +169,17 @@ impl Engine {
                 () = self.store.schedule_changed.notified() => {}
             }
         }
+    }
+
+    async fn drive_scheduled_runs(&self) -> Result<(), EngineError> {
+        let now = self.clock_now_ms()?;
+        self.store.wake_schedules(now, None).await?;
+        for source in self.store.scheduled_sources(now)? {
+            if let Err(error) = self.drive_source_runs(&source).await {
+                tracing::error!(%error, source, "driving a scheduled continuation failed");
+            }
+        }
+        Ok(())
     }
 
     /// [`Engine::drain_runs`], calling `before_finish` before each run is finished (tests).

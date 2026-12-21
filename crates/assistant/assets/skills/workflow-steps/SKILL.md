@@ -103,6 +103,8 @@ Use `agent` for a short task that needs the linked persona's role and model, suc
 
 `{"id":"delay","schedule":{"at":"'2026-12-22T09:00:00+01:00'"}}` waits in the same run. Use exactly one of `at` (an N0 text expression returning an RFC 3339 instant) or `in_minutes` (integer from 1 to 43200). A past instant continues immediately; more than 30 days ahead fails with `schedule_too_far`. Schedule steps are not allowed inside loop bodies. A waiting run keeps its allowance, survives restarts, and wakes only after workflow and persona resume if paused.
 
+In serial mode (`"mode":"queued"`), a waiting run blocks later runs of that workflow until it continues or ends, just like `ask`.
+
 ## Call an MCP tool
 
 Confirm the workflow's persona, the exact server and tool, what arguments the owner wants to send and the expected structured reply. Use the tool's original name on that server, not its `mcp__…` alias. Check availability for that persona; your own catalogue may differ. Never probe a tool by running it to discover its effects.

@@ -374,7 +374,7 @@ fn admit_call(
 
 impl Store {
     pub(crate) async fn wake_workflow_call_parents(&self, now: i64) -> Result<(), StoreError> {
-        self.write(move |tx| {
+        let cancelled = self.write(move |tx| {
             let deadline = now.saturating_sub(NESTED_WAIT_MS);
             let cancel: Vec<(String, String)> = tx.prepare(
                 "SELECT r.id,r.next_node FROM run r JOIN nested_call n
@@ -386,12 +386,12 @@ impl Store {
                     OR r.state IN ('cancelled','timed_out','stopped'))")?
                 .query_map([deadline], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            for (parent, step) in cancel {
-                cancel_linked_child(tx, &parent, &step)?;
+            for (parent, step) in &cancel {
+                cancel_linked_child(tx, parent, step)?;
             }
             tx.execute(
                 "UPDATE run SET state='queued', wait_reason=NULL
-                 WHERE state='waiting' AND ((cancel_requested<>0 AND (wait_reason='call' OR
+                  WHERE state='waiting' AND wait_reason IS NOT 'schedule' AND ((cancel_requested<>0 AND (wait_reason='call' OR
                    EXISTS(SELECT 1 FROM nested_call n WHERE n.child_run_id=run.id))) OR
                   (wait_reason='call' AND EXISTS
                  (SELECT 1 FROM nested_call n JOIN run child ON child.id=n.child_run_id
@@ -399,9 +399,13 @@ impl Store {
                   AND (n.created_at<=?1 OR child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))))",
                 [deadline],
             )?;
-            Ok(())
+            Ok(!cancel.is_empty())
         })
-        .await
+        .await?;
+        if cancelled {
+            self.schedule_changed.notify_one();
+        }
+        Ok(())
     }
     /// Admit one call by authenticated `caller` under `request_id`: validate the active version,
     /// state, pause, grant, typed arguments and daily cap, then store the event, pinned run and
@@ -498,6 +502,10 @@ impl Store {
             })
             .await;
         match result {
+            Ok(outcome @ CallOutcome::WaitExpired { .. }) => {
+                self.schedule_changed.notify_one();
+                Ok(outcome)
+            }
             Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
                 Ok(CallOutcome::Refused("stale_parent_claim".into()))
             }

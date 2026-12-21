@@ -32,7 +32,9 @@ const SCHEDULE_DUE: &str = "SELECT s.due_ms FROM run_schedule s
 const SCHEDULE_ENABLED: &str = "EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id
     AND w.state='enabled' AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
     WHERE c.workflow_id=w.id AND c.paused=1) AND NOT EXISTS(SELECT 1 FROM persona p
-    WHERE p.id=w.persona_id AND p.state='paused'))";
+     WHERE p.id=w.persona_id AND p.state='paused') AND NOT EXISTS(
+       SELECT 1 FROM workflow_pause_control c WHERE c.workflow_id=w.id AND w.persona_id IS NOT NULL
+       AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled')))";
 
 impl Store {
     pub(crate) async fn schedule_step(
@@ -91,7 +93,7 @@ impl Store {
     ) -> Result<usize, StoreError> {
         let sources = sources.map(|sources| serde_json::json!(sources).to_string());
         self.write(move |tx| tx.execute(&format!(
-            "UPDATE run AS r SET state='queued', wait_reason=CASE WHEN cancel_requested<>0 THEN 'schedule' END WHERE state='waiting'
+            "UPDATE run AS r SET state='queued' WHERE state='waiting'
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM event e JOIN json_each(?2) s ON s.value=e.source_id WHERE e.admission_id=r.event_admission_id))
              AND wait_reason='schedule' AND (cancel_requested<>0 OR
              (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED}))"), params![now,sources])).await
@@ -100,9 +102,19 @@ impl Store {
     pub(crate) fn next_schedule(&self) -> Result<Option<i64>, StoreError> {
         self.read(move |tx| tx.query_row(&format!(
             "SELECT MIN(({SCHEDULE_DUE})) FROM run r WHERE state='waiting' AND wait_reason='schedule'
-             AND {SCHEDULE_ENABLED}
-             AND EXISTS (SELECT 1 FROM event e WHERE e.admission_id=r.event_admission_id AND e.source_id IN (?1,?2,?3))"),
-             params![crate::notes::SOURCE, crate::store::calls::SOURCE, super::demo::DEMO_SOURCE], |r| r.get(0)))
+             AND {SCHEDULE_ENABLED}"), [], |r| r.get(0)))
+    }
+
+    /// Rediscover queued continuations even if the host stopped after the wake committed.
+    pub(crate) fn scheduled_sources(&self, now: i64) -> Result<Vec<String>, StoreError> {
+        self.read(move |tx| {
+            let mut query = tx.prepare(&format!(
+                "SELECT DISTINCT e.source_id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
+                 WHERE r.state='queued' AND ({SCHEDULE_DUE}) IS NOT NULL AND
+                 (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})) ORDER BY e.source_id"
+            ))?;
+            query.query_map([now], |row| row.get(0))?.collect()
+        })
     }
 }
 

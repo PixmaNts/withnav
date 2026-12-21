@@ -654,7 +654,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         {change && change.target_kind === "workflow" && change.base_version !== undefined && (
           <WorkflowPreview key={`${card.id}:${card.binding}`} card={card} />
         )}
-        {change && change.target_kind === "workflow" && change.test_report && <WorkflowTestReport report={change.test_report} />}
+        {change && change.target_kind === "workflow" && change.test_report && <WorkflowTestReport key={change.test_report.ran_at} card={card} report={change.test_report} />}
         </>
       )}
     </article>

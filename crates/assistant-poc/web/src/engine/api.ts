@@ -102,6 +102,8 @@ export type TestCaseResult = {
   steps: string[]
   steps_truncated: boolean
   mismatches: TestMismatch[]
+  /** Notes that do not fail the case, such as `unused_fixture`. */
+  warnings: TestMismatch[]
   partial?: { step: string; reason: string }
 }
 export type TestReport = { ran_at: string; passed: number; failed: number; partial: number; cases: TestCaseResult[] }
@@ -379,10 +381,11 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string =>
 
 function testCase(v: unknown): TestCaseResult | null {
   if (!isObject(v) || typeof v.index !== "number" || (v.verdict !== "pass" && v.verdict !== "fail" && v.verdict !== "partial")) return null
-  const mismatches = Array.isArray(v.mismatches) ? v.mismatches.flatMap((m) => isObject(m) && typeof m.code === "string" && typeof m.path === "string"
+  const mismatchesOf = (list: unknown): TestMismatch[] => Array.isArray(list) ? list.flatMap((m) => isObject(m) && typeof m.code === "string" && typeof m.path === "string"
     ? [{ code: m.code, path: m.path, expected: str(m.expected), got: str(m.got) }] : []) : []
+  const mismatches = mismatchesOf(v.mismatches)
   const partial = isObject(v.partial) && typeof v.partial.step === "string" && typeof v.partial.reason === "string" ? { step: v.partial.step, reason: v.partial.reason } : undefined
-  return { index: v.index, name: str(v.name), verdict: v.verdict, state: str(v.state), steps: strings(v.steps), steps_truncated: v.steps_truncated === true, mismatches, partial }
+  return { index: v.index, name: str(v.name), verdict: v.verdict, state: str(v.state), steps: strings(v.steps), steps_truncated: v.steps_truncated === true, mismatches, warnings: mismatchesOf(v.warnings), partial }
 }
 
 function testReport(v: unknown): TestReport | undefined {
@@ -1713,6 +1716,12 @@ export const previewCard = (card: EngineCard, limit?: number) => ownerPost(
   previewOf,
 )
 /** Marks a notice read; the timer itself is untouched. */
+/** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
+export const rerunTestCases = (card: EngineCard) => ownerPost(
+  `/api/v1/cards/${encodeURIComponent(card.id)}/test-cases`,
+  { rerun: true },
+  (v) => testReport(v) ?? null,
+)
 export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)
 
 /**

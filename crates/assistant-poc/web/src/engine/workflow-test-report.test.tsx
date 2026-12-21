@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { getCard } from "./api"
 import { CardView } from "./cards"
@@ -62,5 +62,39 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
   it("ne montre rien tant qu’aucun test n’a tourné sur cette définition", async () => {
     await shown(wireCard())
     expect(document.querySelector("[data-test-report]")).toBeNull()
+  })
+
+  it("relance exactement les cas gardés et montre le nouveau rapport", async () => {
+    const fresh = { ...report, ran_at: "2026-12-12T19:05:00Z", passed: 4, failed: 0, partial: 0, cases: [report.cases[0]] }
+    const fetchMock = vi.fn(async (_path: string, init?: RequestInit) => new Response(
+      JSON.stringify(init?.method === "POST" ? fresh : wireCard(report)), { status: 200, headers: { "content-type": "application/json" } },
+    ))
+    vi.stubGlobal("fetch", fetchMock)
+    const read = await getCard("card-notes")
+    render(<CardView card={read!} onAnswer={async () => {}} />)
+    expect(document.body.textContent).toContain("1 réussi, 2 en échec, 1 partiel")
+    fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
+    await waitFor(() => expect(document.body.textContent).toContain("4 réussis, 0 en échec, 0 partiel"))
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!
+    expect(post[0]).toBe("/api/v1/cards/card-notes/test-cases")
+    expect(JSON.parse(String(post[1]?.body))).toEqual({ rerun: true })
+    expect(new Headers(post[1]?.headers).get("x-assistant-request")).toBe("1")
+  })
+
+  it("dit pourquoi une relance est refusée", async () => {
+    const problem = { code: "no_kept_cases", status: 409, title: "x" }
+    vi.stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST"
+      ? new Response(JSON.stringify(problem), { status: 409, headers: { "content-type": "application/problem+json" } })
+      : new Response(JSON.stringify(wireCard(report)), { status: 200, headers: { "content-type": "application/json" } })))
+    const read = await getCard("card-notes")
+    render(<CardView card={read!} onAnswer={async () => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
+    await waitFor(() => expect(document.querySelector("[data-test-rerun-error]")?.textContent).toContain("redémarré"))
+  })
+
+  it("signale une clé de résultat simulé sans étape, sans en faire un échec", async () => {
+    const warned = { ...report, passed: 1, failed: 0, partial: 0, cases: [{ ...report.cases[0], warnings: [{ code: "unused_fixture", path: "fixtures/triege" }] }] }
+    await shown(wireCard(warned))
+    expect(document.querySelector("[data-test-warning]")?.textContent).toContain("triege")
   })
 })

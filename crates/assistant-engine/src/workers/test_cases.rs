@@ -213,26 +213,109 @@ fn is_deterministic(step: &Value) -> bool {
         .any(|kind| step.get(*kind).is_some())
 }
 
-/// Whether a fixture has the shape its step reads.
-type Shaped = fn(&Value) -> bool;
+/// Whether a fixture fits its step: the step it answers and the fixture, or why it does not.
+type Shaped = fn(&Value, &Value) -> Result<(), &'static str>;
+
+fn when(fits: bool, reason: &'static str) -> Result<(), &'static str> {
+    if fits { Ok(()) } else { Err(reason) }
+}
 
 /// What a step reads from its fixture: `Ok(None)` when it reads none, `Ok(Some(shaped))` with
-/// the check of the shape it needs, `Err(())` for a step the simulation cannot run.
+/// the check of what it accepts, `Err(())` for a step the simulation cannot run. A choice the
+/// step does not offer is refused here, before the run: letting the driver meet it would end
+/// the run as failed, which a test would read as a bug in the workflow instead of in the case.
 fn fixture_need(step: &Value) -> Result<Option<Shaped>, ()> {
     if step.get("ask").is_some() {
-        Ok(Some(|v| v.is_string() || v.is_null()))
+        Ok(Some(|step, fixture| {
+            let Some(choice) = fixture.as_str() else {
+                return when(
+                    fixture.is_null(),
+                    "the fixture has the wrong shape for this step",
+                );
+            };
+            when(
+                step["ask"]["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|offered| offered.as_str() == Some(choice)),
+                "the option is not one the ask step offers",
+            )
+        }))
     } else if step.get("call").is_some() {
-        Ok(Some(Value::is_object))
+        Ok(Some(|_, fixture| {
+            when(
+                fixture.is_object(),
+                "the fixture has the wrong shape for this step",
+            )
+        }))
     } else if step.get("tool").is_some() || step.get("transform").is_some() {
-        Ok(Some(|v| !v.is_null()))
+        Ok(Some(|_, fixture| {
+            when(
+                !fixture.is_null(),
+                "the fixture has the wrong shape for this step",
+            )
+        }))
     } else if step.get("agent").is_some() {
-        Ok(Some(|v| v.is_string() || v.is_object()))
+        Ok(Some(|_, fixture| {
+            when(
+                fixture.is_string() || fixture.is_object(),
+                "the fixture has the wrong shape for this step",
+            )
+        }))
     } else if step.get("decide").is_some() {
-        Ok(Some(Value::is_string))
+        Ok(Some(|step, fixture| {
+            let Some(answer) = fixture.as_str() else {
+                return Err("the fixture has the wrong shape for this step");
+            };
+            when(
+                answer == "unsure" || step["decide"]["answers"].get(answer).is_some(),
+                "the answer is not one the decide step lists",
+            )
+        }))
     } else if is_deterministic(step) {
         Ok(None)
     } else {
         Err(())
+    }
+}
+
+/// Fixtures keyed by an id no step of the workflow has: the typo that would otherwise read as a
+/// missing fixture two steps later, or never.
+fn unused_fixtures(steps: &Value, case: &TestCase) -> Vec<TestMismatch> {
+    let known: Vec<&str> = blocks::all(steps)
+        .into_iter()
+        .filter_map(|step| step["id"].as_str())
+        .collect();
+    case.fixtures
+        .keys()
+        .filter(|key| !known.contains(&key.as_str()))
+        .map(|key| TestMismatch {
+            code: "unused_fixture".into(),
+            path: format!("fixtures/{key}"),
+            expected: Some("a step id of the workflow".into()),
+            got: None,
+        })
+        .collect()
+}
+
+/// Whether two JSON values are the same, numbers by value: a run writes the integer `1` where
+/// a case naturally says `1.0`, and neither is wrong.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => a == b,
+            _ => a.as_f64() == b.as_f64(),
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
+        }
+        _ => left == right,
     }
 }
 
@@ -244,6 +327,8 @@ struct Planned {
     version: i64,
     payload: Value,
     occurred: String,
+    /// `occurred` as milliseconds after 1970, which the simulated clock counts in.
+    occurred_ms: u64,
 }
 
 fn plan(
@@ -296,16 +381,18 @@ fn plan(
             .map_err(|_| "the event payload does not match the event's schema".to_owned())?;
     }
     let occurred = match &event.occurred {
-        Some(text) => {
-            assistant_core::input::event_time(text)
-                .ok_or_else(|| "event.occurred is not an RFC 3339 instant".to_owned())?;
-            text.clone()
-        }
+        Some(text) => text.clone(),
         None => OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
             .ok()
             .and_then(|at| at.format(&Rfc3339).ok())
             .ok_or_else(|| "the host clock is out of range".to_owned())?,
     };
+    let at = assistant_core::input::event_time(&occurred)
+        .ok_or_else(|| "event.occurred is not an RFC 3339 instant".to_owned())?;
+    // The simulated clock counts from 1970: an earlier instant is a case the owner can fix, not
+    // a host fault that should fail the whole batch.
+    let occurred_ms = u64::try_from(at.unix_timestamp_nanos() / 1_000_000)
+        .map_err(|_| "event.occurred is before 1970".to_owned())?;
     Ok(Planned {
         source: if is_call {
             crate::store::calls::SOURCE
@@ -316,6 +403,7 @@ fn plan(
         version,
         payload: event.payload.clone(),
         occurred,
+        occurred_ms,
     })
 }
 
@@ -354,6 +442,7 @@ fn report(
         steps: trace.steps,
         steps_truncated: trace.truncated,
         mismatches,
+        warnings: Vec::new(),
         partial,
     }
 }
@@ -408,7 +497,7 @@ fn check(
             .find(|(written, _)| written == name)
             .and_then(|(_, text)| text.as_deref())
             .and_then(|text| serde_json::from_str::<Value>(text).ok());
-        if got.as_ref() != Some(expected) {
+        if !got.as_ref().is_some_and(|got| same_value(got, expected)) {
             found.push(mismatch(
                 "output",
                 format!("outputs/{name}"),
@@ -475,10 +564,9 @@ pub(crate) async fn run_cases(
                 continue;
             }
         };
-        let occurred_ms = assistant_core::input::event_time(&planned.occurred)
-            .and_then(|at| u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok())
-            .ok_or_else(|| EngineError::Store("an event time is outside the simulation".into()))?;
-        let clock = Arc::new(CaseClock(UNIX_EPOCH + Duration::from_millis(occurred_ms)));
+        let clock = Arc::new(CaseClock(
+            UNIX_EPOCH + Duration::from_millis(planned.occurred_ms),
+        ));
         let seed = ReplayInputSnapshot {
             card_id: String::new(),
             binding: String::new(),
@@ -554,11 +642,10 @@ pub(crate) async fn run_cases(
                 };
                 let stop = match (fixture_need(located.step), canned.fixtures.get(node)) {
                     (Ok(None), _) => return true,
-                    (Ok(Some(shaped)), Some(fixture)) if shaped(fixture) => return true,
-                    (Ok(Some(_)), Some(_)) => Stop::Invalid(
-                        node.to_owned(),
-                        "the fixture has the wrong shape for this step",
-                    ),
+                    (Ok(Some(shaped)), Some(fixture)) => match shaped(located.step, fixture) {
+                        Ok(()) => return true,
+                        Err(reason) => Stop::Invalid(node.to_owned(), reason),
+                    },
                     (Ok(Some(_)), None) => Stop::Missing(node.to_owned()),
                     (Err(()), _) => Stop::Unsupported(node.to_owned()),
                 };
@@ -664,6 +751,9 @@ pub(crate) async fn run_cases(
             }
         });
     }
+    for (case, reported) in cases.iter().zip(reports.iter_mut()) {
+        reported.warnings = unused_fixtures(&definition["steps"], case);
+    }
     Ok(reports)
 }
 
@@ -680,21 +770,38 @@ mod tests {
     // Given step kinds the driver runs in the private store, ones that read a fixture, and one it
     // has no executor for
     // When the need of each is read
-    // Then only the third group names a shape, and the unknown step is refused as unsupported
+    // Then only the second group names a shape, and the unknown step is refused as unsupported
     #[test]
     fn a_step_needs_a_fixture_only_when_it_leaves_the_private_store() {
         assert!(matches!(
             fixture_need(&json!({"id": "a", "output": {}})),
             Ok(None)
         ));
-        let ask = fixture_need(&json!({"id": "a", "ask": {}}))
-            .unwrap()
-            .unwrap();
-        assert!(ask(&json!("yes")) && ask(&Value::Null) && !ask(&json!(3)));
-        let decide = fixture_need(&json!({"id": "a", "decide": {}}))
-            .unwrap()
-            .unwrap();
-        assert!(decide(&json!("first")) && !decide(&json!({})));
+        let ask_step = json!({"id": "a", "ask": {"options": ["yes", "no"]}});
+        let ask = fixture_need(&ask_step).unwrap().unwrap();
+        assert!(ask(&ask_step, &json!("yes")).is_ok() && ask(&ask_step, &Value::Null).is_ok());
+        assert!(ask(&ask_step, &json!("maybe")).is_err() && ask(&ask_step, &json!(3)).is_err());
+        let decide_step = json!({"id": "a", "decide": {"answers": {"first": [], "unsure": []}}});
+        let decide = fixture_need(&decide_step).unwrap().unwrap();
+        assert!(decide(&decide_step, &json!("first")).is_ok());
+        assert!(decide(&decide_step, &json!("unsure")).is_ok());
+        assert!(decide(&decide_step, &json!("other")).is_err());
+        assert!(decide(&decide_step, &json!({})).is_err());
         assert!(fixture_need(&json!({"id": "a", "wait": {}})).is_err());
+    }
+
+    // Given the integer 1 and the float 1.0, alone and inside arrays and objects
+    // When they are compared
+    // Then they are the same value, while 1 and 2 or a string "1" are not
+    #[test]
+    fn numbers_compare_by_value() {
+        assert!(same_value(&json!(1), &json!(1.0)));
+        assert!(same_value(
+            &json!({"a": [1, 2.5]}),
+            &json!({"a": [1.0, 2.5]})
+        ));
+        assert!(!same_value(&json!(1), &json!(2)));
+        assert!(!same_value(&json!(1), &json!("1")));
+        assert!(!same_value(&json!([1]), &json!([1, 1])));
     }
 }

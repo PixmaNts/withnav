@@ -183,8 +183,11 @@ pub struct Engine {
     /// Woken after a board write commits that may make a task eligible for an automatic start
     /// or free a bound, so the host's automatic-task loop looks again.
     board_changed: Arc<tokio::sync::Notify>,
-    /// The latest test-case reports, newest last, kept in memory only: a restart forgets them.
-    test_reports: Arc<Mutex<VecDeque<assistant_api::web::TestCasesReport>>>,
+    /// The latest test-case reports with their cases, newest last, kept in memory only: a
+    /// restart forgets them.
+    test_reports: Arc<Mutex<VecDeque<test_cases::KeptTest>>>,
+    /// The single slot of a test-case run, for the owner's page and the Coordinator alike.
+    test_runs: Arc<tokio::sync::Semaphore>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
     /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
@@ -276,6 +279,7 @@ impl Engine {
             owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),
+            test_runs: Arc::new(tokio::sync::Semaphore::new(1)),
             webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),

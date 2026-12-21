@@ -67,7 +67,9 @@ pub const READS: [&str; 5] = [
     CARDS_READ,
     TIMERS_READ,
 ];
-/// The writes, offered to the owner's conversations only.
+/// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
+/// changes nothing live (it runs in a private copy) but is held back with them because it
+/// reads a pending proposal card and spends a simulation slot that belongs to the owner's page.
 pub const WRITES: [&str; 6] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
@@ -208,7 +210,7 @@ impl Kind {
                 }),
             ),
             Self::WorkflowTest => (
-                "Run 1 to 20 test cases against a workflow proposal that is still pending (the `card_id` `workflow_propose` returned), new or modified, before the owner is asked. Each case is one synthetic event, canned results keyed by step id, and what the run must come to. The engine runs it in a private copy with the production driver; every model, persona, tool, owner answer and called workflow is replaced by its canned result, so a step with no fixture fails the case as `fixture_missing`, and nothing is called, sent or changed. The canned results check the wiring (branches, outputs, tasks), never the quality of a model or tool answer. Fixtures: a `decide` step's answer name or `unsure`; an `agent` step's answer text (an object when its `result` is declared); a `tool` step's structured content; an `ask` step's chosen option or null for a refusal; a `call` step's outputs object; a `transform` step's result. `expect` is `state` (default `succeeded`), `outputs` (name to exact value) and `tasks` (exactly the tasks created, in order: `title`, `assignee`, `category`). The answer gives each case's verdict (pass, fail, partial), the steps it went through and, for a fail, the mismatches with expected and got.",
+                "Run 1 to 20 test cases against a workflow proposal that is still pending (the `card_id` `workflow_propose` returned), new or modified, before the owner is asked. Each case is one synthetic event, canned results keyed by step id, and what the run must come to. The engine runs it in a private copy with the production driver; every model, persona, tool, transform, owner answer and called workflow is replaced by its canned result, so a step with no fixture fails the case as `fixture_missing`, and nothing is called, sent or changed. The canned results check the wiring (branches, outputs, tasks), never the quality of a model or tool answer. Fixtures: a `decide` step's answer name or `unsure`; an `agent` step's answer text (an object when its `result` is declared); a `tool` step's structured content; an `ask` step's chosen option or null for a refusal; a `call` step's outputs object; a `transform` step's result. A fixture the step cannot accept (an ask option it does not offer, a decide answer it does not list) fails the case as `fixture_invalid`; a fixture keyed by an unknown step id is a `warnings` entry (`unused_fixture`), not a failure. `expect` is `state` (a run state, default `succeeded`), `outputs` (name to value, numbers compared by value) and `tasks` (exactly the tasks created, in order: `title`, `assignee` as `owner` or `persona:<id>`, `category`). A case `name` takes at most 120 characters. The answer gives each case's verdict (pass, fail, partial), the steps it went through and, for a fail, the mismatches with expected and got.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -218,7 +220,7 @@ impl Kind {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "name": {"type": "string", "description": "what the case checks"},
+                                    "name": {"type": "string", "maxLength": assistant_api::web::MAX_TEST_CASE_NAME, "description": "what the case checks"},
                                     "event": {
                                         "type": "object",
                                         "properties": {
@@ -232,11 +234,11 @@ impl Kind {
                                     "expect": {
                                         "type": "object",
                                         "properties": {
-                                            "state": {"type": "string"},
+                                            "state": {"type": "string", "enum": ["held", "queued", "running", "waiting", "succeeded", "failed", "timed_out", "stopped", "cancelled"]},
                                             "outputs": {"type": "object"},
                                             "tasks": {"type": "array", "items": {
                                                 "type": "object",
-                                                "properties": {"title": {"type": "string"}, "assignee": {"type": "string"}, "category": {"type": "string"}},
+                                                "properties": {"title": {"type": "string"}, "assignee": {"type": "string", "description": "`owner` or `persona:<id>`"}, "category": {"type": "string"}},
                                                 "required": ["title"],
                                                 "additionalProperties": false
                                             }}
@@ -518,6 +520,16 @@ impl EngineTool {
             TestCasesOutcome::Invalidated => {
                 return Err(refused("the proposal is no longer valid: propose again"));
             }
+            TestCasesOutcome::NoKeptCases => {
+                return Err(refused("no case was run on this proposal"));
+            }
+            TestCasesOutcome::Busy => {
+                return Err(Refusal {
+                    code: "preview_in_progress",
+                    message: "another test run is in progress on this host: try again shortly"
+                        .to_owned(),
+                });
+            }
         };
         let mut cases = Vec::new();
         let mut size = 0;
@@ -533,6 +545,7 @@ impl EngineTool {
                 "index": case.index, "name": case.name, "verdict": case.verdict,
                 "state": case.state, "steps": steps, "steps_cut": steps_cut,
                 "mismatches": case.mismatches.iter().take(MAX_ANSWER_MISMATCHES).collect::<Vec<_>>(),
+                "warnings": case.warnings.iter().take(MAX_ANSWER_MISMATCHES).collect::<Vec<_>>(),
                 "partial": case.partial,
             });
             size += shown.to_string().len();

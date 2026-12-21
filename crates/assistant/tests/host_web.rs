@@ -3921,4 +3921,82 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         "not_found",
     )
     .await;
+
+    let mut long_name = case("hello", true);
+    long_name["name"] = json!("é".repeat(121));
+    let mut odd_state = case("hello", true);
+    odd_state["expect"]["state"] = json!("done");
+    for bad in [long_name, odd_state] {
+        let body = json!({"cases": [bad]}).to_string();
+        assert_problem(
+            host.send("POST", &path, &body, &owner).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        )
+        .await;
+    }
+
+    // The card keeps the cases of the last run: a re-run takes no cases and repeats them.
+    let rerun = host.send("POST", &path, r#"{"rerun":true}"#, &owner).await;
+    assert_eq!(rerun.status(), StatusCode::OK);
+    let again = json_body(rerun).await;
+    assert_eq!(again["cases"], report["cases"]);
+    for malformed in [r#"{"rerun":true,"cases":[]}"#, r#"{"rerun":false}"#] {
+        assert_problem(
+            host.send("POST", &path, malformed, &owner).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+}
+
+// Given a pending workflow proposal with no case run yet, and a test run holding the engine slot
+// When the owner asks to re-run, and posts cases while the slot is held
+// Then a re-run with nothing kept is 409 no_kept_cases, a held slot is 409 preview_in_progress
+//   for both, and the cases run once the slot is free
+#[tokio::test]
+async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let card = propose_engine_workflow(
+        &host,
+        &note_preview_workflow(
+            "echo",
+            json!({"ok": {"type": "boolean"}}),
+            json!([{"id": "out", "output": {"ok": "event.payload.text == 'x'"}}]),
+        ),
+    )
+    .await;
+    let path = format!("/api/v1/cards/{}/test-cases", card.id);
+    let cases = json!({"cases": [{
+        "event": {"payload": {"reference": "R-1", "text": "x"}},
+        "expect": {"outputs": {"ok": true}}
+    }]})
+    .to_string();
+    assert_problem(
+        host.send("POST", &path, r#"{"rerun":true}"#, &owner).await,
+        StatusCode::CONFLICT,
+        "no_kept_cases",
+    )
+    .await;
+    let slot = host.engine.hold_test_slot();
+    for body in [cases.as_str(), r#"{"rerun":true}"#] {
+        assert_problem(
+            host.send("POST", &path, body, &owner).await,
+            StatusCode::CONFLICT,
+            "preview_in_progress",
+        )
+        .await;
+    }
+    drop(slot);
+    assert_eq!(
+        host.send("POST", &path, &cases, &owner).await.status(),
+        StatusCode::OK
+    );
 }

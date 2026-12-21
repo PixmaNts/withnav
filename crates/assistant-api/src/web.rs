@@ -486,12 +486,19 @@ pub enum CardPreviewSeenMode {
 /// The most test cases one request may carry.
 pub const MAX_TEST_CASES: usize = 20;
 
+/// The longest test-case name, in characters: a label is read in a card, not a document.
+pub const MAX_TEST_CASE_NAME: usize = 120;
+
 /// `POST /api/v1/cards/{id}/test-cases` body: bounded test cases for the workflow the pending
-/// change card proposes, new or modified.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// change card proposes, new or modified; or `rerun: true` alone to run again the cases last
+/// run on this proposal (kept in memory, so a restart forgets them).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestCasesRequest {
-    pub cases: Vec<TestCase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases: Option<Vec<TestCase>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rerun: bool,
 }
 
 /// One test case: a synthetic event, canned results keyed by step id, and what the run must
@@ -597,6 +604,10 @@ pub struct TestCaseReport {
     pub steps: Vec<String>,
     pub steps_truncated: bool,
     pub mismatches: Vec<TestMismatch>,
+    /// Notes that do not fail the case, such as `unused_fixture`: a fixture keyed by a step id
+    /// the workflow does not have (usually a typo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<TestMismatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<TestPartial>,
 }

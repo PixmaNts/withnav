@@ -2454,7 +2454,8 @@ fn test_cases_cover_ask_call_tasks_and_invalid_events() {
         "{report:#?}"
     );
     assert_eq!(report.cases[3].mismatches[0].code, "task");
-    assert_eq!(report.cases[4].mismatches[0].code, "state");
+    assert_eq!(report.cases[4].mismatches[0].code, "fixture_invalid");
+    assert_eq!(report.cases[4].mismatches[0].path, "fixtures/confirm");
     assert_eq!(report.cases[5].mismatches[0].code, "fixture_invalid");
     assert_eq!(report.cases[6].mismatches[0].code, "event");
 }
@@ -2499,4 +2500,190 @@ fn test_cases_support_a_modification_and_refuse_a_bad_request() {
         matches!(after, TestCasesOutcome::NotPending { .. }),
         "{after:?}"
     );
+}
+
+fn tested(
+    home: &Home,
+    card: &CardItem,
+    cases: &[TestCase],
+) -> Result<TestCasesOutcome, EngineError> {
+    home.rt.block_on(home.engine.test_proposal(&card.id, cases))
+}
+
+// Given a test run already holding the engine's single test slot
+// When another run is asked for, whether with cases or as a re-run
+// Then it is refused as busy before any snapshot is read, and runs once the slot is free
+#[test]
+fn test_cases_share_one_slot_inside_the_engine() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let cases = [test_case("a", json!({"triage": "first"}), json!({}))];
+    let slot = Arc::clone(&home.engine.test_runs)
+        .try_acquire_owned()
+        .unwrap();
+    assert_eq!(
+        tested(&home, &card, &cases).unwrap(),
+        TestCasesOutcome::Busy
+    );
+    assert_eq!(
+        home.rt
+            .block_on(home.engine.rerun_test_cases(&card.id))
+            .unwrap(),
+        TestCasesOutcome::Busy
+    );
+    drop(slot);
+    ran(tested(&home, &card, &cases).unwrap());
+}
+
+// Given a case whose event time is before 1970, next to a valid case
+// When the batch runs
+// Then only that case fails, as an `event` mismatch; the batch is not an error
+#[test]
+fn test_cases_fail_an_event_before_1970_as_an_event_mismatch() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let mut old = test_case("ancien", json!({"triage": "first"}), json!({}));
+    old.event.occurred = Some("1969-12-31T23:59:59Z".into());
+    let good = test_case("bon", json!({"triage": "first"}), json!({}));
+    let report = home.test_cases(&card, &[old, good]);
+    assert_eq!((report.passed, report.failed), (1, 1), "{report:#?}");
+    assert_eq!(report.cases[0].mismatches[0].code, "event");
+}
+
+// Given a name of 121 characters, or an expected state that no run has
+// When the cases are asked for
+// Then the request is invalid and nothing runs; 120 characters is accepted
+#[test]
+fn test_cases_bound_the_name_and_know_the_run_states() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let named = |name: String| test_case(&name, json!({"triage": "first"}), json!({}));
+    for case in [
+        named("é".repeat(121)),
+        test_case("état", json!({"triage": "first"}), json!({"state": "done"})),
+    ] {
+        assert!(
+            matches!(tested(&home, &card, &[case]), Err(EngineError::Invalid(_))),
+            "refused"
+        );
+    }
+    home.test_cases(&card, &[named("é".repeat(120))]);
+}
+
+// Given outputs expected as 1.0 and 2 where the run produced the integer 1
+// When the case runs
+// Then 1 equals 1.0 by value and only the real difference is reported
+#[test]
+fn test_cases_compare_numbers_by_value() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&note_workflow(
+        "count",
+        json!({"n": {"type": "integer"}, "m": {"type": "integer"}}),
+        json!([{"id": "emit", "output": {"n": "1", "m": "1"}}]),
+    ));
+    let report = home.test_cases(
+        &card,
+        &[test_case(
+            "valeur",
+            json!({}),
+            json!({"outputs": {"n": 1.0, "m": 2}}),
+        )],
+    );
+    let found = &report.cases[0].mismatches;
+    assert_eq!(found.len(), 1, "{report:#?}");
+    assert_eq!(found[0].path, "outputs/m");
+}
+
+// Given fixtures keyed by a step that does not exist, next to a real one
+// When the case runs
+// Then it still passes and the report lists the stray key as an unused_fixture warning
+#[test]
+fn test_cases_warn_about_fixtures_for_unknown_steps() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let report = home.test_cases(
+        &card,
+        &[test_case(
+            "fautif",
+            json!({"triage": "first", "triege": "second"}),
+            json!({}),
+        )],
+    );
+    let case = &report.cases[0];
+    assert_eq!(case.verdict, TestVerdict::Pass, "{report:#?}");
+    assert_eq!(case.warnings.len(), 1);
+    assert_eq!(case.warnings[0].code, "unused_fixture");
+    assert_eq!(case.warnings[0].path, "fixtures/triege");
+}
+
+// Given a decision answered with a branch it does not list
+// When the case runs
+// Then it fails as fixture_invalid at that step, not as a failed run
+#[test]
+fn test_cases_refuse_a_decide_fixture_outside_the_answers() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let report = home.test_cases(
+        &card,
+        &[test_case(
+            "hors liste",
+            json!({"triage": "third"}),
+            json!({}),
+        )],
+    );
+    let found = &report.cases[0].mismatches[0];
+    assert_eq!(
+        (found.code.as_str(), found.path.as_str()),
+        ("fixture_invalid", "fixtures/triage")
+    );
+}
+
+// Given a proposal no case has run on, then one run of two cases
+// When the owner re-runs the kept cases
+// Then without a first run the outcome says no cases are kept; after it, the same cases run again
+#[test]
+fn test_cases_are_kept_and_can_be_rerun_exactly() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    assert_eq!(
+        home.rt
+            .block_on(home.engine.rerun_test_cases(&card.id))
+            .unwrap(),
+        TestCasesOutcome::NoKeptCases
+    );
+    let first = home.test_cases(
+        &card,
+        &[
+            test_case(
+                "a",
+                json!({"triage": "first"}),
+                json!({"outputs": {"urgent": true}}),
+            ),
+            test_case(
+                "b",
+                json!({"triage": "second"}),
+                json!({"outputs": {"urgent": true}}),
+            ),
+        ],
+    );
+    let again = ran(home
+        .rt
+        .block_on(home.engine.rerun_test_cases(&card.id))
+        .unwrap());
+    assert_eq!(again.cases, first.cases);
+    assert_eq!((again.passed, again.failed), (1, 1));
 }

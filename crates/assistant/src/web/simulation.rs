@@ -250,10 +250,12 @@ const MAX_TEST_CASES_BYTES: usize = 256 * 1024;
 
 /// `POST /api/v1/cards/{id}/test-cases` (class Owner): runs 1 to 20 test cases against the
 /// workflow proposal the pending card stands for, privately with canned results, and answers the
-/// bounded report. `404 not_found` for an unknown card, `409` for a non-pending, expired,
-/// stale or invalid proposal, `422 not_workflow_change` for another card kind, `422 invalid` for
-/// an out-of-bounds case count, `400 malformed` for any other body, `409 preview_in_progress`
-/// while another simulation runs on this host.
+/// bounded report; `{"rerun": true}` runs again the cases last run on the proposal. `404
+/// not_found` for an unknown card, `409` for a non-pending, expired, stale or invalid proposal,
+/// `409 no_kept_cases` for a re-run with nothing kept, `422 not_workflow_change` for another
+/// card kind, `422 invalid` for an out-of-bounds case count, a name over 120 characters or an
+/// unknown expected state, `400 malformed` for any other body, `409 preview_in_progress` while
+/// another test run holds the engine's slot.
 pub(super) async fn test_cases(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -274,10 +276,16 @@ pub(super) async fn test_cases(
     {
         return problem::malformed();
     }
-    let Ok(TestCasesRequest { cases }) = serde_json::from_slice::<TestCasesRequest>(&body) else {
+    let Ok(TestCasesRequest { cases, rerun }) = serde_json::from_slice::<TestCasesRequest>(&body)
+    else {
         return problem::malformed();
     };
-    if cases.is_empty() || cases.len() > MAX_TEST_CASES {
+    // Exactly one of the two: cases to run, or the kept cases to run again.
+    if rerun == cases.is_some() {
+        return problem::malformed();
+    }
+    let cases = cases.unwrap_or_default();
+    if !rerun && (cases.is_empty() || cases.len() > MAX_TEST_CASES) {
         return problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid",
@@ -289,10 +297,12 @@ pub(super) async fn test_cases(
             }],
         );
     }
-    let Ok(permit) = state.previews.clone().try_acquire_owned() else {
-        return problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]);
+    let outcome = if rerun {
+        state.engine.rerun_test_cases(&id).await
+    } else {
+        state.engine.test_proposal(&id, &cases).await
     };
-    let response = match state.engine.test_proposal(&id, &cases).await {
+    match outcome {
         Ok(TestCasesOutcome::Ran(report)) => Json(*report).into_response(),
         Ok(TestCasesOutcome::MissingCard) => problem::not_found(),
         Ok(TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange) => {
@@ -314,6 +324,12 @@ pub(super) async fn test_cases(
         Ok(TestCasesOutcome::Invalidated) => {
             problem::problem(StatusCode::CONFLICT, "change_invalid", vec![])
         }
+        Ok(TestCasesOutcome::Busy) => {
+            problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![])
+        }
+        Ok(TestCasesOutcome::NoKeptCases) => {
+            problem::problem(StatusCode::CONFLICT, "no_kept_cases", vec![])
+        }
         Err(EngineError::Invalid(errors)) => {
             problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
         }
@@ -321,7 +337,5 @@ pub(super) async fn test_cases(
             tracing::error!(%error, "running test cases failed");
             problem::internal()
         }
-    };
-    drop(permit);
-    response
+    }
 }

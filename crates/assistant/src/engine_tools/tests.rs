@@ -1034,3 +1034,41 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
     assert_eq!(regular_effect["state"], "sent");
     assert!(regular_effect.get("incident_task_id").is_none());
 }
+
+// Given a test run holding the engine's single slot, as the owner's page would
+// When the Coordinator asks for test cases
+// Then the tool refuses with the code the web route answers, preview_in_progress, and works once
+//   the slot is free
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    engine.set_personas(["budget"]);
+    let mut definition: Value = serde_json::from_str(&proposal(
+        "matin",
+        json!([]),
+        json!({"id": "check", "output": {"morning": "event.payload.text == 'x'"}}),
+    ))
+    .unwrap();
+    definition["subscribe"] = json!([{"event": "owner.note@1"}]);
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    let result = call(&propose, json!({"definition": definition.to_string()})).await;
+    let output: Value = serde_json::from_str(&result.output).unwrap();
+    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
+    let arguments = json!({"card_id": card_id, "cases": [{
+        "event": {"payload": {"reference": "R-1", "text": "x"}},
+        "expect": {"outputs": {"morning": true}}
+    }]});
+    let test = tool(Kind::WorkflowTest, &engine);
+    let slot = engine.hold_test_slot();
+    let busy = call(&test, arguments.clone()).await;
+    assert_eq!(busy.status, withnav_harness::tools::ToolStatus::Error);
+    assert_eq!(busy.error.unwrap().code, "preview_in_progress");
+    drop(slot);
+    let free = call(&test, arguments).await;
+    assert_eq!(
+        free.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{free:?}"
+    );
+}

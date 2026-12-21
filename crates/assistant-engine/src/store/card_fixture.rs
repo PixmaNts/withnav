@@ -76,6 +76,9 @@ pub(crate) fn seed_card(path: &Path) {
         let created = cards::create(&store, &clock, &rules(), step_card("card", "request")).await;
         assert!(matches!(created, Ok(cards::CreateOutcome::Created { .. })));
     });
+    // The next stage opens the database in a child process: without closing, the writer thread
+    // may still hold it and the child fails with « database is locked » (seen in CI, 2026-12-21).
+    store.close();
 }
 
 /// One stage in a separate process. `answer-web*` approves on the web, `answer-telegram*` refuses

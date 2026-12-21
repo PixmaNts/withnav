@@ -111,8 +111,10 @@ jobs:
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
       - run: cargo build --workspace --bins --locked --target x86_64-pc-windows-msvc
-      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc
-      - run: cargo test -p assistant-engine --doc --locked
+      # The assistant ships for Linux only (systemd service, setrlimit sandbox, unix file modes):
+      # on Windows it must build and lint, but its tests run on the Linux job. nav and the
+      # shared crates, which ship on Windows, are tested here.
+      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc --exclude assistant --exclude assistant-api --exclude assistant-core --exclude assistant-engine --exclude assistant-launcher --exclude assistant-n1-worker --exclude assistant-poc --exclude assistant-poc-app --exclude assistant-poc-coordinator --exclude assistant-poc-engine --exclude assistant-poc-mail --exclude assistant-poc-model --exclude assistant-poc-store
       - run: cargo clippy --workspace --all-targets --locked --features test-support --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo fmt --check
 

@@ -126,7 +126,7 @@ pub fn account_mail(id: &str, subject: &str, received: OffsetDateTime, body: &st
             folder_path: "fake://inbox".into(),
             message: id.into(),
         },
-        mail: assistant::mail::Mail {
+        mail: assistant_poc_mail::mail::Mail {
             message_id: id.into(),
             received_at: received,
             sender: "billing@acme.test".into(),

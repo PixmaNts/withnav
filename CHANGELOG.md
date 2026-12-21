@@ -12,6 +12,13 @@ requests land in `develop`.
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.
 
+### Removed
+
+- Assistant: the opt-in internal mail poller, its filter and its quarantine
+  (`config/mail-intake.json`, `/api/v1/mail/*`). Mail goes through ordinary workflows and the MCP
+  servers granted to personas. The file is ignored with a warning, and the mail records already in
+  `engine.db` are left untouched.
+
 ### Fixed
 
 - Assistant, Administration: a discovered model's API type can be set where it is selected. Every

@@ -10,7 +10,6 @@ description = "PROTOTYPE: application services of assistant-poc (state, persiste
 test-support = ["assistant-poc-model/test-support", "time/macros"]
 
 [dependencies]
-assistant = { path = "../assistant" }
 assistant-poc-engine = { path = "../assistant-poc-engine" }
 assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-model = { path = "../assistant-poc-model" }

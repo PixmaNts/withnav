@@ -142,7 +142,8 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(body["last_cron_admission"], "2026-12-09T09:05:00Z");
     assert_eq!(
         body["telegram"],
-        json!({"configured": true, "chat_id_set": true, "last_digest_day": "2026-12-09"})
+        json!({"configured": true, "chat_id_set": true, "enabled": true, "running": false,
+               "last_digest_day": "2026-12-09"})
     );
     assert_eq!(
         body["vault"],
@@ -310,4 +311,34 @@ fn assistant_version_names_a_dev_build_without_a_release_version() {
         concat!("assistant ", env!("CARGO_PKG_VERSION"), " (dev)\n")
     );
     assert!(output.stderr.is_empty());
+}
+
+// Given a home whose channel is turned off, then on with a server holding the running mark
+// When the health facts are read
+// Then they say whether the channel is enabled and whether it runs, keeping the earlier fields
+#[test]
+fn health_says_whether_the_channel_is_enabled_and_running() {
+    let root = tempfile::tempdir().unwrap();
+    let (config, data) = (root.path().join("config"), root.path().join("data"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let read = || {
+        let detail = assistant::health::detail(&data.join("engine.db"), &config, &data, 0);
+        serde_json::to_value(detail).unwrap()["telegram"].clone()
+    };
+    let write = |enabled: bool| {
+        let file = json!({"owner_user_id": 7, "chat_id": 7, "enabled": enabled});
+        std::fs::write(config.join("telegram.json"), file.to_string()).unwrap();
+    };
+    write(false);
+    assert_eq!(
+        read(),
+        json!({"configured": true, "chat_id_set": true, "enabled": false, "running": false})
+    );
+    write(true);
+    let mark = assistant::health::mark_telegram_running(&data).unwrap();
+    assert_eq!(read()["running"], true);
+    assert_eq!(read()["enabled"], true);
+    drop(mark);
+    assert_eq!(read()["running"], false);
 }

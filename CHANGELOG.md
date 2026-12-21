@@ -20,8 +20,9 @@ requests land in `develop`.
 - Assistant, Administration › Réglages: the whole Telegram setup from the page: bot token (kept in
   the secrets vault), owner, private chat and forum topics, a connection test that sends no
   message, detection of who wrote to the bot while the channel is stopped, and turning the channel
-  off (`"enabled": false` in `config/telegram.json`) (`/api/v1/admin/telegram`). A restart applies
-  the changes.
+  off (`"enabled": false` in `config/telegram.json`; an older release does not start with it)
+  (`/api/v1/admin/telegram`). A restart applies the changes. `assistant health` also says whether
+  the channel is enabled and running.
 
 ### Removed
 

@@ -839,6 +839,8 @@ export type AdminTelegramState = {
   token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
   channel_running: boolean
   restart_needed: boolean
+  /** Why the channel did not start, when it should have. */
+  start_problem?: string | null
   personas: string[]
 }
 export type AdminTelegramChannel = {
@@ -856,6 +858,7 @@ export type AdminTelegramCandidate = {
   chat_type: string
   chat_title: string | null
   topic: number | null
+  sent_code: boolean
 }
 
 function telegramState(v: unknown): AdminTelegramState {
@@ -907,8 +910,8 @@ export async function testTelegram(): Promise<{ ok: boolean; bot?: string; reaso
 }
 
 /** Who wrote to the bot; only while the channel is stopped. */
-export async function detectTelegram(): Promise<{ ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }> {
-  const o = objectValue(await sendTelegram("POST", "/detect"))
+export async function detectTelegram(code: string): Promise<{ ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }> {
+  const o = objectValue(await sendTelegram("POST", "/detect", { code }))
   if (o && typeof o.ok === "boolean" && Array.isArray(o.candidates)) {
     return o as { ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }
   }

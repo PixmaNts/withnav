@@ -946,7 +946,8 @@ assistant serve                 # adopts the files on the first start, then serv
   `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
   with `getMe` without sending anything, turns the channel off and on and removes the stored
   token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
-  pick himself; nobody is taken as owner without that choice and a save. The channel is started
+  pick himself, and marks the private chat that sent the code the page shows; names are whatever
+  their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
   by `serve` only, so every change here needs a restart, which the screen says.
 
 ## Telegram
@@ -973,8 +974,10 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 }
 ```
 
-- `enabled`: `false` keeps the file and stops the channel; absent means `true`. A release without
-  this field refuses a file that carries it.
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`. **Before rolling
+  back to an older release**, turn the channel on again (or remove `"enabled"` from the file): a
+  release without this field refuses the file, and `serve` does not start at all, not only the
+  channel.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -1085,6 +1088,7 @@ handled twice, a restart included; a message older than 10 minutes when read is 
 gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
 assistant: its first start (no state file yet) confirms the whole pending queue through its latest
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
-before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+before is dropped, never replayed. The state records which bot its offset counts for (the number
+before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
 token is never written, logged or put in an error message. No voice, attachment or inline button
 yet.

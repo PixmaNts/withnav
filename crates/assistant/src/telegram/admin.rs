@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     API_ENV, BotError, CONFIG_FILE, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, api_override, bot_api,
-    bot_call, parse, unknown_persona,
+    bot_call, parse, relayed, unknown_persona,
 };
 
 /// How long a probe of the Bot API may take.
@@ -31,6 +31,8 @@ const DETECT_LIMIT: u64 = 100;
 const NAME_CHARS: usize = 64;
 /// The longest bot token accepted from the page.
 const TOKEN_MAX: usize = 200;
+/// The longest detection code a page may ask to be matched.
+const CODE_MAX: usize = 12;
 
 /// Where the bot token the host was given comes from, when it is not the stored secret.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,10 +90,15 @@ pub struct TelegramRuntime {
     outer: OuterToken,
     api: Option<OsString>,
     running: bool,
-    /// The file's revision and the token's digest at start: a difference means a restart is
-    /// needed.
-    started: (String, Option<[u8; 32]>),
+    /// Why the channel did not start, when it should have.
+    start_problem: Option<String>,
+    /// What the start read: a difference means a restart is needed.
+    started: Fingerprint,
 }
+
+/// What the file says, as the loader reads it, and the digest of the token an enabled channel
+/// would use: a token without a channel, or a rewrite meaning the same, changes neither.
+type Fingerprint = (Result<Option<TelegramConfig>, String>, Option<[u8; 32]>);
 
 impl TelegramRuntime {
     /// `api` is the value of [`API_ENV`], `running` whether the channel was started.
@@ -100,21 +107,27 @@ impl TelegramRuntime {
             outer,
             api,
             running,
-            started: (String::new(), None),
+            start_problem: None,
+            started: (Ok(None), None),
         };
         runtime.started = runtime.fingerprint(config_dir);
         runtime
     }
 
-    fn fingerprint(&self, config_dir: &Path) -> (String, Option<[u8; 32]>) {
-        let revision =
-            read_file(config_dir).map_or_else(|error| error, |text| revision_of(text.as_deref()));
-        let token = self
-            .token(config_dir)
-            .ok()
+    #[must_use]
+    pub fn with_start_problem(mut self, problem: Option<String>) -> Self {
+        self.start_problem = problem;
+        self
+    }
+
+    fn fingerprint(&self, config_dir: &Path) -> Fingerprint {
+        let config = read_file(config_dir)
+            .and_then(|text| text.map(|text| parse(CONFIG_FILE, &text)).transpose());
+        let token = matches!(&config, Ok(Some(config)) if config.enabled)
+            .then(|| self.token(config_dir).ok().flatten())
             .flatten()
             .map(|token| Sha256::digest(token.as_bytes()).into());
-        (revision, token)
+        (config, token)
     }
 
     /// The token the next start would use, with the precedence of the channel itself.
@@ -176,6 +189,7 @@ impl TelegramRuntime {
             token,
             channel_running: self.running,
             restart_needed: self.fingerprint(config_dir) != self.started,
+            start_problem: self.start_problem.clone(),
             personas: personas.to_vec(),
         })
     }
@@ -343,8 +357,19 @@ impl TelegramRuntime {
 
     /// Who wrote to the bot among the updates waiting. No offset is sent, so nothing is
     /// confirmed and the channel reads them all the same; message texts are never returned.
-    /// Refused while the channel polls: the Bot API allows one reader.
-    pub async fn detect(&self, config_dir: &Path) -> Result<AdminTelegramCandidates, SetupError> {
+    /// `code` is what the page asked the owner to send: only whether a private chat sent
+    /// exactly it is told. Refused while the channel polls: the Bot API allows one reader.
+    pub async fn detect(
+        &self,
+        config_dir: &Path,
+        code: Option<&str>,
+    ) -> Result<AdminTelegramCandidates, SetupError> {
+        let shaped = |code: &str| {
+            (1..=CODE_MAX).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
+        };
+        if code.is_some_and(|code| !shaped(code)) {
+            return Err(invalid("/code", "a code holds 1 to 12 letters and digits"));
+        }
         if self.running {
             return Err(SetupError::ChannelRunning);
         }
@@ -355,7 +380,7 @@ impl TelegramRuntime {
             Ok(updates) => AdminTelegramCandidates {
                 ok: true,
                 reason: None,
-                candidates: candidates(&updates),
+                candidates: candidates(&updates, code),
             },
             Err(reason) => AdminTelegramCandidates {
                 ok: false,
@@ -367,7 +392,7 @@ impl TelegramRuntime {
 }
 
 /// One line per person, chat and topic that wrote, in the order first seen.
-fn candidates(updates: &Value) -> Vec<AdminTelegramCandidate> {
+fn candidates(updates: &Value, code: Option<&str>) -> Vec<AdminTelegramCandidate> {
     let mut found: Vec<AdminTelegramCandidate> = Vec::new();
     for message in updates
         .as_array()
@@ -383,17 +408,23 @@ fn candidates(updates: &Value) -> Vec<AdminTelegramCandidate> {
         ) else {
             continue;
         };
-        if from["is_bot"] == true || !matches!(chat_type, "private" | "supergroup") {
+        if from["is_bot"] == true
+            || relayed(message)
+            || !matches!(chat_type, "private" | "supergroup")
+        {
             continue;
         }
         let topic = (message["is_topic_message"] == true)
             .then(|| message["message_thread_id"].as_i64())
             .flatten();
-        let seen = |known: &AdminTelegramCandidate| (known.user_id, known.chat_id, known.topic);
-        if found
-            .iter()
-            .any(|known| seen(known) == (user_id, chat_id, topic))
+        let sent_code = chat_type == "private"
+            && code.is_some()
+            && message["text"].as_str().map(str::trim) == code;
+        if let Some(known) = found
+            .iter_mut()
+            .find(|known| (known.user_id, known.chat_id, known.topic) == (user_id, chat_id, topic))
         {
+            known.sent_code |= sent_code;
             continue;
         }
         let name = [&from["first_name"], &from["last_name"]]
@@ -404,23 +435,42 @@ fn candidates(updates: &Value) -> Vec<AdminTelegramCandidate> {
         found.push(AdminTelegramCandidate {
             user_id,
             name: shown(&name),
-            username: from["username"].as_str().map(shown),
+            // Telegram's own alphabet: nothing else can pass for part of the line.
+            username: from["username"].as_str().map(|name| {
+                name.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .take(NAME_CHARS)
+                    .collect()
+            }),
             chat_id,
             chat_type: chat_type.to_owned(),
             chat_title: chat["title"].as_str().map(shown),
             topic,
+            sent_code,
         });
     }
     found
 }
 
-/// A name a stranger chose, without control characters and bounded.
+/// A name a stranger chose, without control, direction or invisible characters, and bounded.
 fn shown(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_format(*c))
         .take(NAME_CHARS)
         .collect()
+}
+
+/// Unicode's format characters (bidirectional controls, zero-width marks, tags) and its line
+/// and paragraph separators, none of which `char::is_control` covers.
+fn is_format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E
+            | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
+            | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE007F
+    )
 }
 
 fn forum_of(config: TelegramConfig) -> Option<AdminTelegramForum> {

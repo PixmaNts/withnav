@@ -546,6 +546,10 @@ struct Thread {
 struct State {
     /// The next update id to read; `None` before the first start.
     offset: Option<i64>,
+    /// The bot `offset` counts for (the digits before `:` of its token): update ids are each
+    /// bot's own, so another bot starts as a first start does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
     /// The Coordinator's active thread in the private chat, as the first version stored it
     /// (before places had threads of their own); moved into `threads` when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -815,6 +819,22 @@ impl std::fmt::Debug for TelegramChannel {
     }
 }
 
+/// Whether `message` was not written there by its sender: forwarded, sent through a bot or on
+/// behalf of a chat.
+fn relayed(message: &Value) -> bool {
+    [
+        "forward_origin",
+        "forward_from",
+        "forward_from_chat",
+        "forward_date",
+        "is_automatic_forward",
+        "via_bot",
+        "sender_chat",
+    ]
+    .iter()
+    .any(|field| message.get(field).is_some())
+}
+
 /// A forum topic naming a persona the host does not run.
 fn unknown_persona<'a>(topic: i64, id: &str, known: impl Iterator<Item = &'a str>) -> String {
     let known: Vec<&str> = known.collect();
@@ -1012,7 +1032,7 @@ impl Inner {
         if self.host.strong_count() == 0 {
             return Err(ChannelError::Stopped);
         }
-        let Some(offset) = self.load()?.offset else {
+        let Some(offset) = self.offset()? else {
             // First start: whatever waited before it is skipped, never answered. Offset -1 asks
             // for the latest update alone (the Bot API counts a negative offset from the end of
             // the queue); confirming past it drops every earlier one, however many there are,
@@ -1063,6 +1083,26 @@ impl Inner {
         Ok(handled)
     }
 
+    /// The saved offset, when it counts for this token's bot. A state that names no bot yet
+    /// keeps its offset and records this one, so an upgrade replays nothing.
+    fn offset(&self) -> Result<Option<i64>, ChannelError> {
+        let state = self.load()?;
+        let bot = self
+            .token
+            .split_once(':')
+            .map(|(id, _)| id)
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+        match bot {
+            Some(bot) if state.bot.as_deref() != Some(bot) => self.update_state(|state| {
+                if state.bot.replace(bot.to_owned()).is_some() {
+                    state.offset = None;
+                }
+                state.offset
+            }),
+            _ => Ok(state.offset),
+        }
+    }
+
     /// The owner's text in `update` and the place it was written in, if the update is the
     /// owner's own message in the private chat or in one of the forum's declared topics (or its
     /// General topic).
@@ -1070,20 +1110,9 @@ impl Inner {
         let message = update.get("message")?;
         let chat = message.get("chat")?;
         let from = message.get("from")?;
-        let relayed = [
-            "forward_origin",
-            "forward_from",
-            "forward_from_chat",
-            "forward_date",
-            "is_automatic_forward",
-            "via_bot",
-            "sender_chat",
-        ]
-        .iter()
-        .any(|field| message.get(field).is_some());
         let person =
             from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !person || relayed {
+        if !person || relayed(message) {
             return None;
         }
         let chat_id = chat["id"].as_i64()?;

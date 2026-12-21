@@ -368,6 +368,8 @@ pub struct AdminTelegramState {
     pub channel_running: bool,
     /// Whether the file or the token changed since this process started.
     pub restart_needed: bool,
+    /// Why the channel did not start, when it should have; never holding a secret.
+    pub start_problem: Option<String>,
     /// The personas a forum topic can talk to.
     pub personas: Vec<String>,
 }
@@ -425,6 +427,16 @@ pub struct AdminTelegramCandidate {
     pub chat_type: String,
     pub chat_title: Option<String>,
     pub topic: Option<i64>,
+    /// Whether this private chat sent exactly the code the page asked for.
+    pub sent_code: bool,
+}
+
+/// A detection, with the code the page asked the owner to send, if any.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramDetectRequest {
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

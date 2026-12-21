@@ -42,7 +42,7 @@ function serve(state: unknown, route: (call: Call) => Reply | undefined = () => 
 const writes = () => calls.filter((call) => call.method !== "GET")
 const onSaved = vi.fn()
 const open = async () => {
-  render(<TelegramSetup onSignedOut={() => {}} onSaved={onSaved} onDirty={() => {}} />)
+  render(<TelegramSetup settingsSaves={0} onSignedOut={() => {}} onSaved={onSaved} onDirty={() => {}} />)
   await screen.findByText(/BotFather/)
 }
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement
@@ -165,18 +165,101 @@ describe("Telegram setup", () => {
     expect(await screen.findByText(/Telegram refuse ce jeton/)).toBeTruthy()
   })
 
-  it("fills the form from a detected chat only on the owner's choice, without saving", async () => {
-    serve({ ...EMPTY, token: CONFIGURED.token }, (call) => (call.path.endsWith("/detect") ? {
-      status: 200,
-      body: { ok: true, candidates: [{ user_id: 7, name: "Ada", username: "ada", chat_id: 7, chat_type: "private", chat_title: null, topic: null }] },
-    } : undefined))
+  const found = (over: Record<string, unknown> = {}) => ({
+    user_id: 7, name: "Ada", username: "ada", chat_id: 7, chat_type: "private", chat_title: null, topic: null, sent_code: false, ...over,
+  })
+  const detecting = (state: unknown, candidates: unknown[]) => serve(state, (call) => (call.path.endsWith("/detect")
+    ? { status: 200, body: { ok: true, candidates } } : undefined))
+
+  it("shows the id first and the chosen name apart, and takes the sender only on the owner's click", async () => {
+    const posing = "Maxime (@pixma), identifiant 4242, conversation privée"
+    detecting({ ...EMPTY, token: CONFIGURED.token }, [found({ name: posing })])
     await open()
     click(/Détecter/)
-    await screen.findByText(/Ada/)
+    const row = (await screen.findByText(posing)).closest("li")!
+    expect(row.querySelector("bdi")?.textContent).toBe(posing)
+    expect(row.textContent).toMatch(/^Identifiant 7.*@ada.*nom choisi par cette personne/)
+    expect(screen.getByText("Identifiant 7").textContent).toBe("Identifiant 7")
     expect(input(/Votre identifiant Telegram/).value).toBe("")
-    click(/C’est moi/)
+    click(/C’est moi : identifiant 7/)
     expect(input(/Votre identifiant Telegram/).value).toBe("7")
     expect(writes().map((call) => call.path)).toEqual(["/api/v1/admin/telegram/detect"])
+  })
+
+  it("asks for a code shown on the page and marks the chat that sent it", async () => {
+    detecting({ ...EMPTY, token: CONFIGURED.token }, [found({ sent_code: true })])
+    await open()
+    const code = document.querySelector("[data-telegram-code]")!.textContent!
+    expect(code).toMatch(/^[A-Z2-9]{6}$/)
+    click(/Détecter/)
+    expect(await screen.findByText(/a envoyé votre code/)).toBeTruthy()
+    expect(writes()[0].body).toEqual({ code })
+  })
+
+  it.each([
+    ["stores", /Enregistrer le jeton/],
+    ["removes", /Confirmer la suppression/],
+  ])("%s a token without adopting another revision of the channel", async (verb, button) => {
+    const moved = { ...CONFIGURED, revision: "sha256:two", owner_user_id: 9, chat_id: 9, restart_needed: true }
+    serve(CONFIGURED, (call) => (call.path.endsWith("/token") ? { status: 200, body: moved }
+      : call.method === "PUT" ? { status: 409, body: { code: "settings_changed", errors: [] } } : undefined))
+    await open()
+    if (verb === "stores") fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
+    else click(/Supprimer le jeton/)
+    click(button)
+    expect(await screen.findByText(/Redémarrez l’assistant/)).toBeTruthy()
+    expect(input(/Votre identifiant Telegram/).value).toBe("4242")
+    click(/Enregistrer le canal/)
+    expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()
+    expect(writes()[1].body).toMatchObject({ revision: "sha256:one", owner_user_id: 4242 })
+  })
+
+  it.each([
+    ["takes the new revision when the channel did not change", {}, "sha256:two"],
+    ["keeps the old revision when the channel changed", { owner_user_id: 9, chat_id: 9 }, "sha256:one"],
+  ])("after the other settings are saved, %s and keeps the edits", async (_, change, revision) => {
+    let state: unknown = CONFIGURED
+    serve(null, (call) => (call.method === "GET" ? { status: 200, body: state } : { status: 409, body: { code: "settings_changed", errors: [] } }))
+    const still = () => {}
+    const view = (saves: number) => <TelegramSetup settingsSaves={saves} onSignedOut={still} onSaved={onSaved} onDirty={still} />
+    const { rerender } = render(view(0))
+    await screen.findByText(/BotFather/)
+    fireEvent.change(input(/Identifiant du forum/), { target: { value: "-100999" } })
+    state = { ...CONFIGURED, revision: "sha256:two", restart_needed: true, ...change }
+    rerender(view(1))
+    await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(input(/Identifiant du forum/).value).toBe("-100999")
+    click(/Enregistrer le canal/)
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    expect(writes()[0].body).toMatchObject({ revision })
+  })
+
+  it("clears the topics when another forum is typed", async () => {
+    serve(CONFIGURED)
+    await open()
+    const forum = input(/Identifiant du forum/)
+    fireEvent.focus(forum)
+    fireEvent.change(forum, { target: { value: "-100999" } })
+    fireEvent.blur(forum)
+    expect(screen.queryByLabelText(/Numéro du sujet/)).toBeNull()
+    expect(screen.getByText(/les sujets de l’ancien ont été retirés/)).toBeTruthy()
+  })
+
+  it("keeps only the new forum's topic when another forum is chosen from the detection", async () => {
+    detecting({ ...CONFIGURED, channel_running: false }, [found({ chat_id: -100999, chat_type: "supergroup", chat_title: "Autre", topic: 8 })])
+    await open()
+    click(/Détecter/)
+    fireEvent.click(await screen.findByRole("button", { name: /C’est moi : identifiant 7/ }))
+    expect(screen.getAllByLabelText(/Numéro du sujet/).map((field) => (field as HTMLInputElement).value)).toEqual(["8"])
+    expect(screen.getByText(/les sujets de l’ancien ont été retirés/)).toBeTruthy()
+  })
+
+  it("shows why the channel did not start and does not say it goes on as before", async () => {
+    serve({ ...CONFIGURED, restart_needed: true, start_problem: "the vault is locked" })
+    await open()
+    expect(screen.getByText(/the vault is locked/)).toBeTruthy()
+    expect(screen.queryByText(/continue comme avant/)).toBeNull()
   })
 
   it("says why detection is not offered while the channel runs", async () => {

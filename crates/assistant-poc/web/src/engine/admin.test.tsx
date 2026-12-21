@@ -1111,8 +1111,8 @@ describe("Réglages", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
-    expect(await screen.findByText("Impossible de lire les réglages")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
+    const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement
+    fireEvent.click(within(failed).getByRole("button", { name: /Réessayer/ }))
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   })
 })

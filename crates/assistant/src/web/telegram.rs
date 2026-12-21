@@ -1,7 +1,9 @@
 //! `/api/v1/admin/telegram`: the owner sets the Telegram channel up from Administration. Every
 //! route is an Owner route. No answer, log line or error carries the bot token.
 
-use assistant_api::admin::{AdminTelegramChannelWrite, AdminTelegramTokenRequest};
+use assistant_api::admin::{
+    AdminTelegramChannelWrite, AdminTelegramDetectRequest, AdminTelegramTokenRequest,
+};
 use assistant_api::web::Diagnostic;
 use axum::Json;
 use axum::body::Bytes;
@@ -174,9 +176,21 @@ pub(super) async fn test(State(state): State<HostState>) -> Response {
 }
 
 /// `POST /api/v1/admin/telegram/detect`: who wrote to the bot, while the channel is stopped.
-pub(super) async fn detect(State(state): State<HostState>) -> Response {
-    match setup(&state) {
-        Ok((runtime, config_dir)) => answer(runtime.detect(config_dir).await),
-        Err(refused) => *refused,
-    }
+/// The body is empty or names the code the page asked the owner to send.
+pub(super) async fn detect(
+    State(state): State<HostState>,
+    request: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (runtime, config_dir) = match setup(&state) {
+        Ok(setup) => setup,
+        Err(refused) => return *refused,
+    };
+    let request: AdminTelegramDetectRequest = match request {
+        Ok(bytes) if bytes.is_empty() => AdminTelegramDetectRequest { code: None },
+        request => match body(request) {
+            Ok(request) => request,
+            Err(refused) => return *refused,
+        },
+    };
+    answer(runtime.detect(config_dir, request.code.as_deref()).await)
 }

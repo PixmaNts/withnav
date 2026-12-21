@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowClockwiseIcon, KeyIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -41,12 +41,23 @@ const PROBE: Record<TelegramProbeFailure, string> = {
 
 const integer = (value: string) => /^-?\d{1,15}$/.test(value.trim()) ? Number(value.trim()) : null
 
+/** A code the owner sends to the bot, to tell their own chat from any other; no look-alike characters. */
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[byte % 32]).join("")
+
+const CLEARED = "Autre forum : les sujets de l’ancien ont été retirés, leurs numéros ne valent que dans ce forum-là."
+
 /**
  * Configurer Telegram: the bot token, the owner's places and the forum topics, a connection test that sends nothing,
  * and the detection of who wrote to the bot. A detected sender becomes the owner only through the owner's click, and
  * even then nothing is written before « Enregistrer le canal ».
  */
-export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: () => void; onSaved: () => void; onDirty: (dirty: boolean) => void }) {
+export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: {
+  /** How many times the other settings, which share the file, were saved on this page. */
+  settingsSaves: number
+  onSignedOut: () => void
+  onSaved: () => void
+  onDirty: (dirty: boolean) => void
+}) {
   const [state, setState] = useState<AdminTelegramState | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -57,6 +68,10 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [said, setSaid] = useState<{ where: "token" | "channel" | "test" | "detect"; bad: boolean; text: string } | null>(null)
   const [candidates, setCandidates] = useState<AdminTelegramCandidate[] | null>(null)
+  const [code] = useState(newCode)
+  // The forum the topic rows belong to: their numbers mean nothing in another one.
+  const topicsForum = useRef("")
+  const [cleared, setCleared] = useState(false)
 
   const read = useCallback(async () => {
     setLoadError(null)
@@ -64,6 +79,8 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
       const next = await getAdminTelegram()
       setState(next)
       setDraft(draftOf(next))
+      topicsForum.current = next.forum?.chat_id.toString() ?? ""
+      setCleared(false)
       setConflict(false)
       setErrors({})
       setSaid(null)
@@ -74,6 +91,17 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
   }, [onSignedOut])
 
   useEffect(() => { void read() }, [read])
+
+  // The other settings rewrite the same file: take the new revision, unless the channel itself changed, in which
+  // case the old one is kept and the next save is told to reload.
+  useEffect(() => {
+    if (settingsSaves === 0) return
+    getAdminTelegram().then((next) => setState((old) => {
+      if (!old) return old
+      const same = old.problem === next.problem && JSON.stringify(draftOf(old)) === JSON.stringify(draftOf(next))
+      return same ? next : { ...old, restart_needed: next.restart_needed }
+    })).catch(() => {}) // Unread, the old revision stays: the save says to reload.
+  }, [settingsSaves])
 
   const dirty = state !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(state))
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
@@ -106,7 +134,8 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
 
   // A token stored or removed leaves the channel's draft as typed.
   const adoptToken = (next: AdminTelegramState) => {
-    setState(next)
+    // Only what the token decides: another revision here would let the next save overwrite an unseen change.
+    setState({ ...state, token: next.token, restart_needed: next.restart_needed })
     setToken("")
     setConfirmRemoval(false)
   }
@@ -138,6 +167,8 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
       })
       setState(next)
       setDraft(draftOf(next))
+      topicsForum.current = next.forum?.chat_id.toString() ?? ""
+      setCleared(false)
       setSaid({ where: "channel", bad: false, text: "Canal enregistré." })
       onSaved()
     })
@@ -151,10 +182,29 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
   })
   const detect = () => run("detect", async () => {
     setCandidates(null)
-    const result = await detectTelegram()
+    const result = await detectTelegram(code)
     if (result.ok) setCandidates(result.candidates)
     else setSaid({ where: "detect", bad: true, text: PROBE[result.reason ?? "refused"] })
   })
+
+  /** The topic rows once the forum is `forum`: emptied when it is another one. */
+  const topicsFor = (forum: string) => {
+    const other = topicsForum.current !== "" && forum !== topicsForum.current && draft.topics.length > 0
+    topicsForum.current = forum
+    if (other) setCleared(true)
+    return other ? [] : draft.topics
+  }
+  const settleForum = () => {
+    const forum = draft.forum.trim()
+    if (integer(forum) !== null) update({ topics: topicsFor(forum) })
+  }
+  const choose = (found: AdminTelegramCandidate) => {
+    if (found.chat_type !== "supergroup") return update({ owner: String(found.user_id), privateChat: true })
+    const forum = String(found.chat_id)
+    const topics = topicsFor(forum)
+    const add = found.topic !== null && !topics.some((row) => row.topic === String(found.topic))
+    update({ owner: String(found.user_id), forum, topics: add ? [...topics, { topic: String(found.topic), persona: "" }] : topics })
+  }
 
   const note = (where: string) => said?.where === where && (
     <p role="status" className={said.bad ? "m-0 text-destructive" : "m-0"}>{said.text}</p>
@@ -189,9 +239,16 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
           {state.channel_running ? "Le canal tourne." : "Le canal ne tourne pas."}
           {" "}Il lit sa configuration au démarrage : un changement prend effet au prochain redémarrage.
         </p>
+        {state.start_problem && (
+          <Callout tone="bad" title="Le canal n’a pas démarré">
+            <p className="m-0 [overflow-wrap:anywhere]">{state.start_problem}</p>
+          </Callout>
+        )}
         {state.restart_needed && (
           <Callout tone="warn" title="Redémarrez l’assistant">
-            <p className="m-0">La configuration a changé depuis le démarrage. Jusque-là, le canal continue comme avant.</p>
+            <p className="m-0">
+              La configuration a changé depuis le démarrage.{state.channel_running && " Jusque-là, le canal continue comme avant."}
+            </p>
           </Callout>
         )}
         <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-muted-foreground">
@@ -255,32 +312,35 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
           <p className="m-0 mt-1 text-meta text-muted-foreground">
             {state.channel_running
               ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal, enregistrez, puis redémarrez."
-              : "Liste qui a écrit au bot (100 messages en attente au plus), sans lire leur texte ni rien envoyer."}
+              : "Liste qui a écrit au bot (100 messages en attente au plus), sans afficher leur texte ni rien envoyer."}
           </p>
+          {!state.channel_running && (
+            <p className="m-0 mt-1">
+              Pour reconnaître votre conversation, envoyez d’abord à votre bot ce code, seul :{" "}
+              <code className="font-mono font-semibold" data-telegram-code>{code}</code>. N’importe qui peut écrire au bot et se
+              donner n’importe quel nom : fiez-vous au code, ou à l’identifiant.
+            </p>
+          )}
           {note("detect")}
         </div>
         {candidates?.length === 0 && <p className="m-0">Personne pour l’instant : envoyez un message au bot, puis recommencez.</p>}
         {candidates && candidates.length > 0 && (
           <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {candidates.map((found) => {
-              const forum = found.chat_type === "supergroup"
-              return (
-                <li key={`${found.user_id}/${found.chat_id}/${found.topic}`} className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2">
-                  <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
-                    {found.name}{found.username && ` (@${found.username})`}, identifiant {found.user_id},
-                    {forum ? ` forum « ${found.chat_title ?? found.chat_id} »${found.topic === null ? "" : `, sujet ${found.topic}`}` : " conversation privée"}
+            {candidates.map((found) => (
+              <li key={`${found.user_id}/${found.chat_id}/${found.topic}`} className="flex flex-col items-start gap-1 rounded-lg border px-3 py-2 [overflow-wrap:anywhere]">
+                {/* What the sender cannot choose comes first, each apart from the free text below. */}
+                <strong>Identifiant {found.user_id}</strong>
+                <span>{found.username ? `@${found.username}` : "sans nom d’utilisateur"}</span>
+                <span>« <bdi>{found.name}</bdi> » <span className="text-meta text-muted-foreground">(nom choisi par cette personne)</span></span>
+                {found.chat_type === "supergroup" ? (
+                  <span>
+                    Forum {found.chat_id}{found.topic === null ? "" : `, sujet ${found.topic}`}, titre « <bdi>{found.chat_title ?? ""}</bdi> »
                   </span>
-                  <Button size="sm" variant="outline" onClick={() => update({
-                    owner: String(found.user_id),
-                    ...(forum ? {
-                      forum: String(found.chat_id),
-                      topics: found.topic === null || draft.topics.some((row) => row.topic === String(found.topic))
-                        ? draft.topics : [...draft.topics, { topic: String(found.topic), persona: "" }],
-                    } : { privateChat: true }),
-                  })}>C’est moi</Button>
-                </li>
-              )
-            })}
+                ) : <span>Conversation privée</span>}
+                {found.sent_code && <strong>Cette conversation a envoyé votre code.</strong>}
+                <Button size="sm" variant="outline" onClick={() => choose(found)}>C’est moi : identifiant {found.user_id}</Button>
+              </li>
+            ))}
           </ul>
         )}
 
@@ -290,12 +350,13 @@ export function TelegramSetup({ onSignedOut, onSaved, onDirty }: { onSignedOut: 
             <Input {...props} inputMode="numeric" value={draft.owner} onChange={(event: { target: { value: string } }) => update({ owner: event.target.value })} />
           ))}
           {field("telegram-forum", "/forum/chat_id", "Identifiant du forum (facultatif, -100…)", (props) => (
-            <Input {...props} value={draft.forum} onChange={(event: { target: { value: string } }) => update({ forum: event.target.value })} />
+            <Input {...props} value={draft.forum} onBlur={settleForum} onChange={(event: { target: { value: string } }) => update({ forum: event.target.value })} />
           ))}
         </div>
         {check("Conversation privée avec le bot (son identifiant est le vôtre)", draft.privateChat, (privateChat) => update({ privateChat }))}
         {problem("/chat_id", "telegram-chat-error")}
         <p className="m-0 text-meta text-muted-foreground">Le sujet « Général » du forum est celui du Coordinateur : ne le déclarez pas.</p>
+        {cleared && <p role="status" className="m-0">{CLEARED}</p>}
         {draft.topics.map((row, index) => {
           const change = (patch: Partial<Draft["topics"][number]>) => update({ topics: draft.topics.map((other, at) => (at === index ? { ...other, ...patch } : other)) })
           return (

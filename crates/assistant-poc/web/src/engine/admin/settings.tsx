@@ -85,6 +85,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
 
   const dirty = settings !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings))
   const [channelDirty, setChannelDirty] = useState(false)
+  const [saves, setSaves] = useState(0)
   useEffect(() => { onDirty(dirty || channelDirty) }, [dirty, channelDirty, onDirty])
 
   // Saving the channel writes the file these settings share: take its new revision, keep the fields being edited.
@@ -106,7 +107,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       else notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
     }
   }
-  const channel = <TelegramSetup onSignedOut={onSignedOut} onSaved={() => void channelSaved()} onDirty={setChannelDirty} />
+  const channel = <TelegramSetup settingsSaves={saves} onSignedOut={onSignedOut} onSaved={() => void channelSaved()} onDirty={setChannelDirty} />
 
   const update = (patch: Partial<LimitsDraft>) => {
     setErrors({})
@@ -139,6 +140,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       setSettings(next)
       setDraft(draftFromSettings(next))
       setApplies(next.applies)
+      setSaves((count) => count + 1)
       setErrors({})
       notify({ tone: "ok", text: "Réglages enregistrés." })
     } catch (error) {

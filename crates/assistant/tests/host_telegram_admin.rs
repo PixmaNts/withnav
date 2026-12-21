@@ -52,6 +52,7 @@ struct Start {
     api: Option<String>,
     running: bool,
     file: Option<String>,
+    failure: Option<String>,
 }
 
 impl Default for Start {
@@ -61,6 +62,7 @@ impl Default for Start {
             api: None,
             running: false,
             file: None,
+            failure: None,
         }
     }
 }
@@ -86,7 +88,8 @@ impl Host {
             start.outer,
             start.api.map(Into::into),
             start.running,
-        );
+        )
+        .with_start_problem(start.failure);
         let state = HostState::new(engine, browser_db.clone(), BEARER.into(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas))
@@ -221,7 +224,6 @@ async fn a_typed_token_is_stored_in_the_vault_and_never_returned() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["token"]["source"], "secret");
-    assert_eq!(body["restart_needed"], true);
     assert_eq!(host.secret().as_deref(), Some(BOT_TOKEN));
 }
 
@@ -609,4 +611,162 @@ async fn a_locked_vault_refuses_the_typed_token() {
             (StatusCode::CONFLICT, "vault_locked")
         );
     }
+}
+
+async fn detected(updates: Vec<Value>, request: Option<Value>) -> Value {
+    let bot = fake_bot(200, json!({"ok": true, "result": updates})).await;
+    let host = Host::new(Start {
+        outer: Ok(Some((OuterSource::Environment, BOT_TOKEN.to_owned()))),
+        api: Some(bot.uri()),
+        ..Start::default()
+    })
+    .await;
+    let (status, body) = host.send("POST", DETECT_PATH, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn private(id: i64, from: i64, text: &str) -> Value {
+    let mut update = said(id, from, json!({"id": from, "type": "private"}), None);
+    update["message"]["text"] = json!(text);
+    update
+}
+
+#[tokio::test]
+async fn a_name_cannot_hide_direction_or_invisible_characters_or_run_long() {
+    let mut update = private(1, 7, "hi");
+    update["message"]["from"]["first_name"] = json!(format!(
+        "Ma\u{202e}x\u{200b}i\u{2066}me\u{feff}\u{2028}{}",
+        "x".repeat(100)
+    ));
+    update["message"]["from"]["username"] = json!("ev\u{202e}il, identifiant 4242");
+    let body = detected(vec![update], None).await;
+    let name = body["candidates"][0]["name"].as_str().unwrap();
+    assert!(name.starts_with("Maximex"), "{name:?}");
+    assert_eq!(name.chars().count(), 64);
+    assert_eq!(body["candidates"][0]["username"], "evilidentifiant4242");
+}
+
+#[tokio::test]
+async fn detection_marks_only_the_private_chat_that_sent_exactly_the_code() {
+    let group = json!({"id": -1005, "type": "supergroup", "title": "Home"});
+    let mut in_group = said(3, 9, group, None);
+    in_group["message"]["text"] = json!("K7QX2M");
+    let updates = vec![
+        private(1, 7, "hello"),
+        private(2, 7, " K7QX2M "),
+        in_group,
+        private(4, 8, "the code is K7QX2M"),
+    ];
+    let body = detected(updates, Some(json!({"code": "K7QX2M"}))).await;
+    let marks: Vec<(i64, bool)> = body["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["user_id"].as_i64().unwrap(),
+                c["sent_code"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(marks, [(7, true), (9, false), (8, false)]);
+    assert!(!body.to_string().contains("hello"), "{body}");
+    assert!(!body.to_string().contains("K7QX2M"), "{body}");
+}
+
+#[tokio::test]
+async fn detection_ignores_what_the_channel_ignores_as_relayed() {
+    let mut updates = Vec::new();
+    for (index, (field, value)) in [
+        ("sender_chat", json!({"id": -1, "type": "channel"})),
+        ("is_automatic_forward", json!(true)),
+        ("via_bot", json!({"id": 2})),
+        ("forward_origin", json!({"type": "user"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i64::try_from(index).unwrap() + 1;
+        let mut update = private(id, id + 100, "hi");
+        update["message"][field] = value;
+        updates.push(update);
+    }
+    let body = detected(updates, None).await;
+    assert_eq!(body["candidates"], json!([]));
+}
+
+/// The offset each `getUpdates` asked for, in order.
+async fn offsets(bot: &MockServer) -> Vec<Value> {
+    bot.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()["offset"].clone())
+        .collect()
+}
+
+async fn poll(host: &Host, bot: &MockServer, token: &str) {
+    host._personas
+        .telegram_at(
+            Some(token.to_owned()),
+            &bot.uri(),
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .unwrap()
+        .poll_once()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_saved_offset_belongs_to_one_bot() {
+    let bot = fake_bot(200, json!({"ok": true, "result": []})).await;
+    let host = Host::new(Start {
+        file: Some(json!({"owner_user_id": 7, "chat_id": 7}).to_string()),
+        ..Start::default()
+    })
+    .await;
+    let state = host.dirs.data_dir.join("telegram-state.json");
+    // A state written before the bot was recorded keeps its offset.
+    std::fs::write(&state, r#"{"offset": 50}"#).unwrap();
+    poll(&host, &bot, "111:aaa").await;
+    // The same bot with a new secret keeps it too.
+    poll(&host, &bot, "111:bbb").await;
+    // Another bot numbers its updates on its own.
+    poll(&host, &bot, "222:ccc").await;
+    assert_eq!(offsets(&bot).await, [json!(50), json!(50), json!(-1)]);
+}
+
+#[tokio::test]
+async fn a_token_without_a_channel_file_or_a_rewrite_that_changes_nothing_needs_no_restart() {
+    let host = Host::new(Start::default()).await;
+    let (_, body) = host
+        .send("PUT", TOKEN_PATH, Some(json!({"token": BOT_TOKEN})))
+        .await;
+    assert_eq!(body["restart_needed"], false);
+    let host = Host::new(Start {
+        file: Some(json!({"owner_user_id": 4242, "chat_id": 4242}).to_string()),
+        ..Start::default()
+    })
+    .await;
+    let mut same = channel();
+    same["forum"] = Value::Null;
+    let (status, body) = host.save(same).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["restart_needed"], false);
+}
+
+#[tokio::test]
+async fn the_reason_of_a_failed_start_is_shown() {
+    let host = Host::new(Start {
+        failure: Some("the secret telegram_bot_token cannot be read".to_owned()),
+        ..Start::default()
+    })
+    .await;
+    assert_eq!(
+        host.state().await["start_problem"],
+        "the secret telegram_bot_token cannot be read"
+    );
 }

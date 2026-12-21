@@ -3,11 +3,12 @@
 //! a new workflow and answer its card ([`definitions`]). Nothing here starts an effect or hands
 //! out a permit.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
@@ -46,6 +47,7 @@ mod runs;
 pub(crate) mod simulation;
 mod source;
 mod tasks;
+mod test_cases;
 mod timers;
 mod webhook;
 mod workflows;
@@ -70,6 +72,7 @@ pub use simulation::{
     ReplayTaskEffectKind,
 };
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
+pub use test_cases::TestCasesOutcome;
 pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
     TimerCreator,
@@ -180,6 +183,8 @@ pub struct Engine {
     /// Woken after a board write commits that may make a task eligible for an automatic start
     /// or free a bound, so the host's automatic-task loop looks again.
     board_changed: Arc<tokio::sync::Notify>,
+    /// The latest test-case reports, newest last, kept in memory only: a restart forgets them.
+    test_reports: Arc<Mutex<VecDeque<assistant_api::web::TestCasesReport>>>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
     /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
@@ -270,6 +275,7 @@ impl Engine {
             cron_handled: Arc::default(),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
+            test_reports: Arc::default(),
             webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
@@ -349,6 +355,7 @@ impl Engine {
             models: self.models(),
             transforms: self.transforms(),
             board_changed: Some(Arc::clone(&self.board_changed)),
+            canned: None,
         }
     }
 
@@ -475,7 +482,11 @@ impl Engine {
             limit,
         })?;
         Ok(Page {
-            items: page.items.into_iter().map(definitions::render).collect(),
+            items: page
+                .items
+                .into_iter()
+                .map(|record| self.with_test_report(definitions::render(record)))
+                .collect(),
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
@@ -485,7 +496,7 @@ impl Engine {
         Ok(self
             .store
             .card_detail(id.to_owned())?
-            .map(definitions::render))
+            .map(|record| self.with_test_report(definitions::render(record))))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.

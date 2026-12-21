@@ -6,11 +6,11 @@
 use assistant_api::web::{
     CardPreview, CardPreviewEvent, CardPreviewOutcome, CardPreviewOutput, CardPreviewPartialReason,
     CardPreviewRequest, CardPreviewSeenEffect, CardPreviewSeenMode, CardPreviewTaskAction,
-    CardPreviewTaskEffect, Diagnostic,
+    CardPreviewTaskEffect, Diagnostic, MAX_TEST_CASES, TestCasesRequest,
 };
 use assistant_engine::{
     EngineError, ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
-    ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
+    ReplayPartialReason, ReplayReport, ReplayTaskEffectKind, TestCasesOutcome,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -243,4 +243,85 @@ fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
             .collect(),
         truncated: event.truncated,
     }
+}
+
+/// The most bytes a test-case body may take: at most 20 cases with their events and fixtures.
+const MAX_TEST_CASES_BYTES: usize = 256 * 1024;
+
+/// `POST /api/v1/cards/{id}/test-cases` (class Owner): runs 1 to 20 test cases against the
+/// workflow proposal the pending card stands for, privately with canned results, and answers the
+/// bounded report. `404 not_found` for an unknown card, `409` for a non-pending, expired,
+/// stale or invalid proposal, `422 not_workflow_change` for another card kind, `422 invalid` for
+/// an out-of-bounds case count, `400 malformed` for any other body, `409 preview_in_progress`
+/// while another simulation runs on this host.
+pub(super) async fn test_cases(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if matches!(caller, Caller::Bearer) {
+        return problem::forbidden("owner_only");
+    }
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_TEST_CASES_BYTES
+        || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
+    {
+        return problem::malformed();
+    }
+    let Ok(TestCasesRequest { cases }) = serde_json::from_slice::<TestCasesRequest>(&body) else {
+        return problem::malformed();
+    };
+    if cases.is_empty() || cases.len() > MAX_TEST_CASES {
+        return problem::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+            vec![Diagnostic {
+                code: "cases".to_owned(),
+                path: "cases".to_owned(),
+                step_id: None,
+                message: "between 1 and 20".to_owned(),
+            }],
+        );
+    }
+    let Ok(permit) = state.previews.clone().try_acquire_owned() else {
+        return problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]);
+    };
+    let response = match state.engine.test_proposal(&id, &cases).await {
+        Ok(TestCasesOutcome::Ran(report)) => Json(*report).into_response(),
+        Ok(TestCasesOutcome::MissingCard) => problem::not_found(),
+        Ok(TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange) => {
+            problem::problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_workflow_change",
+                vec![],
+            )
+        }
+        Ok(TestCasesOutcome::NotPending { .. }) => {
+            problem::problem(StatusCode::CONFLICT, "card_not_pending", vec![])
+        }
+        Ok(TestCasesOutcome::Expired) => {
+            problem::problem(StatusCode::CONFLICT, "card_expired", vec![])
+        }
+        Ok(TestCasesOutcome::StaleBase) => {
+            problem::problem(StatusCode::CONFLICT, "stale_base", vec![])
+        }
+        Ok(TestCasesOutcome::Invalidated) => {
+            problem::problem(StatusCode::CONFLICT, "change_invalid", vec![])
+        }
+        Err(EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "running test cases failed");
+            problem::internal()
+        }
+    };
+    drop(permit);
+    response
 }

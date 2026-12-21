@@ -268,6 +268,7 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
             "runs_read",
             "cards_read",
             "workflow_propose",
+            "workflow_test",
             "source_propose",
         ],
         whole: true,
@@ -1099,6 +1100,7 @@ mod tests {
                     "cards_read",
                     "task_create",
                     "workflow_propose",
+                    "workflow_test",
                     "source_propose",
                 ]
                 .into_iter()

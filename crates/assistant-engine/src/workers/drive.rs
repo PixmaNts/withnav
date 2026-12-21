@@ -141,6 +141,17 @@ pub(crate) struct HostPorts {
     pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
     pub(crate) transforms: Option<Arc<dyn crate::ports::transform::TransformRunner>>,
     pub(crate) board_changed: Option<Arc<Notify>>,
+    /// Canned `ask` answers and `call` outputs of a test-case run; none in production.
+    pub(crate) canned: Option<Arc<CannedSteps>>,
+}
+
+/// What a test-case run answers in place of the owner and of a called workflow, by step id.
+/// An `ask` step gets the option chosen (`None`: a refusal); a `call` step the outputs its
+/// child produced. Neither reaches a card or a child run.
+#[derive(Debug, Default)]
+pub(crate) struct CannedSteps {
+    pub(crate) asks: BTreeMap<String, Option<String>>,
+    pub(crate) calls: BTreeMap<String, Value>,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
@@ -959,6 +970,24 @@ enum AskStep {
     Lost,
 }
 
+/// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
+/// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
+fn canned_ask(ask: &Value, choice: Option<&str>) -> AskStep {
+    let Some(option) = choice else {
+        return AskStep::Refused;
+    };
+    let offered = ask["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|offer| offer.as_str() == Some(option));
+    if offered {
+        AskStep::Answered(option.to_owned())
+    } else {
+        AskStep::Failed(FinishOutcome::Failed)
+    }
+}
+
 /// The most bytes an `ask` step's evaluated context may take, serialised: a card shows a short,
 /// whole question, never an unbounded dump of event data.
 const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
@@ -1211,7 +1240,15 @@ async fn drive(
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
         let done: Option<StepDone>;
         if let Some(ask) = located.step.get("ask") {
-            match drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await? {
+            let asked = match ports
+                .canned
+                .as_deref()
+                .and_then(|c| c.asks.get(&at.next_node))
+            {
+                Some(choice) => canned_ask(ask, choice.as_deref()),
+                None => drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await?,
+            };
+            match asked {
                 AskStep::Waited => return Ok(Driven::Waited),
                 AskStep::Answered(option) => {
                     next = ask
@@ -1235,7 +1272,14 @@ async fn drive(
                 }
             }
         } else {
-            done = if let Some(call) = located.step.get("call") {
+            done = if let Some(outputs) = ports
+                .canned
+                .as_deref()
+                .filter(|_| located.step.get("call").is_some())
+                .and_then(|c| c.calls.get(&at.next_node))
+            {
+                Some(StepDone::result(json!({"outputs": outputs})))
+            } else if let Some(call) = located.step.get("call") {
                 use crate::store::calls::CallOutcome;
                 let workflow = call["workflow"].as_str().unwrap_or_default();
                 let env = reading.env();
@@ -2131,7 +2175,27 @@ pub(crate) async fn replay_drive(
     rules: &CardRules,
     before_step: &BeforeStep,
 ) -> Result<ReplayDriven, EngineError> {
-    let ports = HostPorts::default();
+    simulated_drive(
+        store,
+        claimed,
+        clock,
+        HostPorts::default(),
+        rules,
+        before_step,
+    )
+    .await
+}
+
+/// Run one private run through the production driver with the given ports: a test-case run
+/// passes canned ports, so every external step is answered from its fixture.
+pub(crate) async fn simulated_drive(
+    store: &Store,
+    claimed: ClaimedRun,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    rules: &CardRules,
+    before_step: &BeforeStep,
+) -> Result<ReplayDriven, EngineError> {
     match drive(
         store,
         claimed,

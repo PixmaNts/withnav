@@ -112,6 +112,7 @@ const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
+const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -135,6 +136,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
     route("POST", CARD_PREVIEW, Class::Owner),
+    route("POST", CARD_TEST_CASES, Class::Owner),
     route("POST", "/api/v1/demo/invoices", Class::Owner),
     route("GET", "/api/v1/timers", Class::Read),
     route("POST", "/api/v1/timers", Class::Owner),
@@ -371,6 +373,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
         ("POST", CARD_PREVIEW) => post(simulation::preview),
+        ("POST", CARD_TEST_CASES) => post(simulation::test_cases),
         ("POST", "/api/v1/demo/invoices") => post(handlers::submit_demo_invoice),
         ("GET", "/api/v1/timers") => get(timers::list),
         ("POST", "/api/v1/timers") => post(timers::create),

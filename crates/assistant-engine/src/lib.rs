@@ -35,9 +35,9 @@ pub use engine::{
     PersonaAutoTaskLimits, Proposal, Quarantined, Recorded, ReplacementWrite, ReplayEventOutcome,
     ReplayEventReport, ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect,
     ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind,
-    ResolvedAutoTaskLimits, Screened, StopMission, TaskEdit, TimerCreator, UNKNOWN_VERSION,
-    WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall, WorkflowCallState,
-    WorkflowPauseAction, WorkflowPauseOutcome, local_today,
+    ResolvedAutoTaskLimits, Screened, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
+    UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
+    WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

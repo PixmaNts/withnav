@@ -5129,7 +5129,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 13] = [
+const COORDINATOR_OFFERED: [&str; 14] = [
     "cards_read",
     "edit",
     "glob",
@@ -5141,6 +5141,7 @@ const COORDINATOR_OFFERED: [&str; 13] = [
     "task_create",
     "tasks_read",
     "workflow_propose",
+    "workflow_test",
     "workflows_read",
     "write",
 ];

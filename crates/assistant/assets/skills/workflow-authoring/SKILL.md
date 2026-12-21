@@ -215,6 +215,18 @@ Call `workflow_propose` with the whole definition as a JSON string in `definitio
 
 Proposing the same definition again returns the same pending card; a changed definition replaces it with the next version. Proposing under an existing workflow id proposes a new version of that workflow.
 
+## Test before asking
+
+A stored proposal is not ready to show the owner until it has been tested. Right after `workflow_propose` returns a card, write 2 to 4 test cases and run them with `workflow_test {card_id, cases}` (at most 20 per call): one for the happy path and one for each branch of every `decide` or `if`. Fix the definition with `workflow_propose` and test the new card until every case passes; only then ask the owner to review the card. A creation and a modification are tested the same way.
+
+A case is `{name, event: {kind?, payload}, fixtures, expect}`:
+
+- `event.payload` follows the event kind's schema (for a note: `{reference, text}`); omit `kind` when the workflow subscribes to one kind.
+- `fixtures` give a canned result by step id for every step that leaves the engine: a `decide` step's answer name (or `unsure`); an `agent` step's answer text, or an object when the step declares a `result`; a `tool` step's content, shaped as its declared `result`; an `ask` step's chosen option (`null` for a refusal); a `call` step's outputs object; a `transform` step's result. A step with no fixture fails the case as `fixture_missing`: add it.
+- `expect` gives the final `state` (default `succeeded`), the exact `outputs` and the exact `tasks` created (`title`, `assignee`, `category`).
+
+Read each failed case's mismatches (expected against got) and its steps path, and fix the definition or the case. The model, persona and tool answers are canned: a pass proves the wiring (branches, outputs, tasks), never that a model or a tool would answer well. Say so to the owner; do not present a pass as a quality check.
+
 ## After activation
 
 - A workflow subscribed to `owner.note@1` runs only when you call `workflow_run_note {workflow, reference, text, items?}`, a tool the owner grants you by name in Personas (group « workflow_notes »), only when the owner asks for that note in their own words; never on your own or for every message. Check with `workflows_read` that the workflow is listed and enabled (`workflow_unavailable` before approval); pass the workflow's id, a reference the owner gives or agrees to (for example the date and a short word) and the text. Report `outcome` (`started`, or `duplicate` for the same workflow, reference, text and items, which runs nothing again), `run_id`, `run_state` and `task_ids`, and say a task was created only when `task_ids` lists it. The same reference with different text or items is refused (`note_conflict`): ask for another reference; omitted items differ from an empty list. Only the named workflow runs; its task shows « note du propriétaire ».

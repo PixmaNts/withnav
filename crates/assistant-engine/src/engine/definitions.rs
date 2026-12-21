@@ -424,6 +424,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
         base_definition,
+        test_report: None,
     })
 }
 

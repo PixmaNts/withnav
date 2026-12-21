@@ -32,7 +32,7 @@ use assistant_api::web::{
     CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, RunQuery, TaskQuery, WorkflowQuery,
 };
 use assistant_engine::{
-    CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TimerCreator,
+    CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -53,6 +53,7 @@ pub const RUNS_READ: &str = "runs_read";
 pub const CARDS_READ: &str = "cards_read";
 pub const TASK_CREATE: &str = "task_create";
 pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
+pub const WORKFLOW_TEST: &str = "workflow_test";
 pub const SOURCE_PROPOSE: &str = "source_propose";
 pub const TIMERS_READ: &str = "timers_read";
 pub const TIMER_CREATE: &str = "timer_create";
@@ -67,9 +68,10 @@ pub const READS: [&str; 5] = [
     TIMERS_READ,
 ];
 /// The writes, offered to the owner's conversations only.
-pub const WRITES: [&str; 5] = [
+pub const WRITES: [&str; 6] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
+    WORKFLOW_TEST,
     SOURCE_PROPOSE,
     TIMER_CREATE,
     TIMER_CANCEL,
@@ -100,6 +102,7 @@ enum Kind {
     CardsRead,
     TaskCreate,
     WorkflowPropose,
+    WorkflowTest,
     SourcePropose,
     TimersRead,
     TimerCreate,
@@ -107,7 +110,7 @@ enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::TasksRead,
         Self::WorkflowsRead,
         Self::RunsRead,
@@ -115,6 +118,7 @@ impl Kind {
         Self::TimersRead,
         Self::TaskCreate,
         Self::WorkflowPropose,
+        Self::WorkflowTest,
         Self::SourcePropose,
         Self::TimerCreate,
         Self::TimerCancel,
@@ -128,6 +132,7 @@ impl Kind {
             Self::CardsRead => CARDS_READ,
             Self::TaskCreate => TASK_CREATE,
             Self::WorkflowPropose => WORKFLOW_PROPOSE,
+            Self::WorkflowTest => WORKFLOW_TEST,
             Self::SourcePropose => SOURCE_PROPOSE,
             Self::TimersRead => TIMERS_READ,
             Self::TimerCreate => TIMER_CREATE,
@@ -202,6 +207,52 @@ impl Kind {
                     "additionalProperties": false
                 }),
             ),
+            Self::WorkflowTest => (
+                "Run 1 to 20 test cases against a workflow proposal that is still pending (the `card_id` `workflow_propose` returned), new or modified, before the owner is asked. Each case is one synthetic event, canned results keyed by step id, and what the run must come to. The engine runs it in a private copy with the production driver; every model, persona, tool, owner answer and called workflow is replaced by its canned result, so a step with no fixture fails the case as `fixture_missing`, and nothing is called, sent or changed. The canned results check the wiring (branches, outputs, tasks), never the quality of a model or tool answer. Fixtures: a `decide` step's answer name or `unsure`; an `agent` step's answer text (an object when its `result` is declared); a `tool` step's structured content; an `ask` step's chosen option or null for a refusal; a `call` step's outputs object; a `transform` step's result. `expect` is `state` (default `succeeded`), `outputs` (name to exact value) and `tasks` (exactly the tasks created, in order: `title`, `assignee`, `category`). The answer gives each case's verdict (pass, fail, partial), the steps it went through and, for a fail, the mismatches with expected and got.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "card_id": {"type": "string", "description": "the pending proposal's card id"},
+                        "cases": {
+                            "type": "array", "minItems": 1, "maxItems": assistant_api::web::MAX_TEST_CASES,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string", "description": "what the case checks"},
+                                    "event": {
+                                        "type": "object",
+                                        "properties": {
+                                            "kind": {"type": "string", "description": "kind@version; omit when the workflow subscribes to one kind or is call-only"},
+                                            "payload": {"description": "the event payload, as the kind's schema (or the callable input) requires"},
+                                            "occurred": {"type": "string", "description": "RFC 3339 instant `now` reads; the current time when absent"}
+                                        },
+                                        "additionalProperties": false
+                                    },
+                                    "fixtures": {"type": "object", "description": "canned result by step id"},
+                                    "expect": {
+                                        "type": "object",
+                                        "properties": {
+                                            "state": {"type": "string"},
+                                            "outputs": {"type": "object"},
+                                            "tasks": {"type": "array", "items": {
+                                                "type": "object",
+                                                "properties": {"title": {"type": "string"}, "assignee": {"type": "string"}, "category": {"type": "string"}},
+                                                "required": ["title"],
+                                                "additionalProperties": false
+                                            }}
+                                        },
+                                        "additionalProperties": false
+                                    }
+                                },
+                                "required": ["event"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["card_id", "cases"],
+                    "additionalProperties": false
+                }),
+            ),
             Self::SourcePropose => (
                 "Propose a new HTTP input source, or a new version of one when the definition keeps its `id`, to the owner. A source performs one HTTPS GET of a fixed URL on a recurring schedule, runs a sandboxed N1 program over the decoded JSON body (`source` = {body, status, fetched_at}) and admits one event of the kind `source.<id>@1` from the program's object result; the host broker performs the GET and the program has no network access. The engine validates the definition and puts a card in the owner's Today screen (Aujourd'hui) showing the exact network access (one URL, read-only GET), the schedule, the program and the event fields; the owner approves the network access on that card and nothing is fetched until then. A modification is based on the active version: if that version moves before the owner answers, the card is withdrawn as stale and nothing is applied. Use it only when the owner asks for a new source or a change to one. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review the network access and approve it in Aujourd'hui, and never say the source is active before the sources list shows it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
                 json!({
@@ -245,6 +296,7 @@ impl Kind {
             self,
             Self::TaskCreate
                 | Self::WorkflowPropose
+                | Self::WorkflowTest
                 | Self::SourcePropose
                 | Self::TimerCreate
                 | Self::TimerCancel
@@ -342,6 +394,7 @@ impl Tool for EngineTool {
                 }
                 Kind::TaskCreate => self.create(args, now).await,
                 Kind::WorkflowPropose => self.propose(args, false).await,
+                Kind::WorkflowTest => self.test_cases(args).await,
                 Kind::SourcePropose => self.propose(args, true).await,
                 Kind::TimersRead => self.read_timers(args),
                 Kind::TimerCreate => self.set_timer(args).await,
@@ -433,6 +486,68 @@ impl EngineTool {
 }
 
 impl EngineTool {
+    /// Run the cases against the pending proposal and answer the bounded report: cases past the
+    /// answer bound are counted, never cut in the middle.
+    async fn test_cases(&self, args: Value) -> Result<Value, Refusal> {
+        let args: TestArgs = serde_json::from_value(args)
+            .map_err(|error| Refusal::invalid(format!("{WORKFLOW_TEST}: {error}")))?;
+        let outcome = self
+            .engine
+            .test_proposal(&args.card_id, &args.cases)
+            .await
+            .map_err(failure)?;
+        let refused = |message: &str| Refusal {
+            code: "not_testable",
+            message: message.to_owned(),
+        };
+        let report = match outcome {
+            TestCasesOutcome::Ran(report) => *report,
+            TestCasesOutcome::MissingCard => return Err(refused("no card has this id")),
+            TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange => {
+                return Err(refused("this card is not a workflow proposal"));
+            }
+            TestCasesOutcome::NotPending { state } => {
+                return Err(refused(&format!("the card is {state}, not pending")));
+            }
+            TestCasesOutcome::Expired => return Err(refused("the card expired")),
+            TestCasesOutcome::StaleBase => {
+                return Err(refused(
+                    "the workflow changed since this proposal: propose again",
+                ));
+            }
+            TestCasesOutcome::Invalidated => {
+                return Err(refused("the proposal is no longer valid: propose again"));
+            }
+        };
+        let mut cases = Vec::new();
+        let mut size = 0;
+        for case in &report.cases {
+            let steps: Vec<&str> = case
+                .steps
+                .iter()
+                .take(MAX_ANSWER_STEPS)
+                .map(String::as_str)
+                .collect();
+            let steps_cut = steps.len() < case.steps.len() || case.steps_truncated;
+            let shown = json!({
+                "index": case.index, "name": case.name, "verdict": case.verdict,
+                "state": case.state, "steps": steps, "steps_cut": steps_cut,
+                "mismatches": case.mismatches.iter().take(MAX_ANSWER_MISMATCHES).collect::<Vec<_>>(),
+                "partial": case.partial,
+            });
+            size += shown.to_string().len();
+            if size > MAX_BODY_BYTES / 2 {
+                break;
+            }
+            cases.push(shown);
+        }
+        Ok(json!({
+            "passed": report.passed, "failed": report.failed, "partial": report.partial,
+            "cases": cases, "cases_omitted": report.cases.len() - cases.len(),
+            "note": "canned results check the wiring, not the quality of model or tool answers",
+        }))
+    }
+
     async fn propose(&self, args: Value, source: bool) -> Result<Value, Refusal> {
         let tool = if source {
             SOURCE_PROPOSE
@@ -592,6 +707,18 @@ struct CancelArgs {
 struct ProposeArgs {
     definition: String,
 }
+
+/// `workflow_test`'s arguments: the pending proposal's card and the cases.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestArgs {
+    card_id: String,
+    cases: Vec<assistant_api::web::TestCase>,
+}
+
+/// The most mismatches and steps one case lists in the model's answer.
+const MAX_ANSWER_MISMATCHES: usize = 2;
+const MAX_ANSWER_STEPS: usize = 12;
 
 /// `task_create`'s arguments: exactly these fields. A creator, a state or an id the model
 /// names is an unknown field, refused before the engine is called.

@@ -2161,3 +2161,342 @@ fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
     assert_eq!(home.replay(&card, 10), ReplayOutcome::StateTooLarge);
     assert_eq!(home.live("big"), before);
 }
+
+// Test cases: bounded synthetic events through the private simulation with canned ports.
+
+use crate::engine::test_cases::TestCasesOutcome;
+use assistant_api::web::{TestCase, TestCasesReport, TestVerdict};
+
+fn note_event(text: &str) -> Value {
+    json!({"event": {"payload": {"reference": "R-1", "text": text}}})
+}
+
+/// A case on a note event, with `fixtures` by step id and `expect` as the request body gives it.
+fn test_case(name: &str, fixtures: Value, expect: Value) -> TestCase {
+    let mut case = note_event("bonjour");
+    case["name"] = json!(name);
+    case["fixtures"] = fixtures;
+    case["expect"] = expect;
+    serde_json::from_value(case).unwrap()
+}
+
+fn ran(outcome: TestCasesOutcome) -> TestCasesReport {
+    match outcome {
+        TestCasesOutcome::Ran(report) => *report,
+        other => panic!("not run: {other:?}"),
+    }
+}
+
+impl Home {
+    fn test_cases(&self, card: &CardItem, cases: &[TestCase]) -> TestCasesReport {
+        ran(self
+            .rt
+            .block_on(self.engine.test_proposal(&card.id, cases))
+            .unwrap())
+    }
+
+    /// Rows a test run must leave as they were in the live store.
+    fn live_counts(&self) -> Vec<i64> {
+        [
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM task",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM event",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM effect",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM output",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM card",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right",
+        ]
+        .into_iter()
+        .map(|sql| self.count(sql))
+        .collect()
+    }
+}
+
+fn triage_workflow(id: &str) -> Value {
+    note_workflow(
+        id,
+        json!({"urgent": {"type": "boolean"}}),
+        json!([{"id": "triage", "decide": {
+            "question": "Urgent ?",
+            "answers": {
+                "first": [{"id": "first_out", "output": {"urgent": "True"}}],
+                "second": [{"id": "second_out", "output": {"urgent": "False"}}],
+                "unsure": [{"id": "unsure_out", "output": {"urgent": "False"}}]
+            }
+        }}]),
+    )
+}
+
+// Given a proposed workflow with a decision, and a model port that would count any call
+// When one case per branch runs with canned decisions
+// Then each branch passes with its output, the steps path names the branch taken, the model port
+//   is never reached, and the live store is unchanged
+#[test]
+fn test_cases_pass_on_every_decision_branch_without_touching_the_live_store() {
+    let home = home();
+    home.install_note();
+    let ports = ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let before = home.live_counts();
+    let report = home.test_cases(
+        &card,
+        &[
+            test_case(
+                "première",
+                json!({"triage": "first"}),
+                json!({"outputs": {"urgent": true}}),
+            ),
+            test_case(
+                "seconde",
+                json!({"triage": "second"}),
+                json!({"outputs": {"urgent": false}}),
+            ),
+            test_case(
+                "incertain",
+                json!({"triage": "unsure"}),
+                json!({"outputs": {"urgent": false}}),
+            ),
+        ],
+    );
+    assert_eq!((report.passed, report.failed, report.partial), (3, 0, 0));
+    assert_eq!(report.cases[0].steps, ["triage", "first_out"]);
+    assert_eq!(report.cases[1].steps, ["triage", "second_out"]);
+    assert_eq!(report.cases[0].state.as_deref(), Some("succeeded"));
+    assert_eq!(ports.models.counts(), (0, 0));
+    assert_eq!(home.live_counts(), before);
+    // The card carries the report while its proposal stands.
+    let shown = home.engine.card(&card.id).unwrap().unwrap();
+    assert_eq!(shown.change.unwrap().test_report.unwrap().passed, 3);
+}
+
+// Given a workflow whose agent declares a result and a tool step with a declared result
+// When the cases give canned answers
+// Then the declared result and the canned tool content feed the next steps, and neither host
+//   port is called nor any tool effect left behind
+#[test]
+fn test_cases_use_agent_and_tool_fixtures_downstream_and_dispatch_nothing() {
+    let home = home();
+    home.install_note();
+    let ports = ports(&home);
+    let card = home.proposed(&note_workflow(
+        "chain",
+        json!({"label": {"type": "string"}, "ok": {"type": "boolean"}}),
+        json!([
+            {"id": "classify", "agent": {
+                "goal": "Classe la note.", "arguments": {"text": "event.payload.text"},
+                "tools": [], "max_turns": 1, "max_output_tokens": 16, "timeout_s": 5,
+                "result": {
+                    "type": "object", "properties": {"label": {"type": "string"}},
+                    "required": ["label"]
+                }
+            }},
+            {"id": "call", "tool": {
+                "server": "s", "name": "t", "arguments": {},
+                "result": {"ok": {"type": "boolean"}}
+            }},
+            {"id": "out", "output": {"label": "classify.result.label", "ok": "call.ok"}}
+        ]),
+    ));
+    let before = home.live_counts();
+    let report = home.test_cases(
+        &card,
+        &[test_case(
+            "chaîne",
+            json!({"classify": {"label": "urgent"}, "call": {"ok": true}}),
+            json!({"outputs": {"label": "urgent", "ok": true}}),
+        )],
+    );
+    assert_eq!(report.cases[0].mismatches, []);
+    assert_eq!(report.cases[0].verdict, TestVerdict::Pass);
+    assert_eq!(report.cases[0].steps, ["classify", "call", "out"]);
+    assert_eq!(ports.tools.0.load(Ordering::SeqCst), 0);
+    assert_eq!(ports.agents.0.load(Ordering::SeqCst), 0);
+    assert_eq!(home.live_counts(), before);
+}
+
+// Given a decision step and a case without a fixture for it, and a case whose expectation is wrong
+// When they run
+// Then the first fails as fixture_missing at that step, the second fails naming expected and got
+#[test]
+fn test_cases_report_a_missing_fixture_and_a_wrong_expectation() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    let card = home.proposed(&triage_workflow("triage"));
+    let report = home.test_cases(
+        &card,
+        &[
+            test_case("sans réponse", json!({}), json!({})),
+            test_case(
+                "à tort",
+                json!({"triage": "first"}),
+                json!({"outputs": {"urgent": false}}),
+            ),
+            test_case(
+                "état",
+                json!({"triage": "first"}),
+                json!({"state": "failed"}),
+            ),
+        ],
+    );
+    assert_eq!((report.passed, report.failed), (0, 3));
+    let missing = &report.cases[0];
+    assert_eq!(missing.verdict, TestVerdict::Fail);
+    assert_eq!(missing.mismatches[0].code, "fixture_missing");
+    assert_eq!(missing.mismatches[0].path, "fixtures/triage");
+    assert_eq!(missing.steps, ["triage"]);
+    let wrong = &report.cases[1].mismatches[0];
+    assert_eq!(
+        (
+            wrong.code.as_str(),
+            wrong.path.as_str(),
+            wrong.expected.as_deref(),
+            wrong.got.as_deref()
+        ),
+        ("output", "outputs/urgent", Some("false"), Some("true"))
+    );
+    let state = &report.cases[2].mismatches[0];
+    assert_eq!(
+        (state.expected.as_deref(), state.got.as_deref()),
+        (Some("failed"), Some("succeeded"))
+    );
+}
+
+// Given an ask, a task creation and a called workflow
+// When cases answer the ask with an option, with a refusal, and give the child's outputs
+// Then each takes its arm, the created task is compared with title, assignee and category, and a
+//   decision that is not offered or an invalid event is a failed case, never a run
+#[test]
+fn test_cases_cover_ask_call_tasks_and_invalid_events() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    home.activate(&json!({
+        "lang": 1, "kind": "workflow", "id": "child", "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [], "limits": {"allowance_s": 60},
+        "callable": {
+            "description": "Renvoie un total.",
+            "input": {"type": "object", "properties": {}},
+            "allow": ["budget"]
+        },
+        "outputs": {"total": {"type": "integer"}},
+        "steps": [{"id": "sum", "output": {"total": "1"}}]
+    }));
+    let card = home.proposed(&note_workflow(
+        "parent",
+        json!({"answer": {"type": "string"}, "total": {"type": "integer"}}),
+        json!([
+            {"id": "make", "task": {"create": {
+                "assignee": "owner", "title": "event.payload.text", "category": "notes", "data": {}
+            }}},
+            {"id": "confirm", "ask": {
+                "context": "event.payload.text",
+                "options": ["yes", "no"],
+                "on_answer": {
+                    "yes": [{"id": "yes_out", "output": {"answer": "'yes'"}}],
+                    "no": [{"id": "no_out", "output": {"answer": "'no'"}}]
+                },
+                "on_refused": [{"id": "refused_out", "output": {"answer": "'refused'"}}]
+            }},
+            {"id": "sub", "call": {"workflow": "child", "arguments": {}}},
+            {"id": "keep", "output": {"total": "sub.outputs.total"}}
+        ]),
+    ));
+    let tasks = json!({"tasks": [{"title": "bonjour", "assignee": "owner", "category": "notes"}]});
+    let expect = |answer: &str| {
+        let mut expect = tasks.clone();
+        expect["outputs"] = json!({"answer": answer, "total": 7});
+        expect
+    };
+    let mut bad_event = test_case("événement", json!({}), json!({}));
+    bad_event.event.payload = json!({"text": 3});
+    let report = home.test_cases(
+        &card,
+        &[
+            test_case(
+                "oui",
+                json!({"confirm": "yes", "sub": {"total": 7}}),
+                expect("yes"),
+            ),
+            test_case(
+                "non",
+                json!({"confirm": "no", "sub": {"total": 7}}),
+                expect("no"),
+            ),
+            test_case(
+                "refus",
+                json!({"confirm": null, "sub": {"total": 7}}),
+                expect("refused"),
+            ),
+            test_case(
+                "tâche",
+                json!({"confirm": "yes", "sub": {"total": 7}}),
+                json!({"tasks": []}),
+            ),
+            test_case(
+                "hors offre",
+                json!({"confirm": "maybe", "sub": {"total": 7}}),
+                json!({}),
+            ),
+            test_case(
+                "forme",
+                json!({"confirm": 3, "sub": {"total": 7}}),
+                json!({}),
+            ),
+            bad_event,
+        ],
+    );
+    let verdicts: Vec<_> = report.cases.iter().map(|case| case.verdict).collect();
+    use TestVerdict::{Fail, Pass};
+    assert_eq!(
+        verdicts,
+        [Pass, Pass, Pass, Fail, Fail, Fail, Fail],
+        "{report:#?}"
+    );
+    assert_eq!(report.cases[3].mismatches[0].code, "task");
+    assert_eq!(report.cases[4].mismatches[0].code, "state");
+    assert_eq!(report.cases[5].mismatches[0].code, "fixture_invalid");
+    assert_eq!(report.cases[6].mismatches[0].code, "event");
+}
+
+// Given a pending modification of an active workflow
+// When its cases run, and when too many, none, an answered card or a missing card is named
+// Then the modification is tested on its proposed version, and the others are refused
+#[test]
+fn test_cases_support_a_modification_and_refuse_a_bad_request() {
+    let home = home();
+    home.install_note();
+    ports(&home);
+    home.activate(&triage_workflow("triage"));
+    let mut changed = triage_workflow("triage");
+    changed["steps"][0]["decide"]["answers"]["first"] =
+        json!([{"id": "first_out", "output": {"urgent": "False"}}]);
+    let card = home.proposed(&changed);
+    let report = home.test_cases(
+        &card,
+        &[test_case(
+            "p",
+            json!({"triage": "first"}),
+            json!({"outputs": {"urgent": false}}),
+        )],
+    );
+    assert_eq!(report.passed, 1);
+
+    let case = test_case("p", json!({"triage": "first"}), json!({}));
+    let run = |id: &str, cases: &[TestCase]| home.rt.block_on(home.engine.test_proposal(id, cases));
+    assert!(matches!(run(&card.id, &[]), Err(EngineError::Invalid(_))));
+    assert!(matches!(
+        run(&card.id, &vec![case.clone(); 21]),
+        Err(EngineError::Invalid(_))
+    ));
+    assert_eq!(
+        run("nope", std::slice::from_ref(&case)).unwrap(),
+        TestCasesOutcome::MissingCard
+    );
+    home.answer(&card, "refuse");
+    let after = run(&card.id, &[case]).unwrap();
+    assert!(
+        matches!(after, TestCasesOutcome::NotPending { .. }),
+        "{after:?}"
+    );
+}

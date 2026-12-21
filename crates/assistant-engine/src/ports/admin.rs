@@ -12,8 +12,15 @@
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::Provider;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+
+/// Persona ids and their exact bytes before and after a validated edit.
+pub type PersonaEdits = BTreeMap<String, (Vec<u8>, Vec<u8>)>;
+/// A host's asynchronous preparation of the persona portion of a save.
+pub type PreparePersonaEdits<'a> =
+    Pin<Box<dyn Future<Output = Result<Box<dyn PersonaEditBatch>, String>> + Send + 'a>>;
 
 /// What the runtime's own files currently hold, as they were read at start.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -45,6 +52,40 @@ pub struct PersonaModel {
 
 /// What the engine asks of its host to administer providers and models.
 pub trait AdminEnvironment: Send + Sync {
+    /// Validate edits while reserving the persona editor until the administration save settles.
+    fn prepare_persona_edits<'a>(
+        &'a self,
+        _from: &'a str,
+        _to: &'a str,
+        _restore: Option<&'a PersonaEdits>,
+    ) -> PreparePersonaEdits<'a> {
+        Box::pin(async { Ok(Box::new(EmptyPersonaEdits) as Box<dyn PersonaEditBatch>) })
+    }
+
+    /// Install runtime files and prepared persona files under the same journal.
+    fn install_replacement(
+        &self,
+        catalogue: &Value,
+        assignments: &Value,
+        revision: u64,
+        edits: &PersonaEdits,
+    ) -> Result<StoredDocuments, String> {
+        let _ = revision;
+        if !edits.is_empty() {
+            return Err("the host cannot save persona edits".into());
+        }
+        self.install_documents(catalogue, assignments)
+    }
+
+    /// A replacement journal's expected revision, if present.
+    fn replacement_journal_revision(&self) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
+    /// Repair the persona portion of a replacement journal before the roster loads.
+    fn repair_persona_edits(&self, _committed: bool) -> Result<(), String> {
+        Ok(())
+    }
     /// The files as they are now, or an error naming the path that could not be read.
     fn read_documents(&self) -> Result<StoredDocuments, String>;
 
@@ -114,4 +155,19 @@ pub trait AdminEnvironment: Send + Sync {
 
     /// How many conversations are currently pinned to `alias`.
     fn conversations_on(&self, alias: &str) -> u64;
+}
+
+/// A checked persona batch and its live publication step.
+pub trait PersonaEditBatch: Send {
+    fn files(&self) -> &PersonaEdits;
+    fn publish(self: Box<Self>);
+}
+
+struct EmptyPersonaEdits;
+impl PersonaEditBatch for EmptyPersonaEdits {
+    fn files(&self) -> &PersonaEdits {
+        static EMPTY: PersonaEdits = BTreeMap::new();
+        &EMPTY
+    }
+    fn publish(self: Box<Self>) {}
 }

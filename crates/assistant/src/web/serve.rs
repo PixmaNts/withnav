@@ -69,6 +69,13 @@ pub async fn serve(
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
+    engine.recover_admin_files(&crate::admin::HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        crate::personas::Roster::builtin(),
+        Default::default(),
+    ))?;
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and

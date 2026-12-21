@@ -12,7 +12,11 @@ use assistant::admin::HostAdmin;
 use assistant::pairing::PairingStore;
 use assistant::personas::Roster;
 use assistant::web::{HostConfig, HostState, router};
-use assistant_engine::Engine;
+use assistant_engine::cards::Surface;
+use assistant_engine::ports::models::{
+    CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
+};
+use assistant_engine::{Engine, Proposal};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -26,6 +30,10 @@ fn now_ms() -> i64 {
 }
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "support/clock.rs"]
+mod clock;
+use clock::HandClock;
+
 #[path = "support/vault.rs"]
 mod vault_support;
 
@@ -37,27 +45,43 @@ struct Home {
     key_dir: tempfile::TempDir,
     app: axum::Router,
     engine: Engine,
+    /// The engine's clock, which a test moves to pass a one-shot workflow's instant.
+    clock: std::sync::Arc<HandClock>,
 }
 
 impl Home {
     /// A home whose files already name one connection, and whose engine has adopted them.
     async fn new(api: &str) -> Self {
+        Self::build(api, false).await
+    }
+
+    /// [`Home::new`] with a second decision model, `local/decide-other`, to replace the first by.
+    async fn deciding(api: &str) -> Self {
+        Self::build(api, true).await
+    }
+
+    async fn build(api: &str, second_decision_model: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let key_dir = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(root.path()).unwrap();
         dirs.create().unwrap();
         vault_support::install_key(&dirs.config_dir, &key_dir.path().join("vault.key"), 0x31);
-        let models = json!({
+        let mut models = json!({
             "providers": {"local": {"base_url": api, "api_key_env": "ADMIN_TEST_KEY"}},
             "models": {
                 "local/probe": {"provider": "local", "model": "probe", "api": "chat",
                                 "supports_tools": true, "context_window": 32000,
                                 "max_output_tokens": 4000},
+                "local/replacement": {"provider": "local", "model": "replacement", "api": "chat"},
                 "local/openrouter/typesafe/jev-1.14": {
                     "provider": "local", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"
                 }
             }
         });
+        if second_decision_model {
+            models["models"]["local/decide-other"] =
+                json!({"provider": "local", "model": "decide-other", "api": "systemone"});
+        }
         std::fs::write(
             dirs.models_path(),
             serde_json::to_vec_pretty(&models).unwrap(),
@@ -72,8 +96,12 @@ impl Home {
             .unwrap(),
         )
         .unwrap();
-        let engine = Engine::open(dirs.engine_db()).unwrap();
+        let clock = std::sync::Arc::new(HandClock::new(std::time::SystemTime::now()));
+        let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
         engine.set_personas(["coordinator", "budget"]);
+        if second_decision_model {
+            engine.set_models(std::sync::Arc::new(Decisions));
+        }
         engine.set_admin_environment(std::sync::Arc::new(HostAdmin::new(
             dirs.config_dir.clone(),
             dirs.models_path(),
@@ -95,6 +123,7 @@ impl Home {
             key_dir,
             app: router(state),
             engine,
+            clock,
         }
     }
 
@@ -322,7 +351,11 @@ async fn the_imported_home_reads_back_through_the_route() {
             .iter()
             .map(|model| model["alias"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["local/openrouter/typesafe/jev-1.14", "local/probe"],
+        [
+            "local/openrouter/typesafe/jev-1.14",
+            "local/probe",
+            "local/replacement"
+        ],
         "the catalogue lists its aliases in key order"
     );
     assert_eq!(state["files_in_sync"], json!(true));
@@ -703,6 +736,422 @@ async fn replacement_preview_rejects_a_different_api_kind() {
         before
     );
     assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), models);
+}
+
+// Given an imported home
+// When the owner applies a replacement from a stale revision
+// Then the server refuses it without advancing the revision or rewriting the runtime files
+#[tokio::test]
+async fn replacement_apply_refuses_a_stale_revision() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let files = [
+        home.dirs().models_path(),
+        home.dirs().config_dir.join("config.json"),
+    ];
+    let bytes = files.each_ref().map(|file| std::fs::read(file).unwrap());
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fprobe/replace",
+            Some(json!({"to": "local/probe", "revision": 0})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "settings_changed");
+    assert_eq!(
+        body(home.read(&cookie, "/api/v1/admin").await).await,
+        before
+    );
+    assert_eq!(
+        files.each_ref().map(|file| std::fs::read(file).unwrap()),
+        bytes
+    );
+}
+
+// Given an assigned chat model and a second chat model
+// When the owner replaces it and uses the returned token
+// Then the runtime assignment changes once and is restored, and the token cannot be reused
+#[tokio::test]
+async fn replacement_round_trip_and_owner_boundary() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = home.engine.admin_state().unwrap();
+    let path = "/api/v1/admin/models/local%2Fprobe/replace";
+    let request = json!({"to": "local/replacement", "revision": before.revision});
+    assert_eq!(
+        home.bearer("POST", path, Some(request.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let wrong = home
+        .owner(
+            &cookie,
+            "POST",
+            path,
+            Some(json!({"to": "local/openrouter/typesafe/jev-1.14", "revision": before.revision})),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(wrong).await["errors"][0]["code"], "wrong_api");
+    assert_eq!(home.engine.admin_state().unwrap(), before);
+    let result = home.owner(&cookie, "POST", path, Some(request)).await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let result = body(result).await;
+    assert_eq!(result["revision"], before.revision + 1);
+    assert_eq!(result["card_ids"], json!([]));
+    let config = home.dirs().config_dir.join("config.json");
+    let assignment = || {
+        serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["assistant"]["model"].clone()
+    };
+    assert_eq!(assignment(), "local/replacement");
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        home.bearer("POST", &undo, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(assignment(), "local/probe");
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// The two decision models the host offers a workflow; nothing is ever decided in these tests.
+struct Decisions;
+
+impl Models for Decisions {
+    fn supports(&self, model: &str) -> bool {
+        [DECISION, OTHER_DECISION].contains(&model)
+    }
+    fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: std::time::Duration::ZERO,
+            }
+        })
+    }
+    fn complete(&self, _: CompleteRequest) -> ModelFuture<'_, Value> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: std::time::Duration::ZERO,
+            }
+        })
+    }
+}
+
+/// The decision model the approved workflows below run on, and the one they are moved to.
+const DECISION: &str = "local/openrouter/typesafe/jev-1.14";
+const OTHER_DECISION: &str = "local/decide-other";
+
+/// A workflow `id` of Budget's whose only decision runs on `model`; woken by the owner's notes,
+/// or once at `at` when given.
+fn decision_workflow(id: &str, model: &str, at: Option<&str>) -> Value {
+    let subscribe = at.map_or_else(
+        || json!([{"event": "owner.note@1"}]),
+        |at| json!([{"event": "clock.once@1", "at": at}]),
+    );
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": subscribe,
+        "limits": {"allowance_s": 60}, "outputs": {"label": {"type": "string"}},
+        "steps": [
+            {"id": "triage", "model": model, "decide": {
+                "question": "Which category?",
+                "answers": {"first": [], "second": [], "unsure": []}}},
+            {"id": "keep", "output": {"label": "triage.decision"}}
+        ]
+    })
+}
+
+fn replace_path(alias: &str) -> String {
+    format!("/api/v1/admin/models/{}/replace", alias.replace('/', "%2F"))
+}
+
+impl Home {
+    /// Proposes `definition` and approves it as the owner would; returns the definition as the
+    /// approval card showed it, which is the approved version's canonical text.
+    async fn approve_workflow(&self, definition: &Value) -> String {
+        let proposal = self
+            .engine
+            .propose_workflow(serde_json::to_vec(definition).unwrap())
+            .await
+            .unwrap();
+        let Proposal::Proposed { card, .. } = proposal else {
+            panic!("workflow refused: {proposal:?}");
+        };
+        let shown = card.change.as_ref().unwrap().definition.clone();
+        self.engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+        shown
+    }
+
+    /// The cards the web app lists in `state`.
+    async fn cards(&self, cookie: &str, state: &str) -> Vec<Value> {
+        let page = body(
+            self.read(cookie, &format!("/api/v1/cards?state={state}"))
+                .await,
+        )
+        .await;
+        page["items"].as_array().unwrap().clone()
+    }
+
+    /// The active version number of workflow `id`, as the workflow route reads it.
+    async fn active_version(&self, cookie: &str, id: &str) -> Value {
+        let detail = body(self.read(cookie, &format!("/api/v1/workflows/{id}")).await).await;
+        detail["active_version"].clone()
+    }
+
+    async fn replace_decision(&self, cookie: &str) -> Value {
+        let revision = self.engine.admin_state().unwrap().revision;
+        let response = self
+            .owner(
+                cookie,
+                "POST",
+                &replace_path(DECISION),
+                Some(json!({"to": OTHER_DECISION, "revision": revision})),
+            )
+            .await;
+        let status = response.status();
+        let result = body(response).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        result
+    }
+}
+
+/// `definition` (canonical JSON text) with the decision step's model set to `model`.
+fn on_model(definition: &str, model: &str) -> Value {
+    let mut document: Value = serde_json::from_str(definition).unwrap();
+    document["steps"][0]["model"] = json!(model);
+    document
+}
+
+// Given two approved workflows that decide on one model, and a second decision model
+// When the owner replaces the first model by the second
+// Then exactly two pending cards exist, each proposing the approved definition unchanged but for
+//   that model; both approved versions stay the active ones until a card is approved
+#[tokio::test]
+async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let approved = [
+        (
+            "tri-a",
+            home.approve_workflow(&decision_workflow("tri-a", DECISION, None))
+                .await,
+        ),
+        (
+            "tri-b",
+            home.approve_workflow(&decision_workflow("tri-b", DECISION, None))
+                .await,
+        ),
+    ];
+    assert!(home.cards(&cookie, "pending").await.is_empty());
+
+    let result = home.replace_decision(&cookie).await;
+
+    assert_eq!(result["not_changed"], json!([]));
+    let pending = home.cards(&cookie, "pending").await;
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    let mut proposed_ids = pending
+        .iter()
+        .map(|card| card["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    proposed_ids.sort();
+    let mut reported = result["card_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    reported.sort();
+    assert_eq!(reported, proposed_ids, "the answer names the cards it made");
+    for (id, shown) in &approved {
+        let card = pending
+            .iter()
+            .find(|card| card["change"]["target_id"] == *id)
+            .unwrap_or_else(|| panic!("no pending card for {id}: {pending:?}"));
+        let change = &card["change"];
+        assert_eq!(
+            serde_json::from_str::<Value>(change["definition"].as_str().unwrap()).unwrap(),
+            on_model(shown, OTHER_DECISION),
+            "{id}: the proposal differs from the approved version by the model alone"
+        );
+        assert_eq!(change["base_definition"].as_str(), Some(shown.as_str()));
+        assert_eq!(change["base_version"], json!(1));
+        assert_eq!(change["version"], json!(2));
+        assert_eq!(home.active_version(&cookie, id).await, json!(1));
+    }
+
+    // Approval is the normal one: it alone moves a workflow to the replacement.
+    let first = pending
+        .iter()
+        .find(|card| card["change"]["target_id"] == "tri-a")
+        .unwrap();
+    let answered = home
+        .owner(
+            &cookie,
+            "POST",
+            &format!("/api/v1/cards/{}/answer", first["id"].as_str().unwrap()),
+            Some(json!({"option": "approve", "binding": first["binding"]})),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
+    assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
+}
+
+// Given an approved one-shot workflow whose instant has passed, and an ordinary approved workflow,
+//   both deciding on one model
+// When the owner previews and applies the replacement of that model
+// Then the one-shot is listed as `one_shot_past` in both answers and gets no card, while the
+//   ordinary workflow is proposed as usual
+#[tokio::test]
+async fn a_past_one_shot_workflow_is_listed_apart_and_gets_no_card() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let at = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    home.approve_workflow(&decision_workflow("once", DECISION, Some(&at)))
+        .await;
+    home.approve_workflow(&decision_workflow("daily", DECISION, None))
+        .await;
+    let preview_path = format!("{}-preview", replace_path(DECISION));
+    let ahead = body(
+        home.owner(
+            &cookie,
+            "POST",
+            &preview_path,
+            Some(json!({"to": OTHER_DECISION})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ahead["workflows"], json!(["daily", "once"]));
+    assert_eq!(ahead["not_changed"], json!([]));
+    home.clock.advance(std::time::Duration::from_secs(2 * 3600));
+    let excluded = json!([{"workflow": "once", "reason": "one_shot_past"}]);
+
+    let preview = home
+        .owner(
+            &cookie,
+            "POST",
+            &preview_path,
+            Some(json!({"to": OTHER_DECISION})),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview = body(preview).await;
+    assert_eq!(preview["workflows"], json!(["daily"]));
+    assert_eq!(preview["not_changed"], excluded);
+
+    let result = home.replace_decision(&cookie).await;
+
+    assert_eq!(result["not_changed"], excluded);
+    assert_eq!(result["changed"]["workflows"], json!(["daily"]));
+    assert_eq!(result["card_ids"].as_array().unwrap().len(), 1);
+    let pending = home.cards(&cookie, "pending").await;
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0]["change"]["target_id"], "daily");
+    let approved = home.cards(&cookie, "approved").await;
+    assert_eq!(
+        approved
+            .iter()
+            .filter(|card| card["change"]["target_id"] == "once")
+            .count(),
+        1,
+        "the one-shot keeps only the card its own approval answered"
+    );
+    assert_eq!(home.active_version(&cookie, "once").await, json!(1));
+}
+
+// Given a replacement that proposed two workflows, one of which the owner approved
+// When the owner undoes the replacement
+// Then the still-pending card is withdrawn and named in the answer, the approved card and its
+//   activated version are left alone, and the token cannot be used again
+#[tokio::test]
+async fn undo_withdraws_the_pending_cards_and_leaves_an_approved_one() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for id in ["tri-a", "tri-b"] {
+        home.approve_workflow(&decision_workflow(id, DECISION, None))
+            .await;
+    }
+    let result = home.replace_decision(&cookie).await;
+    let pending = home.cards(&cookie, "pending").await;
+    let card_of = |id: &str| {
+        pending
+            .iter()
+            .find(|card| card["change"]["target_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let (approved, left) = (card_of("tri-a"), card_of("tri-b"));
+    let answered = home
+        .owner(
+            &cookie,
+            "POST",
+            &format!("/api/v1/cards/{}/answer", approved["id"].as_str().unwrap()),
+            Some(json!({"option": "approve", "binding": approved["binding"]})),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    let undone = home.owner(&cookie, "POST", &undo, None).await;
+    assert_eq!(undone.status(), StatusCode::OK);
+    let undone = body(undone).await;
+
+    assert_eq!(undone["withdrawn_card_ids"], json!([left["id"]]));
+    let card_state = |id: &Value| {
+        let id = id.as_str().unwrap().to_owned();
+        let cookie = cookie.clone();
+        let home = &home;
+        async move {
+            body(home.read(&cookie, &format!("/api/v1/cards/{id}")).await).await["state"].clone()
+        }
+    };
+    assert_eq!(card_state(&left["id"]).await, json!("withdrawn"));
+    assert_eq!(card_state(&approved["id"]).await, json!("approved"));
+    let withdrawn = body(
+        home.read(
+            &cookie,
+            &format!("/api/v1/cards/{}", left["id"].as_str().unwrap()),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        withdrawn["withdrawal"], "invalidated",
+        "the proposal's replacement was undone, so it no longer stands; it was not a cancelled run"
+    );
+    assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
+    assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
+    assert!(home.cards(&cookie, "pending").await.is_empty());
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 // Given an imported home

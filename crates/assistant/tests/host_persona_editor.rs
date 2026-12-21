@@ -7,13 +7,15 @@
 use std::time::Duration;
 
 use assistant::AssistantDirs;
+use assistant::admin::HostAdmin;
 use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
-use assistant::personas::{CONVERSATIONAL, Persona, definition_file};
+use assistant::personas::{CONVERSATIONAL, Persona, Roster, definition_file};
 use assistant::profile;
 use assistant::web::{Conversations, HostConfig, HostState, router};
 use assistant_engine::Engine;
+use assistant_engine::ports::admin::AdminEnvironment;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -29,6 +31,361 @@ const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
 const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\nmemory: true\n---\nTiens les comptes du foyer.\n";
+
+// Given a role and a persona sharing a model
+// When the owner replaces it, then undoes the replacement
+// Then both models are restored and the persona's original bytes are preserved
+#[tokio::test]
+async fn replacement_round_trip_restores_exact_persona_bytes() {
+    let host = Host::with_definitions(
+        MockServer::start().await,
+        None,
+        &[("budget.md", BUDGET_AUTO)],
+    )
+    .await;
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    host.engine.import_admin_documents().await.unwrap();
+    let revision = host.engine.admin_state().unwrap().revision;
+    let response = host
+        .owner(
+            "POST",
+            "/api/v1/admin/models/mock%2Fmock-model/replace",
+            &json!({"revision": revision, "to":"mock/other-model"}),
+        )
+        .await;
+    let status = response.status();
+    let response: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let file = host.dirs.personas_dir.join("budget.md");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("mock/other-model")
+    );
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        response["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), BUDGET_AUTO.as_bytes());
+    let revision = host.engine.admin_state().unwrap().revision;
+    let response = host
+        .owner(
+            "POST",
+            "/api/v1/admin/models/mock%2Fmock-model/replace",
+            &json!({"revision": revision, "to":"mock/other-model"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        response["undo_token"].as_str().unwrap()
+    );
+    let changed = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("Tiens", "Vérifie");
+    std::fs::write(&file, &changed).unwrap();
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
+    assert_eq!(host.engine.admin_state().unwrap().revision, revision + 1);
+    host.clock.advance(Duration::from_secs(600));
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// A second persona, on the same model as Budget, to show a persona failure leaves its sibling's
+/// file alone.
+const SHOPPER_ON_MODEL: &str = "---\ndescription: Compares shopping choices\nmodel: mock/mock-model\naccess: full\nmemory: true\n---\nHelp compare shopping choices. SHOPPER-CONTRACT\n";
+
+/// A host whose administration screen has adopted its files, serving `definitions`.
+async fn administered(definitions: &[(&str, &str)]) -> Host {
+    let host = Host::with_definitions(MockServer::start().await, None, definitions).await;
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    host.engine.import_admin_documents().await.unwrap();
+    host
+}
+
+impl Host {
+    /// Every file an administration save may write, by name: the runtime files, the save journal
+    /// when one exists, and each persona definition.
+    fn administered_files(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut read = |dir: &std::path::Path, names: Vec<String>| {
+            for name in names {
+                if let Ok(bytes) = std::fs::read(dir.join(&name)) {
+                    files.insert(name, bytes);
+                }
+            }
+        };
+        read(
+            &self.dirs.config_dir,
+            ["models.json", "config.json", ".admin-save.json"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        let personas = std::fs::read_dir(&self.dirs.personas_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".md"))
+            .collect();
+        read(&self.dirs.personas_dir, personas);
+        files
+    }
+
+    /// The administration API's answer to replacing `mock/mock-model` by `to`.
+    async fn replace_mock_model(&self, to: &str) -> Response {
+        let revision = self.engine.admin_state().unwrap().revision;
+        self.owner(
+            "POST",
+            "/api/v1/admin/models/mock%2Fmock-model/replace",
+            &json!({"to": to, "revision": revision}),
+        )
+        .await
+    }
+
+    fn json_file(&self, dir: &std::path::Path, name: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+    }
+}
+
+// Given a replacement whose journal and files were written, and a crash before the database took it
+// When the host starts again
+// Then the persona and runtime files are exactly what they were before, the journal is gone, and
+//   Budget still runs on its old model: nothing of the replacement is half applied
+#[tokio::test]
+async fn a_replacement_interrupted_before_the_database_commit_is_undone_at_start() {
+    let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
+    let revision = host.engine.admin_state().unwrap().revision;
+    let before = host.administered_files();
+    let moved = BUDGET_AUTO
+        .replace("mock/mock-model", "mock/other-model")
+        .into_bytes();
+    let models = host.json_file(&host.dirs.config_dir, "models.json");
+    let mut config = host.json_file(&host.dirs.config_dir, "config.json");
+    config["agents"][profile::AGENT]["model"] = json!("mock/other-model");
+
+    // The crash: the journal and every file are written, then the process dies before the commit.
+    host.personas
+        .admin_environment()
+        .install_replacement(
+            &models,
+            &config,
+            revision,
+            &[(
+                "budget".to_owned(),
+                (BUDGET_AUTO.as_bytes().to_vec(), moved.clone()),
+            )]
+            .into(),
+        )
+        .unwrap();
+    let crashed = host.administered_files();
+    assert_eq!(crashed["budget.md"], moved);
+    assert!(crashed.contains_key(".admin-save.json"));
+    assert_ne!(crashed["config.json"], before["config.json"]);
+
+    // Repaired by the start itself, before the screen reads anything.
+    let host = host.restart_recovering().await;
+    assert_eq!(host.administered_files(), before);
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    host.engine.import_admin_documents().await.unwrap();
+
+    assert_eq!(host.administered_files(), before);
+    let state = host.engine.admin_state().unwrap();
+    assert_eq!(state.revision, revision);
+    assert!(state.files_in_sync);
+    assert_eq!(
+        host.definition().await["model"]["configured"],
+        "mock/mock-model"
+    );
+}
+
+// Given a replacement the database committed, and a crash before its files were all renamed
+// When the host starts again
+// Then the persona and runtime files all hold what the database says, and the journal is gone
+#[tokio::test]
+async fn a_replacement_interrupted_after_the_database_commit_is_completed_at_start() {
+    let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
+    let revision = host.engine.admin_state().unwrap().revision;
+    let before = host.administered_files();
+    assert_eq!(
+        host.replace_mock_model("mock/other-model").await.status(),
+        StatusCode::OK
+    );
+    let committed = host.administered_files();
+    assert_ne!(committed["budget.md"], before["budget.md"]);
+    assert_ne!(committed["config.json"], before["config.json"]);
+
+    // The crash: the journal is as the replacement wrote it, but the files did not all land.
+    for name in ["models.json", "config.json"] {
+        std::fs::write(host.dirs.config_dir.join(name), &before[name]).unwrap();
+    }
+    std::fs::write(
+        host.dirs.personas_dir.join("budget.md"),
+        &before["budget.md"],
+    )
+    .unwrap();
+    let models = host.json_file(&host.dirs.config_dir, "models.json");
+    let mut config = host.json_file(&host.dirs.config_dir, "config.json");
+    config["agents"][profile::AGENT]["model"] = json!("mock/other-model");
+    host.personas
+        .admin_environment()
+        .install_replacement(
+            &models,
+            &config,
+            revision,
+            &[(
+                "budget".to_owned(),
+                (before["budget.md"].clone(), committed["budget.md"].clone()),
+            )]
+            .into(),
+        )
+        .unwrap();
+    std::fs::write(
+        host.dirs.personas_dir.join("budget.md"),
+        &before["budget.md"],
+    )
+    .unwrap();
+    std::fs::write(
+        host.dirs.config_dir.join("config.json"),
+        &before["config.json"],
+    )
+    .unwrap();
+    let crashed = host.administered_files();
+    assert!(crashed.contains_key(".admin-save.json"));
+    assert_eq!(crashed["budget.md"], before["budget.md"]);
+
+    // Repaired by the start itself, before the screen reads anything.
+    let host = host.restart_recovering().await;
+    assert_eq!(host.administered_files(), committed);
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    host.engine.import_admin_documents().await.unwrap();
+
+    assert_eq!(host.administered_files(), committed);
+    let state = host.engine.admin_state().unwrap();
+    assert_eq!(state.revision, revision + 1);
+    assert!(state.files_in_sync);
+    assert_eq!(
+        host.definition().await["model"]["configured"],
+        "mock/other-model"
+    );
+}
+
+// Given two personas on one model, and a destination model the runtime's own catalogue file does
+//   not hold
+// When the owner replaces the model
+// Then the persona editor refuses it as 422 `persona_refused`, and no assignment, runtime file,
+//   persona file or card changed
+#[tokio::test]
+async fn a_persona_the_editor_refuses_stops_the_replacement_with_nothing_written() {
+    let host = administered(&[("budget.md", BUDGET_AUTO), ("shopper.md", SHOPPER_ON_MODEL)]).await;
+    let mut models = host.json_file(&host.dirs.config_dir, "models.json");
+    models["models"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mock/other-model");
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    let state = host.engine.admin_state().unwrap();
+    let files = host.administered_files();
+
+    let response = host.replace_mock_model("mock/other-model").await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let answer = json_body(response).await;
+    assert_eq!(answer["errors"][0]["code"], "persona_refused", "{answer}");
+    assert_eq!(host.administered_files(), files);
+    assert_eq!(host.engine.admin_state().unwrap(), state);
+    let cards = json_body(host.read("/api/v1/cards").await).await;
+    assert_eq!(cards["items"], json!([]));
+}
+
+// Given Budget and a second persona on one model, the second one's file no longer readable by
+//   the editor
+// When the owner replaces the model
+// Then the answer is 422 `persona_refused` naming that persona, and Budget's file, which would
+//   have been rewritten, the assignments and the runtime files are untouched
+#[tokio::test]
+async fn a_replacement_rewrites_every_persona_or_none() {
+    let host = administered(&[("budget.md", BUDGET_AUTO), ("shopper.md", SHOPPER_ON_MODEL)]).await;
+    std::fs::write(
+        host.dirs.personas_dir.join("shopper.md"),
+        "---\naccess: nonsense\n---\nbroken by hand\n",
+    )
+    .unwrap();
+    let state = host.engine.admin_state().unwrap();
+    let files = host.administered_files();
+
+    let response = host.replace_mock_model("mock/other-model").await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let answer = json_body(response).await;
+    assert_eq!(answer["errors"][0]["code"], "persona_refused", "{answer}");
+    assert!(
+        answer["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("shopper:"),
+        "{answer}"
+    );
+    assert_eq!(host.administered_files(), files);
+    assert_eq!(host.engine.admin_state().unwrap(), state);
+    assert_eq!(
+        host.definition().await["model"]["configured"],
+        "mock/mock-model"
+    );
+}
+
+// Given Budget on a model but no running service for it (the host opened the Coordinator alone),
+//   while the model's usage names Budget
+// When the owner replaces the model
+// Then Budget's definition is rewritten with the others, so no persona is reported as changed
+//   and left on the old model
+#[tokio::test]
+async fn a_persona_without_a_running_service_is_replaced_like_the_others() {
+    let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
+    let host = host.restart_only(&[Persona::Coordinator]).await;
+    assert!(host.personas.service(Persona::Budget).is_none());
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    let revision = host.engine.admin_state().unwrap().revision;
+
+    let response = host.replace_mock_model("mock/other-model").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = json_body(response).await;
+    assert_eq!(result["changed"]["personas"], json!(["budget"]), "{result}");
+    let file = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
+    assert!(file.contains("mock/other-model"), "{file}");
+    assert!(!file.contains("mock/mock-model"), "{file}");
+    assert_eq!(host.engine.admin_state().unwrap().revision, revision + 1);
+
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        std::fs::read(host.dirs.personas_dir.join("budget.md")).unwrap(),
+        BUDGET_AUTO.as_bytes()
+    );
+}
 
 struct Host {
     _root: tempfile::TempDir,
@@ -170,7 +527,7 @@ impl Host {
         }
         let clock = Arc::new(HandClock::new(std::time::SystemTime::now()));
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
-        let mut host = Self::serving(root, dirs, engine, clock, provider, String::new());
+        let mut host = Self::serving(root, dirs, engine, clock, provider, String::new(), None);
         let code = PairingStore::open(&host.dirs.browser_db())
             .unwrap()
             .mint_code(now_ms())
@@ -196,8 +553,13 @@ impl Host {
         clock: Arc<HandClock>,
         provider: MockServer,
         cookie: String,
+        only: Option<&[Persona]>,
     ) -> Self {
-        let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let personas = match only {
+            Some(only) => PersonaHost::start_only(&dirs, None, only, &engine, Presence::Owner),
+            None => PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+        }
+        .unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -219,6 +581,22 @@ impl Host {
 
     /// The same home, provider and paired browser after a restart.
     async fn restart(self) -> Self {
+        self.restart_with(false, None).await
+    }
+
+    /// [`Host::restart`] with services for `only` alone, as a host that opens one persona does;
+    /// every definition is still in the roster.
+    async fn restart_only(self, only: &[Persona]) -> Self {
+        self.restart_with(false, Some(only)).await
+    }
+
+    /// [`Host::restart`] as the server starts: an interrupted administration save is repaired
+    /// before the personas read their files.
+    async fn restart_recovering(self) -> Self {
+        self.restart_with(true, None).await
+    }
+
+    async fn restart_with(self, recover: bool, only: Option<&[Persona]>) -> Self {
         self.personas.close().await;
         let Self {
             _root,
@@ -241,7 +619,19 @@ impl Host {
             tokio::time::sleep(Duration::from_millis(50)).await;
             engine = open();
         }
-        Self::serving(_root, dirs, engine.unwrap(), clock, provider, cookie)
+        let engine = engine.unwrap();
+        if recover {
+            engine
+                .recover_admin_files(&HostAdmin::new(
+                    dirs.config_dir.clone(),
+                    dirs.models_path(),
+                    dirs.personas_dir.clone(),
+                    Roster::builtin(),
+                    Default::default(),
+                ))
+                .unwrap();
+        }
+        Self::serving(_root, dirs, engine, clock, provider, cookie, only)
     }
 
     async fn send(

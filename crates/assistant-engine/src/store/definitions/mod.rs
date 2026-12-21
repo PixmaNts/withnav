@@ -740,9 +740,29 @@ impl Store {
         clock: Arc<dyn Clock>,
         rules: CardRules,
         host: Host,
+        base: Option<(String, u64)>,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host, TARGET))
-            .await
+        self.write(move |tx| {
+            if let Some((id, version)) = base {
+                let active = tx
+                    .query_row(
+                        "SELECT active_version FROM workflow WHERE id=?1 AND state='enabled'",
+                        [&id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                if active.and_then(|number| u64::try_from(number).ok()) != Some(version) {
+                    return Ok(Proposed::Invalid(vec![Diagnostic {
+                        code: "stale_base".into(),
+                        path: "/id".into(),
+                        step_id: None,
+                        message: "the active workflow changed before it could be proposed".into(),
+                    }]));
+                }
+            }
+            propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host, TARGET)
+        })
+        .await
     }
 
     /// Propose `bytes` as a new source (or a new version of the source its id names), at the

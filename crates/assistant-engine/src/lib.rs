@@ -32,12 +32,12 @@ pub use engine::{
     Finish, ImportOutcome, IntakeCounts, IntakeEntry, IntakeState, InvoiceSubmitted,
     MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND,
     NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, PersonaAutoTaskCounts,
-    PersonaAutoTaskLimits, Proposal, Quarantined, Recorded, ReplayEventOutcome, ReplayEventReport,
-    ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
-    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits, Screened,
-    StopMission, TaskEdit, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned,
-    WebhookStop, WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome,
-    local_today,
+    PersonaAutoTaskLimits, Proposal, Quarantined, Recorded, ReplacementWrite, ReplayEventOutcome,
+    ReplayEventReport, ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect,
+    ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind,
+    ResolvedAutoTaskLimits, Screened, StopMission, TaskEdit, TimerCreator, UNKNOWN_VERSION,
+    WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall, WorkflowCallState,
+    WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

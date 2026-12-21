@@ -77,6 +77,24 @@ impl Engine {
     /// they are: duplicate keys and fractional numbers are refused there, never folded by an
     /// earlier decoding.
     pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
+        self.propose_workflow_on_base(bytes, None).await
+    }
+
+    pub(super) async fn propose_workflow_replacement(
+        &self,
+        bytes: Vec<u8>,
+        id: String,
+        version: u64,
+    ) -> Result<Proposal, EngineError> {
+        self.propose_workflow_on_base(bytes, Some((id, version)))
+            .await
+    }
+
+    async fn propose_workflow_on_base(
+        &self,
+        bytes: Vec<u8>,
+        base: Option<(String, u64)>,
+    ) -> Result<Proposal, EngineError> {
         if bytes.len() > MAX_DEFINITION_BYTES {
             return Ok(Proposal::Invalid(vec![Diagnostic {
                 code: "too_large".into(),
@@ -99,6 +117,7 @@ impl Engine {
                 self.clock.clone(),
                 self.rules.clone(),
                 self.host(),
+                base,
             )
             .await?;
         proposal(proposed)

@@ -1376,3 +1376,212 @@ async fn an_assignments_save_never_replaces_files_that_were_not_imported() {
     assert_eq!(admin.documents().catalogue, Some(held));
     assert_eq!(admin.writes().count, 0);
 }
+
+/// Two decision models of one connection, the second the replacement.
+fn deciding_catalogue() -> serde_json::Value {
+    let mut document = catalogue();
+    document["models"].as_array_mut().unwrap().push(
+        json!({"provider": "omniroute", "model": "openrouter/typesafe/other", "api": "systemone"}),
+    );
+    document
+}
+
+fn decision_workflow(id: &str, model: &str) -> serde_json::Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {"label": {"type": "string"}},
+        "steps": [
+            {"id": "triage", "model": model, "decide": {
+                "question": "Which category?",
+                "answers": {"first": [], "second": [], "unsure": []}}},
+            {"id": "keep", "output": {"label": "triage.decision"}}
+        ]
+    })
+}
+
+const DECISION: &str = "omniroute/openrouter/typesafe/jev-1.14";
+const OTHER_DECISION: &str = "omniroute/openrouter/typesafe/other";
+
+/// A home with the instinct layer and two approved workflows on [`DECISION`]; the host supports
+/// the decision models in `supported`. The revision after setup is 2.
+async fn approved_decision_home(
+    supported: &[&str],
+) -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
+    let (dir, engine, admin) = engine();
+    let models = Arc::new(crate::test_support::ports::ScriptedModels::default());
+    for model in [DECISION, OTHER_DECISION] {
+        if supported.contains(&model) {
+            models.supporting(model);
+        }
+    }
+    engine.set_models(models);
+    engine
+        .write_catalogue(0, deciding_catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    engine.write_assignments(1, assignments()).await.unwrap();
+    for id in ["tri-a", "tri-b"] {
+        let crate::Proposal::Proposed { card, .. } = engine
+            .propose_workflow(serde_json::to_vec(&decision_workflow(id, DECISION)).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("workflow refused");
+        };
+        engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                crate::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+    }
+    (dir, engine, admin)
+}
+
+async fn replaced(engine: &Engine) -> serde_json::Value {
+    let revision = engine.admin_state().unwrap().revision;
+    let ReplacementWrite::Done(result) = engine
+        .replace_model(DECISION, OTHER_DECISION, None, revision)
+        .await
+        .unwrap()
+    else {
+        panic!("the replacement was refused");
+    };
+    result
+}
+
+// Given a layer and two approved workflows that run on one decision model
+// When the model is replaced by another, then the replacement is undone
+// Then each of the two operations materialises the runtime files once, however many workflows it
+//   proposes, and the proposals themselves write no file
+#[tokio::test]
+async fn a_replacement_and_its_undo_each_write_the_runtime_files_once() {
+    let (_dir, engine, admin) = approved_decision_home(&[DECISION, OTHER_DECISION]).await;
+    let writes_before = admin.writes().count;
+
+    let result = replaced(&engine).await;
+
+    assert_eq!(result["card_ids"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(admin.writes().count, writes_before + 1);
+    assert_eq!(
+        admin.writes().assignments.unwrap()["layers"]["instinct"],
+        OTHER_DECISION
+    );
+
+    let ReplacementWrite::Done(undone) = engine
+        .undo_model_replacement(result["undo_token"].as_str().unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the undo was refused");
+    };
+    assert_eq!(undone["withdrawn_card_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(admin.writes().count, writes_before + 2);
+    assert_eq!(
+        admin.writes().assignments.unwrap()["layers"]["instinct"],
+        DECISION
+    );
+}
+
+// Given two approved workflows whose proposals the host refuses, because it does not offer the
+//   destination as a decision model
+// When the owner replaces the model
+// Then both are listed only under `not_changed` as `proposal_refused`, never also as changed, no
+//   card is made, and the assignments still moved
+#[tokio::test]
+async fn a_workflow_whose_proposal_is_refused_is_not_reported_as_changed() {
+    let (_dir, engine, _admin) = approved_decision_home(&[DECISION]).await;
+
+    let result = replaced(&engine).await;
+
+    assert_eq!(result["changed"]["workflows"], json!([]), "{result}");
+    assert_eq!(
+        result["not_changed"],
+        json!([
+            {"workflow": "tri-a", "reason": "proposal_refused"},
+            {"workflow": "tri-b", "reason": "proposal_refused"}
+        ])
+    );
+    assert_eq!(result["card_ids"], json!([]));
+    assert_eq!(result["changed"]["roles"], json!(["layers.instinct"]));
+}
+
+// Given a replacement whose undo cannot withdraw its pending cards
+// When the owner undoes it
+// Then the restore is committed and the answer names the cards it could not withdraw, and the
+//   token is spent: a retry cannot run a second restore that would then conflict
+#[tokio::test]
+async fn an_undo_that_cannot_withdraw_a_card_spends_its_token_and_says_so() {
+    let (_dir, engine, _admin) = approved_decision_home(&[DECISION, OTHER_DECISION]).await;
+    let result = replaced(&engine).await;
+    let token = result["undo_token"].as_str().unwrap().to_owned();
+    engine
+        .store
+        .execute_batch_for_test(
+            "CREATE TRIGGER no_withdrawal BEFORE UPDATE OF state ON card
+             BEGIN SELECT RAISE(ABORT, 'cards are read only'); END;"
+                .into(),
+        )
+        .await;
+
+    let ReplacementWrite::Done(undone) = engine.undo_model_replacement(&token).await.unwrap()
+    else {
+        panic!("the undo was refused");
+    };
+
+    assert_eq!(undone["withdrawn_card_ids"], json!([]), "{undone}");
+    let mut failed: Vec<_> = undone["failed_card_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    failed.sort();
+    let mut made: Vec<_> = result["card_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    made.sort();
+    assert_eq!(failed, made);
+    assert!(matches!(
+        engine.undo_model_replacement(&token).await.unwrap(),
+        ReplacementWrite::Missing
+    ));
+}
+
+// Given two approved workflows on a model
+// When the owner replaces it by itself
+// Then it is refused as `same_model` and nothing is written or proposed
+#[tokio::test]
+async fn replacing_a_model_by_itself_is_refused_and_writes_nothing() {
+    let (_dir, engine, admin) = approved_decision_home(&[DECISION, OTHER_DECISION]).await;
+    let revision = engine.admin_state().unwrap().revision;
+    let writes = admin.writes().count;
+
+    let Err(EngineError::Invalid(errors)) = engine
+        .replace_model(DECISION, DECISION, None, revision)
+        .await
+    else {
+        panic!("replacing a model by itself was not refused as invalid");
+    };
+    assert_eq!(errors[0].code, "same_model");
+    assert_eq!(errors[0].path, "/to");
+    assert_eq!(admin.writes().count, writes);
+    assert_eq!(engine.admin_state().unwrap().revision, revision);
+    assert!(
+        engine
+            .cards(&assistant_api::web::CardQuery {
+                state: Some("pending".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}

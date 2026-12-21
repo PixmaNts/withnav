@@ -57,13 +57,23 @@ impl Store {
     }
 
     /// Withdraw a pending card whose run was cancelled.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn withdraw_card(&self, card_id: String) -> Result<bool, StoreError> {
+        self.withdraw_card_because(card_id, "run_cancelled").await
+    }
+
+    /// Withdraw a pending card, recording `reason` (one the withdrawal table accepts).
+    pub(crate) async fn withdraw_card_because(
+        &self,
+        card_id: String,
+        reason: &'static str,
+    ) -> Result<bool, StoreError> {
         self.write(move |tx| {
             Ok(tx.execute(
                 "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
                 [&card_id],
             )? == 1
-                && record_withdrawal(tx, &card_id, "run_cancelled")?)
+                && record_withdrawal(tx, &card_id, reason)?)
         })
         .await
     }

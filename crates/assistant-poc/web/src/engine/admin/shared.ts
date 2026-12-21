@@ -1,7 +1,9 @@
 import { plural } from "../../ui"
 import { EngineError } from "../api"
+import { CAPABILITIES } from "../admin-api"
 import type {
-  AdminAssignment, AdminModel, AdminProvider, AssignmentsDocument, CatalogueDocument, ModelDraft, ProviderDraft,
+  AdminAssignment, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
+  ProviderDraft,
 } from "../admin-api"
 
 /** The screens of the Administration sub-navigation, in the order the owner reads them. */
@@ -57,13 +59,42 @@ export function draftOf(provider: AdminProvider): ProviderDraft {
   }
 }
 
+/** What the owner reads next to a capability value. */
+export const SOURCE_LABEL: Record<CapabilitySource, string> = {
+  provider: "fournisseur", models_dev: "models.dev", owner: "saisi par vous", unknown: "inconnu",
+}
+
+/** Where one value of a draft comes from: no value is unknown, and a value nobody labelled was typed by the owner. */
+export function sourceOf(model: ModelDraft, key: CapabilityKey): CapabilitySource {
+  if (model[key] === undefined) return "unknown"
+  const source = model.capability_sources?.[key]
+  return source && source !== "unknown" ? source : "owner"
+}
+
+/** The draft of a value the owner set by hand: its source becomes the owner, and a cleared value leaves no source. */
+export function withCapability<K extends CapabilityKey>(model: ModelDraft, key: K, value: ModelDraft[K]): ModelDraft {
+  const sources = { ...model.capability_sources }
+  if (value === undefined) delete sources[key]
+  else sources[key] = "owner"
+  return { ...model, [key]: value, capability_sources: Object.keys(sources).length ? sources : undefined }
+}
+
 export function modelDraftOf(model: AdminModel): ModelDraft {
+  const known = model.capability_sources
+  // `supports_tools` is a plain flag in the state, so only its source tells "cannot call tools" from "nobody knows".
+  const toolsUnknown = known !== undefined && (known.supports_tools ?? "unknown") === "unknown"
+  const sources: CapabilitySources = {}
+  for (const key of CAPABILITIES) {
+    const source = known?.[key]
+    if (source && source !== "unknown" && !(key === "supports_tools" && toolsUnknown)) sources[key] = source
+  }
   return {
     provider: model.provider, model: model.model, label: model.label,
     api: model.api === "fim" ? "fim" : model.api === "systemone" ? "systemone" : "chat",
     context_window: model.context_window, max_input_tokens: model.max_input_tokens,
     max_message_tokens: model.max_message_tokens, max_output_tokens: model.max_output_tokens,
-    supports_tools: model.supports_tools,
+    supports_tools: toolsUnknown ? undefined : model.supports_tools,
+    capability_sources: Object.keys(sources).length ? sources : undefined,
     // Fields the form does not edit are carried through verbatim: a save never drops them.
     supports_parallel_tool_calls: model.supports_parallel_tool_calls, thinking: model.thinking,
     reasoning_history: model.reasoning_history,
@@ -72,6 +103,37 @@ export function modelDraftOf(model: AdminModel): ModelDraft {
     variants: Object.keys(model.variants).length ? model.variants : undefined,
   }
 }
+
+/**
+ * A model declared from what its provider announced, nothing more. A listing says "tools: no" for a model whose
+ * entry simply carries no capability (proxies announce bare ids), so only a positive flag is taken: the rest stays
+ * unknown rather than claiming the model cannot call tools. Each value taken is labelled as the provider's.
+ */
+export function declareDiscovered(provider: string, announced: AdminDiscoveredModel): ModelDraft {
+  const draft: ModelDraft = { provider, model: announced.id, api: "chat", enabled: true }
+  const sources: CapabilitySources = {}
+  if (announced.context_window !== undefined) { draft.context_window = announced.context_window; sources.context_window = "provider" }
+  if (announced.max_output_tokens !== undefined) { draft.max_output_tokens = announced.max_output_tokens; sources.max_output_tokens = "provider" }
+  if (announced.supports_tools) { draft.supports_tools = true; sources.supports_tools = "provider" }
+  if (Object.keys(sources).length) draft.capability_sources = sources
+  return draft
+}
+
+export const providerName = (providers: ProviderDraft[], id: string) => {
+  const provider = providers.find((entry) => entry.id.trim() === id.trim())
+  return provider?.label?.trim() || id.trim() || "(sans connexion)"
+}
+
+/** The group an id belongs to, by the engine's rule: before the first `/`, else before the first `-`, else the whole id. */
+export function prefixOf(id: string) {
+  const slash = id.indexOf("/")
+  if (slash > 0) return id.slice(0, slash)
+  const dash = id.indexOf("-")
+  return dash > 0 ? id.slice(0, dash) : id
+}
+
+/** A token count with plain spaces between thousands, the way the rest of the page writes numbers. */
+export const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ")
 
 /** The engine refuses a catalogue declaring more models than this (`MAX_MODELS`, assistant-core admin). */
 export const MAX_MODELS = 512

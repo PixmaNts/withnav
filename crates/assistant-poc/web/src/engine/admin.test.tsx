@@ -439,6 +439,8 @@ describe("Fournisseurs", () => {
       render(<Admin onSignedOut={signedOut} />)
       await screen.findByText("OmniRoute du homelab")
       fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
+      // The presets are not served here: the picker offers the blank form.
+      fireEvent.click(await screen.findByRole("button", { name: "Formulaire vide" }))
       saveCatalogue()
       expect(await screen.findByText("Identifiant requis : une connexion sans identifiant ne peut pas être enregistrée.")).toBeTruthy()
       expect(lastId().getAttribute("aria-invalid")).toBe("true")
@@ -450,6 +452,8 @@ describe("Fournisseurs", () => {
       render(<Admin onSignedOut={signedOut} />)
       await screen.findByText("OmniRoute du homelab")
       fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
+      // The presets are not served here: the picker offers the blank form.
+      fireEvent.click(await screen.findByRole("button", { name: "Formulaire vide" }))
       fireEvent.change(lastId(), { target: { value: "omniroute" } })
       saveCatalogue()
       expect((await screen.findAllByText(/Identifiant déjà utilisé par une autre connexion/)).length).toBe(2)

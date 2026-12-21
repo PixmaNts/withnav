@@ -21,6 +21,12 @@ export type AdminProvider = {
   models: number
 }
 
+/** Where one capability value comes from: what the provider announced, models.dev, the owner, or nobody (unknown). */
+export type CapabilitySource = "provider" | "models_dev" | "owner" | "unknown"
+export const CAPABILITIES = ["context_window", "max_output_tokens", "supports_tools", "images", "thinking"] as const
+export type CapabilityKey = (typeof CAPABILITIES)[number]
+export type CapabilitySources = Partial<Record<CapabilityKey, CapabilitySource>>
+
 export type AdminModel = {
   alias: string
   provider: string
@@ -43,7 +49,12 @@ export type AdminModel = {
   enabled: boolean
   provider_enabled: boolean
   used_by: string[]
+  /** Absent when the engine predates provenance: every present value then counts as typed by the owner. */
+  capability_sources?: CapabilitySources
 }
+
+/** A declared model its provider's last successful listing no longer announces. */
+export type AdminGoneModel = { alias: string; provider: string; model: string; used_by: string[] }
 
 export type AdminAssignment = { role: string; model: string; variant?: string }
 
@@ -62,10 +73,13 @@ export type AdminState = {
   import_problem: string | null
   last_change?: { revision: number; at: string; actor: string }
   files_in_sync: boolean
+  gone_models: AdminGoneModel[]
 }
 
 export type AdminDiscoveredModel = {
   id: string
+  /** The group the engine sorts the id into: before the first `/`, else before the first `-`, else the whole id. */
+  prefix: string
   context_window?: number
   max_output_tokens?: number
   supports_tools: boolean
@@ -79,6 +93,33 @@ export type AdminDiscovery = {
   status?: number
   error?: string
   models: AdminDiscoveredModel[]
+  /** When the snapshot was taken, ISO; absent on a failure. */
+  fetched_at?: string
+  /** Ids announced now and not in the previous snapshot; the first success reports every id. */
+  new: string[]
+  /** Ids of the previous snapshot no longer announced. */
+  gone: string[]
+}
+
+/** A ready-made provider configuration. An empty `base_url` asks the owner for the address. */
+export type AdminPreset = {
+  id: string
+  label: string
+  protocol: string
+  api: string
+  base_url: string
+  api_key_env?: string
+  catalog_format?: string
+  proxy: boolean
+}
+
+/** What models.dev offers for one alias; nothing of it is stored until the owner accepts it through the catalogue save. */
+export type AdminCapabilitySuggestion = {
+  context_window?: number
+  max_output_tokens?: number
+  supports_tools?: boolean
+  images?: boolean
+  thinking?: string
 }
 
 export type AdminConnectionTest = {
@@ -151,7 +192,8 @@ export type ModelDraft = {
   max_input_tokens?: number
   max_message_tokens?: number
   max_output_tokens?: number
-  supports_tools: boolean
+  /** Absent means unknown: it is never written as `false`, which would claim the model cannot call tools. */
+  supports_tools?: boolean
   supports_parallel_tool_calls?: boolean
   images?: boolean
   thinking?: string
@@ -159,6 +201,7 @@ export type ModelDraft = {
   variants?: Record<string, Record<string, unknown>>
   default_variant?: string
   enabled: boolean
+  capability_sources?: CapabilitySources
 }
 
 /** The catalogue document the screen sends: exactly what the engine validates. */
@@ -194,6 +237,19 @@ function provider(v: unknown): AdminProvider | null {
   }
 }
 
+const SOURCES: readonly string[] = ["provider", "models_dev", "owner", "unknown"]
+
+function capabilitySources(v: unknown): CapabilitySources | undefined {
+  const o = objectValue(v)
+  if (!o) return undefined
+  const sources: CapabilitySources = {}
+  for (const key of CAPABILITIES) {
+    const source = o[key]
+    if (typeof source === "string" && SOURCES.includes(source)) sources[key] = source as CapabilitySource
+  }
+  return sources
+}
+
 function model(v: unknown): AdminModel | null {
   const o = objectValue(v)
   if (!o || typeof o.alias !== "string") return null
@@ -206,8 +262,14 @@ function model(v: unknown): AdminModel | null {
     images: typeof o.images === "boolean" ? o.images : undefined,
     thinking: str(o.thinking), reasoning_history: str(o.reasoning_history),
     variants: objectValue(o.variants) as Record<string, Record<string, unknown>> | undefined ?? {}, default_variant: str(o.default_variant), enabled: o.enabled === true,
-    provider_enabled: o.provider_enabled === true, used_by: strings(o.used_by),
+    provider_enabled: o.provider_enabled === true, used_by: strings(o.used_by), capability_sources: capabilitySources(o.capability_sources),
   }
+}
+
+function goneModel(v: unknown): AdminGoneModel | null {
+  const o = objectValue(v)
+  if (!o || typeof o.alias !== "string") return null
+  return { alias: o.alias, provider: str(o.provider) ?? "", model: str(o.model) ?? "", used_by: strings(o.used_by) }
 }
 
 function assignment(v: unknown): AdminAssignment | null {
@@ -232,6 +294,7 @@ export function adminState(v: unknown): AdminState | null {
     import_problem: str(o.import_problem) || null,
     last_change: change && typeof change.revision === "number" ? { revision: change.revision, at: str(change.at) ?? "", actor: str(change.actor) ?? "" } : undefined,
     files_in_sync: o.files_in_sync !== false,
+    gone_models: (Array.isArray(o.gone_models) ? o.gone_models : []).map(goneModel).filter((g): g is AdminGoneModel => g !== null),
   }
 }
 
@@ -243,11 +306,39 @@ export function adminDiscovery(v: unknown): AdminDiscovery | null {
     const m = objectValue(entry)
     if (!m || typeof m.id !== "string") continue
     models.push({
-      id: m.id, context_window: num(m.context_window), max_output_tokens: num(m.max_output_tokens),
+      id: m.id, prefix: str(m.prefix) ?? m.id, context_window: num(m.context_window), max_output_tokens: num(m.max_output_tokens),
       supports_tools: m.supports_tools === true, effort_tiers: strings(m.effort_tiers), declared: m.declared === true,
     })
   }
-  return { provider: o.provider, ok: o.ok === true, status: num(o.status), error: str(o.error), models }
+  return {
+    provider: o.provider, ok: o.ok === true, status: num(o.status), error: str(o.error), models,
+    fetched_at: str(o.fetched_at), new: strings(o.new), gone: strings(o.gone),
+  }
+}
+
+export function adminPresets(v: unknown): AdminPreset[] | null {
+  if (!Array.isArray(v)) return null
+  const presets: AdminPreset[] = []
+  for (const entry of v) {
+    const o = objectValue(entry)
+    if (!o || typeof o.id !== "string") continue
+    presets.push({
+      id: o.id, label: str(o.label) ?? o.id, protocol: str(o.protocol) ?? "openai", api: str(o.api) ?? "chat", base_url: str(o.base_url) ?? "",
+      api_key_env: str(o.api_key_env), catalog_format: str(o.catalog_format), proxy: o.proxy === true,
+    })
+  }
+  return presets
+}
+
+export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
+  const o = objectValue(v)
+  if (!o) return null
+  const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined)
+  const suggestion: AdminCapabilitySuggestion = {
+    context_window: num(o.context_window), max_output_tokens: num(o.max_output_tokens), supports_tools: flag(o.supports_tools),
+    images: flag(o.images), thinking: str(o.thinking),
+  }
+  return suggestion
 }
 
 export function adminTest(v: unknown): AdminConnectionTest | null {
@@ -429,6 +520,20 @@ export async function clearAdminKey(provider: string): Promise<void> {
 export async function discoverModels(provider: string): Promise<AdminDiscovery> {
   const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`))
   if (discovery) return discovery
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** The provider presets the engine knows: a starting point for a new connection, never a new wire protocol. */
+export async function getPresets(): Promise<AdminPreset[]> {
+  const presets = adminPresets(await readAdmin("/api/v1/admin/presets"))
+  if (presets) return presets
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** What models.dev knows of one alias. Writes nothing: the owner accepts it through the catalogue save. */
+export async function suggestCapabilities(alias: string): Promise<AdminCapabilitySuggestion> {
+  const suggestion = adminSuggestion(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/capability-suggestion`))
+  if (suggestion) return suggestion
   throw new EngineError(200, "réponse illisible")
 }
 

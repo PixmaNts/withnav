@@ -8,9 +8,13 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Facts, Pill } from "../../ui"
 import { EngineError } from "../api"
-import { modelUsage, type AdminModel, type AdminModelUsage, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
-import { EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
-import { API_LABEL, aliasFor, consumerOf, explain, roleLabel } from "./shared"
+import {
+  modelUsage, suggestCapabilities, type AdminCapabilitySuggestion, type AdminGoneModel, type AdminModel, type AdminModelUsage, type AdminState, type CapabilityKey,
+  type ModelDraft, type ProviderDraft,
+} from "../admin-api"
+import { Discover } from "./discover"
+import { Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
+import { API_LABEL, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
 
 export type ModelsProps = {
   models: ModelDraft[]
@@ -28,12 +32,15 @@ export type ModelsProps = {
   goRoles: () => void
   goProviders: () => void
   onAdd: () => void
+  /** Saves the catalogue with this model list, for a change the owner has just accepted and that must not wait for the save bar. */
+  saveNow: (models: ModelDraft[]) => void
 }
 
-const providerName = (providers: ProviderDraft[], id: string) => {
-  const provider = providers.find((entry) => entry.id.trim() === id.trim())
-  return provider?.label?.trim() || id.trim() || "(sans connexion)"
-}
+const PROPOSAL_LABEL: [CapabilityKey, string][] = [
+  ["context_window", "Contexte"], ["max_output_tokens", "Sortie max"], ["supports_tools", "Outils"], ["images", "Images"], ["thinking", "Raisonnement"],
+]
+
+const proposed = (value: unknown) => (typeof value === "number" ? thousands(value) : typeof value === "boolean" ? (value ? "oui" : "non") : String(value))
 
 /** Who names the model today, by the service's own account of the saved catalogue. */
 const usersOf = (state: AdminState, draft: ModelDraft): { saved: AdminModel | undefined; users: string[] } => {
@@ -44,6 +51,23 @@ const usersOf = (state: AdminState, draft: ModelDraft): { saved: AdminModel | un
 export function ModelsScreen(props: ModelsProps) {
   const { models, providers, state, busy, selected, setSelected, replace, problems, filter, setFilter, notify, onAdd } = props
   const current = selected !== null ? models[selected] : undefined
+  const [tab, setTab] = useState<"list" | "discover">("list")
+  const [discoverSeen, setDiscoverSeen] = useState(false)
+  // « Garder quand même » is an acknowledgement of this page only: nothing is written and a reload shows the alert again.
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
+  const goneByAlias = new Map(state.gone_models.map((entry) => [entry.alias, entry]))
+  const goneUsed = state.gone_models.filter((entry) => entry.used_by.length > 0)
+  const alarming = goneUsed.filter((entry) => !kept.has(entry.alias))
+  const acknowledged = goneUsed.filter((entry) => kept.has(entry.alias))
+  const open = (tabId: "list" | "discover") => { setTab(tabId); if (tabId === "discover") setDiscoverSeen(true) }
+  const showRow = (entry: AdminGoneModel) => {
+    const at = models.findIndex((model) => aliasFor(model.provider, model.model) === entry.alias)
+    open("list")
+    if (at >= 0) {
+      setFilter("")
+      setSelected(at)
+    }
+  }
   const rows = models.map((model, index) => ({ model, index })).filter(({ model }) => !filter || model.provider.trim() === filter)
 
   const toggle = (index: number, enabled: boolean) => {
@@ -62,14 +86,43 @@ export function ModelsScreen(props: ModelsProps) {
       <PageHead title="Modèles"
         sub="Les modèles que l’assistant a le droit d’utiliser. Déclarez-les ici ou importez ceux qu’un fournisseur annonce, puis donnez-leur un rôle."
         action={<Button size="sm" data-action="add-model" disabled={busy || providers.length === 0} onClick={onAdd}><PlusIcon aria-hidden />Déclarer un modèle</Button>} />
-      {models.length === 0 ? (
+      {alarming.length > 0 && (
+        <Banner tone="bad" data-section="gone-alert"
+          title={alarming.length === 1
+            ? `Un modèle a disparu de ${providerName(providers, alarming[0].provider)} mais reste utilisé.`
+            : `${alarming.length} modèles ont disparu de leur fournisseur mais restent utilisés.`}
+          actions={<Button size="sm" variant="outline" onClick={() => showRow(alarming[0])}>Voir la ligne</Button>}>
+          {alarming.map((entry) => `${entry.alias} (${entry.model}) — ${entry.used_by.map((used) => consumerOf(used).label).join(", ")}.`).join(" ")} Leurs appels échoueront.
+        </Banner>
+      )}
+      {acknowledged.length > 0 && (
+        <Banner tone="warn" role="group" data-section="gone-kept" title={`${acknowledged.map((entry) => entry.model).join(", ")} ${acknowledged.length === 1 ? "est gardé malgré sa disparition." : "sont gardés malgré leur disparition."}`}>
+          Les appels de {[...new Set(acknowledged.flatMap((entry) => entry.used_by.map((used) => consumerOf(used).label)))].join(", ")} échoueront tant que {[...new Set(acknowledged.map((entry) => providerName(providers, entry.provider)))].join(", ")} ne le propose plus.
+        </Banner>
+      )}
+      <div role="tablist" aria-label="Vues" className="flex gap-1 overflow-x-auto border-b">
+        {([["list", "Utilisables par l’assistant", models.length], ["discover", "Découvrir", null]] as const).map(([id, label, count]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} data-action={`models-tab-${id}`} onClick={() => open(id)}
+            className={cn("-mb-px inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 border-0 border-b-2 border-transparent bg-transparent px-3 text-muted-foreground pointer-coarse:min-h-11", tab === id && "border-primary font-medium text-foreground")}>
+            {count === null ? label : `${label} · ${count}`}
+          </button>
+        ))}
+      </div>
+      {discoverSeen && (
+        <div hidden={tab !== "discover"} role="tabpanel" aria-label="Découvrir">
+          <Discover models={models} providers={providers} state={state} busy={busy} initialProvider={filter} replace={replace} notify={notify}
+            onSignedOut={props.onSignedOut} goRoles={props.goRoles} goProviders={props.goProviders}
+            seeSelection={(providerId) => { setFilter(providerId); open("list") }} />
+        </div>
+      )}
+      {tab !== "list" ? null : models.length === 0 ? (
         <EmptyState icon={<CubeIcon aria-hidden />} title="Aucun modèle" data-section="models-empty"
           actions={providers.length === 0
             ? <Button size="sm" onClick={props.goProviders}>Ajouter un fournisseur</Button>
             : <Button size="sm" disabled={busy} onClick={onAdd}><PlusIcon aria-hidden />Déclarer un modèle</Button>}>
           {providers.length === 0
             ? "Ajoutez d’abord un fournisseur : ses modèles pourront être déclarés ici."
-            : "Déclarez un modèle ou importez ceux qu’un fournisseur annonce (Fournisseurs › Modifier › Tester et lister les modèles)."}
+            : "Déclarez un modèle ou choisissez-en parmi ceux qu’un fournisseur annonce (onglet Découvrir)."}
         </EmptyState>
       ) : (
         <>
@@ -94,9 +147,13 @@ export function ModelsScreen(props: ModelsProps) {
                   const { users } = usersOf(state, model)
                   const isCurrent = selected === index
                   const problem = problems[index]
+                  const gone = goneByAlias.get(alias)
+                  const goneUsed = gone !== undefined && gone.used_by.length > 0
+                  const goneTone = !gone ? undefined : goneUsed && !kept.has(alias) ? "bad" : "warn"
                   return (
-                    <li key={index} data-model={alias} data-current={isCurrent ? "true" : undefined}
-                      className={cn("flex flex-col", isCurrent && "bg-tint", problem && !isCurrent && "bg-destructive/6 shadow-[inset_3px_0_0_var(--destructive)]")}>
+                    <li key={index} data-model={alias} data-current={isCurrent ? "true" : undefined} data-tone={goneTone}
+                      className={cn("flex flex-col", isCurrent && "bg-tint", (problem || goneTone === "bad") && !isCurrent && "bg-destructive/6 shadow-[inset_3px_0_0_var(--destructive)]",
+                        goneTone === "warn" && !isCurrent && "shadow-[inset_3px_0_0_var(--warn)]")}>
                       <div className="flex items-center gap-3 pr-3.5">
                         <button type="button" aria-current={isCurrent ? "true" : undefined} data-action="select-model" onClick={() => setSelected(isCurrent ? null : index)}
                           className={cn("grid min-w-0 flex-1 cursor-pointer grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-0.5 bg-transparent px-3.5 py-2.5 text-left text-foreground hover:bg-foreground/4 @2xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] pointer-coarse:min-h-11", !model.enabled && "opacity-60")}>
@@ -107,12 +164,24 @@ export function ModelsScreen(props: ModelsProps) {
                             </span>
                           </span>
                           <span className="truncate text-meta text-muted-foreground @2xl:self-center" title={users.join(", ")}>
-                            {users.length ? users.join(" · ") : "Inutilisé"}
+                            {gone && <Pill tone={goneTone} className="mr-1.5">Disparu</Pill>}{users.length ? users.join(" · ") : "Inutilisé"}
                           </span>
                         </button>
                         <Switch checked={model.enabled} onCheckedChange={(on) => toggle(index, on === true)} aria-label={`Modèle ${alias} activé`} data-action="toggle-model" />
                       </div>
                       {problem && !isCurrent && <div className="px-3.5 pb-2.5"><FieldError id={`model-row-problem-${index}`}>{problem}</FieldError></div>}
+                      {gone && (
+                        <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 pb-2.5 text-meta", goneTone === "bad" ? "text-destructive" : "text-warn")}>
+                          <span className="min-w-0 flex-[1_1_14rem]">
+                            {!goneUsed
+                              ? `Disparu de ${providerName(providers, gone.provider)}, plus utilisé.`
+                              : goneTone === "bad"
+                                ? <>Disparu — encore utilisé par : <ConsumerLinks entries={gone.used_by} goRoles={props.goRoles} />.</>
+                                : <>Disparu — gardé à votre demande. Utilisé par <ConsumerLinks entries={gone.used_by} goRoles={props.goRoles} /> ; les appels échouent.</>}
+                          </span>
+                          {goneTone === "bad" && <Button size="sm" variant="outline" onClick={() => setKept(new Set([...kept, alias]))}>Garder quand même</Button>}
+                        </div>
+                      )}
                     </li>
                   )
                 })}
@@ -132,7 +201,7 @@ export function ModelsScreen(props: ModelsProps) {
   )
 }
 
-function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles }: ModelsProps & { index: number; model: ModelDraft }) {
+function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, saveNow }: ModelsProps & { index: number; model: ModelDraft }) {
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
   const [reading, setReading] = useState(false)
   const alias = aliasFor(model.provider, model.model)
@@ -141,6 +210,62 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   const problem = problems[index]
   const variants = Object.keys(model.variants ?? {})
   const update = (patch: Partial<ModelDraft>) => replace(models.map((entry, at) => (at === index ? { ...entry, ...patch } : entry)))
+  const setCapability = <K extends CapabilityKey>(key: K, value: ModelDraft[K]) => replace(models.map((entry, at) => (at === index ? withCapability(entry, key, value) : entry)))
+
+  // A value with no source is one nobody gave: the page says so and never fills it in by guessing.
+  const editable = ["context_window", "max_output_tokens", "supports_tools", "images"] as const
+  const missing = [...editable, "thinking" as const].filter((key) => sourceOf(model, key) === "unknown")
+  const proxied = providers.find((provider) => provider.id.trim() === model.provider.trim())?.catalog_format !== undefined
+  const [proposal, setProposal] = useState<AdminCapabilitySuggestion | null>(null)
+  const [looking, setLooking] = useState(false)
+  const [lookupNote, setLookupNote] = useState<string | null>(null)
+
+  // The owner types into the first value nobody gave: the source of what they enter becomes theirs.
+  const complete = () => {
+    const first = missing.find((key) => key !== "thinking")
+    const target = first === "context_window" ? `model-context-${index}` : first === "max_output_tokens" ? `model-output-${index}` : first ? `model-${first}-${index}` : null
+    if (target) document.getElementById(target)?.focus()
+  }
+
+  const lookup = async () => {
+    setLooking(true)
+    setProposal(null)
+    setLookupNote(null)
+    try {
+      const found = await suggestCapabilities(alias)
+      // Only what is still unknown is proposed: a value the provider or the owner gave is never replaced by a lookup.
+      const fresh: AdminCapabilitySuggestion = {}
+      for (const key of missing) if (found[key] !== undefined) Object.assign(fresh, { [key]: found[key] })
+      if (Object.keys(fresh).length === 0) setLookupNote("models.dev n’apporte rien de plus que ce qui est déjà renseigné.")
+      else setProposal(fresh)
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) onSignedOut()
+      else if (error instanceof EngineError && error.status === 404) setLookupNote("models.dev ne connaît pas cet identifiant : rien n’est proposé.")
+      else if (error instanceof EngineError && (error.status === 503 || error.unknown)) setLookupNote("models.dev est injoignable pour le moment : réessayez plus tard.")
+      else setLookupNote(explain(error).text)
+    } finally {
+      setLooking(false)
+    }
+  }
+
+  // Accepting is the only moment a proposal becomes data, and it goes through the same save as any catalogue change.
+  const accept = () => {
+    if (!proposal) return
+    const accepted = (entry: ModelDraft): ModelDraft => {
+      const sources = { ...entry.capability_sources }
+      const patch: Partial<ModelDraft> = {}
+      for (const [key, value] of Object.entries(proposal) as [CapabilityKey, never][]) {
+        if (value === undefined) continue
+        Object.assign(patch, { [key]: value })
+        sources[key] = "models_dev"
+      }
+      return { ...entry, ...patch, capability_sources: sources }
+    }
+    const next = models.map((entry, at) => (at === index ? accepted(entry) : entry))
+    setProposal(null)
+    replace(next)
+    saveNow(next)
+  }
 
   const readUsage = async () => {
     setReading(true)
@@ -202,27 +327,63 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           {variants.map((variant) => <option key={variant} value={variant}>{variant}</option>)}
         </select>
       </Field>
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2" data-section="model-capabilities">
         <span className="font-medium">Capacités</span>
         <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2.5">
-          <Field>
-            <FieldLabel htmlFor={`model-context-${index}`}>Contexte</FieldLabel>
+          <Field data-capability="context_window">
+            <div className="flex flex-wrap items-center justify-between gap-1"><FieldLabel htmlFor={`model-context-${index}`}>Contexte</FieldLabel><Source source={sourceOf(model, "context_window")} /></div>
             <Input id={`model-context-${index}`} type="number" value={model.context_window === undefined ? "" : String(model.context_window)}
-              onChange={(event: { target: { value: string } }) => update({ context_window: event.target.value ? Number(event.target.value) : undefined })} />
+              onChange={(event: { target: { value: string } }) => setCapability("context_window", event.target.value ? Number(event.target.value) : undefined)} />
           </Field>
-          <Field>
-            <FieldLabel htmlFor={`model-output-${index}`}>Sortie max</FieldLabel>
+          <Field data-capability="max_output_tokens">
+            <div className="flex flex-wrap items-center justify-between gap-1"><FieldLabel htmlFor={`model-output-${index}`}>Sortie max</FieldLabel><Source source={sourceOf(model, "max_output_tokens")} /></div>
             <Input id={`model-output-${index}`} type="number" value={model.max_output_tokens === undefined ? "" : String(model.max_output_tokens)}
-              onChange={(event: { target: { value: string } }) => update({ max_output_tokens: event.target.value ? Number(event.target.value) : undefined })} />
+              onChange={(event: { target: { value: string } }) => setCapability("max_output_tokens", event.target.value ? Number(event.target.value) : undefined)} />
           </Field>
         </div>
-        <label className="flex items-center gap-2 py-1 pointer-coarse:min-h-11">
-          <input type="checkbox" checked={model.supports_tools} onChange={(event) => update({ supports_tools: event.target.checked })} />Outils
-        </label>
-        <Facts rows={[
-          ["Images", model.images === undefined ? "non précisé" : model.images ? "oui" : "non"],
-          ["Raisonnement", model.thinking ?? "non précisé"],
-        ]} />
+        {([["supports_tools", "Outils"], ["images", "Images"]] as const).map(([key, label]) => (
+          <div key={key} data-capability={key} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <label className="flex items-center gap-2 py-1 pointer-coarse:min-h-11">
+              <input id={`model-${key}-${index}`} type="checkbox" checked={model[key] === true} onChange={(event) => setCapability(key, event.target.checked)} />{label}
+            </label>
+            <Source source={sourceOf(model, key)} />
+          </div>
+        ))}
+        <div data-capability="thinking" className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span>Raisonnement <span className="text-muted-foreground">{model.thinking ?? "non précisé"}</span></span>
+          <Source source={sourceOf(model, "thinking")} />
+        </div>
+        {missing.length > 0 && (
+          <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-2.5" data-section="capability-unknown">
+            {proxied && (
+              <p className="m-0 text-meta text-muted-foreground">
+                Derrière un proxy, l’identifiant est un alias : il est impossible de savoir quel modèle il cache, donc rien n’est deviné.
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={complete}>Compléter</Button>
+              <Button size="sm" variant="outline" disabled={busy || looking || !saved} data-action="lookup-models-dev" onClick={() => void lookup()}>
+                {looking ? "Recherche…" : "Chercher sur models.dev"}
+              </Button>
+            </div>
+            {!saved && <p className="m-0 text-meta text-muted-foreground">Enregistrez d’abord ce modèle : models.dev est interrogé sur un modèle existant.</p>}
+            {lookupNote && <p className="m-0 text-meta text-muted-foreground" role="status">{lookupNote}</p>}
+          </div>
+        )}
+        {proposal && (
+          <section aria-label="Proposition de models.dev" data-section="capability-proposal" className="flex flex-col gap-2 rounded-lg border border-info/40 bg-info/6 p-2.5">
+            <p className="m-0 text-meta text-muted-foreground">models.dev propose ces valeurs. Rien n’est enregistré tant que vous n’avez pas accepté.</p>
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {PROPOSAL_LABEL.filter(([key]) => proposal[key] !== undefined).map(([key, label]) => (
+                <li key={key} className="flex flex-wrap gap-x-2"><span className="text-muted-foreground">{label}</span><b className="font-medium">{proposed(proposal[key])}</b></li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={busy} onClick={accept}>Accepter</Button>
+              <Button size="sm" variant="ghost" onClick={() => setProposal(null)}>Ignorer</Button>
+            </div>
+          </section>
+        )}
       </div>
       <div className="flex flex-col gap-1.5" data-section="model-used-by">
         <span className="font-medium">Utilisé par</span>

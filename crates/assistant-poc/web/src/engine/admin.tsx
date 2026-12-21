@@ -150,13 +150,14 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
 
   const conflictRefusal = "Rien n’a été enregistré : rechargez d’abord, les réglages ont changé ailleurs."
 
-  const saveCatalogue = async () => {
+  /** `drafts` is the model list to send when the caller has just changed it and the state has not caught up yet. */
+  const saveCatalogue = async (drafts: ModelDraft[] = models) => {
     if (!state || busy) return
     if (conflict) {
       notify({ tone: "bad", text: conflictRefusal })
       return
     }
-    const problems = catalogueProblems(providers, models)
+    const problems = catalogueProblems(providers, drafts)
     if (hasProblems(problems)) {
       setShowProblems(true)
       const count = Object.keys(problems.providers).length + Object.keys(problems.models).length
@@ -176,7 +177,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed, importConfirmed)
+      const next = await writeCatalogue(state.revision, catalogueOf(providers, drafts), redirectConfirmed, importConfirmed)
       adopt(next, "catalogue")
       notify({ tone: "ok", text: "Enregistré : les fichiers du service sont à jour, la prochaine session et le prochain run en tiennent compte." })
     } catch (error) {
@@ -250,8 +251,10 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const missingKeys = state.providers.filter((provider) => provider.enabled && provider.credential === "missing").length
   const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
     + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
+  const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
   const badges: Partial<Record<Screen, { count: number; tone: "bad" | "warn"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
+    models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
     roles: unusable > 0 ? { count: unusable, tone: "bad", what: "modèle indisponible" } : undefined,
   }
   const edited: Partial<Record<Screen, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
@@ -321,8 +324,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               redirectConfirmed={redirectConfirmed} confirmRedirect={setRedirectConfirmed}
               problems={problems.providers} fieldErrors={fieldErrors}
               showModels={(id) => { setModelFilter(id); setSelectedModel(null); go("models") }}
-              onAdd={() => {
-                editProviders([...providers, { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }])
+              onAdd={(draft) => {
+                editProviders([...providers, draft])
                 setOpenProvider(providers.length)
               }}
             />
@@ -330,11 +333,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("models", (
             <ModelsScreen
               models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel}
-              replace={editModels} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
+              replace={editModels} saveNow={(next) => void saveCatalogue(next)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
               goRoles={() => go("roles")} goProviders={() => go("providers")}
               onAdd={() => {
                 const provider = modelFilter || providers[0]?.id.trim() || ""
-                editModels([...models, { provider, model: "", api: "chat", supports_tools: false, enabled: true }])
+                editModels([...models, { provider, model: "", api: "chat", enabled: true }])
                 setSelectedModel(models.length)
               }}
             />

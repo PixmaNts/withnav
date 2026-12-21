@@ -4,6 +4,8 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { H1 } from "../../ui"
+import type { CapabilitySource } from "../admin-api"
+import { SOURCE_LABEL, consumerOf } from "./shared"
 
 /** The class of every native select of the Administration: the same height and border as an input, 44 px on touch. */
 export const SELECT = "h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm pointer-coarse:h-11 pointer-coarse:text-base"
@@ -157,5 +159,36 @@ export function Group({ title, help, children, ...rest }: { title: string; help?
       </header>
       <div className="flex flex-col divide-y">{children}</div>
     </section>
+  )
+}
+
+const SOURCE_TONE: Record<CapabilitySource, string> = {
+  provider: "bg-muted text-muted-foreground",
+  models_dev: "bg-muted text-muted-foreground",
+  owner: "bg-tint text-info",
+  unknown: "border border-dashed text-muted-foreground",
+}
+
+/** Where a capability value comes from, as a small badge. An unknown value is drawn dashed: nothing backs it. */
+export function Source({ source }: { source: CapabilitySource }) {
+  return <span data-source={source} className={cn("inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-meta whitespace-nowrap", SOURCE_TONE[source])}>{SOURCE_LABEL[source]}</span>
+}
+
+/** The roles, personas and workflows that name a model, each a link to where it is edited. */
+export function ConsumerLinks({ entries, goRoles }: { entries: string[]; goRoles: () => void }) {
+  return (
+    <>
+      {entries.map((entry, at) => {
+        const consumer = consumerOf(entry)
+        return (
+          <span key={entry}>
+            {at > 0 && ", "}
+            {consumer.kind === "role"
+              ? <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline" onClick={goRoles}>{consumer.label}</button>
+              : <a className="text-info no-underline hover:underline" href={`#${consumer.kind === "persona" ? "personas" : "workflows"}/${encodeURIComponent(consumer.name)}`}>{consumer.label}</a>}
+          </span>
+        )
+      })}
+    </>
   )
 }

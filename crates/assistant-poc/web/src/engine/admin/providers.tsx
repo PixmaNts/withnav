@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { CaretRightIcon, CopySimpleIcon, KeyIcon, MinusIcon, PlugIcon, PlugsConnectedIcon, PlusIcon, SpinnerGapIcon, TrashIcon, CheckIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -8,11 +8,11 @@ import { Switch } from "@/components/ui/switch"
 import { Callout, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import {
-  clearAdminKey, discoverModels, getAdmin, storeAdminKey, testConnection,
-  type AdminConnectionTest, type AdminDiscoveredModel, type AdminDiscovery, type AdminProvider, type AdminState, type ModelDraft, type ProviderDraft,
+  clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection,
+  type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminProvider, type AdminState, type ModelDraft, type ProviderDraft,
 } from "../admin-api"
 import { EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
-import { CREDENTIAL, MAX_MODELS, consumerOf, explain, redirectsCredential } from "./shared"
+import { CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
 export type TestRun = { result: AdminConnectionTest; at: number }
@@ -49,19 +49,95 @@ export type ProvidersProps = {
   problems: Record<number, string>
   fieldErrors: Record<string, string>
   showModels: (providerId: string) => void
-  onAdd: () => void
+  /** Adds this connection to the draft and opens its editor. */
+  onAdd: (draft: ProviderDraft) => void
 }
 
+const BLANK: ProviderDraft = { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }
+
+const PROTOCOL: Record<string, string> = { anthropic: "Anthropic", gemini: "Gemini" }
+
+/** The draft a preset fills in: its address and key variable, and the proxy catalogue format when it has one. `custom` stays blank. */
+function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): ProviderDraft {
+  if (preset.id === "custom") return { ...BLANK }
+  let id = preset.id
+  for (let n = 2; taken.has(id); n += 1) id = `${preset.id}-${n}`
+  return {
+    ...BLANK, id, label: preset.label, base_url: preset.base_url,
+    api_key_env: preset.api_key_env || undefined,
+    // Only the proxy catalogue format exists in the engine: the other values presets carry describe the vendor, not a setting.
+    catalog_format: preset.catalog_format === "omniroute" ? "omniroute" : undefined,
+  }
+}
+
+type Picker = { status: "loading" | "ready" | "failed"; presets: AdminPreset[] }
+
 export function ProvidersScreen(props: ProvidersProps) {
-  const { providers, onAdd } = props
+  const { providers, onSignedOut } = props
+  const [picker, setPicker] = useState<Picker | null>(null)
+  const presets = useRef<AdminPreset[] | null>(null)
+
+  const onAdd = async () => {
+    setPicker({ status: presets.current ? "ready" : "loading", presets: presets.current ?? [] })
+    if (presets.current) return
+    try {
+      presets.current = await getPresets()
+      setPicker((current) => current && { status: "ready", presets: presets.current ?? [] })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) onSignedOut()
+      else setPicker((current) => current && { status: "failed", presets: [] })
+    }
+  }
+  const add = (draft: ProviderDraft) => {
+    setPicker(null)
+    props.onAdd(draft)
+  }
   return (
     <div className="flex flex-col gap-4" data-screen-panel="providers">
       <PageHead title="Fournisseurs"
         sub="Les connexions aux API de modèles. Une clé est écrite une fois dans le fichier privé du foyer, jamais dans la configuration, et n’est jamais réaffichée."
-        action={<Button size="sm" data-action="add-provider" disabled={props.busy} onClick={onAdd}><PlusIcon aria-hidden />Ajouter un fournisseur</Button>} />
+        action={<Button size="sm" data-action="add-provider" disabled={props.busy} onClick={() => void onAdd()}><PlusIcon aria-hidden />Ajouter un fournisseur</Button>} />
+      {picker && (
+        <section aria-label="Choisir un fournisseur" data-section="provider-presets" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+          <div className="flex flex-wrap items-start gap-2">
+            <div className="min-w-0 flex-[1_1_16rem]">
+              <h2 className="m-0 text-lead font-semibold">Ajouter un fournisseur</h2>
+              <p className="m-0 text-meta text-muted-foreground">
+                Partez d’un modèle de configuration : l’adresse et le nom de la variable de clé sont préremplis, vous pourrez tout modifier.
+                L’assistant parle le protocole compatible OpenAI ; un modèle de configuration ne lui en apprend pas d’autre.
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => setPicker(null)}>Annuler</Button>
+          </div>
+          {picker.status === "loading" && <p className="m-0 text-muted-foreground" role="status">Lecture des modèles de configuration…</p>}
+          {picker.status === "failed" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="m-0 min-w-0 flex-[1_1_16rem] text-muted-foreground">Les modèles de configuration n’ont pas pu être lus. Vous pouvez remplir le formulaire à la main.</p>
+              <Button size="sm" variant="outline" onClick={() => add({ ...BLANK })}>Formulaire vide</Button>
+            </div>
+          )}
+          {picker.status === "ready" && (
+            <ul className="m-0 grid list-none grid-cols-[minmax(0,1fr)] gap-2 p-0 @lg:grid-cols-[repeat(2,minmax(0,1fr))]">
+              {picker.presets.map((preset) => (
+                <li key={preset.id} className="min-w-0">
+                  <button type="button" data-preset={preset.id} onClick={() => add(draftOfPreset(preset, new Set(providers.map((provider) => provider.id.trim()))))}
+                    className="flex h-full w-full min-w-0 cursor-pointer flex-col items-start gap-1 rounded-lg border bg-background p-3 text-left hover:bg-tint">
+                    <span className="font-medium">{preset.label}</span>
+                    <span className="max-w-full font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{preset.base_url || "adresse à saisir"}</span>
+                    {preset.proxy && <Pill>Proxy</Pill>}
+                    {preset.protocol !== "openai" && (
+                      <Pill tone="warn">Protocole natif {PROTOCOL[preset.protocol] ?? preset.protocol}</Pill>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       {providers.length === 0 ? (
         <EmptyState icon={<PlugIcon aria-hidden />} title="Aucun fournisseur"
-          actions={<Button size="sm" disabled={props.busy} onClick={onAdd}><PlusIcon aria-hidden />Ajouter un fournisseur</Button>}>
+          actions={<Button size="sm" disabled={props.busy} onClick={() => void onAdd()}><PlusIcon aria-hidden />Ajouter un fournisseur</Button>}>
           L’assistant ne peut parler à aucun modèle. Ajoutez une connexion : son URL, sa clé, puis ses modèles.
         </EmptyState>
       ) : (
@@ -246,11 +322,7 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
       notify({ tone: "bad", text: `Cet ajout dépasserait la limite de ${MAX_MODELS} modèles (${models.length} déclarés, ${chosen.length} sélectionnés) : désélectionnez-en ou retirez des modèles. Rien n’a été ajouté.` })
       return
     }
-    const added: ModelDraft[] = chosen.map((model: AdminDiscoveredModel) => ({
-      provider: id, model: model.id, api: "chat",
-      context_window: model.context_window, max_output_tokens: model.max_output_tokens,
-      supports_tools: model.supports_tools, enabled: true,
-    }))
+    const added: ModelDraft[] = chosen.map((model: AdminDiscoveredModel) => declareDiscovered(id, model))
     // The same array the model list renders, so the additions are visible on the Modèles screen.
     replaceModels([...models, ...added])
     setSelected(new Set())

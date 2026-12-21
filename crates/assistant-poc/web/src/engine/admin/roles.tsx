@@ -45,7 +45,12 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
   )
   const decisionAliases = layerAliases.instinct
   const variantsOf = (alias: string) => Object.keys(state.models.find((model) => model.alias === alias)?.variants ?? {})
-  const problemOf = (alias: string) => modelProblem(state.models, alias)
+  // A model its provider no longer announces fails at its next call even though the catalogue still declares it.
+  const goneProblem = (alias: string) => {
+    const gone = state.gone_models.find((entry) => entry.alias === alias)
+    return gone ? `Disparu de ${state.providers.find((provider) => provider.id === gone.provider)?.label?.trim() || gone.provider}` : null
+  }
+  const problemOf = (alias: string) => modelProblem(state.models, alias) ?? goneProblem(alias)
   const used = useMemo(() => new Set([...agents, ...layers].map((assignment) => assignment.model)), [agents, layers])
   const [newRole, setNewRole] = useState("")
   const [newModel, setNewModel] = useState("")

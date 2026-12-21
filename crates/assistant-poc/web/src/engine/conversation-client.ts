@@ -120,6 +120,17 @@ export const personaTools = (persona: string, onUnauthorized: () => void, conver
     `${personaPath(persona)}/tools${conversation ? `?conversation=${encodeURIComponent(conversation)}` : ""}`,
   )
 
+/**
+ * One workflow tool a persona's model receives (`GET .../workflow-tools`, owner only): `pinned` is one workflow as a
+ * direct tool (`name` is `mcp__Workflow__<id>` and `workflow` the real id), `search` and `call` are the two generic
+ * tools. These are in no persona definition, so `personaTools` never lists them. Informational: pinning grants nothing.
+ */
+export type WorkflowTool = { name: string; kind: "pinned" | "search" | "call" | (string & {}); workflow?: string; description: string }
+
+/** The workflow tools `persona`'s model receives in a conversation started now; `[]` when it may call no workflow. */
+export const personaWorkflowTools = (persona: string, onUnauthorized: () => void) =>
+  request<{ persona: string; tools: WorkflowTool[] }>(onUnauthorized, "GET", `${personaPath(persona)}/workflow-tools`).then((b) => b.tools)
+
 /** One native tool of a group, as the definition grants it to the persona; `reason` says why it cannot be granted. */
 export type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
 /** A native tool group: `whole` grants every member, later ones included; `whole_allowed` whether this persona may. */

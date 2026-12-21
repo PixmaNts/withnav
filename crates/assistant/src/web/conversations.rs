@@ -369,6 +369,40 @@ pub(super) async fn tools(
     .into_response()
 }
 
+/// `GET /api/v1/personas/{persona}/workflow-tools` (owner only): the workflow tools the persona's
+/// model receives in a conversation started now, read from the engine's approved workflows: its
+/// pinned workflows as direct tools, then `workflow_search` and `workflow_call`; an empty list when
+/// it may call no workflow. The persona's definition does not list them, so `.../tools` never
+/// shows them. Informational only: each call is checked again against the engine's execute
+/// grant. Reads no conversation and starts no turn.
+pub(super) async fn workflow_tools(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<String>,
+) -> Response {
+    try_response!(owner(caller));
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    let engine = state.engine.clone();
+    let id = chat.persona.id().to_owned();
+    let callable = tokio::task::spawn_blocking(move || engine.callable_workflows(&id)).await;
+    match callable {
+        Ok(Ok(callable)) => Json(serde_json::json!({
+            "persona": chat.persona.id(),
+            "tools": crate::workflow_tools::offered(&callable),
+        }))
+        .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, persona = chat.persona.id(), "callable workflows unreadable");
+            problem::internal()
+        }
+        Err(error) => {
+            tracing::error!(%error, "callable workflows read stopped");
+            problem::internal()
+        }
+    }
+}
+
 /// `GET /api/v1/personas/{persona}/models`: the catalogue a conversation can choose from.
 pub(super) async fn models(State(state): State<HostState>, raw: Params<String>) -> Response {
     let persona = try_response!(params(raw));

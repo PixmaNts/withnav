@@ -765,6 +765,50 @@ describe("Personas opened at a persona's rights", () => {
   })
 })
 
+describe("Personas workflow tools", () => {
+  const offered = [
+    { name: "mcp__Workflow__classeur", kind: "pinned", workflow: "classeur", description: "Classe un document et renvoie sa décision." },
+    { name: "workflow_search", kind: "search", description: "Lists the other workflows this persona may call, by id and description." },
+    { name: "workflow_call", kind: "call", description: "Calls one workflow found with workflow_search and returns its outputs." },
+  ]
+  const hostWith = (tools: unknown[], status = 200) => host({
+    override: (c) => c.path === "/api/v1/personas/shopper/workflow-tools" ? { status, body: status === 200 ? { persona: "shopper", tools } : { code: "owner_only" } } : undefined,
+  })
+
+  it("lists what the model receives: the pinned workflow with its id, then the search and the call, marked as such", async () => {
+    hostWith(offered)
+    await open("personas/shopper")
+    const list = await screen.findByRole("list", { name: "Outils de workflows de Shopper" })
+    const items = within(list).getAllByRole("listitem")
+    expect(items.map((li) => li.getAttribute("data-tool"))).toEqual(["mcp__Workflow__classeur", "workflow_search", "workflow_call"])
+    expect(items[0].getAttribute("data-kind")).toBe("pinned")
+    expect(within(items[0]).getByText("workflow : classeur")).toBeTruthy()
+    expect(within(items[0]).getByText("Classe un document et renvoie sa décision.")).toBeTruthy()
+    expect(items[1].getAttribute("data-kind")).toBe("search")
+    expect(within(items[1]).getByText("recherche de workflows")).toBeTruthy()
+    expect(items[2].getAttribute("data-kind")).toBe("call")
+    expect(within(items[2]).getByText("appel de workflow")).toBeTruthy()
+    expect(calls.filter((c) => c.path === "/api/v1/personas/shopper/workflow-tools").map((c) => c.method)).toEqual(["GET"])
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it("says a persona with no callable workflow gets neither the search nor the call", async () => {
+    hostWith([])
+    await open("personas/shopper")
+    expect(await screen.findByText("Aucun workflow appelable : ce persona ne reçoit aucun outil de workflow.")).toBeTruthy()
+    expect(screen.queryByRole("list", { name: "Outils de workflows de Shopper" })).toBeNull()
+    expect(screen.queryByText(/workflow_search|workflow_call|mcp__Workflow__/)).toBeNull()
+  })
+
+  it("says the list cannot be read when the host refuses it, and keeps the rest of the rights", async () => {
+    hostWith([], 403)
+    await open("personas/shopper")
+    expect(await screen.findByText(/Outils de workflows illisibles/)).toBeTruthy()
+    expect(screen.queryByRole("list", { name: "Outils de workflows de Shopper" })).toBeNull()
+    expect(screen.getByRole("heading", { name: "Droits (outils)" })).toBeTruthy()
+  })
+})
+
 describe("Personas memory", () => {
   const memory = () => document.querySelector<HTMLElement>('[data-section="memory"]')!
   const listed = () => [...memory().querySelectorAll("[data-fact-id]")].map((li) => li.getAttribute("data-fact-id"))

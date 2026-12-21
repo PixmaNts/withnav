@@ -377,15 +377,31 @@ mod tests {
         .await;
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
         let fetch: SourceFetch = {
             let active = Arc::clone(&active);
             let peak = Arc::clone(&peak);
+            let started = Arc::clone(&started);
             Arc::new(move |_, url| {
                 let active = Arc::clone(&active);
                 let peak = Arc::clone(&peak);
+                let started = Arc::clone(&started);
                 Box::pin(async move {
+                    let order = started.fetch_add(1, Ordering::SeqCst) + 1;
                     let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(now, Ordering::SeqCst);
+                    // The first two fetches wait (up to 2 s) for each other, so parallelism is
+                    // observed however slowly a loaded CI runner starts the second one; a fixed
+                    // 40 ms sleep saw a peak of 1 there (2026-12-21). A serial loop still shows 1.
+                    if order <= 2 {
+                        for _ in 0..400 {
+                            if active.load(Ordering::SeqCst) >= 2 {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        peak.fetch_max(active.load(Ordering::SeqCst), Ordering::SeqCst);
+                    }
                     tokio::time::sleep(Duration::from_millis(40)).await;
                     let result = fetch_once(&url, &LoopbackHttp { addr }).await;
                     active.fetch_sub(1, Ordering::SeqCst);

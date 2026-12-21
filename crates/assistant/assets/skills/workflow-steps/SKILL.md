@@ -125,7 +125,8 @@ property. One loop per workflow.
 
 - The body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps, and an `if`,
   `decide` or `ask` in it may hold the same kinds in its branches. Refused in a body, at any
-  depth: `output` (outputs are written once per run), `find_tasks`, `agent` and another `loop`.
+  depth: `output` (outputs are written once per run), `find_tasks`, `agent` (a model turn can
+  exceed the loop body's lease estimate) and another `loop`.
 - Inside an iteration, `item` and the results of the iteration's earlier steps are readable.
   After the loop, a direct body step's result is the list of its per-iteration results
   (`check[0].condition`, `stock[1].label`, `len(created)`); a step inside a branch of the body is

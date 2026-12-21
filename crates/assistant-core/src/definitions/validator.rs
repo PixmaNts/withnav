@@ -71,8 +71,12 @@ pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
 pub const MAX_AGENT_TOOLS: usize = 16;
 /// The native tools an `agent` step may list by name. Closed: a tool the host adds later is
 /// granted by a new entry here, reviewed with its approval wording, never by a free-form name.
-pub const AGENT_NATIVE_TOOLS: [&str; 7] =
-    ["read", "grep", "glob", "fetch", "write", "edit", "bash"];
+pub const AGENT_READ_ONLY_TOOLS: [&str; 3] = ["read", "grep", "glob"];
+pub const AGENT_NATIVE_TOOLS: [&str; 7] = {
+    let ([read, grep, glob], [fetch, write, edit, bash]) =
+        (AGENT_READ_ONLY_TOOLS, AGENT_OUTSIDE_NATIVE_TOOLS);
+    [read, grep, glob, fetch, write, edit, bash]
+};
 /// The native tools that can change something outside the run or reach beyond the machine, so the
 /// approval card says so. Workflow tools are in the same class: the callee's own steps decide what
 /// it touches.

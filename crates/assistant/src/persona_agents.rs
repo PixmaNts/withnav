@@ -46,6 +46,7 @@ fn failure(error: OneShotError) -> AgentFailure {
         OneShotError::Incomplete => AgentFailure::Rejected("the answer did not finish"),
         OneShotError::Blank => AgentFailure::Rejected("the answer is blank"),
         OneShotError::TooLong => AgentFailure::Rejected("the answer is longer than allowed"),
+        OneShotError::OutputLimit => AgentFailure::OutputLimit,
         OneShotError::TurnLimitReached => {
             AgentFailure::Rejected("the model request limit was reached without a final answer")
         }

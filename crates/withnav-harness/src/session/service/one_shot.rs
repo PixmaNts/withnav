@@ -81,6 +81,7 @@ pub enum OneShotError {
     NoStep,
     Blank,
     TooLong,
+    OutputLimit,
     TurnLimitReached,
     CallNotRecorded,
 }
@@ -99,6 +100,7 @@ impl std::fmt::Display for OneShotError {
             Self::NoStep => "the configured step limit allows no model step",
             Self::Blank => "the answer is blank",
             Self::TooLong => "the answer is longer than allowed",
+            Self::OutputLimit => "the model output token limit was reached",
             Self::TurnLimitReached => "the model request limit was reached without a final answer",
             Self::CallNotRecorded => "the tool call could not be recorded",
         })
@@ -269,7 +271,7 @@ impl Service {
                 Err(crate::error::AgentError::Tool(crate::error::ToolError::Denied {
                     ref code,
                     ..
-                })) if code == "bounded_output_limit" => return Err(OneShotError::TooLong),
+                })) if code == "bounded_output_limit" => return Err(OneShotError::OutputLimit),
                 other => other,
             }
         } else {

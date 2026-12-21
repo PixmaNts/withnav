@@ -107,7 +107,7 @@ impl Store {
             };
             let unknown_call: Option<i64> = tx.query_row("SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3 AND read_only=0 AND (outcome IS NULL OR outcome='interrupted')", params![token.run_id(), expected_node, iteration], |r| r.get(0))?;
             let outcome = unknown_call.map_or(outcome, FinishOutcome::AgentEffectUnknown);
-            let result = if unknown_call.is_some() {
+            let result = if matches!(outcome, FinishOutcome::AgentEffectUnknown(_)) {
                 Some((serde_json::json!({"error":"effect_unknown"}).to_string(), 0, result.as_ref().map_or_else(|| tx.query_row("SELECT remaining_allowance_ms FROM run WHERE id=?1", [token.run_id()], |r| r.get(0)), |r| Ok(r.2))?, None))
             } else { result };
             if outcome == FinishOutcome::Cancelled && cancel_requested == 0 { return Ok(Err(RunError::InvalidTransition)); }

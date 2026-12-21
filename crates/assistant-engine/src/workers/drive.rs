@@ -1184,7 +1184,7 @@ async fn drive(
             let turn = AgentTurn {
                 agent,
                 persona: origin.persona,
-                expires_at,
+                expires_at: &mut expires_at,
             };
             let agents = ports.agents.as_deref();
             match ask_agent(store, &token, &at, turn, &reading, agents, clock.clone()).await? {
@@ -2368,7 +2368,7 @@ async fn call_tool(
 struct AgentTurn<'a> {
     agent: &'a Value,
     persona: &'a str,
-    expires_at: i64,
+    expires_at: &'a mut i64,
 }
 
 /// How an agent step ended.
@@ -2423,9 +2423,10 @@ async fn ask_agent(
             token.run_id().to_owned(),
             at.next_node.clone(),
             at.iteration,
+            true,
         )?;
-        if unknown.is_some() {
-            return Ok(AgentStep::Failed(FinishOutcome::Failed));
+        if let Some(seq) = unknown {
+            return Ok(AgentStep::Failed(FinishOutcome::AgentEffectUnknown(seq)));
         }
     }
     let fail = |outcome: FinishOutcome, reason: &str| {
@@ -2468,6 +2469,26 @@ async fn ask_agent(
         .as_i64()
         .unwrap_or(0)
         .saturating_mul(1_000);
+    if bounded
+        && step_ms.min(at.remaining_ms)
+            > turn
+                .expires_at
+                .saturating_sub(now)
+                .saturating_sub(LEASE_MARGIN_MS)
+    {
+        match store
+            .renew_claim(
+                token.clone(),
+                step_ms.min(at.remaining_ms).saturating_add(LEASE_MARGIN_MS),
+                clock.clone(),
+            )
+            .await
+        {
+            Ok(expiry) => *turn.expires_at = expiry,
+            Err(RunError::StaleClaim) => return Ok(AgentStep::Lost),
+            Err(error) => return Err(run_error(error)),
+        }
+    }
     let budget = step_ms.min(at.remaining_ms).min(
         turn.expires_at
             .saturating_sub(now)
@@ -2519,21 +2540,25 @@ async fn ask_agent(
         timeout,
     };
     // The host gives up at the same deadline; this bound holds a host that does not to it.
-    let future = if bounded {
+    let journal = bounded.then(|| {
+        Arc::new(Journal {
+            store: store.clone(),
+            token: token.clone(),
+            step: at.next_node.clone(),
+            iteration: at.iteration,
+            clock: clock.clone(),
+            active: Default::default(),
+            refusal: Default::default(),
+        })
+    });
+    let future = if let Some(journal) = &journal {
         agents.run_bounded(BoundedAgentRequest {
             turn: request,
             run_id: token.run_id().to_owned(),
             step_id: at.next_node.clone(),
             tools,
             max_turns,
-            observer: Arc::new(Journal {
-                store: store.clone(),
-                token: token.clone(),
-                step: at.next_node.clone(),
-                iteration: at.iteration,
-                clock: clock.clone(),
-                active: Default::default(),
-            }),
+            observer: journal.clone(),
         })
     } else {
         agents.run(request)
@@ -2541,6 +2566,17 @@ async fn ask_agent(
     let answer = tokio::time::timeout_at(deadline, future)
         .await
         .unwrap_or(Err(AgentFailure::TimedOut));
+    if let Some(reason) = journal.as_ref().and_then(|j| j.refusal.lock().ok()?.take()) {
+        return match reason {
+            Pinned::CancelRequested => {
+                fail(FinishOutcome::Cancelled, "the owner cancelled the run")
+            }
+            Pinned::Withdrawn | Pinned::PersonaPaused => {
+                fail(FinishOutcome::Revoked, "the workflow grant was withdrawn")
+            }
+            _ => Ok(AgentStep::Lost),
+        };
+    }
     if answer == Err(AgentFailure::Cancelled) {
         return Ok(AgentStep::Lost);
     }
@@ -2549,14 +2585,14 @@ async fn ask_agent(
             token.run_id().to_owned(),
             at.next_node.clone(),
             at.iteration,
+            false,
         )?;
         if unknown.is_some() {
             return Ok(AgentStep::Failed(FinishOutcome::Failed));
         }
     }
-    match answer {
-        Ok(answer) if result.is_some() => {
-            let schema = result.unwrap_or(&Value::Null);
+    match (answer, result) {
+        (Ok(answer), Some(schema)) => {
             let projected = (answer.len() <= MAX_AGENT_ANSWER_BYTES)
                 .then(|| serde_json::from_str::<Value>(&answer).ok())
                 .flatten()
@@ -2582,24 +2618,29 @@ async fn ask_agent(
                 }),
             )
         }
-        Ok(answer) if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES => {
+        (Ok(answer), None)
+            if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES =>
+        {
             Ok(AgentStep::Answered(json!({"answer":answer})))
         }
-        Ok(_) => fail(FinishOutcome::Failed, "the answer is blank or too long"),
-        Err(AgentFailure::Unavailable) => fail(
+        (Ok(_), None) => fail(FinishOutcome::Failed, "the answer is blank or too long"),
+        (Err(AgentFailure::Unavailable), _) => fail(
             FinishOutcome::OutsideServiceUnavailable,
             "the persona cannot be reached",
         ),
-        Err(AgentFailure::Cancelled) => Ok(AgentStep::Lost),
-        Err(AgentFailure::TimedOut) => fail(FinishOutcome::TimedOut, "the step's deadline passed"),
-        Err(AgentFailure::TurnLimitReached) => Ok(AgentStep::Code("agent_turn_limit")),
-        Err(AgentFailure::AnswerOutOfBounds) if result.is_some() => {
+        (Err(AgentFailure::Cancelled), _) => Ok(AgentStep::Lost),
+        (Err(AgentFailure::TimedOut), _) => {
+            fail(FinishOutcome::TimedOut, "the step's deadline passed")
+        }
+        (Err(AgentFailure::TurnLimitReached), _) => Ok(AgentStep::Code("agent_turn_limit")),
+        (Err(AgentFailure::OutputLimit), _) => Ok(AgentStep::Code("agent_output_limit")),
+        (Err(AgentFailure::AnswerOutOfBounds), Some(_)) => {
             Ok(AgentStep::Code("agent_result_mismatch"))
         }
-        Err(AgentFailure::AnswerOutOfBounds) => {
+        (Err(AgentFailure::AnswerOutOfBounds), None) => {
             fail(FinishOutcome::Failed, "the answer is blank or too long")
         }
-        Err(AgentFailure::Rejected(reason)) => fail(FinishOutcome::Failed, reason),
+        (Err(AgentFailure::Rejected(reason)), _) => fail(FinishOutcome::Failed, reason),
     }
 }
 

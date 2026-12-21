@@ -67,6 +67,7 @@ pub enum AgentFailure {
     TimedOut,
     TurnLimitReached,
     AnswerOutOfBounds,
+    OutputLimit,
     /// The turn ran and gave no usable answer: a tool call, an unfinished, blank or over-long
     /// answer, or a request over the model's input budget.
     Rejected(&'static str),

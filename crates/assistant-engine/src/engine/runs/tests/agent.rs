@@ -115,6 +115,14 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
                 let tool = &request.tools[0];
                 assert!(request.observer.dispatched("id", tool).await);
                 if first {
+                    if tool == "workflow:lookup" {
+                        assert!(
+                            request
+                                .observer
+                                .settled("id", tool, AgentCallOutcome::Ok)
+                                .await
+                        );
+                    }
                     return Err(AgentFailure::Cancelled);
                 }
                 assert!(
@@ -150,10 +158,7 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
                 .unwrap(),
         );
         assert_eq!(
-            text(
-                &engine,
-                "SELECT seq || ':' || tool FROM agent_call WHERE settled_at IS NULL"
-            ),
+            text(&engine, "SELECT seq || ':' || tool FROM agent_call"),
             format!("1:{tool}")
         );
         clock.advance(Duration::from_secs(90));
@@ -203,6 +208,7 @@ async fn bounded_agent_returns_typed_result() {
                 let data: Value = serde_json::from_str(&request.turn.data).unwrap();
                 match data["text"].as_str().unwrap() {
                     "limit" => return Err(AgentFailure::TurnLimitReached),
+                    "tokens" => return Err(AgentFailure::OutputLimit),
                     "invalid" => return Ok("not JSON".into()),
                     "shape" => return Ok(r#"{"label":false}"#.into()),
                     _ => {}
@@ -282,15 +288,14 @@ async fn bounded_agent_returns_typed_result() {
     );
     for (note, cause) in [
         ("limit", "agent_turn_limit"),
+        ("tokens", "agent_output_limit"),
         ("invalid", "agent_result_mismatch"),
         ("shape", "agent_result_mismatch"),
     ] {
-        let run = started(
-            engine
-                .run_owner_note("typed", note, note, None)
-                .await
-                .unwrap(),
-        );
+        let id = format!("typed-{note}");
+        workflow["id"] = json!(id);
+        propose(&engine, &workflow, true).await;
+        let run = started(engine.run_owner_note(&id, note, note, None).await.unwrap());
         let detail = engine.run(&run.run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "failed");
         assert_eq!(detail.item.failure_cause.as_deref(), Some(cause));
@@ -339,6 +344,112 @@ async fn bounded_agent_refuses_stale_dispatch() {
         "0"
     );
     assert!(route(&engine, &run.run_id).0.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_agent_settles_after_the_default_lease() {
+    use crate::ports::agents::{AgentCallOutcome, BoundedAgentRequest};
+    struct LongRead(ControlledClock);
+    impl PersonaAgents for LongRead {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            unreachable!()
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            Box::pin(async move {
+                assert!(request.turn.timeout > Duration::from_secs(60));
+                assert!(request.observer.dispatched("id", "read").await);
+                self.0.advance(Duration::from_secs(61));
+                assert!(
+                    request
+                        .observer
+                        .settled("id", "read", AgentCallOutcome::Ok)
+                        .await
+                );
+                Ok("urgent".into())
+            })
+        }
+    }
+    let (_dir, clock, engine) = fresh();
+    engine.set_agents(Arc::new(LongRead(clock)));
+    let mut workflow = classify_workflow("tri");
+    workflow["limits"]["allowance_s"] = json!(120);
+    workflow["steps"][0]["agent"]["timeout_s"] = json!(100);
+    workflow["steps"][0]["agent"]["tools"] = json!(["read"]);
+    propose(&engine, &workflow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("tri", "R-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    assert_eq!(text(&engine, "SELECT outcome FROM agent_call"), "ok");
+}
+
+// Given a live claim, when dispatch authority is withdrawn, then refusal finishes the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
+    use crate::ports::agents::BoundedAgentRequest;
+    struct Refused(crate::store::Store, &'static str);
+    impl PersonaAgents for Refused {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            unreachable!()
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            Box::pin(async move {
+                let sql = self.1;
+                self.0.execute_batch_for_test(sql.to_owned()).await;
+                assert!(!request.observer.dispatched("id", "read").await);
+                Err(AgentFailure::Cancelled)
+            })
+        }
+    }
+    for (sql, state, cause) in [
+        ("UPDATE run SET cancel_requested=1", "cancelled", None),
+        (
+            "UPDATE workflow SET state='disabled' WHERE id='tri'",
+            "failed",
+            Some("revoked"),
+        ),
+        (
+            "UPDATE persona SET state='paused' WHERE id='budget'",
+            "failed",
+            Some("revoked"),
+        ),
+    ] {
+        let (_dir, _, engine) = fresh();
+        engine.set_agents(Arc::new(Refused(engine.store.clone(), sql)));
+        let mut workflow = classify_workflow("tri");
+        workflow["steps"][0]["agent"]["tools"] = json!(["read"]);
+        propose(&engine, &workflow, true).await;
+        let run = started(
+            engine
+                .run_owner_note("tri", "R-1", "note", None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(run.state.as_deref(), Some(state), "{sql}");
+        assert_eq!(
+            engine
+                .run(&run.run_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .failure_cause
+                .as_deref(),
+            cause
+        );
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM agent_call"),
+            "0"
+        );
+    }
 }
 
 // Given Budget served by the host, and the classification workflow proposed

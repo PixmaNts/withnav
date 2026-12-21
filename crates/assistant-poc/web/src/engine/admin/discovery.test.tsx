@@ -409,6 +409,25 @@ describe("Capacités et leur source", () => {
     expect(screen.queryByRole("region", { name: "Proposition de models.dev" })).toBeNull()
   })
 
+  it("saves only the accepted values: another model's unsaved edit is not sent and stays in the draft", async () => {
+    const detail = await open(FLASH, lookupRoute())
+    fireEvent.change(detail.getByLabelText("Contexte"), { target: { value: "123456" } })
+    fireEvent.click(within(modelRow(SONNET)).getByRole("button", { name: /./ }))
+    const sonnet = within(screen.getByRole("complementary", { name: /Détail de/ }))
+    fireEvent.click(sonnet.getByRole("button", { name: "Chercher sur models.dev" }))
+    fireEvent.click(within(await screen.findByRole("region", { name: "Proposition de models.dev" })).getByRole("button", { name: "Accepter" }))
+    await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
+    expect((catalogueWrites()[0].body as { revision: number }).revision).toBe(7)
+    // What the file held, plus what was accepted: the unsaved 123456 is nowhere in the document.
+    expect(catalogueModels().find((model) => model.model === "combo/deepseek-v4-flash")!.context_window).toBe(1000000)
+    expect(catalogueModels().find((model) => model.model === "combo/claude-sonnet-5-5")).toMatchObject({ context_window: 200000, supports_tools: true })
+    await waitFor(() => expect(toast().textContent).toMatch(/Enregistré/))
+    // The edit is still pending: the save bar is up and the field still holds it.
+    expect(document.querySelector('[data-section="catalogue-save-bar"]')).not.toBeNull()
+    fireEvent.click(within(modelRow(FLASH)).getByRole("button", { name: /./ }))
+    expect((within(screen.getByRole("complementary", { name: /Détail de/ })).getByLabelText("Contexte") as HTMLInputElement).value).toBe("123456")
+  })
+
   it("drops a proposal on « Ignorer », writing nothing", async () => {
     const detail = await open(SONNET, lookupRoute())
     fireEvent.click(detail.getByRole("button", { name: "Chercher sur models.dev" }))

@@ -15,7 +15,7 @@ import { RolesScreen } from "./admin/roles"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
 import {
-  assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
+  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
   type Screen,
 } from "./admin/shared"
 
@@ -151,13 +151,13 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const conflictRefusal = "Rien n’a été enregistré : rechargez d’abord, les réglages ont changé ailleurs."
 
   /** `drafts` is the model list to send when the caller has just changed it and the state has not caught up yet. */
-  const saveCatalogue = async (drafts: ModelDraft[] = models) => {
+  const saveCatalogue = async () => {
     if (!state || busy) return
     if (conflict) {
       notify({ tone: "bad", text: conflictRefusal })
       return
     }
-    const problems = catalogueProblems(providers, drafts)
+    const problems = catalogueProblems(providers, models)
     if (hasProblems(problems)) {
       setShowProblems(true)
       const count = Object.keys(problems.providers).length + Object.keys(problems.models).length
@@ -177,7 +177,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(providers, drafts), redirectConfirmed, importConfirmed)
+      const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed, importConfirmed)
       adopt(next, "catalogue")
       notify({ tone: "ok", text: "Enregistré : les fichiers du service sont à jour, la prochaine session et le prochain run en tiennent compte." })
     } catch (error) {
@@ -192,6 +192,43 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       if (error instanceof EngineError) for (const field of error.fields) if (known.has(field.path)) placed[field.path] = field.message
       setFieldErrors(placed)
       notify({ tone: "bad", text: explain(error, new Set(Object.keys(placed))).text })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Accepting a models.dev proposal writes the last saved catalogue plus the accepted values, never the open draft:
+  // the owner's other pending edits (a half-typed address, another model) were not asked to be saved and stay
+  // pending. A draft model that is not in the saved file (new, or renamed) has nothing to apply onto, so it refuses.
+  const acceptCapabilities = async (alias: string, accepted: (entry: ModelDraft) => ModelDraft) => {
+    if (!state || busy) return
+    if (conflict) {
+      notify({ tone: "bad", text: conflictRefusal })
+      return
+    }
+    const savedModels = state.models.map(modelDraftOf)
+    const target = savedModels.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
+    if (target < 0) {
+      notify({ tone: "bad", text: "Ce modèle n’est pas encore enregistré : enregistrez ou annulez d’abord vos modifications, puis acceptez la proposition." })
+      return
+    }
+    savedModels[target] = accepted(savedModels[target])
+    setBusy(true)
+    notify(null)
+    try {
+      const next = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), savedModels), false, importConfirmed)
+      // A clean draft follows the file; a dirty one keeps its edits and only receives the accepted values.
+      const pending = catalogueEdited.current
+      adopt(next, pending ? "none" : "catalogue")
+      if (pending) setModels((current) => current.map((entry) => (aliasFor(entry.provider, entry.model) === alias ? accepted(entry) : entry)))
+      notify({ tone: "ok", text: "Enregistré : les valeurs acceptées sont écrites." + (pending ? " Vos autres modifications restent à enregistrer." : "") })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") setConflict("catalogue")
+      notify({ tone: "bad", text: explain(error, new Set()).text })
     } finally {
       setBusy(false)
     }
@@ -333,7 +370,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("models", (
             <ModelsScreen
               models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel}
-              replace={editModels} saveNow={(next) => void saveCatalogue(next)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
+              replace={editModels} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
               goRoles={() => go("roles")} goProviders={() => go("providers")}
               onAdd={() => {
                 const provider = modelFilter || providers[0]?.id.trim() || ""

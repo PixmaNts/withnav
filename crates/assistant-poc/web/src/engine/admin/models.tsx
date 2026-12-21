@@ -32,8 +32,8 @@ export type ModelsProps = {
   goRoles: () => void
   goProviders: () => void
   onAdd: () => void
-  /** Saves the catalogue with this model list, for a change the owner has just accepted and that must not wait for the save bar. */
-  saveNow: (models: ModelDraft[]) => void
+  /** Saves the accepted change onto the last saved catalogue, so it does not wait for the save bar and carries no other pending edit. */
+  acceptCapabilities: (alias: string, accepted: (entry: ModelDraft) => ModelDraft) => void
 }
 
 const PROPOSAL_LABEL: [CapabilityKey, string][] = [
@@ -201,7 +201,7 @@ export function ModelsScreen(props: ModelsProps) {
   )
 }
 
-function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, saveNow }: ModelsProps & { index: number; model: ModelDraft }) {
+function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities }: ModelsProps & { index: number; model: ModelDraft }) {
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
   const [reading, setReading] = useState(false)
   const alias = aliasFor(model.provider, model.model)
@@ -248,7 +248,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
     }
   }
 
-  // Accepting is the only moment a proposal becomes data, and it goes through the same save as any catalogue change.
+  // Accepting is the only moment a proposal becomes data, and it is saved on its own, apart from the draft.
   const accept = () => {
     if (!proposal) return
     const accepted = (entry: ModelDraft): ModelDraft => {
@@ -261,10 +261,8 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
       }
       return { ...entry, ...patch, capability_sources: sources }
     }
-    const next = models.map((entry, at) => (at === index ? accepted(entry) : entry))
     setProposal(null)
-    replace(next)
-    saveNow(next)
+    acceptCapabilities(alias, accepted)
   }
 
   const readUsage = async () => {

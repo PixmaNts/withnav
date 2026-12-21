@@ -953,12 +953,12 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
-  it("says the bot token of Telegram is not stored here", async () => {
+  it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
-    expect(await screen.findByText(/Le jeton du bot Telegram n’est pas enregistré par cet écran/)).toBeTruthy()
+    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans l’écran Réglages/)).toBeTruthy()
   })
 
   it("shows an empty state when no secret is stored", async () => {

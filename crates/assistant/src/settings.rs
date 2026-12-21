@@ -88,7 +88,7 @@ pub fn write(
         (None, Some(_)) => {
             return Ok(SettingsWriteOutcome::Refused(vec![diagnostic(
                 "/telegram",
-                "config/telegram.json does not exist; create it to configure Telegram",
+                "Telegram is not set up yet: set it up first, then these settings",
             )]));
         }
         _ => {}
@@ -326,6 +326,11 @@ fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
         step_id: None,
         message: message.into(),
     }
+}
+
+/// Replaces `target` with `bytes`, readable by its owner alone, through a private sibling.
+pub(crate) fn write_private(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    Staged::stage(target, bytes)?.commit()
 }
 
 /// One file written to a private sibling, waiting to be renamed over its target.

@@ -102,23 +102,26 @@ pub async fn serve(
     // The engine is given to it only to read failures from, when the file turns notifications on.
     // A channel that names a secret refuses only its own start (for example a locked vault);
     // the host keeps serving so the owner can diagnose it from the screen and health.
-    let telegram_token = crate::credentials::credential_or_env(
-        crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL,
-        crate::telegram::TOKEN_ENV,
-    );
-    let telegram = match telegram_token {
-        Ok(token) => match personas.telegram(token, std::env::var_os(crate::telegram::API_ENV)) {
-            Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
-            Err(error) => {
-                eprintln!("Telegram: not started: {error}");
-                None
+    let outer = crate::telegram::outer_token();
+    let api = std::env::var_os(crate::telegram::API_ENV);
+    let telegram = match &outer {
+        Ok(token) => {
+            match personas.telegram(token.as_ref().map(|(_, token)| token.clone()), api.clone()) {
+                Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
+                Err(error) => {
+                    eprintln!("Telegram: not started: {error}");
+                    None
+                }
             }
-        },
+        }
         Err(error) => {
             eprintln!("Telegram: not started: {error}");
             None
         }
     };
+    // What Administration shows and compares with to say whether a restart is needed.
+    let telegram_runtime =
+        crate::telegram::TelegramRuntime::new(&dirs.config_dir, outer, api, telegram.is_some());
     // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
     // who upgrades is told why that mail stopped arriving.
     if dirs.config_dir.join("mail-intake.json").exists() {
@@ -145,6 +148,7 @@ pub async fn serve(
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
+        .with_telegram(telegram_runtime)
         .with_updates(updates.clone());
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());

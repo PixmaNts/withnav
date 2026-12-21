@@ -940,12 +940,21 @@ assistant serve                 # adopts the files on the first start, then serv
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
-  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
-  part is shown as not configured.
+  change applies at the next start, and the screen says so. Without `telegram.json` these fields
+  wait for the channel to be set up, on the same screen.
+- **Telegram setup.** « Configurer Telegram » (Réglages) stores the bot token, creates and edits
+  `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
+  with `getMe` without sending anything, turns the channel off and on and removes the stored
+  token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
+  pick himself; nobody is taken as owner without that choice and a save. The channel is started
+  by `serve` only, so every change here needs a restart, which the screen says.
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram, and with
+`"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
+apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
+only the connection test and detection of that screen call Telegram without the channel. It
 names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
 Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
 
@@ -959,10 +968,13 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   },
   "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://assistant.example",
-  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
+  "enabled": true
 }
 ```
 
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`. A release without
+  this field refuses a file that carries it.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -998,9 +1010,11 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   a time missed while the host was down is caught up the same day, a whole missed day is not sent
   late. It does not count against `max_per_hour`.
 
-Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+Nothing else may be in the file. With the file and no token `serve` starts without the channel and
+says so, and the bot
 token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
-then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+then the named secret `telegram_bot_token` (Administration › Réglages or Secrets), never from
+`telegram.json`.
 Keeping the token outside the vault lets the channel still tell the owner while the vault is
 locked. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address

@@ -187,7 +187,64 @@ const TURN_ENDED_UNRECORDED: &str = "the task's turn ended without recording an 
 /// What a task a host stopped during its turn is failed with.
 const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
 
+/// A tool result observed by the delegated turn's host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptCallOutcome {
+    Ok,
+    Error,
+    Interrupted,
+    NotStarted,
+}
+
 impl Engine {
+    /// Record the call before allowing it to run. False means it must not run.
+    pub async fn record_attempt_call_dispatched(
+        &self,
+        task: &str,
+        generation: u64,
+        call_id: &str,
+        tool: &str,
+        read_only: bool,
+    ) -> Result<bool, EngineError> {
+        self.store
+            .record_attempt_call_dispatched(
+                task.into(),
+                generation,
+                call_id.into(),
+                tool.into(),
+                read_only,
+                self.clock_now_ms()?,
+            )
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Keep the first observed result of an already recorded call.
+    pub async fn settle_attempt_call(
+        &self,
+        task: &str,
+        generation: u64,
+        call_id: &str,
+        outcome: AttemptCallOutcome,
+    ) -> Result<(), EngineError> {
+        let outcome = match outcome {
+            AttemptCallOutcome::Ok => "ok",
+            AttemptCallOutcome::Error => "error",
+            AttemptCallOutcome::Interrupted => "interrupted",
+            AttemptCallOutcome::NotStarted => "not_started",
+        };
+        self.store
+            .settle_attempt_call(
+                task.into(),
+                generation,
+                call_id.into(),
+                outcome,
+                self.clock_now_ms()?,
+            )
+            .await
+            .map_err(Into::into)
+    }
+
     /// Record the conversation before sending the delegated turn. Returns false if
     /// the task no longer holds the claim or the attempt was already opened.
     pub async fn open_delegation_attempt(
@@ -546,6 +603,70 @@ mod tests {
             assignee: "persona:shopper".into(),
             result_request: false,
         }
+    }
+
+    #[tokio::test]
+    async fn attempt_open_keeps_the_conversation_after_recovery_and_relaunch() {
+        // Given a running task claimed by the owner.
+        let (_dir, engine) = engine();
+        let task = engine
+            .create_owner_task(goal(), SystemTime::now())
+            .await
+            .unwrap();
+        let id = task.item.id;
+        let lease = Duration::from_secs(60);
+        let (lock, started) = engine
+            .claim_owner_task(&id, 0, "shopper", "first", lease)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // When the turn is about to start, its conversation is already visible.
+        assert!(
+            engine
+                .open_delegation_attempt(&id, started.generation, &lock, "first-session")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            engine.task(&id).unwrap().unwrap().evidence,
+            ["conversation:shopper/first-session"]
+        );
+        engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                started.generation,
+                DelegationEnd::Failed {
+                    reason: "stopped".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Then a manual relaunch opens a distinct attempt and retains the prior evidence.
+        let revision = engine.task(&id).unwrap().unwrap().item.revision;
+        let (lock, next) = engine
+            .relaunch_owner_task(&id, revision, "shopper", "second", lease)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(next.generation > started.generation);
+        assert!(
+            engine
+                .open_delegation_attempt(&id, next.generation, &lock, "second-session")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            engine.task(&id).unwrap().unwrap().evidence,
+            [
+                "conversation:shopper/first-session",
+                "conversation:shopper/second-session"
+            ]
+        );
     }
 
     #[tokio::test]

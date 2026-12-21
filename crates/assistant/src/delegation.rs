@@ -225,7 +225,19 @@ async fn delegate(
     };
     let task_id = started.task.item.id.clone();
     let prompt = format!("{BRIEF}{goal}");
-    let (end, tools) = run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await;
+    let (end, tools) = match track_attempt(
+        host,
+        engine,
+        &turn,
+        &task_id,
+        &conversation,
+        started.generation,
+    )
+    .await
+    {
+        Some(_attempt) => run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await,
+        None => (attempt_open_failed(vec![]), vec![]),
+    };
     let model = turn
         .service
         .session_summary(turn.id)
@@ -432,16 +444,22 @@ pub(crate) async fn run_owner_task(
     };
     let end = match open_task_turn(&host, &target, cancel).await {
         Ok(turn) => {
-            let prompt = task_instruction(&started.task, start);
-            let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
-                .await
-                .0;
-            if matches!(end, DelegationEnd::Done { .. })
-                && let Err(error) = turn.service.close_session(turn.id).await
+            if let Some(_attempt) =
+                track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await
             {
-                tracing::warn!(%error, conversation = %turn.id, "stopping an owner task conversation");
+                let prompt = task_instruction(&started.task, start);
+                let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
+                    .await
+                    .0;
+                if matches!(end, DelegationEnd::Done { .. })
+                    && let Err(error) = turn.service.close_session(turn.id).await
+                {
+                    tracing::warn!(%error, conversation = %turn.id, "stopping an owner task conversation");
+                }
+                end
+            } else {
+                attempt_open_failed(vec![])
             }
-            end
         }
         Err(_) if cancel.is_cancelled() => DelegationEnd::Cancelled {
             reason: OWNER_STOP_REASON.into(),
@@ -472,6 +490,42 @@ pub(crate) async fn run_owner_task(
         Err(error) => {
             tracing::error!(%error, task_id = %task.id, "recording an owner task's outcome failed")
         }
+    }
+}
+
+pub(crate) async fn track_attempt<'a>(
+    host: &'a HostCore,
+    engine: &Engine,
+    turn: &Turn<'_>,
+    task: &str,
+    lock: &str,
+    generation: u64,
+) -> Option<crate::grants::AttemptGuard<'a>> {
+    let session = turn.id.to_string();
+    match engine
+        .open_delegation_attempt(task, generation, lock, &session)
+        .await
+    {
+        Ok(true) => Some(host.files[&turn.target].track_attempt(
+            session,
+            engine.clone(),
+            task.into(),
+            generation,
+        )),
+        result => {
+            tracing::warn!(task, ?result, "could not open a delegated task attempt");
+            if let Err(error) = turn.service.close_session(turn.id).await {
+                tracing::warn!(%error, conversation = %turn.id, "closing an unrecorded task conversation");
+            }
+            None
+        }
+    }
+}
+
+pub(crate) fn attempt_open_failed(evidence: Vec<String>) -> DelegationEnd {
+    DelegationEnd::Failed {
+        reason: "could not record the persona's conversation before starting its turn".into(),
+        evidence,
     }
 }
 

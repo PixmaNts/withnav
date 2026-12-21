@@ -10,6 +10,12 @@ use assistant_core::kanban::may_claim;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+fn append_evidence(evidence: &mut Vec<String>, item: String) {
+    if !evidence.contains(&item) {
+        evidence.push(item);
+    }
+}
+
 pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
 /// The prefix of an automatic start's lock, after the delegation prefix. An automatic claim
 /// takes `owner-task:auto:<attempt>`, stored as `delegation:owner-task:auto:<attempt>`.
@@ -240,6 +246,48 @@ fn claim_owner_task_from(
 }
 
 impl Store {
+    pub(crate) async fn record_attempt_call_dispatched(
+        &self,
+        task: String,
+        generation: u64,
+        call_id: String,
+        tool: String,
+        read_only: bool,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(tx.execute(
+                "INSERT INTO delegation_attempt_call(task_id,generation,call_id,tool_name,read_only,dispatched_at)
+                 SELECT a.task_id,a.generation,?3,?4,?5,?6 FROM delegation_attempt a JOIN task t ON t.id=a.task_id
+                 WHERE a.task_id=?1 AND a.generation=?2 AND a.ended_at IS NULL
+                 AND t.state='running' AND t.last_lock_generation=a.generation AND t.lock_expiry>?6
+                 ON CONFLICT(task_id,generation,call_id) DO NOTHING",
+                params![task,generation,call_id,tool,read_only,now],
+            )? == 1)
+        }).await
+    }
+
+    pub(crate) async fn settle_attempt_call(
+        &self,
+        task: String,
+        generation: u64,
+        call_id: String,
+        outcome: &'static str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            tx.execute(
+                "UPDATE delegation_attempt_call SET outcome=?4,settled_at=?5
+                 WHERE task_id=?1 AND generation=?2 AND call_id=?3 AND settled_at IS NULL
+                 AND EXISTS(SELECT 1 FROM delegation_attempt WHERE task_id=?1 AND generation=?2 AND ended_at IS NULL)",
+                params![task,generation,call_id,outcome,now],
+            )?;
+            Ok(())
+        }).await
+    }
+
     pub(crate) async fn open_delegation_attempt(
         &self,
         task: String,
@@ -250,14 +298,26 @@ impl Store {
     ) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO delegation_attempt(task_id,generation,persona,conversation_id,started_at)
                  SELECT id,last_lock_generation,assignee_id,?4,?5 FROM task
                  WHERE id=?1 AND last_lock_generation=?2 AND lock_owner=?3 AND state='running'
                    AND assignee_kind='persona'
                  ON CONFLICT(task_id,generation) DO NOTHING",
                 params![task, generation, lock_owner(&session), conversation, now],
-            )? == 1)
+            )? == 1;
+            if inserted {
+                let (persona, evidence): (String, String) = tx.query_row(
+                    "SELECT assignee_id,evidence FROM task WHERE id=?1", [&task],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let mut evidence: Vec<String> = serde_json::from_str(&evidence)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                append_evidence(&mut evidence, format!("conversation:{persona}/{conversation}"));
+                tx.execute("UPDATE task SET evidence=?1 WHERE id=?2",
+                    params![serde_json::Value::from(evidence).to_string(), task])?;
+            }
+            Ok(inserted)
         })
         .await
     }
@@ -582,9 +642,7 @@ impl Store {
                     result = Some(prior);
                 }
                 for item in close.evidence {
-                    if !evidence.contains(&item) {
-                        evidence.push(item);
-                    }
+                    append_evidence(&mut evidence, item);
                 }
                 evidence
             } else {

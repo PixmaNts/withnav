@@ -17,7 +17,10 @@ use std::sync::{Arc, Weak};
 use assistant_engine::{ClaimedMission, DelegationEnd, Engine};
 use tokio_util::sync::CancellationToken;
 
-use crate::delegation::{LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, open_task_turn, run_turn};
+use crate::delegation::{
+    LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, attempt_open_failed, open_task_turn, run_turn,
+    track_attempt,
+};
 use crate::persona_host::HostCore;
 
 /// The source of a mission's goal in the persona's conversation: the owner's schedule.
@@ -74,8 +77,21 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
         },
         Some(target) => match open_task_turn(&host, &target, &cancel).await {
             Ok(turn) => {
-                let prompt = format!("{BRIEF}{}", mission.goal);
-                run_turn(&turn, SOURCE, &prompt, &cancel, evidence).await.0
+                if let Some(_attempt) = track_attempt(
+                    &host,
+                    &engine,
+                    &turn,
+                    &claimed.task_id,
+                    &claimed.lock,
+                    claimed.generation,
+                )
+                .await
+                {
+                    let prompt = format!("{BRIEF}{}", mission.goal);
+                    run_turn(&turn, SOURCE, &prompt, &cancel, evidence).await.0
+                } else {
+                    attempt_open_failed(evidence)
+                }
             }
             Err(OpenTaskError::TimedOut) => DelegationEnd::Failed {
                 reason: "the persona's conversation could not be opened in time".into(),

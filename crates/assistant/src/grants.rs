@@ -10,14 +10,16 @@
 //! conversation, where the harness's decision (a rule, the permission flow, the owner's card)
 //! still applies.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use assistant_core::confinement;
+use assistant_engine::{AttemptCallOutcome, Engine};
 use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
+use withnav_harness::error::ToolError;
 use withnav_harness::permission::floor::{self, FloorContext};
-use withnav_harness::tools::path_key;
+use withnav_harness::tools::{ToolResult, ToolStatus, path_key};
 
 use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
 
@@ -66,9 +68,93 @@ pub struct Confinement {
     /// persona delegated ([`crate::delegation`]). Kept for the process's life, so a delegated
     /// conversation never gains the owner's presence later.
     unattended: std::sync::RwLock<BTreeSet<String>>,
+    attempts: std::sync::RwLock<BTreeMap<String, Attempt>>,
+}
+
+#[derive(Clone)]
+struct Attempt {
+    engine: Engine,
+    task: String,
+    generation: u64,
+}
+
+impl std::fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("task", &self.task)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct AttemptGuard<'a> {
+    files: &'a Confinement,
+    session: String,
+}
+
+impl Drop for AttemptGuard<'_> {
+    fn drop(&mut self) {
+        self.files
+            .attempts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.session);
+    }
+}
+
+// Fetch is GET-only; unknown tools (especially MCP and pinned workflows) are not safe reads.
+const READ_ONLY: &[&str] = &[
+    "read",
+    "grep",
+    "glob",
+    "fetch",
+    "skill",
+    "tasks_read",
+    "workflows_read",
+    "runs_read",
+    "cards_read",
+    "timers_read",
+    "workflow_search",
+];
+
+// The gate must observe commit before it returns. Use the existing engine writer even on a
+// single-threaded host runtime, where blocking on a spawned runtime task would deadlock.
+fn journal<T: Send>(future: impl Future<Output = T> + Send) -> Option<T> {
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || runtime.block_on(future))
+            .ok()?
+            .join()
+            .ok()
+    })
 }
 
 impl Confinement {
+    pub(crate) fn track_attempt(
+        &self,
+        session: String,
+        engine: Engine,
+        task: String,
+        generation: u64,
+    ) -> AttemptGuard<'_> {
+        self.attempts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                session.clone(),
+                Attempt {
+                    engine,
+                    task,
+                    generation,
+                },
+            );
+        AttemptGuard {
+            files: self,
+            session,
+        }
+    }
+
     /// `root` must exist; `protected` are the folders no file tool may touch, as configured.
     /// Paths are resolved and compared the way the harness resolves and compares its targets
     /// (on Windows: verbatim prefix dropped, case folded).
@@ -98,6 +184,7 @@ impl Confinement {
             protected: spellings,
             presence,
             unattended: std::sync::RwLock::default(),
+            attempts: std::sync::RwLock::default(),
         })
     }
 
@@ -284,6 +371,100 @@ impl GrantGate {
 
 impl ToolGate for GrantGate {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
+        let verdict = self.policy(query);
+        if verdict != GateVerdict::Run || query.point != GatePoint::Dispatch {
+            return verdict;
+        }
+        if self.attempt(query.session).is_none_or(|attempt| {
+            query.call_id.is_some_and(|id| {
+                matches!(
+                    journal(attempt.engine.record_attempt_call_dispatched(
+                        &attempt.task,
+                        attempt.generation,
+                        id,
+                        query.tool,
+                        READ_ONLY.contains(&query.tool),
+                    )),
+                    Some(Ok(true))
+                )
+            })
+        }) {
+            if crate::workflow_tools::is_workflow_tool(query.tool) {
+                crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
+            }
+            GateVerdict::Run
+        } else {
+            GateVerdict::Refuse("the delegated tool call could not be recorded".into())
+        }
+    }
+
+    fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+        let Some(attempt) = self.attempt(session) else {
+            return;
+        };
+        // A provider can reuse a call ID. A refusal of the repeat must not settle the
+        // original row: the harness surfaces host refusals as tool errors, not results.
+        if result.error.as_ref().is_some_and(|error| {
+            error.code == "tool_error"
+                && error.message.starts_with("tool '")
+                && error
+                    .message
+                    .contains("is refused by this session's host policy:")
+        }) {
+            return;
+        }
+        let outcome = match result.status {
+            ToolStatus::Ok => AttemptCallOutcome::Ok,
+            ToolStatus::Error
+                if result.error.as_ref().is_some_and(|error| {
+                    error.code == "tool_error" && error.message == ToolError::Canceled.to_string()
+                }) =>
+            {
+                AttemptCallOutcome::Interrupted
+            }
+            ToolStatus::Error => AttemptCallOutcome::Error,
+            ToolStatus::Denied => return,
+            ToolStatus::Interrupted if result.never_started() => AttemptCallOutcome::NotStarted,
+            ToolStatus::Interrupted => AttemptCallOutcome::Interrupted,
+        };
+        if !matches!(
+            journal(attempt.engine.settle_attempt_call(
+                &attempt.task,
+                attempt.generation,
+                call_id,
+                outcome
+            )),
+            Some(Ok(()))
+        ) {
+            tracing::warn!(
+                task = attempt.task,
+                "could not settle a delegated tool call"
+            );
+        }
+    }
+
+    fn offers(&self, query: &GateQuery<'_>) -> bool {
+        let Some(PersonaPolicy { files, .. }) = &self.persona else {
+            return false;
+        };
+        session_refusal(files.as_deref(), query).is_none()
+    }
+}
+
+impl GrantGate {
+    fn attempt(&self, session: &str) -> Option<Attempt> {
+        self.persona
+            .as_ref()?
+            .files
+            .as_ref()?
+            .attempts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session)
+            .cloned()
+    }
+
+    fn policy(&self, query: &GateQuery<'_>) -> GateVerdict {
         let Some(PersonaPolicy {
             persona,
             grants,
@@ -301,9 +482,6 @@ impl ToolGate for GrantGate {
         if crate::workflow_tools::is_workflow_tool(query.tool) {
             if let Some(reason) = session_refusal(files.as_deref(), query) {
                 return GateVerdict::Refuse(reason);
-            }
-            if query.point == GatePoint::Dispatch {
-                crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
             }
             return GateVerdict::Run;
         }
@@ -344,16 +522,6 @@ impl ToolGate for GrantGate {
             None => GateVerdict::Run,
             Some(reason) => GateVerdict::Refuse(reason),
         }
-    }
-
-    /// The offer uses the same session rule as the call-time gate: a tool the session would
-    /// always be refused is not offered to its model. Grants and arguments are not judged
-    /// here, since the frozen ceiling already decides what a session holds.
-    fn offers(&self, query: &GateQuery<'_>) -> bool {
-        let Some(PersonaPolicy { files, .. }) = &self.persona else {
-            return false;
-        };
-        session_refusal(files.as_deref(), query).is_none()
     }
 }
 
@@ -532,6 +700,121 @@ mod tests {
         let files =
             Confinement::new(&place.root, std::slice::from_ref(&place.config), presence).unwrap();
         GrantGate::persona(Persona::Budget, Arc::new(Files), Some(Arc::new(files)))
+    }
+
+    #[tokio::test]
+    async fn dispatch_journals_only_admitted_attempt_calls_and_keeps_first_result() {
+        // Given a running attempt and a gate granting file reads and one MCP tool.
+        #[derive(Debug)]
+        struct Reads;
+        impl PersonaGrants for Reads {
+            fn granted(&self, _: &Persona) -> Result<BTreeSet<String>, String> {
+                Ok(["read".into(), "mcp__test__lookup".into()].into())
+            }
+        }
+        let place = place();
+        let path = place.base.join("engine.db");
+        let engine = Engine::open(&path).unwrap();
+        engine.set_personas(["budget"]);
+        let started = engine
+            .start_delegated_task(
+                "coordinator",
+                assistant_engine::NewTask {
+                    title: "Sample".into(),
+                    description: "Read sample".into(),
+                    category: "test".into(),
+                    due_at: None,
+                    assignee: "persona:budget".into(),
+                    result_request: false,
+                },
+                "delegated",
+                std::time::Duration::from_secs(60),
+                std::time::SystemTime::now(),
+            )
+            .await
+            .unwrap();
+        let task = started.task.item.id;
+        let generation = started.generation;
+        assert!(
+            engine
+                .open_delegation_attempt(&task, generation, "delegated", "delegated")
+                .await
+                .unwrap()
+        );
+        let files = Arc::new(Confinement::new(&place.root, &[], Presence::Owner).unwrap());
+        let gate = GrantGate::persona(Persona::Budget, Arc::new(Reads), Some(files.clone()));
+        let _attempt =
+            files.track_attempt("delegated".into(), engine.clone(), task.clone(), generation);
+        let sample = place.root.join("sample.txt");
+        std::fs::write(&sample, "sample").unwrap();
+        let args = serde_json::json!({"path": sample});
+        let check = |session, id, tool| {
+            gate.check(&GateQuery {
+                session,
+                call_id: Some(id),
+                tool,
+                agent: None,
+                point: GatePoint::Dispatch,
+                args: &args,
+                target: Some(&sample),
+            })
+        };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let rows = || {
+            let mut query = db.prepare("SELECT call_id, tool_name, read_only, outcome FROM delegation_attempt_call ORDER BY call_id").unwrap();
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+
+        // When dispatch is admitted, the row exists before the gate returns; the result
+        // settles it once, while an owner call and a policy refusal create no row.
+        assert_eq!(check("owner", "owner-call", "read"), GateVerdict::Run);
+        gate.tool_finished("owner", "owner-call", &ToolResult::ok("read"));
+        assert!(matches!(
+            check("delegated", "refused", "write"),
+            GateVerdict::Refuse(_)
+        ));
+        assert!(rows().is_empty());
+        for (id, tool, result) in [
+            ("a", "read", ToolResult::ok("read")),
+            ("b", "mcp__test__lookup", ToolResult::ok("lookup")),
+            ("c", "read", ToolResult::not_started()),
+        ] {
+            assert_eq!(check("delegated", id, tool), GateVerdict::Run);
+            assert_eq!(rows().last().unwrap().3, None);
+            gate.tool_finished("delegated", id, &result);
+            gate.tool_finished("delegated", id, &ToolResult::interrupted());
+        }
+
+        // Then the journal keeps the original outcomes and a failed insert refuses dispatch.
+        db.execute_batch("CREATE TRIGGER reject_call BEFORE INSERT ON delegation_attempt_call BEGIN SELECT RAISE(FAIL, 'test refusal'); END").unwrap();
+        assert!(matches!(
+            check("delegated", "failed", "read"),
+            GateVerdict::Refuse(_)
+        ));
+        assert_eq!(
+            rows(),
+            [
+                ("a".into(), "read".into(), true, Some("ok".into())),
+                (
+                    "b".into(),
+                    "mcp__test__lookup".into(),
+                    false,
+                    Some("ok".into())
+                ),
+                ("c".into(), "read".into(), true, Some("not_started".into())),
+            ]
+        );
     }
 
     /// The gate's verdict on `tool` at `point` with `args`, bound to the target the harness would

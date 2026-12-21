@@ -548,6 +548,18 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
     })
     .await
     .unwrap();
+    // Both turns are in flight; their task links must already have been committed.
+    for path in &paths {
+        let task = json_body(host.read(path).await).await;
+        assert!(
+            task["evidence"].as_array().unwrap().iter().any(|entry| {
+                entry
+                    .as_str()
+                    .is_some_and(|entry| entry.starts_with("conversation:coordinator/"))
+            }),
+            "{task}"
+        );
+    }
     let stop_path = format!("{}/stop", paths[0]);
     assert_problem(
         host.send("POST", &stop_path, "", &headers("\"1\"")[..3])
@@ -1043,6 +1055,23 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
         .filter_map(|entry| entry.strip_prefix("conversation:budget/"))
         .collect();
     assert_eq!(conversations.len(), 2, "{failed_again}");
+    let attempts = {
+        let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+        let mut query = db.prepare(
+            "SELECT generation, conversation_id FROM delegation_attempt WHERE task_id=?1 ORDER BY generation",
+        ).unwrap();
+        query
+            .query_map([path.rsplit('/').next().unwrap()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        attempts,
+        [(1, conversations[0].into()), (2, conversations[1].into())]
+    );
     assert_eq!(
         message_sources(&host, Persona::Budget, conversations[0]).await,
         ["task:auto"]
@@ -2473,6 +2502,12 @@ async fn an_injected_automatic_task_under_an_allow_rule_runs_the_exact_call_once
         support::calls_with_arguments(&mcp).await,
         [(support::SEARCH.to_owned(), json!({"text": "lamp"}))]
     );
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    let call: (String, bool, String) = db.query_row(
+        "SELECT tool_name, read_only, outcome FROM delegation_attempt_call WHERE task_id='wf-injected'",
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(call, (support::SEARCH_WIRE.into(), false, "ok".into()));
     let requests = assert_quoted_prompt(&host).await;
     assert_eq!(requests.len(), 2, "{requests:?}");
     host.personas.close().await;

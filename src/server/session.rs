@@ -52,7 +52,7 @@ impl AppState {
     ) -> Result<Self, ServerError> {
         let (session, http) = config.split();
         let service = Service::with_hooks(session, hooks, client_cache)?;
-        let flows = service.flows.clone();
+        let flows = service.flows().clone();
         let instance = crate::server::owner::generate_instance()
             .unwrap_or_else(|_| ulid::Ulid::generate().to_string());
         Ok(Self {

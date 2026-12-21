@@ -5,6 +5,8 @@
 //! Surface: [`routes::app`] (health + session create/get), [`AppState`]
 //! (the HTTP state wrapping the session service), and [`routes::serve`]
 //! (loopback bind with graceful shutdown).
+#[cfg(test)]
+mod assignment_views_tests;
 pub mod config;
 mod flows;
 pub(crate) mod lsp_route;

@@ -354,7 +354,7 @@ pub async fn serve_connection<S>(
         return;
     };
 
-    let config_dir = &app_state.config.config_dir;
+    let config_dir = &app_state.config().config_dir;
     let primary_models_path = preflight.models_path().to_path_buf();
     let log_path =
         crate::paths::decision_log().unwrap_or_else(|| config_dir.join("navigator.jsonl"));
@@ -363,7 +363,7 @@ pub async fn serve_connection<S>(
     }
 
     let catalog =
-        crate::provider::catalog::ModelCatalog::new(Some(app_state.config.data_dir.clone()));
+        crate::provider::catalog::ModelCatalog::new(Some(app_state.config().data_dir.clone()));
     let root = initialized_workspace;
     let layers = build_layers_from(
         preflight.models(),
@@ -374,7 +374,7 @@ pub async fn serve_connection<S>(
     );
 
     let conversation = shared.registry.get_or_create(&root);
-    let flow_host = app_state.flows.clone();
+    let flow_host = app_state.flows().clone();
     let flow_runtime = {
         let (host, root_path) = (flow_host.clone(), root.clone());
         tokio::task::spawn_blocking(move || host.runtime(&root_path))
@@ -400,7 +400,7 @@ pub async fn serve_connection<S>(
             layers.metacognition_model.clone(),
         )
         .with_models_catalogue(Some(primary_models_path), Some(config_dir.clone()))
-        .with_explicit_models(app_state.config.models_path.clone())
+        .with_explicit_models(app_state.config().models_path.clone())
         .with_disabled_layers(disabled_layers);
     deps.flows = flow_factory;
     deps.startup_warnings = flow_host

@@ -1,25 +1,11 @@
-pub mod agent;
+// The shared session harness lives in `withnav-harness`; its modules are re-exported here so
+// every `withnav::<module>` path the binary, the tests and the extensions use keeps resolving.
+pub(crate) use withnav_harness::answer_json;
+pub use withnav_harness::{
+    agent, assignments, bus, error, flows, jsonl, layers, mcp, memory, paths, permission, provider,
+    render, secrets, session, settings, tools, workspace,
+};
+
 pub mod app;
-pub mod assignments;
-pub mod bus;
-pub mod error;
-pub mod flows;
-pub mod jsonl;
-#[cfg(test)]
-pub(crate) mod layer_fixture;
-pub mod layers;
-pub mod mcp;
-pub mod memory;
 pub mod navigator;
-pub mod paths;
-pub mod permission;
-pub mod provider;
-pub mod render;
-pub mod secrets;
 pub mod server;
-pub mod session;
-pub mod settings;
-#[cfg(test)]
-pub(crate) mod stall_probe;
-pub mod tools;
-pub mod workspace;

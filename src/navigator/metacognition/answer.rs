@@ -81,67 +81,7 @@ fn extract_json(raw: &str) -> Option<&str> {
 /// earlier in the text never wins over the final answer. `None` when no such
 /// object exists.
 fn extract_last_object(raw: &str, is_answer: impl Fn(&serde_json::Value) -> bool) -> Option<&str> {
-    answer_objects(raw, is_answer).pop()
-}
-
-/// Every answer-shaped object of [`extract_last_object`], in order: the whole
-/// answer alone when it is one JSON object, otherwise each balanced object
-/// for which `is_answer` holds. Shared by every caller that parses a
-/// JSON-only answer, so the remark model and the root watchdog reviewer
-/// accept the same shapes; the reviewer compares them all, so a quoted
-/// example cannot decide for it.
-pub(crate) fn answer_objects(
-    raw: &str,
-    is_answer: impl Fn(&serde_json::Value) -> bool,
-) -> Vec<&str> {
-    let trimmed = raw.trim();
-    // Direct hit first.
-    if trimmed.starts_with('{') && serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-        return vec![trimmed];
-    }
-    let bytes = trimmed.as_bytes();
-    let mut start = 0;
-    let mut objects = Vec::new();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, &b) in bytes.iter().enumerate() {
-        if depth == 0 && b != b'{' {
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => {
-                if depth == 0 {
-                    start = i;
-                }
-                depth += 1;
-            }
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let object = &trimmed[start..=i];
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(object)
-                        && is_answer(&value)
-                    {
-                        objects.push(object);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    objects
+    crate::answer_json::answer_objects(raw, is_answer).pop()
 }
 
 #[cfg(test)]

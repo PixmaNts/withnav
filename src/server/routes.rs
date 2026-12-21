@@ -769,13 +769,13 @@ async fn list_models(
     };
     let workspace = std::path::Path::new(workspace);
     let catalog = crate::provider::config::load_models(
-        state.config.models_path.as_deref(),
+        state.config().models_path.as_deref(),
         workspace,
-        &state.config.config_dir,
+        &state.config().config_dir,
     );
     match catalog {
         Ok((catalog, _)) => {
-            let default_agent = match crate::settings::load(&state.config.config_dir)
+            let default_agent = match crate::settings::load(&state.config().config_dir)
                 .map_err(|_| "settings unavailable")
                 .and_then(|s| {
                     let id = s.default_agent().map_err(|_| "invalid default_agent")?;

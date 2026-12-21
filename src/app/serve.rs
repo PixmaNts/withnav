@@ -120,7 +120,7 @@ pub(super) async fn serve_command(args: ServeArgs) -> anyhow::Result<i32> {
     // writes still on the blocking pool must land before another owner may open the database.
     shared.shutdown().await;
     state.close_all().await;
-    let flows = state.flows.clone();
+    let flows = state.flows().clone();
     let _ = tokio::task::spawn_blocking(move || flows.shutdown()).await;
     // The lock is released only once they all landed: a write is one short SQLite statement
     // with a 5 s busy timeout, so a long wait means a stuck database, which is said and waited

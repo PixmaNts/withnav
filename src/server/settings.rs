@@ -45,9 +45,9 @@ fn context(
     ws: &std::path::Path,
 ) -> Result<(ModelsConfig, PathBuf, Agents), Box<Response>> {
     let (catalog, path) = load_models(
-        state.config.models_path.as_deref(),
+        state.config().models_path.as_deref(),
         ws,
-        &state.config.config_dir,
+        &state.config().config_dir,
     )
     .map_err(|_| {
         Box::new(failure(
@@ -57,15 +57,15 @@ fn context(
     })?;
     let agents = Agents::load(
         &AgentRoots {
-            home: state.config.rules_roots.home.clone(),
-            config_dir: Some(state.config.config_dir.clone()),
+            home: state.config().rules_roots.home.clone(),
+            config_dir: Some(state.config().config_dir.clone()),
         },
         ws,
     );
     Ok((catalog, path, agents))
 }
 fn body(state: &AppState, ws: &std::path::Path) -> Result<Value, Box<Response>> {
-    let dir = &state.config.config_dir;
+    let dir = &state.config().config_dir;
     let (settings, revision) = settings::load_with_revision(dir)
         .map_err(|e| Box::new(failure(StatusCode::INTERNAL_SERVER_ERROR, e)))?;
     let (catalog, models, agents) = context(state, ws)?;
@@ -159,7 +159,7 @@ fn put_sync(state: AppState, ws: PathBuf, value: Value) -> Response {
     let Some(proposed) = value.get("value") else {
         return invalid("expected {revision, key, value}".into());
     };
-    let dir = &state.config.config_dir;
+    let dir = &state.config().config_dir;
     let (catalog, _, agents) = match context(&state, &ws) {
         Ok(c) => c,
         Err(r) => return *r,
@@ -207,7 +207,7 @@ pub(super) async fn test(
     let Some(provider) = catalog.providers.get(&name) else {
         return failure(StatusCode::NOT_FOUND, format!("unknown gateway {name}"));
     };
-    let key = match auth::resolve_key(&state.config.config_dir,&name,provider.api_key_env.as_deref()) { Ok(k) => k, Err(crate::error::ProviderError::MissingApiKey) => String::new(), Err(_) => return Json(json!({"ok":false,"status":null,"latency_ms":0,"model_count":null,"error":"cannot read credentials"})).into_response() };
+    let key = match auth::resolve_key(&state.config().config_dir,&name,provider.api_key_env.as_deref()) { Ok(k) => k, Err(crate::error::ProviderError::MissingApiKey) => String::new(), Err(_) => return Json(json!({"ok":false,"status":null,"latency_ms":0,"model_count":null,"error":"cannot read credentials"})).into_response() };
     Json(crate::provider::catalog::test_gateway(&name, provider, key, &state.client_cache).await)
         .into_response()
 }

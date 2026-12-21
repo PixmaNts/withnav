@@ -1,0 +1,94 @@
+[package]
+name = "withnav-harness"
+version.workspace = true
+edition = "2024"
+rust-version = "1.89"
+description = "The session harness shared by WithNav and the products built on its turn loop: agent, tools, bus, session service, MCP, flows, permissions"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Shares the version computation of the `nav` binary: the fetch tool's user agent names it.
+build = "build.rs"
+
+[dependencies]
+# The Streamable HTTP client brings no TLS backend of its own: it uses the reqwest below, rustls.
+rmcp = { version = "3.5", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+instinct-flow = { path = "../instinct-flow" }
+withnav-client-api = { path = "../withnav-client-api" }
+withnav-client-state = { path = "../withnav-client-state" }
+withnav-provider = { path = "../withnav-provider" }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "signal",
+    "fs",
+    "io-util",
+    "io-std",
+    "time",
+    "sync",
+] }
+reqwest = { workspace = true, features = ["rustls", "query", "json", "stream", "gzip", "deflate", "brotli"] }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+anyhow = "1.0.104"
+tracing.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+ulid.workspace = true
+clap.workspace = true
+sha2.workspace = true
+hex.workspace = true
+getrandom = "0.2"
+time = { workspace = true, features = ["formatting", "parsing"] }
+directories = "6.0"
+tempfile = "3"
+regex = "1"
+futures-util.workspace = true
+futures = "0.3"
+evalexpr.workspace = true
+rusqlite = { version = "0.42", features = ["bundled"] }
+serde-saphyr = "2.0"
+globset = "0.4"
+ignore = "0.4"
+htmd = "0.5"
+html2text = "0.17"
+encoding_rs = "0.8"
+imagesize = "0.15"
+base64 = "0.23"
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
+gif = { version = "0.14", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[features]
+# The deterministic test-point registry and the test-only service accessors, public to the
+# integration tests of the hosts built on this crate.
+test-support = ["withnav-provider/test-support"]
+
+[dev-dependencies]
+withnav-provider = { path = "../withnav-provider", features = ["test-support"] }
+# One attachment test pins the terminal client's attachment limit to the server's.
+withnav-tui = { path = "../withnav-tui" }
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+proptest = "1"
+wiremock = "0.6"
+flate2 = "1.1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal", "fs", "resource", "user", "dir"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

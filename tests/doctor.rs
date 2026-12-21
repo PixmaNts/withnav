@@ -843,9 +843,11 @@ async fn mcp_doctor_reports_a_hung_initialisation_as_failed_with_its_stderr() {
     let (config, mut args) = fixture(root.path(), "http://127.0.0.1:1");
     args.layer = Some(DoctorLayer::Reflex);
     let mut settings = withnav::settings::load(&config).unwrap();
+    // Long enough for a cold Python start on a Windows CI runner (300 ms timed out before the
+    // fixture wrote its stderr line, 2026-12-21), well below the 10 s bound checked below.
     settings.set_dotted("mcp", json!({
         "hang":{"command":["python3",concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp_server.py"),"hang"],
-            "startup_timeout_ms":300,"env":{"HANG_STDERR":"1"}}
+            "startup_timeout_ms":3000,"env":{"HANG_STDERR":"1"}}
     }));
     withnav::settings::save(&config, &settings).unwrap();
     let started = std::time::Instant::now();

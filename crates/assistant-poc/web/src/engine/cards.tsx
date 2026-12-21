@@ -9,6 +9,7 @@ import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowPreview } from "./workflow-simulation"
+import { WorkflowTestReport } from "./workflow-test-report"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -653,6 +654,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         {change && change.target_kind === "workflow" && change.base_version !== undefined && (
           <WorkflowPreview key={`${card.id}:${card.binding}`} card={card} />
         )}
+        {change && change.target_kind === "workflow" && change.test_report && <WorkflowTestReport key={change.test_report.ran_at} card={card} report={change.test_report} />}
         </>
       )}
     </article>

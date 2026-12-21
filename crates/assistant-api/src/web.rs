@@ -344,6 +344,10 @@ pub struct CardChange {
     /// JSON; absent for a new workflow. Lets the card show the difference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_definition: Option<String>,
+    /// The last test-case report run on exactly this proposed version, while the host has kept
+    /// it (memory only: a restart forgets it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_report: Option<TestCasesReport>,
 }
 
 /// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the
@@ -478,6 +482,149 @@ pub struct CardPreviewSeenEffect {
 pub enum CardPreviewSeenMode {
     Check,
     Add,
+}
+
+/// The most test cases one request may carry.
+pub const MAX_TEST_CASES: usize = 20;
+
+/// The longest test-case name, in characters: a label is read in a card, not a document.
+pub const MAX_TEST_CASE_NAME: usize = 120;
+
+/// `POST /api/v1/cards/{id}/test-cases` body: bounded test cases for the workflow the pending
+/// change card proposes, new or modified; or `rerun: true` alone to run again the cases last
+/// run on this proposal (kept in memory, so a restart forgets them).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCasesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases: Option<Vec<TestCase>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rerun: bool,
+}
+
+/// One test case: a synthetic event, canned results keyed by step id, and what the run must
+/// come to. Nothing outside the private simulation is ever called.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCase {
+    /// A label shown in the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub event: TestEvent,
+    /// Canned results by step id: a `decide` step's answer name (or `unsure`), an `agent`
+    /// step's answer text (its declared `result` object when it declares one), a `tool` step's
+    /// structured content, an `ask` step's chosen option (`null` for a refusal), a `call` step's
+    /// outputs, a `transform` step's result.
+    #[serde(default)]
+    pub fixtures: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub expect: TestExpectation,
+}
+
+/// The synthetic event a case runs on: the kind it names (omitted when the workflow subscribes
+/// to one kind, or is call-only), its payload and the instant `now` reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestEvent {
+    /// `kind@version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub payload: Value,
+    /// RFC 3339; the host's current time when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred: Option<String>,
+}
+
+/// What a case expects. An absent `state` means `succeeded`; `outputs` names declared outputs
+/// with their exact values; `tasks`, when present, lists exactly the tasks the run creates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestExpectation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<ExpectedTask>>,
+}
+
+/// One task a case expects the run to create; the fields given must match exactly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedTask {
+    pub title: String,
+    /// `owner` or `persona:<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+/// How one case ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestVerdict {
+    Pass,
+    Fail,
+    /// The run reached a step the simulation cannot run; nothing was checked past it.
+    Partial,
+}
+
+/// One expectation a case missed, or a fixture it lacked. `code` is `state`, `output`, `task`
+/// or `fixture_missing`; `expected` and `got` are bounded texts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestMismatch {
+    pub code: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub got: Option<String>,
+}
+
+/// The step a partial case stopped before, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestPartial {
+    pub step: String,
+    pub reason: String,
+}
+
+/// One case's bounded report.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TestCaseReport {
+    pub index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub verdict: TestVerdict,
+    /// The private run's final state (`succeeded`, `failed`, `timed_out`, …); absent when the
+    /// case stopped before the run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// The step ids the run went through, in order (bounded).
+    pub steps: Vec<String>,
+    pub steps_truncated: bool,
+    pub mismatches: Vec<TestMismatch>,
+    /// Notes that do not fail the case, such as `unused_fixture`: a fixture keyed by a step id
+    /// the workflow does not have (usually a typo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<TestMismatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<TestPartial>,
+}
+
+/// The report of one test-case run, kept in memory for the card until the host restarts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TestCasesReport {
+    pub card_id: String,
+    pub workflow: String,
+    pub proposed_hash: String,
+    /// When the cases ran, RFC 3339 UTC.
+    pub ran_at: String,
+    pub passed: u32,
+    pub failed: u32,
+    pub partial: u32,
+    pub cases: Vec<TestCaseReport>,
 }
 
 /// `POST /api/v1/demo/invoices` body: one synthetic sample invoice, in a demo home only. Exactly

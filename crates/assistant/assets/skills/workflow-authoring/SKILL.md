@@ -217,6 +217,19 @@ Call `workflow_propose` with the whole definition as a JSON string in `definitio
 
 Proposing the same definition again returns the same pending card; a changed definition replaces it with the next version. Proposing under an existing workflow id proposes a new version of that workflow.
 
+## Test before asking
+
+A stored proposal is not ready to show the owner until it has been tested. Right after `workflow_propose` returns a card, write the test cases and run them with `workflow_test {card_id, cases}` (at most 20 per call): one for the happy path and one for each branch of every `decide`, `if` or `ask` answer, however many that makes. Fix the definition with `workflow_propose` and test the new card until every case passes, for at most 3 fix-and-rerun rounds; if cases still fail after the third, stop and report to the owner which fail and why, instead of proposing again. Only a passing proposal is shown to the owner as tested. The owner can run the last cases again from the approval card (« Relancer les cas »). A creation and a modification are tested the same way.
+
+A case is `{name, event: {kind?, payload}, fixtures, expect}`:
+
+- `event.payload` follows the event kind's schema (for a note: `{reference, text}`); omit `kind` when the workflow subscribes to one kind.
+- `name` takes at most 120 characters.
+- `fixtures` give a canned result by step id for every step that leaves the engine (models, personas, tools, transforms, owner answers and called workflows are all replaced): a `decide` step's answer name (or `unsure`); an `agent` step's answer text, or an object when the step declares a `result`; a `tool` step's content, shaped as its declared `result`; an `ask` step's chosen option (`null` for a refusal); a `call` step's outputs object; a `transform` step's result. A step with no fixture fails the case as `fixture_missing`: add it. A fixture the step cannot accept (an `ask` option it does not offer, a `decide` answer it does not list) fails as `fixture_invalid`. A fixture keyed by a step id the workflow does not have is reported as an `unused_fixture` warning, not a failure: usually a typo.
+- `expect` gives the final `state` (a run state, default `succeeded`), the `outputs` (numbers compare by value: `1` equals `1.0`) and the exact `tasks` created (`title`, `assignee`, `category`). A task's `assignee` is `owner` or `persona:<id>`.
+
+Read each failed case's mismatches (expected against got) and its steps path, and fix the definition or the case. The model, persona and tool answers are canned: a pass proves the wiring (branches, outputs, tasks), never that a model or a tool would answer well. Say so to the owner; do not present a pass as a quality check.
+
 ## After activation
 
 - A workflow subscribed to `owner.note@1` runs only when you call `workflow_run_note {workflow, reference, text, items?}`, a tool the owner grants you by name in Personas (group « workflow_notes »), only when the owner asks for that note in their own words; never on your own or for every message. Check with `workflows_read` that the workflow is listed and enabled (`workflow_unavailable` before approval); pass the workflow's id, a reference the owner gives or agrees to (for example the date and a short word) and the text. Report `outcome` (`started`, or `duplicate` for the same workflow, reference, text and items, which runs nothing again), `run_id`, `run_state` and `task_ids`, and say a task was created only when `task_ids` lists it. The same reference with different text or items is refused (`note_conflict`): ask for another reference; omitted items differ from an empty list. Only the named workflow runs; its task shows « note du propriétaire ».

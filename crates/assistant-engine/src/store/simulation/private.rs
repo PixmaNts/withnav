@@ -24,6 +24,14 @@ pub(crate) struct ReplayRunSnapshot {
     pub(crate) nodes: Vec<(String, i64, Option<String>)>,
 }
 
+/// One task a private run created, as a test case compares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReplayCreatedTask {
+    pub(crate) title: String,
+    pub(crate) assignee: String,
+    pub(crate) category: String,
+}
+
 impl Store {
     /// Open a private in-memory store with the existing schema and seed it directly from one
     /// snapshot, without cloning the snapshot or leaving the memory connection.
@@ -107,6 +115,59 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// Give the private workflow version the right to call each MCP tool its steps name, as an
+    /// approval would. A test-case run goes through the production dispatch check, which refuses
+    /// a call without it; the canned tool port answers instead of any host tool.
+    pub(crate) async fn grant_replay_tool_rights(
+        &self,
+        workflow_id: String,
+        version: i64,
+        tools: Vec<(String, String)>,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            for (server, name) in tools {
+                let tool = format!("{server}/{name}");
+                tx.execute(
+                    "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,
+                                             right_name,provenance,definition_kind,definition_id,
+                                             definition_version)
+                     VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",
+                    params![
+                        format!("workflow:{workflow_id}@{version}:{tool}"),
+                        workflow_id,
+                        crate::store::effects::tool::TOOL_TARGET,
+                        tool,
+                        crate::store::effects::tool::CALL,
+                        version
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The tasks the private run created, in creation order: title, assignee (`owner` or
+    /// `persona:<id>`) and category. The private store starts empty, so every task is the run's.
+    pub(crate) fn replay_created_tasks(&self) -> Result<Vec<ReplayCreatedTask>, StoreError> {
+        self.read(|tx| {
+            tx.prepare("SELECT title,assignee_kind,assignee_id,category FROM task ORDER BY rowid")?
+                .query_map([], |row| {
+                    let kind: String = row.get(1)?;
+                    let id: Option<String> = row.get(2)?;
+                    Ok(ReplayCreatedTask {
+                        title: row.get(0)?,
+                        assignee: match id {
+                            Some(id) => format!("{kind}:{id}"),
+                            None => kind,
+                        },
+                        category: row.get(3)?,
+                    })
+                })?
+                .collect()
+        })
     }
 
     /// Read the run row, declared outputs and committed node results of `run_id`, in one private

@@ -90,7 +90,23 @@ export type CardChange = {
   definition: string
   /** For a modification, the active version's definition the change would replace. */
   base_definition?: string
+  /** The last test-case run on exactly this definition; the server keeps it in memory only. */
+  test_report?: TestReport
 }
+export type TestMismatch = { code: string; path: string; expected?: string; got?: string }
+export type TestCaseResult = {
+  index: number
+  name?: string
+  verdict: "pass" | "fail" | "partial"
+  state?: string
+  steps: string[]
+  steps_truncated: boolean
+  mismatches: TestMismatch[]
+  /** Notes that do not fail the case, such as `unused_fixture`. */
+  warnings: TestMismatch[]
+  partial?: { step: string; reason: string }
+}
+export type TestReport = { ran_at: string; passed: number; failed: number; partial: number; cases: TestCaseResult[] }
 export type EngineCard = {
   id: string
   state: string
@@ -363,6 +379,20 @@ function task(v: unknown): EngineTask | null {
 
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === "string") : [])
 
+function testCase(v: unknown): TestCaseResult | null {
+  if (!isObject(v) || typeof v.index !== "number" || (v.verdict !== "pass" && v.verdict !== "fail" && v.verdict !== "partial")) return null
+  const mismatchesOf = (list: unknown): TestMismatch[] => Array.isArray(list) ? list.flatMap((m) => isObject(m) && typeof m.code === "string" && typeof m.path === "string"
+    ? [{ code: m.code, path: m.path, expected: str(m.expected), got: str(m.got) }] : []) : []
+  const mismatches = mismatchesOf(v.mismatches)
+  const partial = isObject(v.partial) && typeof v.partial.step === "string" && typeof v.partial.reason === "string" ? { step: v.partial.step, reason: v.partial.reason } : undefined
+  return { index: v.index, name: str(v.name), verdict: v.verdict, state: str(v.state), steps: strings(v.steps), steps_truncated: v.steps_truncated === true, mismatches, warnings: mismatchesOf(v.warnings), partial }
+}
+
+function testReport(v: unknown): TestReport | undefined {
+  if (!isObject(v) || typeof v.passed !== "number" || typeof v.failed !== "number" || typeof v.partial !== "number" || !Array.isArray(v.cases)) return undefined
+  return { ran_at: str(v.ran_at) ?? "", passed: v.passed, failed: v.failed, partial: v.partial, cases: v.cases.flatMap((c) => testCase(c) ?? []) }
+}
+
 function change(v: unknown): CardChange | undefined {
   if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
   const delta = v.rights_delta
@@ -373,7 +403,7 @@ function change(v: unknown): CardChange | undefined {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
     affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
-    base_definition: str(v.base_definition),
+    base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
 }
 
@@ -1686,6 +1716,12 @@ export const previewCard = (card: EngineCard, limit?: number) => ownerPost(
   previewOf,
 )
 /** Marks a notice read; the timer itself is untouched. */
+/** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
+export const rerunTestCases = (card: EngineCard) => ownerPost(
+  `/api/v1/cards/${encodeURIComponent(card.id)}/test-cases`,
+  { rerun: true },
+  (v) => testReport(v) ?? null,
+)
 export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)
 
 /**

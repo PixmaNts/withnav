@@ -12,12 +12,12 @@ use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use super::definitions::Host;
-use super::definitions::simulation::candidate;
+use super::definitions::simulation::{ProposalCandidate, candidate, proposal};
 use super::{Store, StoreError};
 
 mod private;
 
-pub(crate) use private::ReplayRunSnapshot;
+pub(crate) use private::{ReplayCreatedTask, ReplayRunSnapshot};
 
 /// The most recent inputs one replay snapshot may load.
 pub(crate) const MAX_REPLAY_INPUTS: u32 = 50;
@@ -266,6 +266,38 @@ impl Store {
                     kind_definitions,
                 },
             )))
+        })
+    }
+}
+
+/// A pending workflow proposal and the approved event kinds its subscriptions name: all a
+/// test-case run needs from the live store, read in one transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProposalSnapshot {
+    pub(crate) candidate: ProposalCandidate,
+    pub(crate) kind_definitions: Vec<ReplayKindDefinition>,
+}
+
+impl Store {
+    /// Read the proposal pending card `card_id` stands for, new or modified, with the event
+    /// kinds it subscribes to. Read-only: nothing is written, expired or dispatched.
+    pub(crate) fn proposal_snapshot(
+        &self,
+        card_id: String,
+        host: Host,
+        now_ms: i64,
+    ) -> Result<Result<ProposalSnapshot, ReplaySnapshotOutcome>, StoreError> {
+        self.read(move |tx| {
+            let candidate = match proposal(tx, &card_id, &host, now_ms)? {
+                Ok(candidate) => candidate,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let filter = subscription_filter(&candidate_subscriptions(&candidate.definition))?;
+            let kind_definitions = load_kind_definitions(tx, filter.as_deref())?;
+            Ok(Ok(ProposalSnapshot {
+                candidate,
+                kind_definitions,
+            }))
         })
     }
 }

@@ -556,6 +556,67 @@ export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   throw new EngineError(200, "réponse illisible")
 }
 
+/** An approved workflow a replacement leaves as it is: `one_shot_past` (nothing left to run) or `proposal_refused` (no card could be made). */
+export type ReplacementExclusion = { workflow: string; reason: string }
+
+/** What replacing a model would change, read without writing anything. */
+export type ReplacementPreview = AdminModelUsage & { not_changed: ReplacementExclusion[] }
+
+/** A replacement as it was written: what changed, the approval cards proposed for workflows, and the token that undoes it. */
+export type ReplacementDone = { revision: number; changed: AdminModelUsage; card_ids: string[]; not_changed: ReplacementExclusion[]; undo_token: string }
+
+/** An undone replacement: the cards withdrawn, and those that could not be (still pending, the owner can refuse them). */
+export type ReplacementUndone = { revision: number; withdrawn_card_ids: string[]; failed_card_ids: string[] }
+
+const exclusions = (v: unknown): ReplacementExclusion[] => (Array.isArray(v) ? v : []).flatMap((entry) => {
+  const e = objectValue(entry)
+  return e && typeof e.workflow === "string" ? [{ workflow: e.workflow, reason: str(e.reason) ?? "" }] : []
+})
+
+function replacementPreview(v: unknown): ReplacementPreview | null {
+  const usage = adminUsage(v)
+  return usage ? { ...usage, not_changed: exclusions(objectValue(v)?.not_changed) } : null
+}
+
+function replacementDone(v: unknown): ReplacementDone | null {
+  const o = objectValue(v)
+  const changed = adminUsage(o?.changed)
+  if (!o || !changed || typeof o.undo_token !== "string" || typeof o.revision !== "number") return null
+  return { revision: o.revision, changed, card_ids: strings(o.card_ids), not_changed: exclusions(o.not_changed), undo_token: o.undo_token }
+}
+
+function replacementUndone(v: unknown): ReplacementUndone | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "number") return null
+  return { revision: o.revision, withdrawn_card_ids: strings(o.withdrawn_card_ids), failed_card_ids: strings(o.failed_card_ids) }
+}
+
+/** What replacing `alias` by `to` would change. Writes nothing. */
+export async function previewReplacement(alias: string, to: string, variant: string | null): Promise<ReplacementPreview> {
+  const preview = replacementPreview(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/replace-preview`, { to, variant }))
+  if (preview) return preview
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Replaces `alias` by `to` in the roles, personas and workflows that name it; `revision` is the one the page read. */
+export async function applyReplacement(alias: string, to: string, variant: string | null, revision: number): Promise<ReplacementDone> {
+  const done = replacementDone(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/replace`, { to, variant, revision }))
+  if (done) return done
+  // The write may have happened: the caller reads the state again rather than sending it twice.
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
+/** Restores what one replacement changed; the token is single-use and lives ten minutes. */
+export async function undoReplacement(token: string): Promise<ReplacementUndone> {
+  const undone = replacementUndone(await writeRaw(`/api/v1/admin/models/replace/${encodeURIComponent(token)}/undo`))
+  if (undone) return undone
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
 /** The owner's named secrets and the vault state, never their values. */
 export async function listAdminSecrets(): Promise<AdminSecrets> {
   const secrets = adminSecrets(await readAdmin("/api/v1/admin/secrets"))
@@ -634,10 +695,12 @@ export async function writeAdminSettings(
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
-async function writeRaw(path: string): Promise<unknown> {
+async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   let response: Response
   try {
-    response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } })
+    response = await fetch(path, payload === undefined
+      ? { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } }
+      : { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(payload) })
   } catch {
     const lost = new EngineError(null, null)
     lost.unknown = true

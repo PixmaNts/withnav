@@ -2,14 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
-import { Callout } from "../ui"
+import { Callout, plural } from "../ui"
 import { EngineError } from "./api"
 import {
-  getAdmin, testConnection, writeAssignments, writeCatalogue,
+  applyReplacement, getAdmin, testConnection, undoReplacement, writeAssignments, writeCatalogue,
   type AdminAssignment, type AdminConnectionTest, type AdminState, type ModelDraft, type ProviderDraft,
 } from "./admin-api"
 import { AdminSkeleton, Banner, ReadError, SaveBar, Toaster, useToast } from "./admin/parts"
 import { ModelsScreen } from "./admin/models"
+import { ReceiptBanner, ReplaceDialog, replacementRefusal, usagesOf, type Receipt } from "./admin/replace"
 import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/providers"
 import { RolesScreen } from "./admin/roles"
 import { SecretsScreen } from "./admin/secrets"
@@ -38,6 +39,9 @@ const NAV: { id: Screen; label: string }[] = [
   { id: "secrets", label: "Secrets" },
   { id: "settings", label: "Réglages" },
 ]
+
+/** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
+const UNDO_MS = 10 * 60 * 1000
 
 /** The documents a revision conflict can concern: the page reloads only the one whose save lost its revision. */
 type Doc = "catalogue" | "assignments"
@@ -69,6 +73,10 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [openProvider, setOpenProvider] = useState<number | null>(null)
   const [selectedModel, setSelectedModel] = useState<number | null>(null)
+  // The model being replaced (its dialog is open) and what the last replacement left to show or undo.
+  const [replacing, setReplacing] = useState<string | null>(null)
+  const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const undoExpiry = useRef<number | undefined>(undefined)
   const [modelFilter, setModelFilter] = useState("")
   const [tests, setTests] = useState<Record<string, TestRun>>({})
   const [testing, setTesting] = useState<Record<string, boolean>>({})
@@ -111,7 +119,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   // `stale` names the document whose save lost its revision: only that draft is reset to what the
   // server now holds; the other keeps its unsaved edits, as after a successful save. A reload once the page
   // is showing keeps showing it: replacing the screen with a skeleton would unmount what the owner is typing in.
-  const read = useCallback(async (stale: "all" | Doc = "all") => {
+  const read = useCallback(async (stale: "all" | Doc | "none" = "all") => {
     if (!loaded.current) setLoad({ status: "loading" })
     try {
       const state = await getAdmin()
@@ -147,6 +155,74 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setScreen(next)
     setVisited((current) => (current.has(next) ? current : new Set([...current, next])))
   }, [])
+
+  // The toast's « Annuler » outlives the render that created it: it reads the latest flags, never the ones it closed over.
+  const latest = useRef({ busy, assignmentsDirty })
+  latest.current = { busy, assignmentsDirty }
+  useEffect(() => () => window.clearTimeout(undoExpiry.current), [])
+
+  /** The replacement is written by the service; the page only sends the owner's choice and reads what is now stored. */
+  const replaceModel = async (from: string, to: string, variant: string | null): Promise<string | null> => {
+    if (!state) return null
+    if (latest.current.busy) return "Une écriture est en cours : réessayez dans un instant."
+    if (latest.current.assignmentsDirty) return "Enregistrez ou annulez vos modifications des rôles avant de remplacer un modèle."
+    setBusy(true)
+    try {
+      const done = await applyReplacement(from, to, variant, state.revision)
+      // Drafts the owner is still editing keep their edits; a clean one follows the files the replacement just wrote.
+      await read("none")
+      window.clearTimeout(undoExpiry.current)
+      setReceipt({ kind: "applied", from, to, done, undoable: true })
+      undoExpiry.current = window.setTimeout(() => setReceipt((current) => (current?.kind === "applied" && current.done.undo_token === done.undo_token ? { ...current, undoable: false } : current)), UNDO_MS)
+      setReplacing(null)
+      notify({
+        tone: "ok", lifetime: UNDO_MS, text: `Remplacé : ${from} par ${to} dans ${plural(usagesOf(done.changed), "usage")}.`,
+        action: { label: "Annuler", run: () => void undoReplace(done.undo_token, from) },
+      })
+      return null
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return null
+      }
+      // A moved revision or a lost answer: what is stored now is the only thing to trust.
+      if (error instanceof EngineError && ((error.status === 409 && error.code === "settings_changed") || error.unknown)) void read("none")
+      return replacementRefusal(error, "apply")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const undoReplace = async (token: string, from: string) => {
+    if (latest.current.busy) {
+      notify({ tone: "bad", text: "Une écriture est en cours : réessayez dans un instant." })
+      return
+    }
+    // The undo rewrites the roles: an unsaved edit of them would silently bring the replacement back.
+    if (latest.current.assignmentsDirty) {
+      notify({ tone: "bad", text: "Enregistrez ou annulez vos modifications des rôles, puis annulez le remplacement." })
+      return
+    }
+    setBusy(true)
+    notify(null)
+    try {
+      const undone = await undoReplacement(token)
+      window.clearTimeout(undoExpiry.current)
+      setReceipt(undone.failed_card_ids.length > 0 ? { kind: "undone", from, failed: undone.failed_card_ids } : null)
+      await read("none")
+      notify({ tone: "ok", text: `Remplacement annulé : ${from} reprend ses usages.` })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      if (error instanceof EngineError && error.status === 404) setReceipt((current) => (current?.kind === "applied" ? { ...current, undoable: false } : current))
+      if (error instanceof EngineError && error.unknown) void read("none")
+      notify({ tone: "bad", text: replacementRefusal(error, "undo") })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const conflictRefusal = "Rien n’a été enregistré : rechargez d’abord, les réglages ont changé ailleurs."
 
@@ -353,6 +429,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             </Callout>
           )}
 
+          {receipt && (
+            <ReceiptBanner receipt={receipt} busy={busy} onClose={() => setReceipt(null)}
+              onUndo={() => { if (receipt.kind === "applied") void undoReplace(receipt.done.undo_token, receipt.from) }} />
+          )}
+
           {panel("providers", (
             <ProvidersScreen
               providers={providers} models={models} state={state} busy={busy} open={openProvider} setOpen={setOpenProvider}
@@ -370,7 +451,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("models", (
             <ModelsScreen
               models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel}
-              replace={editModels} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
+              replace={editModels} onReplace={setReplacing} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
               goRoles={() => go("roles")} goProviders={() => go("providers")}
               onAdd={() => {
                 const provider = modelFilter || providers[0]?.id.trim() || ""
@@ -408,6 +489,10 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           )}
         </div>
       </div>
+      {replacing && (
+        <ReplaceDialog key={replacing} alias={replacing} state={state} busy={busy} blocked={assignmentsDirty} onSignedOut={onSignedOut}
+          onClose={() => setReplacing(null)} onApply={(to, variant) => replaceModel(replacing, to, variant)} />
+      )}
       <Toaster toast={toast} onClose={() => notify(null)} />
     </div>
   )

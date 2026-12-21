@@ -285,8 +285,9 @@ describe("Modèles disparus mais encore utilisés", () => {
     expect(within(red).getByText("Disparu")).toBeTruthy()
     expect(red.textContent).toContain("Disparu — encore utilisé par :")
     expect(within(red).getByRole("link", { name: "classer-factures" }).getAttribute("href")).toBe("#workflows/classer-factures")
-    // The replacement comes later: no button for it, and never a suggested model.
-    expect(screen.queryByRole("button", { name: /Remplacer/ })).toBeNull()
+    // The replacement is offered on the alert and on the row; which model replaces is never suggested here (see replace.test.tsx).
+    expect(screen.getAllByRole("button", { name: "Remplacer par…" })).toHaveLength(2)
+    expect(screen.queryByText(/Remplacer par .*combo\//)).toBeNull()
   })
 
   it("opens the row from the alert", async () => {

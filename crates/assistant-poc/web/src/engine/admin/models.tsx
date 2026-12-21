@@ -32,6 +32,8 @@ export type ModelsProps = {
   goRoles: () => void
   goProviders: () => void
   onAdd: () => void
+  /** Opens the replacement dialog of one model (the page owns it: it writes and keeps the undo). */
+  onReplace: (alias: string) => void
   /** Saves the accepted change onto the last saved catalogue, so it does not wait for the save bar and carries no other pending edit. */
   acceptCapabilities: (alias: string, accepted: (entry: ModelDraft) => ModelDraft) => void
 }
@@ -91,7 +93,10 @@ export function ModelsScreen(props: ModelsProps) {
           title={alarming.length === 1
             ? `Un modèle a disparu de ${providerName(providers, alarming[0].provider)} mais reste utilisé.`
             : `${alarming.length} modèles ont disparu de leur fournisseur mais restent utilisés.`}
-          actions={<Button size="sm" variant="outline" onClick={() => showRow(alarming[0])}>Voir la ligne</Button>}>
+          actions={<>
+            {alarming.length === 1 && <Button size="sm" variant="outline" disabled={busy} onClick={() => props.onReplace(alarming[0].alias)}>Remplacer par…</Button>}
+            <Button size="sm" variant="outline" onClick={() => showRow(alarming[0])}>Voir la ligne</Button>
+          </>}>
           {alarming.map((entry) => `${entry.alias} (${entry.model}) — ${entry.used_by.map((used) => consumerOf(used).label).join(", ")}.`).join(" ")} Leurs appels échoueront.
         </Banner>
       )}
@@ -179,6 +184,7 @@ export function ModelsScreen(props: ModelsProps) {
                                 ? <>Disparu — encore utilisé par : <ConsumerLinks entries={gone.used_by} goRoles={props.goRoles} />.</>
                                 : <>Disparu — gardé à votre demande. Utilisé par <ConsumerLinks entries={gone.used_by} goRoles={props.goRoles} /> ; les appels échouent.</>}
                           </span>
+                          {goneUsed && <Button size="sm" variant="outline" disabled={busy} onClick={() => props.onReplace(alias)}>Remplacer par…</Button>}
                           {goneTone === "bad" && <Button size="sm" variant="outline" onClick={() => setKept(new Set([...kept, alias]))}>Garder quand même</Button>}
                         </div>
                       )}
@@ -201,7 +207,7 @@ export function ModelsScreen(props: ModelsProps) {
   )
 }
 
-function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities }: ModelsProps & { index: number; model: ModelDraft }) {
+function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities, onReplace }: ModelsProps & { index: number; model: ModelDraft }) {
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
   const [reading, setReading] = useState(false)
   const alias = aliasFor(model.provider, model.model)
@@ -407,9 +413,12 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           </ul>
         )}
         {saved && (
-          <div><Button size="sm" variant="outline" disabled={busy || reading} data-action="check-usage" onClick={() => void readUsage()}>
-            <WarningCircleIcon aria-hidden />Lire les dépendances
-          </Button></div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={busy || reading} data-action="check-usage" onClick={() => void readUsage()}>
+              <WarningCircleIcon aria-hidden />Lire les dépendances
+            </Button>
+            {inUse && <Button size="sm" variant="outline" disabled={busy} data-action="replace-model" onClick={() => onReplace(alias)}>Remplacer par…</Button>}
+          </div>
         )}
         {usage && (
           <Facts rows={[

@@ -11,7 +11,11 @@ import { SOURCE_LABEL, consumerOf } from "./shared"
 export const SELECT = "h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm pointer-coarse:h-11 pointer-coarse:text-base"
 
 export type ToastTone = "ok" | "warn" | "bad"
-export type ToastNote = { tone: ToastTone; text: string }
+/**
+ * A toast may carry one action (« Annuler ») and a lifetime of its own: a confirmation fades after six seconds unless
+ * it says otherwise, because an undo that lasts ten minutes on the server must not vanish after six seconds on screen.
+ */
+export type ToastNote = { tone: ToastTone; text: string; action?: { label: string; run: () => void }; lifetime?: number }
 /** Shows a toast, or clears the current one with `null`. */
 export type Notify = (note: ToastNote | null) => void
 
@@ -32,7 +36,7 @@ export function useToast() {
     }
     counter.current += 1
     setToast({ ...note, id: counter.current })
-    if (note.tone !== "bad") timer.current = window.setTimeout(() => setToast(null), 6000)
+    if (note.lifetime !== undefined || note.tone !== "bad") timer.current = window.setTimeout(() => setToast(null), note.lifetime ?? 6000)
   }, [])
   useEffect(() => () => window.clearTimeout(timer.current), [])
   return { toast, notify }
@@ -52,7 +56,15 @@ export function Toaster({ toast, onClose }: { toast: (ToastNote & { id: number }
         <div role={toast.tone === "bad" ? "alert" : undefined} data-toast={toast.tone}
           className="pointer-events-auto flex max-w-xl items-start gap-2 rounded-lg bg-foreground px-3.5 py-2.5 text-background shadow-lg">
           {TOAST_ICON[toast.tone]}
-          <span className="min-w-0 [overflow-wrap:anywhere]">{toast.text}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {toast.text}
+            {toast.action && (
+              <button type="button" data-action="toast-action" onClick={toast.action.run}
+                className="ml-2 inline-flex min-h-6 cursor-pointer items-center border-0 bg-transparent p-0 font-medium text-background underline underline-offset-2 pointer-coarse:min-h-11">
+                {toast.action.label}
+              </button>
+            )}
+          </span>
           <button type="button" aria-label="Fermer le message" onClick={onClose}
             className="-my-1 -mr-1.5 grid size-7 shrink-0 cursor-pointer place-items-center rounded text-background/80 hover:text-background pointer-coarse:size-11">
             <XIcon aria-hidden className="size-4" />

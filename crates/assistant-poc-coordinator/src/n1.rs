@@ -120,6 +120,13 @@ fn uid() -> Option<u32> {
     std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
+/// N1 runs under `systemd-run` and `bwrap`, which only Linux has: `Sandbox::detect` refuses
+/// elsewhere, and no user id is needed to say so.
+#[cfg(not(unix))]
+fn uid() -> Option<u32> {
+    None
+}
+
 impl Sandbox {
     /// Finds `systemd-run`, `systemctl`, `bwrap` and the interpreter, and the user manager's
     /// bus (`XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, else `/run/user/<uid>`), then runs

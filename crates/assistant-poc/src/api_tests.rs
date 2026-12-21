@@ -1,12 +1,11 @@
 //! End-to-end checks of the times added to the state and of `POST /api/replay`, through the real
 //! routes, a fake model, fake mails, a fixed clock and a temporary state file.
 
-use std::{
-    os::unix::fs::PermissionsExt,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use tokio::sync::Notify;
@@ -427,6 +426,7 @@ async fn a_run_that_failed_after_acting_is_not_repeated() {
     assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_save_leaves_no_time_behind() {
     let dir = tempfile::tempdir().unwrap();
@@ -750,6 +750,7 @@ async fn a_task_saved_before_the_log_gets_only_logged_times() {
     assert_eq!(task_events(&path, "task-1").len(), 2);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_task_change_is_undone() {
     let dir = tempfile::tempdir().unwrap();
@@ -1033,6 +1034,7 @@ async fn a_shared_id_is_refused_and_a_replacement_starts_enabled_with_its_own_co
     assert_eq!(workflow(&state, "invoice")["last_run_at"], Value::Null);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_toggle_is_undone_and_older_files_load_enabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -1239,6 +1241,7 @@ async fn the_conversation_keeps_each_exchange_in_order_and_survives_a_restart() 
     assert_eq!(get_conversation(&serve(&again).await).await, conversation);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_write_stores_nothing_and_asks_no_model() {
     let dir = tempfile::tempdir().unwrap();

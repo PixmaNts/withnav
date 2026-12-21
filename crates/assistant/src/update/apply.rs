@@ -445,12 +445,20 @@ fn switch_pointer(bin_dir: &Path, target: &Path) -> io::Result<()> {
     if fs::symlink_metadata(&next).is_ok() {
         fs::remove_file(&next)?;
     }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, &next)?;
-    #[cfg(not(unix))]
-    return Err(io::Error::other("the launch pointer needs a Unix symlink"));
+    link_pointer(target, &next)?;
     fs::rename(&next, bin_dir.join("current"))?;
     sync_dir(bin_dir)
+}
+
+#[cfg(unix)]
+fn link_pointer(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Updates apply to the Linux service install only; elsewhere there is no pointer to switch.
+#[cfg(not(unix))]
+fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
+    Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
 /// The engine's pre-migration copies of `engine_db` (`engine.db.pre-migration-<from>-to-<to>.db`):
@@ -692,5 +700,6 @@ pub async fn run(home: &Path, plan: Plan, health_url: String) -> anyhow::Result<
     Ok(status.step == Step::Done)
 }
 
-#[cfg(test)]
+// The fixtures lay the `current` pointer down as a symlink, which only the Linux install has.
+#[cfg(all(test, unix))]
 mod tests;

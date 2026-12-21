@@ -3,8 +3,10 @@
 //! event sent to a real `serve` on loopback. Every home is temporary, every token minted for
 //! the test; nothing is sent beyond 127.0.0.1.
 
+#[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -20,6 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
+#[cfg(unix)]
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
@@ -639,12 +642,14 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
     assert!(!stored.contains(SOURCE_TOKEN), "the token is never stored");
 }
 
+#[cfg(unix)]
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
     command
 }
 
+#[cfg(unix)]
 fn provision(
     home: &Path,
     workflow: &str,
@@ -666,6 +671,7 @@ fn provision(
     command.output().unwrap()
 }
 
+#[cfg(unix)]
 /// `serve` on an ephemeral loopback port; returns the child and its address once it listens.
 fn serve(home: &Path) -> (Child, String) {
     use std::io::BufRead;
@@ -688,6 +694,7 @@ fn serve(home: &Path) -> (Child, String) {
     (child, address)
 }
 
+#[cfg(unix)]
 /// One HTTP/1.1 POST to `address` over loopback; the status code and body.
 fn post(address: &str, path: &str, token: &str, body: &str) -> (u16, String) {
     let mut stream = std::net::TcpStream::connect(address).unwrap();
@@ -804,6 +811,7 @@ fn provisioning_writes_the_token_to_a_new_private_file_only() {
     );
 }
 
+#[cfg(unix)]
 fn file_names(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap()
@@ -824,6 +832,7 @@ fn redacted(value: &str) -> String {
     )
 }
 
+#[cfg(unix)]
 fn stored_configuration(home: &Path) -> String {
     rusqlite::Connection::open(home.join("data/engine.db"))
         .unwrap()

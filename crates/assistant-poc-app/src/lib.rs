@@ -824,6 +824,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn bare() -> (tempfile::TempDir, App) {
@@ -882,6 +883,7 @@ mod tests {
         assert!(app.begin(Operation::Digest).is_ok());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn failed_save_is_reported_and_undone() {
         let dir = tempfile::tempdir().unwrap();

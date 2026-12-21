@@ -19,11 +19,15 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs::{DirBuilder, OpenOptions, Permissions},
+    fs::{DirBuilder, OpenOptions},
     io,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
+};
+#[cfg(unix)]
+use std::{
+    fs::Permissions,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
 };
 
 mod times;
@@ -267,20 +271,21 @@ impl Store {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
             && !parent.exists()
         {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(io_error)?;
+            let mut dirs = DirBuilder::new();
+            dirs.recursive(true);
+            // The state file holds the owner's data: private to the owner on Unix. Other
+            // platforms keep the profile directory's inherited access control.
+            #[cfg(unix)]
+            dirs.mode(0o700);
+            dirs.create(parent).map_err(io_error)?;
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .map_err(io_error)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options.open(path).map_err(io_error)?;
+        // An existing file may predate the private mode: narrow it on every open.
+        #[cfg(unix)]
         file.set_permissions(Permissions::from_mode(0o600))
             .map_err(io_error)?;
         drop(file);
@@ -939,6 +944,7 @@ mod tests {
         assert_eq!(store.load().unwrap(), Snapshot::default());
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_is_private_and_directory_created_private() {
         let dir = tempfile::tempdir().unwrap();
@@ -951,6 +957,7 @@ mod tests {
         assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 
+    #[cfg(unix)]
     #[test]
     fn existing_loose_file_is_narrowed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1363,8 +1370,11 @@ mod tests {
             .unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(store.conversation().unwrap(), [owner, answer]);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[test]

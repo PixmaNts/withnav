@@ -1778,7 +1778,6 @@ async fn a_write_without_a_revision_is_malformed() {
 //   of telegram.json survive
 #[tokio::test]
 async fn secret_and_settings_writes_hold_their_files_and_revisions() {
-    use std::os::unix::fs::PermissionsExt;
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let config = home.dirs().config_dir.clone();
@@ -1790,10 +1789,14 @@ async fn secret_and_settings_writes_hold_their_files_and_revisions() {
         .owner(&cookie, "PUT", &name, Some(json!({"value": secret})))
         .await;
     assert_eq!(stored.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let before = std::fs::read(&store).unwrap();
     for (path, invalid) in [
         ("..", "a".to_owned()),

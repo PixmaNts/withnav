@@ -233,6 +233,9 @@ pub(super) fn admit_within(
 /// The boundary's identity and disk checks, made before any identity is resolved: low space
 /// blocks the whole admission boundary, retries and duplicates included.
 pub(super) fn check_boundary(tx: &Transaction<'_>, boundary: &Boundary) -> Result<(), BatchError> {
+    // Only the Unix identity check reads the database through the transaction.
+    #[cfg(not(unix))]
+    let _ = tx;
     #[cfg(unix)]
     let identity_check = || {
         boundary

@@ -278,6 +278,7 @@ mod tests {
         assert_eq!(facts["notifications"][0]["source"], "replay");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_save_never_reaches_the_digest() {
         use std::os::unix::fs::PermissionsExt;

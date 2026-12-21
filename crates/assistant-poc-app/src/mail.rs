@@ -928,6 +928,7 @@ mod tests {
         assert_eq!(state.app.mails.len(), 3);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn failed_save_drops_both_the_mail_and_its_actions() {
         use std::os::unix::fs::PermissionsExt;

@@ -235,20 +235,26 @@ fn is_consistent(reply: &Reply) -> bool {
 }
 
 fn classify_exit(status: ExitStatus, stderr: &str) -> Reply {
-    use std::os::unix::process::ExitStatusExt;
+    // Only Unix reports a terminating signal: the kernel limits (`RLIMIT_CPU`, `RLIMIT_AS`) end the
+    // worker with SIGXCPU or SIGKILL. The worker refuses to run unbounded elsewhere (see
+    // `limits::apply`), so there is no signal to classify on other platforms.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
 
-    if let Some(signal) = status.signal() {
-        let code = match signal {
-            libc::SIGXCPU | libc::SIGKILL => ErrorCode::TimeLimit,
-            _ => ErrorCode::MemoryLimit,
-        };
-        return Reply::fail(
-            code,
-            format!(
-                "worker was killed by signal {signal} without answering{}",
-                details(stderr)
-            ),
-        );
+        if let Some(signal) = status.signal() {
+            let code = match signal {
+                libc::SIGXCPU | libc::SIGKILL => ErrorCode::TimeLimit,
+                _ => ErrorCode::MemoryLimit,
+            };
+            return Reply::fail(
+                code,
+                format!(
+                    "worker was killed by signal {signal} without answering{}",
+                    details(stderr)
+                ),
+            );
+        }
     }
     if status.code() == Some(monty_types::OOM_EXIT_CODE) {
         return Reply::fail(

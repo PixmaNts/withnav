@@ -4767,6 +4767,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
 // When the host builds its Telegram channel
 // Then it refuses to start naming the variable and saying only a loopback http address is
 //   accepted, without echoing the token; a loopback override is accepted with nothing requested
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_api_override_off_loopback_refuses_to_start() {
     let bot = FakeBot::start().await;

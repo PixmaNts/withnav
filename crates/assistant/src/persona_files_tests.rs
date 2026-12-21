@@ -2,6 +2,7 @@
 //! unattended host, fresh and resumed: what stays out of reach whatever the spelling, what the
 //! owner is asked about, and what runs in the persona's root.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -223,6 +224,7 @@ impl Home {
             .len()
     }
 
+    #[cfg(unix)]
     /// Every entry under the home but the data folder's databases and logs, with its content
     /// or link target.
     fn tree(&self) -> BTreeMap<PathBuf, String> {
@@ -252,6 +254,7 @@ impl Home {
         out
     }
 
+    #[cfg(unix)]
     /// The databases a write must never reach still open as SQLite.
     fn databases_intact(&self) {
         for db in ["engine.db", "withnav.db", "personas/budget.db"] {

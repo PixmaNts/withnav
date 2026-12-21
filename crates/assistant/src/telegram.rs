@@ -3306,6 +3306,7 @@ mod tests {
         assert!(error.contains("web_url"), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_bot_api_override_must_be_unicode() {
         use std::os::unix::ffi::OsStringExt;
@@ -3588,6 +3589,7 @@ mod tests {
     //   and a missing one, and a secret store readable by a group
     // When the config, the MCP scope and the store are read
     // Then each error names the rule, the missing secret and the file mode, never the value
+    #[cfg(unix)]
     #[test]
     fn config_mcp_and_store_permission_errors_never_echo_a_stored_secret() {
         use std::os::unix::fs::PermissionsExt;

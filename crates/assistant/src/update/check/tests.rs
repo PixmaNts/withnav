@@ -396,6 +396,7 @@ async fn a_running_helper_refuses_an_install_and_keeps_its_status() {
     assert!(setup.launcher.launched.lock().unwrap().is_empty());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_helper_that_died_mid_way_is_stale_and_recorded_as_interrupted_at_start() {
     let setup = offering_setup().await;
@@ -449,6 +450,7 @@ async fn recovery_leaves_a_finished_or_running_update_alone() {
     assert_eq!(updater.status().step, Step::Download);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_status_folder_is_private() {
     use std::os::unix::fs::PermissionsExt;

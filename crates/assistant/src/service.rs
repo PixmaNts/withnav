@@ -212,15 +212,20 @@ fn ensure_launch_pointer(home: &Path) -> anyhow::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => create_private(&bin)?,
         Err(error) => return Err(error).with_context(|| format!("check {}", bin.display())),
     }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(folder, &pointer)
-        .with_context(|| format!("create the launch pointer {}", pointer.display()))?;
-    #[cfg(not(unix))]
-    bail!(
-        "the launch pointer {} needs a Unix symlink",
-        pointer.display()
-    );
-    Ok(())
+    link_pointer(folder, &pointer)
+        .with_context(|| format!("create the launch pointer {}", pointer.display()))
+}
+
+#[cfg(unix)]
+fn link_pointer(folder: &Path, pointer: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(folder, pointer)
+}
+
+/// The launch pointer is a symlink the systemd unit follows; the assistant is installed as a
+/// service on Linux only, so any other platform refuses instead of faking one.
+#[cfg(not(unix))]
+fn link_pointer(_folder: &Path, _pointer: &Path) -> io::Result<()> {
+    Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
 /// Every credential the service reads, in unit order.

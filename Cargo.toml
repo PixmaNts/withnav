@@ -107,7 +107,7 @@ rusqlite = { version = "0.42", features = ["bundled"] }
 serde-saphyr = "2.0"
 globset = "0.4"
 ignore = "0.4"
-htmd = "0.5"
+htmd = "0.8"
 html2text = "0.17"
 encoding_rs = "0.8"
 include_dir = "0.7"

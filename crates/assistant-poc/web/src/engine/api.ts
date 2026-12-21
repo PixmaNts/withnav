@@ -710,10 +710,23 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
 }
 
 /**
- * One `agent` step: the workflow's persona is asked once, without tools, for a text answer saved as `<step>.answer`.
+ * One `agent` step: the workflow's persona is run for at most `maxTurns` model requests, with exactly the listed
+ * tools, and its answer is saved as `<step>.answer` (text) or, when `result` is declared, as `<step>.result.<field>`.
  * `arguments` are the only data sent beside the fixed goal; the limits are ceilings, not a total cost.
  */
-export type AgentAsk = { step: string; goal: string; arguments: [string, string][]; maxOutputTokens: number; timeoutS: number }
+export type AgentAsk = { step: string; goal: string; arguments: [string, string][]; tools: string[]; maxTurns: number; result: [string, string][] | null; maxOutputTokens: number; timeoutS: number }
+
+const AGENT_NATIVE_TOOLS = new Set(["read", "grep", "glob", "fetch", "write", "edit", "bash"])
+const AGENT_OUTSIDE_NATIVE_TOOLS = new Set(["fetch", "write", "edit", "bash"])
+const AGENT_WORKFLOW_TOOL = /^workflow:[A-Za-z0-9_-]{1,200}$/
+const MAX_AGENT_TOOLS = 16
+const MAX_AGENT_TURNS = 20
+
+/**
+ * Whether a listed agent tool can act outside the run: the native tools that write, run commands or reach the
+ * network, and every workflow tool, whose own steps decide what it touches.
+ */
+export const agentToolActsOutside = (tool: string) => AGENT_OUTSIDE_NATIVE_TOOLS.has(tool) || tool.startsWith("workflow:")
 export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
 const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
@@ -765,15 +778,25 @@ export function stepFailureWords(code: string | undefined) {
 /** The historical name kept for the first callers of the failure vocabulary. */
 export const transformFailureWords = stepFailureWords
 
-/** An `agent` step as what it asks, or null when it is not in the one-turn, tool-free shape the engine runs. */
+/** An `agent` step as what it asks, or null when it is not in the shape the engine runs: known unique tools, 1 to 20 turns, a closed object result if any. */
 export function agentAsk(step: unknown): AgentAsk | null {
   if (!isObject(step) || typeof step.id !== "string") return null
   const agent = step.agent
   if (!isObject(agent) || typeof agent.goal !== "string" || !agent.goal.trim() || !isObject(agent.arguments)
-    || Object.values(agent.arguments).some((v) => typeof v !== "string") || !Array.isArray(agent.tools) || agent.tools.length !== 0
-    || agent.max_turns !== 1 || !Number.isSafeInteger(agent.max_output_tokens) || (agent.max_output_tokens as number) < 1
+    || Object.values(agent.arguments).some((v) => typeof v !== "string") || !Array.isArray(agent.tools) || agent.tools.length > MAX_AGENT_TOOLS
+    || !agent.tools.every((tool): tool is string => typeof tool === "string" && (AGENT_NATIVE_TOOLS.has(tool) || AGENT_WORKFLOW_TOOL.test(tool)))
+    || new Set(agent.tools).size !== agent.tools.length
+    || !Number.isSafeInteger(agent.max_turns) || (agent.max_turns as number) < 1 || (agent.max_turns as number) > MAX_AGENT_TURNS
+    || !Number.isSafeInteger(agent.max_output_tokens) || (agent.max_output_tokens as number) < 1
     || !Number.isSafeInteger(agent.timeout_s) || (agent.timeout_s as number) < 1) return null
+  let result: [string, string][] | null = null
+  if (agent.result !== undefined) {
+    const shape = readResultField(agent.result, 0)
+    if (!shape || shape.kind !== "object") return null
+    result = shape.properties.map(({ name, shape: field, optional }) => [name, `${formatResultShape(field)}${optional ? ", facultatif" : ""}`])
+  }
   return { step: step.id, goal: agent.goal, arguments: Object.entries(agent.arguments).map(([k, v]) => [k, v as string]),
+    tools: agent.tools as string[], maxTurns: agent.max_turns as number, result,
     maxOutputTokens: agent.max_output_tokens as number, timeoutS: agent.timeout_s as number }
 }
 

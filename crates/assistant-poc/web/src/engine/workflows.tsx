@@ -13,7 +13,7 @@ import {
   type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts, loopLimits } from "./cards"
+import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts, agentLimits, loopLimits } from "./cards"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
@@ -652,7 +652,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Persona du workflow : <PersonaMark persona={persona} /></p>}
                 <AgentAskFacts ask={ask} />
-                 <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
+                 <p className="m-0 text-muted-foreground">{agentLimits([ask])}</p>
                </div>
                : transform ? <div data-section="transform-settings" className="flex flex-col gap-2"><TransformAskFacts ask={transform} /><p className="m-0 text-muted-foreground">{TRANSFORM_LIMITS}</p></div>
                : seen ? <div data-section="seen-settings" className="flex flex-col gap-2">

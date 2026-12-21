@@ -1572,12 +1572,188 @@ fn agent() -> serde_json::Value {
         "max_output_tokens": 64, "timeout_s": 15})
 }
 
+// Given an `agent` step that grants tools, allows several turns and declares a result
+// When it lists native tools and a callable workflow of its own persona
+// Then it validates, and later steps read `result.<field>` typed, with no `answer`
+#[test]
+fn an_agent_step_may_grant_tools_take_turns_and_declare_a_typed_result() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "agent"];
+    let callees = BTreeMap::from([(
+        "lookup".to_owned(),
+        serde_json::json!({"steps": [], "callable": {"allow": ["p"]}}),
+    )]);
+    let check = |agent: serde_json::Value, after: &str| {
+        validate_with_callees(
+            &agent_document(agent, after),
+            &ctx,
+            super::super::DEFAULT_DECISION_MODEL,
+            &callees,
+        )
+    };
+    let result = serde_json::json!({"type": "object", "properties": {"urgent": {"type": "boolean"}}, "required": ["urgent"]});
+    let mut granted = agent();
+    granted["tools"] = serde_json::json!(["read", "grep", "bash", "workflow:lookup"]);
+    granted["max_turns"] = serde_json::json!(20);
+    granted["result"] = result;
+    let typed = r#"{"id":"out","output":{"urgent":"classify.result.urgent"}}"#;
+    assert_eq!(check(granted.clone(), typed), vec![]);
+    // The final answer is parsed into the result, so the raw text is not offered beside it.
+    let errors = check(
+        granted,
+        r#"{"id":"out","output":{"urgent":"classify.answer == 'a'"}}"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "n0.unknown_field" && e.path == "/steps/1/output/urgent"),
+        "{errors:?}"
+    );
+    // Without a result, `answer` is still the text, whatever the tools and turns.
+    let mut plain = agent();
+    plain["tools"] = serde_json::json!(["glob"]);
+    plain["max_turns"] = serde_json::json!(3);
+    let read = r#"{"id":"out","output":{"urgent":"classify.answer == 'urgent'"}}"#;
+    assert_eq!(check(plain, read), vec![]);
+}
+
+// Given the tools and turn limit an `agent` step may carry
+// When one is outside the fixed list, listed twice, a workflow the persona may not call or one
+//   that does not exist, a turn limit out of 1..=20, or the result is not a closed object schema
+// Then it is refused at its own path with its own code
+#[test]
+fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "agent"];
+    let callees = BTreeMap::from([
+        (
+            "mine".to_owned(),
+            serde_json::json!({"steps": [], "callable": {"allow": ["p"]}}),
+        ),
+        (
+            "theirs".to_owned(),
+            serde_json::json!({"steps": [], "callable": {"allow": ["other"]}}),
+        ),
+        ("private".to_owned(), serde_json::json!({"steps": []})),
+        (
+            "loops".to_owned(),
+            serde_json::json!({"steps": [{"id": "back", "agent": {"tools": ["workflow:w"]}}], "callable": {"allow": ["p"]}}),
+        ),
+    ]);
+    let read = r#"{"id":"out","output":{"urgent":"True"}}"#;
+    let with = |key: &str, value: serde_json::Value| {
+        let mut agent = agent();
+        agent[key] = value;
+        validate_with_callees(
+            &agent_document(agent, read),
+            &ctx,
+            super::super::DEFAULT_DECISION_MODEL,
+            &callees,
+        )
+    };
+    let cases = [
+        (
+            "tools",
+            serde_json::json!(["read", "read"]),
+            "duplicate_agent_tool",
+            "/steps/0/agent/tools/1",
+        ),
+        (
+            "tools",
+            serde_json::json!(["curl"]),
+            "unknown_agent_tool",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["Read"]),
+            "unknown_agent_tool",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:theirs"]),
+            "agent_tool_workflow_not_callable",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:private"]),
+            "agent_tool_workflow_not_callable",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:missing"]),
+            "unknown_agent_tool_workflow",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:a/b"]),
+            "invalid_agent_tool_workflow",
+            "/steps/0/agent/tools/0",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:w"]),
+            "workflow_call_cycle",
+            "/steps",
+        ),
+        (
+            "tools",
+            serde_json::json!(["workflow:loops"]),
+            "workflow_call_cycle",
+            "/steps",
+        ),
+        ("max_turns", serde_json::json!(0), "schema", "/steps/0"),
+        ("max_turns", serde_json::json!(21), "schema", "/steps/0"),
+        (
+            "result",
+            serde_json::json!({"type": "string"}),
+            "agent_result_not_object",
+            "/steps/0/agent/result",
+        ),
+        (
+            "result",
+            serde_json::json!({"type": "object", "properties": {}, "additionalProperties": true}),
+            "schema",
+            "/steps/0",
+        ),
+        (
+            "result",
+            serde_json::json!({"type": "object", "properties": {"a": {"type": "object", "properties": {"b": {"type": "object", "properties": {"c": {"type": "object", "properties": {"d": {"type": "string"}}}}}}}}}),
+            "agent_result_containers",
+            "/steps/0/agent/result",
+        ),
+    ];
+    for (key, value, code, path) in cases {
+        let errors = with(key, value.clone());
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{key}={value} should give {code} at {path}: {errors:?}"
+        );
+    }
+    let many: Vec<_> = (0..=MAX_AGENT_TOOLS).map(|_| "read").collect();
+    let errors = with("tools", serde_json::json!(many));
+    assert!(
+        errors.iter().any(|e| e.code == "agent_tools_too_many"),
+        "{errors:?}"
+    );
+    // Tool-free and one-turn stay valid when the catalogue is empty.
+    assert_eq!(validate(&agent_document(agent(), read), &ctx), vec![]);
+}
+
 // Given an engine that runs `agent` and `output` steps
 // When a workflow asks its persona once with a projected scalar and reads `classify.answer`
-// Then it validates; a step with a tool, more than one turn, an unknown field, a blank goal, a
+// Then it validates; a step with an unknown tool, an unknown field, a blank goal, a
 //   limit out of bounds, a non-scalar argument or a read of another field is refused at its path
 #[test]
-fn an_agent_step_is_one_bounded_tool_free_turn_whose_answer_later_steps_read() {
+fn an_agent_step_is_one_bounded_turn_whose_answer_later_steps_read() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
     let mut ctx = task_context(&schemas);
@@ -1595,14 +1771,8 @@ fn an_agent_step_is_one_bounded_tool_free_turn_whose_answer_later_steps_read() {
         (
             edit("/tools", serde_json::json!(["x"])),
             read,
-            "schema",
-            "/steps/0",
-        ),
-        (
-            edit("/max_turns", serde_json::json!(2)),
-            read,
-            "schema",
-            "/steps/0",
+            "unknown_agent_tool",
+            "/steps/0/agent/tools/0",
         ),
         (extra, read, "schema", "/steps/0"),
         (

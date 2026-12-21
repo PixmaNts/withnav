@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
@@ -188,15 +188,30 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
       <dt className="text-muted-foreground">Objectif fixe</dt><dd data-agent-goal className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{ask.goal}</dd>
       <dt className="text-muted-foreground">Données envoyées</dt>
       <dd data-agent-arguments className="m-0 [overflow-wrap:anywhere]">{ask.arguments.length ? ask.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucune"}</dd>
-      <dt className="text-muted-foreground">Tour</dt><dd className="m-0">un seul, sans outil</dd>
+      {ask.maxTurns === 1 && ask.tools.length === 0
+        ? <><dt className="text-muted-foreground">Tour</dt><dd className="m-0">un seul, sans outil</dd></>
+        : <>
+          <dt className="text-muted-foreground">Tours</dt><dd data-agent-turns className="m-0">{ask.maxTurns === 1 ? "un seul" : `${ask.maxTurns} au plus`}</dd>
+          <dt className="text-muted-foreground">Outils</dt>
+          <dd data-agent-tools className="m-0 [overflow-wrap:anywhere]">{ask.tools.length ? ask.tools.map((tool) => <span key={tool} data-agent-tool={tool} className="block"><code className="font-mono">{tool}</code>{agentToolActsOutside(tool) && <span data-agent-outside className="text-destructive"> · peut agir à l’extérieur</span>}</span>) : "aucun"}</dd>
+        </>}
       <dt className="text-muted-foreground">Plafonds</dt><dd data-agent-limits className="m-0">{ask.maxOutputTokens} jetons de réponse, {ask.timeoutS} s</dd>
-      <dt className="text-muted-foreground">Réponse</dt><dd className="m-0"><code className="font-mono">{ask.step}.answer</code> (texte)</dd>
+      <dt className="text-muted-foreground">Réponse</dt>
+      <dd className="m-0">{ask.result
+        ? <span data-agent-result>{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.result.{name}</code> ({type})</span>)}</span>
+        : <><code className="font-mono">{ask.step}.answer</code> (texte)</>}</dd>
     </dl>
   )
 }
 
 /** What a persona step does and does not get, and what it may cost. */
 export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
+
+/** What a persona step with tools or several turns does and does not get: the approved version grants exactly the listed tools. */
+export const AGENT_TOOLS_LIMITS = "Le persona agit avec son rôle et le modèle configuré pour lui au moment de l’exécution, et seulement avec les outils listés ci-dessus : activer cette version les accorde, et rien d’autre. Il ne reçoit ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Un outil marqué « peut agir à l’extérieur » peut écrire, lancer une commande, joindre le réseau ou démarrer un autre workflow. Les plafonds bornent le nombre de tours, la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et une étape interrompue avant l’enregistrement de sa réponse peut être refaite."
+
+/** The note under persona steps: the tool-free wording unless a step has tools or several turns. */
+export const agentLimits = (asks: AgentAsk[]) => asks.some((ask) => ask.tools.length > 0 || ask.maxTurns > 1) ? AGENT_TOOLS_LIMITS : AGENT_LIMITS
 
 export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pas un score de confiance ni un seuil automatique. L’appel au modèle peut être facturé. Le prix, le coût réel et tout budget financier sont indisponibles ici ; choisir le modèle ne fixe pas de budget."
 
@@ -422,7 +437,7 @@ function AgentRequest({ card }: { card: EngineCard }) {
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{AGENT_LIMITS}</p>
+      <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
     </section>
   )
 }

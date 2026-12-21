@@ -62,7 +62,7 @@ describe("a workflow started when the owner finishes a task, before activation",
     expect(activatable(cardOf(withTool, ["mcp:fixture/lookup"]))).toBe(true)
     expect(activatable(cardOf(withTool))).toBe(false)
     expect(activatable(cardOf({ ...definition, steps: [ask, ...definition.steps] }))).toBe(true)
-    expect(activatable(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["read"] } }] }))).toBe(false)
+    expect(activatable(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] }))).toBe(false)
   })
 
   it("never activates a task subscription it cannot read", () => {

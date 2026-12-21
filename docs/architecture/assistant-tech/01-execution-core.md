@@ -184,6 +184,27 @@ From product spec 4.5: a node interrupted before commit 1 is run again; a model 
 whose result was committed is not called again; an interrupted agent restarts in a new session only
 if it had produced no effect yet, otherwise its task becomes `blocked: interrupted`.
 
+### 6.4 The `agent` step
+
+An `agent` step runs the workflow's own persona for a bounded job, never a full persona session
+(no conversation, no history, no memory facts). The definition fixes everything the owner approves:
+
+- `goal` and the N0 `arguments` projected as its only data;
+- `tools`: the exact allowlist, empty for none. An entry is a native tool (`read`, `grep`, `glob`,
+  `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow whose callable
+  contract allows the workflow's persona. The approved version is the grant: a tool is usable
+  only when the step lists it, and a workflow tool still needs the persona's execute right at
+  each call. The approval card names every tool and marks `bash`, `write`, `edit`, `fetch` and
+  workflow tools as able to act outside;
+- `max_turns` from 1 to 20, enforced by the host loop, plus `max_output_tokens` and `timeout_s`;
+- an optional `result`: a closed object schema, checked at definition time like a callable input.
+  Later steps read `<step>.answer` (text) when there is none, and `<step>.result.<field>`, typed,
+  when there is one (the final answer must then parse into it, and `answer` is not offered).
+
+A workflow tool that leads back to the workflow itself is refused when the definition is
+validated, like a `call` step. A step with `tools: []` and `max_turns: 1` is the original
+one-turn text step and keeps its meaning.
+
 ## 7. Calls between personas and workflows
 
 - **A persona calls a workflow synchronously or in the background; the agent chooses.**

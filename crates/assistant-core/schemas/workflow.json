@@ -151,7 +151,7 @@
     },
     "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
     "agentStep": {
-      "$comment": "One tool-free turn of the workflow's own persona: a fixed goal, N0 arguments projected as its only data, no tool, one turn, an output limit in tokens and a timeout in seconds. Later steps read its `answer`.",
+      "$comment": "A bounded run of the workflow's own persona: a fixed goal, N0 arguments projected as its only data, an exact allowlist of tools (native tool names, or `workflow:<callable workflow id>`; empty for none), a turn limit from 1 to 20, an output limit in tokens and a timeout in seconds. Without `result`, later steps read its `answer` text; with `result` (a closed object schema the final answer must match), they read `result.<field>`. The validator checks each tool entry and that `result` is an object schema.",
       "type": "object", "additionalProperties": false, "required": ["id", "agent"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
@@ -161,10 +161,11 @@
           "properties": {
             "goal": { "type": "string", "minLength": 1 },
             "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
-            "tools": { "type": "array", "maxItems": 0 },
-            "max_turns": { "const": 1 },
+            "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "max_turns": { "type": "integer", "minimum": 1, "maximum": 20 },
             "max_output_tokens": { "type": "integer", "minimum": 1 },
-            "timeout_s": { "type": "integer", "minimum": 1 }
+            "timeout_s": { "type": "integer", "minimum": 1 },
+            "result": { "$ref": "#/$defs/resultSchema" }
           }
         }
       }

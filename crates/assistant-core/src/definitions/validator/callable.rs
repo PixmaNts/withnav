@@ -13,13 +13,68 @@ pub const MAX_CALLABLE_DESCRIPTION: usize = 500;
 /// The most personas one callable contract may list as allowed or pinned.
 pub const MAX_CALLABLE_PERSONAS: usize = 32;
 
+/// What a closed object schema is called in its diagnostics, and the code of each way it can be
+/// refused: a callable input and an agent step's result share one rule, one wording of it, and
+/// distinct codes so an author sees which contract was refused.
+pub(super) struct ObjectSchemaCodes {
+    pub what: &'static str,
+    pub containers: &'static str,
+    pub not_object: &'static str,
+    pub invalid: &'static str,
+}
+
+/// Check that `schema` is a closed object result schema of primitive, array or object fields
+/// nested within [`MAX_RESULT_CONTAINERS`], pushing a diagnostic at `path` for each way it is
+/// not, and return its type when it is one.
+pub(super) fn object_schema(
+    schema: &Value,
+    path: &str,
+    step: Option<&str>,
+    codes: &ObjectSchemaCodes,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<schema::Type> {
+    let what = codes.what;
+    match schema::from_schema(schema) {
+        Ok(ty @ schema::Type::Object(_)) => {
+            if result_containers(&ty) > MAX_RESULT_CONTAINERS {
+                errors.push(diag(
+                    codes.containers,
+                    path,
+                    step,
+                    &format!(
+                        "{what} nests at most {MAX_RESULT_CONTAINERS} containers (arrays or objects)"
+                    ),
+                ));
+            }
+            Some(ty)
+        }
+        Ok(_) => {
+            errors.push(diag(
+                codes.not_object,
+                path,
+                step,
+                &format!("{what} is an object result schema with named fields"),
+            ));
+            None
+        }
+        Err(_) => {
+            errors.push(diag(
+                codes.invalid,
+                path,
+                step,
+                &format!("{what} is an object result schema of primitive, array or object fields"),
+            ));
+            None
+        }
+    }
+}
+
 /// Check the optional `callable` object the schema already shaped. An absent contract passes.
 pub(super) fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnostic> {
     let Some(callable) = document.get("callable") else {
         return Vec::new();
     };
     let mut errors = Vec::new();
-    let mut input_type = None;
     let description = callable["description"].as_str().unwrap_or_default();
     if description.trim().is_empty() || description.chars().count() > MAX_CALLABLE_DESCRIPTION {
         errors.push(diag(
@@ -31,33 +86,18 @@ pub(super) fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Di
             ),
         ));
     }
-    match schema::from_schema(&callable["input"]) {
-        Ok(ty @ schema::Type::Object(_)) => {
-            input_type = Some(ty.clone());
-            if result_containers(&ty) > MAX_RESULT_CONTAINERS {
-                errors.push(diag(
-                    "callable_input_containers",
-                    "/callable/input",
-                    None,
-                    &format!(
-                        "a callable input nests at most {MAX_RESULT_CONTAINERS} containers (arrays or objects)"
-                    ),
-                ));
-            }
-        }
-        Ok(_) => errors.push(diag(
-            "callable_input_not_object",
-            "/callable/input",
-            None,
-            "a callable input is an object result schema with named fields",
-        )),
-        Err(_) => errors.push(diag(
-            "invalid_callable_input",
-            "/callable/input",
-            None,
-            "a callable input is an object result schema of primitive, array or object fields",
-        )),
-    }
+    let input_type = object_schema(
+        &callable["input"],
+        "/callable/input",
+        None,
+        &ObjectSchemaCodes {
+            what: "a callable input",
+            containers: "callable_input_containers",
+            not_object: "callable_input_not_object",
+            invalid: "invalid_callable_input",
+        },
+        &mut errors,
+    );
     let mut allowed = BTreeSet::new();
     let allow = callable["allow"]
         .as_array()

@@ -66,6 +66,20 @@ pub const MAX_AGENT_ARGUMENTS: usize = 8;
 pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 4_096;
 /// The longest timeout an `agent` step may set, in seconds.
 pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
+/// The most tools one `agent` step may list: the approval card names each one, so the list has to
+/// stay readable at a glance.
+pub const MAX_AGENT_TOOLS: usize = 16;
+/// The native tools an `agent` step may list by name. Closed: a tool the host adds later is
+/// granted by a new entry here, reviewed with its approval wording, never by a free-form name.
+pub const AGENT_NATIVE_TOOLS: [&str; 7] =
+    ["read", "grep", "glob", "fetch", "write", "edit", "bash"];
+/// The native tools that can change something outside the run or reach beyond the machine, so the
+/// approval card says so. Workflow tools are in the same class: the callee's own steps decide what
+/// it touches.
+pub const AGENT_OUTSIDE_NATIVE_TOOLS: [&str; 4] = ["fetch", "write", "edit", "bash"];
+/// What an `agent` step's tool entry starts with to name a callable workflow instead of a native
+/// tool.
+pub const AGENT_WORKFLOW_TOOL_PREFIX: &str = "workflow:";
 
 /// The longest an `ask` step's option label may be, in characters: an option is a short choice
 /// the owner reads at a glance, never a sentence.
@@ -212,29 +226,28 @@ pub fn validate_with_callees(
     workflows.push(candidate);
     errors.extend(references::check_calls(&workflows));
     for step in blocks::all(&document["steps"]) {
-        let Some(target) = step.pointer("/call/workflow").and_then(Value::as_str) else {
-            continue;
-        };
-        let mut pending = vec![target];
-        let mut visited = std::collections::HashSet::new();
-        while let Some(next) = pending.pop() {
-            if next == id {
-                errors.push(diag(
-                    "workflow_call_cycle",
-                    "/steps",
-                    step["id"].as_str(),
-                    "workflow calls cannot return to the same workflow",
-                ));
-                break;
-            }
-            if visited.insert(next)
-                && let Some(callee) = callees.get(next)
-            {
-                pending.extend(
-                    blocks::all(&callee["steps"])
-                        .into_iter()
-                        .filter_map(|s| s.pointer("/call/workflow").and_then(Value::as_str)),
-                );
+        for target in called_workflows(step) {
+            let mut pending = vec![target];
+            let mut visited = std::collections::HashSet::new();
+            while let Some(next) = pending.pop() {
+                if next == id {
+                    errors.push(diag(
+                        "workflow_call_cycle",
+                        "/steps",
+                        step["id"].as_str(),
+                        "workflow calls cannot return to the same workflow",
+                    ));
+                    break;
+                }
+                if visited.insert(next)
+                    && let Some(callee) = callees.get(next)
+                {
+                    pending.extend(
+                        blocks::all(&callee["steps"])
+                            .into_iter()
+                            .flat_map(called_workflows),
+                    );
+                }
             }
         }
     }
@@ -346,6 +359,7 @@ pub fn validate_with_callees(
         scope: &initial_scope,
         in_loop_body: false,
         callees,
+        persona: document["persona"].as_str().unwrap_or_default(),
     };
     walk(
         &document["steps"],
@@ -432,6 +446,26 @@ fn reads_name(expr: &syntax::Expr, name: &str) -> bool {
             .any(|child| reads_name(child, name))
 }
 
+/// The workflows `step` runs by id: the target of a `call` step, and each callable workflow an
+/// `agent` step lists as a tool. Both reach another workflow, so both count when the graph is
+/// checked for a path back to its start.
+fn called_workflows(step: &Value) -> Vec<&str> {
+    let mut called: Vec<&str> = step
+        .pointer("/call/workflow")
+        .and_then(Value::as_str)
+        .into_iter()
+        .collect();
+    called.extend(
+        step.pointer("/agent/tools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|tool| tool.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX)),
+    );
+    called
+}
+
 /// What every step of one document is checked against.
 struct Walker<'a> {
     context: &'a Context<'a>,
@@ -440,6 +474,8 @@ struct Walker<'a> {
     /// True while walking a loop body at any depth, including branches inside it.
     in_loop_body: bool,
     callees: &'a BTreeMap<String, Value>,
+    /// The workflow's own persona: the caller of every workflow its `agent` steps list as tools.
+    persona: &'a str,
 }
 
 /// The outputs written before a step, by name: `true` when every route to it wrote the output,
@@ -534,6 +570,7 @@ fn walk(
             scope: &visible,
             in_loop_body: outer.in_loop_body,
             callees: outer.callees,
+            persona: outer.persona,
         };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
@@ -780,6 +817,7 @@ fn walk(
                 scope: &body_scope,
                 in_loop_body: true,
                 callees: outer.callees,
+                persona: outer.persona,
             };
             walk(
                 &loop_def["do"],
@@ -945,6 +983,7 @@ fn walk(
                     scope: &branch_scope,
                     in_loop_body: outer.in_loop_body,
                     callees: outer.callees,
+                    persona: outer.persona,
                 };
                 let base = if key == "decide" {
                     ptr(&node_path, "answers")
@@ -997,6 +1036,7 @@ fn walk(
                     scope: &arm_scope,
                     in_loop_body: outer.in_loop_body,
                     callees: outer.callees,
+                    persona: outer.persona,
                 };
                 let mut arm = writes.clone();
                 walk(
@@ -1623,7 +1663,8 @@ fn tool_call(
 }
 
 /// Check an `agent` step the schema shaped: a bounded goal that says something, at most a few
-/// named scalar arguments, and an output limit and timeout within the engine's bounds.
+/// named scalar arguments, an output limit and timeout within the engine's bounds, the exact
+/// tools it grants, and the closed result its final answer must match, if it declares one.
 fn agent_turn(
     walker: &Walker<'_>,
     agent: &serde_json::Map<String, Value>,
@@ -1659,6 +1700,120 @@ fn agent_turn(
             Some(id),
             &format!("a timeout is 1 to {MAX_AGENT_TIMEOUT_S} seconds"),
         ));
+    }
+    agent_tools(walker, agent, path, id, errors);
+    if let Some(result) = agent.get("result") {
+        callable::object_schema(
+            result,
+            &ptr(path, "result"),
+            Some(id),
+            &callable::ObjectSchemaCodes {
+                what: "an agent result",
+                containers: "agent_result_containers",
+                not_object: "agent_result_not_object",
+                invalid: "invalid_agent_result",
+            },
+            errors,
+        );
+    }
+}
+
+/// Check the tools an `agent` step lists: each a native tool of the fixed list or
+/// `workflow:<id>` of a callable workflow in the approved catalogue that allows this workflow's
+/// persona, none twice, at most [`MAX_AGENT_TOOLS`]. The approved version is the grant, so an
+/// entry the host could not honour at each call is refused when the version is proposed, never
+/// left to fail mid-run. A workflow the catalogue does not hold is refused too: nothing can be
+/// said about what it would do.
+fn agent_tools(
+    walker: &Walker<'_>,
+    agent: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let tools_path = ptr(path, "tools");
+    let tools = agent["tools"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if tools.len() > MAX_AGENT_TOOLS {
+        errors.push(diag(
+            "agent_tools_too_many",
+            &tools_path,
+            Some(id),
+            &format!("an agent step lists at most {MAX_AGENT_TOOLS} tools"),
+        ));
+    }
+    let mut seen = HashSet::new();
+    for (index, tool) in tools.iter().enumerate() {
+        let tool_path = ptr(&tools_path, &index.to_string());
+        let name = tool.as_str().unwrap_or_default();
+        if !seen.insert(name) {
+            errors.push(diag(
+                "duplicate_agent_tool",
+                &tool_path,
+                Some(id),
+                &format!("the tool {name:?} is listed twice"),
+            ));
+            continue;
+        }
+        let Some(target) = name.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX) else {
+            if !AGENT_NATIVE_TOOLS.contains(&name) {
+                errors.push(diag(
+                    "unknown_agent_tool",
+                    &tool_path,
+                    Some(id),
+                    &format!(
+                        "no tool {name:?}; expected one of {} or \"{AGENT_WORKFLOW_TOOL_PREFIX}<callable workflow id>\"",
+                        AGENT_NATIVE_TOOLS.join(", ")
+                    ),
+                ));
+            }
+            continue;
+        };
+        if target.len() > 200
+            || target.is_empty()
+            || !target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            errors.push(diag(
+                "invalid_agent_tool_workflow",
+                &tool_path,
+                Some(id),
+                "a workflow tool names a literal workflow id: \"workflow:<id>\"",
+            ));
+            continue;
+        }
+        match walker.callees.get(target) {
+            None => errors.push(diag(
+                "unknown_agent_tool_workflow",
+                &tool_path,
+                Some(id),
+                &format!("no approved workflow {target:?} to list as a tool"),
+            )),
+            Some(callee) => {
+                let allowed = callee
+                    .pointer("/callable/allow")
+                    .and_then(Value::as_array)
+                    .is_some_and(|allow| {
+                        allow
+                            .iter()
+                            .any(|persona| persona.as_str() == Some(walker.persona))
+                    });
+                if !allowed {
+                    errors.push(diag(
+                        "agent_tool_workflow_not_callable",
+                        &tool_path,
+                        Some(id),
+                        &format!(
+                            "workflow {target:?} is not callable by persona {:?}: its callable contract must allow it",
+                            walker.persona
+                        ),
+                    ));
+                }
+            }
+        }
     }
 }
 

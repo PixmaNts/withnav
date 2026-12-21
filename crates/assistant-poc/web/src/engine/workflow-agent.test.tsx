@@ -78,8 +78,11 @@ describe("a change card with persona steps", () => {
   })
 
   it.each([
-    ["a tool offered", { ...classify, agent: { ...classify.agent, tools: ["read"] } }],
-    ["more than one turn", { ...classify, agent: { ...classify.agent, max_turns: 2 } }],
+    ["an unknown tool", { ...classify, agent: { ...classify.agent, tools: ["curl"] } }],
+    ["a tool listed twice", { ...classify, agent: { ...classify.agent, tools: ["read", "read"] } }],
+    ["no turn allowed", { ...classify, agent: { ...classify.agent, max_turns: 0 } }],
+    ["more than twenty turns", { ...classify, agent: { ...classify.agent, max_turns: 21 } }],
+    ["a result that is not an object schema", { ...classify, agent: { ...classify.agent, result: { type: "string" } } }],
     ["a blank goal", { ...classify, agent: { ...classify.agent, goal: "  " } }],
     ["no output ceiling", { ...classify, agent: { ...classify.agent, max_output_tokens: undefined } }],
   ])("refuses to activate a persona step with %s it cannot show as the engine runs it", (_, step) => {
@@ -88,6 +91,38 @@ describe("a change card with persona steps", () => {
     render(<CardView card={card} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-agent-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+  })
+
+  it("shows the tools of an agent step with the outside marker on the ones that can act, the turn limit and the result fields", () => {
+    const research = { id: "research", agent: { ...classify.agent, tools: ["read", "grep", "bash", "write", "edit", "fetch", "workflow:send-report"], max_turns: 8,
+      result: { type: "object", properties: { priority: { type: "string" }, count: { type: "integer" } }, required: ["priority"] } } }
+    const card = cardOf({ ...definition, steps: [research, ...definition.steps.slice(1)] })
+    expect(activatable(card)).toBe(true)
+    render(<CardView card={card} onAnswer={async () => {}} />)
+    const step = document.querySelector<HTMLElement>('[data-agent-step="research"]')!
+    expect([...step.querySelectorAll("[data-agent-tool]")].map((el) => [el.getAttribute("data-agent-tool"), !!el.querySelector("[data-agent-outside]")])).toEqual([
+      ["read", false], ["grep", false], ["bash", true], ["write", true], ["edit", true], ["fetch", true], ["workflow:send-report", true],
+    ])
+    expect(step.querySelector("[data-agent-outside]")!.textContent).toBe(" · peut agir à l’extérieur")
+    expect(step.querySelector("[data-agent-turns]")!.textContent).toBe("8 au plus")
+    expect([...step.querySelectorAll("[data-agent-result] code")].map((el) => el.textContent)).toEqual(["research.result.priority", "research.result.count"])
+    expect(step.querySelector("[data-agent-result]")!.textContent).toBe("research.result.priority (string)research.result.count (integer, facultatif)")
+    expect(step.textContent).not.toContain("research.answer")
+    expect(screen.getByRole("region", { name: "Questions posées au persona" }).textContent).toContain("peut agir à l’extérieur")
+  })
+
+  it("keeps a tool-free one-turn step as it was shown, with no tool list and no outside marker", () => {
+    render(<CardView card={cardOf(definition)} onAnswer={async () => {}} />)
+    const step = document.querySelector<HTMLElement>('[data-agent-step="classify"]')!
+    expect(step.textContent).toContain("un seul, sans outil")
+    expect(step.querySelector("[data-agent-tools], [data-agent-outside], [data-agent-result]")).toBeNull()
+    expect(document.body.textContent).toContain("ni outil, ni historique de vos conversations")
+  })
+
+  it("reads the tools, turns and result of an agent step", () => {
+    const read = agentAsks(JSON.stringify({ ...definition, steps: [{ id: "s", agent: { ...classify.agent, tools: ["read", "workflow:w"], max_turns: 3, result: { type: "object", properties: { a: { type: "boolean" } } } } }] }))!
+    expect(read.asks[0]).toMatchObject({ tools: ["read", "workflow:w"], maxTurns: 3, result: [["a", "boolean, facultatif"]] })
+    expect(agentAsks(JSON.stringify(definition))!.asks[0]).toMatchObject({ tools: [], maxTurns: 1, result: null })
   })
 
   it("refuses a persona step with no workflow persona to show", () => {

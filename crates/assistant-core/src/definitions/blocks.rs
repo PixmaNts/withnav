@@ -89,7 +89,8 @@ pub fn readable(id: &str) -> bool {
 /// - a `tool` step: each field its `result` declares, as the step stored it;
 /// - a `transform` step: each field its `result` declares, as the worker returned it;
 /// - a `seen` step: `seen` for mode `check`, `added` for mode `add`, a boolean each;
-/// - an `agent` step: `answer`, the persona's finished text.
+/// - an `agent` step: `answer`, the persona's finished text; when it declares a `result`, only
+///   `result`, typed from that schema, because the final answer is then parsed into it.
 pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema::Type> {
     if !readable(step.get("id")?.as_str()?) {
         return None;
@@ -111,8 +112,13 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         BTreeMap::from([("task_id".to_owned(), schema::Type::Str)])
     } else if step.get("if").is_some() {
         BTreeMap::from([("condition".to_owned(), schema::Type::Bool)])
-    } else if step.get("agent").is_some() {
-        BTreeMap::from([("answer".to_owned(), schema::Type::Str)])
+    } else if let Some(agent) = step.get("agent") {
+        match agent.get("result") {
+            Some(result) => {
+                BTreeMap::from([("result".to_owned(), schema::from_schema(result).ok()?)])
+            }
+            None => BTreeMap::from([("answer".to_owned(), schema::Type::Str)]),
+        }
     } else if step.get("decide").is_some() {
         BTreeMap::from([("decision".to_owned(), schema::Type::Str)])
     } else if step.get("ask").is_some() {

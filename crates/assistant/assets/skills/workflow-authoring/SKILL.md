@@ -93,7 +93,7 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool`, `transform` and `seen` (memory across runs) steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (see **Repeat steps for each item** in `workflow-steps`). Other steps — native tool, schedule from a step, calling another workflow, a general LLM call — are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool`, `transform` and `seen` (memory across runs) steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (see **Repeat steps for each item** in `workflow-steps`). Other steps — schedule from a step, a general LLM call — are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -113,6 +113,19 @@ For example, to create a task only when the note text is exactly `urgent`, repla
     {"id": "done", "output": {"reference": "event.payload.reference"}}
   ]
 }
+```
+
+## Give an `agent` step tools and turns
+
+An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 20) and declare a `result`. Ask the owner for each tool; approving the version is the grant, and the card marks `bash`, `write`, `edit`, `fetch` and workflow tools as able to act outside. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow that allows this workflow's persona. Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
+
+```json
+{"id": "research", "agent": {
+  "goal": "Find the invoice mentioned in the note and report its amount.",
+  "arguments": {"note": "event.payload.text"},
+  "tools": ["read", "grep"], "max_turns": 6, "max_output_tokens": 512, "timeout_s": 120,
+  "result": {"type": "object", "properties": {"amount": {"type": "number"}}, "required": ["amount"]}
+}}
 ```
 
 Three companion skills hold the rest of the authoring rules, each loaded only when the

@@ -20,7 +20,7 @@ import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
   aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
-   type Screen as ModelScreen,
+  type Screen as ModelScreen,
 } from "./admin/shared"
 
 type Screen = ModelScreen | "mcp"
@@ -28,7 +28,7 @@ type Screen = ModelScreen | "mcp"
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Six screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Réglages, Mises à jour.
+ * Seven screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Serveurs MCP, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -485,7 +485,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
-          {panel("mcp", <McpScreen onSignedOut={onSignedOut} />)}
+          {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 

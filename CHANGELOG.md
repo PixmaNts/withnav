@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
+  managed from the page: HTTP servers and programs run on the host, their headers, variables and
+  timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm
+  its exact command, and withdrawing a server names the personas and workflows that use it.
 - Assistant, Administration: model variants, extra provider headers, the proxy flag and the
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.

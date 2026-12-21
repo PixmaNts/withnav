@@ -331,7 +331,7 @@ where
 /// A field whose absence keeps the current setting while an explicit `null` clears it: the
 /// outer `Option` says `null` was written, the inner one holds the value. A number that does
 /// not fit the bound is still read and refused by the edit's own field check.
-fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

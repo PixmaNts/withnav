@@ -1,41 +1,294 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { McpScreen } from "./mcp"
 
+const http = {
+  id: "remote", type: "http", enabled: true, origin: "https://one.test", program: null, command: null,
+  headers: [{ name: "Authorization", set: true }, { name: "X-Team", set: true }], env: [], startup_timeout_ms: null, call_timeout_ms: 5000,
+}
+const local = {
+  id: "local", type: "stdio", enabled: false, origin: null, program: "echo", command: ["/bin/echo", "with spaces", "$LITERAL"],
+  headers: [], env: [{ name: "TOKEN", set: true }, { name: "MODE", set: true }], startup_timeout_ms: null, call_timeout_ms: null,
+}
+const listing = (servers: object[] = [http, local], revision = "first") => ({ revision, applies: "restart", servers })
+const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status })
+/** A refusal exactly as the service writes it: an RFC 9457 problem whose `errors` hold the reason or the users. */
+const refusal = (status: number, code: string, ...errors: { code: string; message: string }[]) =>
+  reply({ status, title: "Refused", code, errors: errors.map((entry) => ({ path: "", ...entry })) }, status)
+
+const signedOut = vi.fn(), notify = vi.fn(), goSecrets = vi.fn()
+/** Serves `answers` in order and opens the screen; `sent(n)` is the n-th request after the first read. */
+async function open(...answers: Response[]) {
+  const fetch = vi.fn()
+  for (const answer of answers) fetch.mockResolvedValueOnce(answer)
+  vi.stubGlobal("fetch", fetch)
+  render(<McpScreen onSignedOut={signedOut} notify={notify} goSecrets={goSecrets} />)
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull())
+  const sent = (at: number) => ({ url: fetch.mock.calls[at][0], method: fetch.mock.calls[at][1].method, body: JSON.parse(fetch.mock.calls[at][1].body) })
+  return { fetch, sent }
+}
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }))
+const type = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+const dialog = async (name: string | RegExp) => within(await screen.findByRole("alertdialog", { name }))
+const alertText = async () => (await screen.findByRole("alert")).textContent
+
+beforeEach(() => vi.clearAllMocks())
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-const empty = { revision: "first", applies: "restart", servers: [] }
-const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status })
+describe("the list", () => {
+  it("shows the empty state and that a restart is needed", async () => {
+    await open(reply(listing([])))
+    expect(screen.getByText("Aucun serveur MCP déclaré")).toBeTruthy()
+    expect(screen.getByText(/Vous devez redémarrer l’assistant/)).toBeTruthy()
+  })
 
-it("shows the empty list and the restart requirement", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply(empty)))
-  render(<McpScreen onSignedOut={vi.fn()} />)
-  expect(await screen.findByText("Aucun serveur MCP déclaré.")).toBeTruthy()
-  expect(screen.getByText(/Vous devez redémarrer/)).toBeTruthy()
+  it("shows each server: its origin or its exact command, its names, whether it is enabled", async () => {
+    await open(reply(listing()))
+    const [first, second] = within(screen.getByRole("list", { name: "Serveurs déclarés" })).getAllByRole("listitem")
+    expect(first.textContent).toContain("HTTP : https://one.test")
+    expect(first.textContent).toContain("En-têtes définis : Authorization, X-Team")
+    expect(second.textContent).toContain('["/bin/echo","with spaces","$LITERAL"]')
+    expect(second.textContent).toContain("Variables définies : TOKEN, MODE")
+    expect((screen.getByRole("switch", { name: "Activer remote" }) as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByRole("switch", { name: "Activer local" }) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it("writes out the characters of a command that would not show", async () => {
+    await open(reply(listing([{ ...local, command: ["/bin/echo", "a\u202eb"] }])))
+    expect(screen.getByRole("listitem").textContent).toContain('["/bin/echo","a\\u202eb"]')
+  })
+
+  it.each([
+    ["not_json", "Le fichier n’est pas un objet JSON valide."],
+    ["literal_value", "Chaque valeur est une référence"],
+    ["mcp_unreadable", "Il n’a pas pu être lu."],
+  ])("asks to repair a file the service refuses (%s) and offers no edit", async (code, text) => {
+    await open(refusal(409, "mcp_unreadable", { code, message: "raw english reason" }))
+    const shown = await alertText()
+    expect(shown).toContain("Le fichier persona-mcp.json ne peut pas être utilisé ; il n’a pas été modifié.")
+    expect(shown).toContain(text)
+    expect(shown).not.toContain("raw english")
+    expect(screen.queryByRole("button", { name: /Ajouter/ })).toBeNull()
+  })
+
+  it("leads to the Secrets screen when a named secret is missing", async () => {
+    await open(refusal(409, "mcp_unreadable", { code: "secret_missing", message: "x" }))
+    expect(await alertText()).toContain("n’est pas enregistré")
+    click("Ouvrir l’écran Secrets")
+    expect(goSecrets).toHaveBeenCalledOnce()
+  })
+
+  it("hands an ended session back", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(401, "unauthenticated")))
+    render(<McpScreen onSignedOut={signedOut} notify={notify} goSecrets={goSecrets} />)
+    await waitFor(() => expect(signedOut).toHaveBeenCalledOnce())
+  })
 })
 
-it("requires repair when the loader refuses the file", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply({ code: "mcp_unreadable", diagnostics: [{ message: "field names omitted" }] }, 409)))
-  render(<McpScreen onSignedOut={vi.fn()} />)
-  expect((await screen.findByRole("alert")).textContent).toContain("Vous devez réparer persona-mcp.json avant de continuer. field names omitted")
-  expect(screen.queryByRole("button", { name: /Ajouter/ })).toBeNull()
+describe("an HTTP server", () => {
+  it("is added with its headers and timeouts, then the owner is told to restart", async () => {
+    const { sent } = await open(reply(listing([])), reply(listing([http], "second"), 201))
+    click("Ajouter un serveur HTTP")
+    type("Identifiant", "remote")
+    type("Adresse", "https://one.test/mcp?k=v")
+    type("En-têtes à ajouter ou remplacer", "Authorization=Bearer {secret:jeton}\n\nX-Pair={env:A=B}")
+    type("Délai d’appel (ms)", "5000")
+    click("Enregistrer")
+    expect(await screen.findByText("HTTP : https://one.test")).toBeTruthy()
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp", method: "POST", body: {
+      revision: "first", id: "remote", type: "http", url: "https://one.test/mcp?k=v", call_timeout_ms: 5000,
+      headers: { Authorization: "Bearer {secret:jeton}", "X-Pair": "{env:A=B}" },
+    } })
+    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez l’assistant pour l’appliquer aux personas." })
+    expect(screen.queryByRole("form")).toBeNull()
+  })
+
+  it("keeps its address and its other headers when only one is removed", async () => {
+    const { sent } = await open(reply(listing()), reply(listing([{ ...http, headers: [http.headers[1]] }], "second")))
+    click("Modifier remote")
+    expect(screen.getByText(/Seul le début de l’adresse enregistrée est affiché : https:\/\/one\.test\. Laissez ce champ vide pour la conserver entière/)).toBeTruthy()
+    expect((screen.getByLabelText("Adresse") as HTMLInputElement).value).toBe("")
+    fireEvent.click(screen.getByRole("checkbox", { name: "Retirer Authorization" }))
+    click("Enregistrer")
+    expect(await screen.findByText("En-têtes définis : X-Team")).toBeTruthy()
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PUT", body: { revision: "first", remove_headers: ["Authorization"] } })
+  })
+
+  it("goes back to the default timeout when its field is emptied", async () => {
+    const { sent, fetch } = await open(reply(listing()), reply(listing()))
+    click("Modifier remote")
+    type("Délai d’appel (ms)", "")
+    click("Enregistrer")
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(sent(1).body).toEqual({ revision: "first", call_timeout_ms: null })
+  })
+
+  it("asks before its headers go to another address", async () => {
+    const { sent, fetch } = await open(reply(listing()), refusal(409, "mcp_origin_changed"), reply(listing([], "second")))
+    click("Modifier remote")
+    type("Adresse", "https://two.test/mcp")
+    click("Enregistrer")
+    const asked = await dialog("Envoyer les en-têtes à la nouvelle adresse ?")
+    expect(asked.getByText(/seront envoyés à https:\/\/two\.test\/mcp au lieu de https:\/\/one\.test\./)).toBeTruthy()
+    expect(sent(1).body.confirm_origin).toBeUndefined()
+    fireEvent.click(asked.getByRole("button", { name: "Envoyer à la nouvelle adresse" }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(sent(2).body).toEqual({ revision: "first", url: "https://two.test/mcp", confirm_origin: true })
+  })
 })
 
-it("shows the exact argv before resending with explicit confirmation", async () => {
-  const fetch = vi.fn().mockResolvedValueOnce(reply(empty))
-    .mockResolvedValueOnce(reply({ code: "mcp_confirm_command" }, 409))
-    .mockResolvedValueOnce(reply(empty, 201))
-  vi.stubGlobal("fetch", fetch)
-  render(<McpScreen onSignedOut={vi.fn()} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Ajouter une commande locale" }))
-  fireEvent.change(screen.getByLabelText("Identifiant"), { target: { value: "demo" } })
-  fireEvent.change(screen.getByLabelText("Programme"), { target: { value: "/bin/echo" } })
-  fireEvent.change(screen.getByLabelText(/Arguments/), { target: { value: "with spaces\n$LITERAL" } })
-  fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
-  expect((await screen.findByRole("alert")).textContent).toContain('["/bin/echo","with spaces","$LITERAL"]')
-  expect(JSON.parse(fetch.mock.calls[1][1].body).confirm_command).toBeUndefined()
-  fireEvent.click(screen.getByRole("button", { name: "Confirmer" }))
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
-  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ confirm_command: true, command: ["/bin/echo", "with spaces", "$LITERAL"] })
+describe("a program", () => {
+  it("is added only once its exact command is confirmed", async () => {
+    const { sent, fetch } = await open(reply(listing([])), refusal(409, "mcp_confirm_command"), reply(listing([local], "second"), 201))
+    click("Ajouter une commande locale")
+    type("Identifiant", "local")
+    type("Programme (chemin absolu)", "/bin/echo")
+    type("Arguments (un par ligne)", "with spaces\n$LITERAL")
+    type("Variables à ajouter ou remplacer", "TOKEN={env:TOKEN}")
+    click("Enregistrer")
+    const asked = await dialog("Autoriser cette commande ?")
+    expect(asked.getByText('["/bin/echo","with spaces","$LITERAL"]')).toBeTruthy()
+    expect(asked.getByText("Variables transmises : TOKEN.")).toBeTruthy()
+    expect(asked.getByText(/s’exécute sur la machine qui héberge l’assistant, avec ses droits/)).toBeTruthy()
+    const first = sent(1).body
+    expect(first).toEqual({ revision: "first", id: "local", type: "stdio", command: ["/bin/echo", "with spaces", "$LITERAL"], env: { TOKEN: "{env:TOKEN}" } })
+    // What was sent is what is confirmed: the fields cannot move under the question.
+    expect(screen.getByLabelText("Identifiant").closest("fieldset")!.disabled).toBe(true)
+    fireEvent.click(asked.getByRole("button", { name: "Autoriser la commande" }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(sent(2).body).toEqual({ ...first, confirm_command: true })
+  })
+
+  it("shows the variables an edit leaves it with, and sends no command that was not edited", async () => {
+    // One argument holding a line break: the text field alone would read it back as two.
+    const odd = { ...local, command: ["/bin/echo", "one\ntwo"] }
+    const { sent } = await open(reply(listing([odd])), refusal(409, "mcp_confirm_command"))
+    click("Modifier local")
+    fireEvent.click(screen.getByRole("checkbox", { name: "Retirer TOKEN" }))
+    type("Variables à ajouter ou remplacer", "LD_PRELOAD={env:X}")
+    click("Enregistrer")
+    const asked = await dialog("Autoriser cette commande ?")
+    expect(asked.getByText('["/bin/echo","one\\ntwo"]')).toBeTruthy()
+    expect(asked.getByText("Variables transmises : MODE, LD_PRELOAD.")).toBeTruthy()
+    expect(sent(1).body).toEqual({ revision: "first", remove_env: ["TOKEN"], env: { LD_PRELOAD: "{env:X}" } })
+  })
+
+  it("is enabled only once its command is confirmed, and stays off when the owner gives up", async () => {
+    const { sent, fetch } = await open(reply(listing()), refusal(409, "mcp_confirm_command"))
+    fireEvent.click(screen.getByRole("switch", { name: "Activer local" }))
+    const asked = await dialog("Autoriser cette commande ?")
+    expect(asked.getByText('["/bin/echo","with spaces","$LITERAL"]')).toBeTruthy()
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/local", method: "PATCH", body: { revision: "first", enabled: true } })
+    fireEvent.click(asked.getByRole("button", { name: "Annuler" }))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect((screen.getByRole("switch", { name: "Activer local" }) as HTMLInputElement).checked).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("withdrawing a server", () => {
+  const inUse = () => refusal(409, "mcp_in_use", { code: "persona", message: "budget" }, { code: "persona", message: "shopper" }, { code: "workflow", message: "recherche" })
+
+  it("asks before removing it, then names who uses it", async () => {
+    const { sent, fetch } = await open(reply(listing()), inUse(), reply(listing([local], "second")))
+    click("Supprimer remote")
+    const first = await dialog("Supprimer remote ?")
+    expect(fetch).toHaveBeenCalledTimes(1)
+    fireEvent.click(first.getByRole("button", { name: "Supprimer" }))
+    const second = await dialog("Ce serveur est utilisé")
+    expect(second.getByText("Personas : budget, shopper.")).toBeTruthy()
+    expect(second.getByText("Workflows : recherche.")).toBeTruthy()
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "DELETE", body: { revision: "first" } })
+    fireEvent.click(second.getByRole("button", { name: "Confirmer quand même" }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Modifier remote" })).toBeNull())
+    expect(sent(2).body).toEqual({ revision: "first", confirm_in_use: true })
+  })
+
+  it("names who uses it before disabling it", async () => {
+    const { sent, fetch } = await open(reply(listing()), inUse(), reply(listing()))
+    fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
+    const asked = await dialog("Ce serveur est utilisé")
+    fireEvent.click(asked.getByRole("button", { name: "Confirmer quand même" }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(sent(2)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PATCH", body: { revision: "first", enabled: false, confirm_in_use: true } })
+  })
+})
+
+describe("a refusal", () => {
+  it.each([
+    ["server_id", "L’identifiant contient 1 à 24 lettres minuscules"],
+    ["url", "L’adresse commence par http:// ou https://"],
+    ["command", "Le programme est indiqué par son chemin absolu"],
+    ["literal_value", "n’y écrivez pas le secret lui-même"],
+    ["reference", "Une référence est mal écrite"],
+    ["secret_missing", "Ajoutez-le dans l’écran Secrets"],
+    ["secret_unreadable", "Le coffre des secrets ne peut pas être lu"],
+    ["header_name", "Un nom d’en-tête est invalide ou réservé"],
+    ["env_name", "Un nom de variable est invalide"],
+    ["timeout", "Un délai est un nombre entier de millisecondes"],
+    ["duplicate_name", "Un même nom est indiqué deux fois"],
+    ["unknown_name", "Un nom à retirer n’existe plus"],
+    ["declaration", "La déclaration ne respecte pas le format attendu"],
+  ])("says %s in French and keeps what was typed", async (code, text) => {
+    await open(reply(listing()), refusal(400, "mcp_invalid", { code, message: "raw english reason" }))
+    click("Modifier remote")
+    type("En-têtes à ajouter ou remplacer", "X-New={env:NEW}")
+    click("Enregistrer")
+    const shown = await alertText()
+    expect(shown).toContain(text)
+    expect(shown).toContain("Rien n’a été écrit.")
+    expect(shown).not.toContain("raw english")
+    expect((screen.getByLabelText("En-têtes à ajouter ou remplacer") as HTMLTextAreaElement).value).toBe("X-New={env:NEW}")
+  })
+
+  it.each([
+    [409, "mcp_exists", "Cet identifiant est déjà utilisé."],
+    [409, "mcp_linked", "persona-mcp.json est un lien symbolique"],
+    [400, "malformed", "La demande est trop longue ou mal formée."],
+    [500, "internal", "Impossible d’enregistrer ce serveur MCP."],
+  ])("explains %i %s", async (status, code, text) => {
+    await open(reply(listing()), refusal(status, code))
+    click("Modifier remote")
+    click("Enregistrer")
+    expect(await alertText()).toContain(text)
+  })
+
+  it("of a stale list offers to reload it, and closes the form opened on the old one", async () => {
+    const { fetch } = await open(reply(listing()), refusal(409, "mcp_changed"), reply(listing([{ ...http, origin: "https://moved.test" }], "second")))
+    click("Modifier remote")
+    click("Enregistrer")
+    expect(await alertText()).toContain("Les serveurs MCP ont changé depuis votre lecture. Rien n’a été écrit.")
+    click("Recharger la liste")
+    await screen.findByText("HTTP : https://moved.test")
+    expect(screen.queryByRole("form")).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it("of a badly typed line is shown before anything is sent", async () => {
+    const { fetch } = await open(reply(listing()))
+    click("Modifier remote")
+    for (const [lines, text] of [["Authorization", "Saisissez un nom et une référence par ligne"], ["A={env:X}\nA={env:Y}", "Un même nom est indiqué deux fois"]]) {
+      type("En-têtes à ajouter ou remplacer", lines)
+      click("Enregistrer")
+      await waitFor(async () => expect(await alertText()).toContain(text))
+    }
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("that never arrived says the write may have succeeded", async () => {
+    const { fetch } = await open(reply(listing()))
+    fetch.mockRejectedValueOnce(new TypeError("network"))
+    fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
+    expect(await alertText()).toContain("l’enregistrement a peut-être abouti")
+  })
+})
+
+it("explains why the other servers wait while one is being edited", async () => {
+  await open(reply(listing()))
+  click("Modifier remote")
+  expect((screen.getByRole("button", { name: "Modifier local" }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getByText(/Enregistrez ou annulez la saisie en cours/)).toBeTruthy()
+  click("Annuler la saisie")
+  expect((screen.getByRole("button", { name: "Modifier local" }) as HTMLButtonElement).disabled).toBe(false)
 })

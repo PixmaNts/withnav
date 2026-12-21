@@ -59,22 +59,12 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value |
 | `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked |
 | `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
-| `GET /api/v1/admin/mcp` | Owner | `200` with `{revision, applies: "restart", servers}`; HTTP origins only, local command argv (may contain confidential arguments), header and environment names with `set` markers |
+| `GET /api/v1/admin/mcp` | Owner | `200` with `{revision, applies: "restart", servers}`; HTTP origins only (never the path or query), a local command's whole argv (may contain confidential arguments), header and environment names with `set` markers |
 | `POST /api/v1/admin/mcp` | Owner | `{revision, id, type?, url?, headers?, command?, env?, startup_timeout_ms?, call_timeout_ms?, enabled?, confirm_command?}` creates an HTTP or stdio server; `201` with the list |
-| `PUT /api/v1/admin/mcp/{id}` | Owner | same editable fields as POST, plus `confirm_origin`; the transport and id cannot change and omitted fields and references are kept; `200` with the list |
-| `PATCH /api/v1/admin/mcp/{id}` | Owner | `{revision, enabled, confirm_in_use?, confirm_command?}` enables or disables an HTTP or local server; `200` with the list |
-| `DELETE /api/v1/admin/mcp/{id}` | Owner | `{revision, confirm_in_use?}` removes an HTTP or local server; `200` with the list |
+| `PUT /api/v1/admin/mcp/{id}` | Owner | the editable fields of POST, plus `remove_headers`, `remove_env` (lists of names), `confirm_origin` and `confirm_in_use`; the transport and id cannot change, omitted fields and references are kept, a `null` timeout goes back to the default; `200` with the list |
+| `PATCH /api/v1/admin/mcp/{id}` | Owner | `{revision, enabled, confirm_in_use?, confirm_command?}`, nothing else, enables or disables a server; `200` with the list |
+| `DELETE /api/v1/admin/mcp/{id}` | Owner | `{revision, confirm_in_use?}` removes a server; `200` with the list |
 | `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "restart"` |
-
-MCP mutations replace `config/persona-mcp.json` atomically and privately after validation by the
-runtime loader. Header and environment values must use `{env:NAME}` or `{secret:NAME}` references.
-Command creation, argv changes, and enabling a disabled command require `confirm_command: true`
-or return `409 mcp_confirm_command`. Commands are argv arrays with an absolute program path,
-run without a shell on the assistant host with the assistant's rights. A malformed
-request or invalid declaration is `400`. A missing
-target is `404`; an invalid on-disk file, stale revision, duplicate id, unconfirmed origin change
-with stored headers, or unconfirmed removal or disabling of a persona grant is `409`. No write
-occurs on refusal. Restart the assistant to rebuild the MCP configuration of its running personas.
 | `GET /api/v1/admin/update` | Owner | `{current, channel, latest, available, checked_at, error}`: `channel` is `{"state": "enabled"}` or `{"state": "disabled", "reason", "detail", "command"?}` with `reason` `dev_build` (a build outside the release workflow), `no_release_key` (`release.pub` is the placeholder), `not_under_service` (not running under `withnav-assistant.service`: install and restart by hand) or `service_outdated` (the unit does not start `<home>/bin/current/assistant`; `command` is the one-time reinstall). Only an enabled channel asks the GitHub Releases API: `latest` is `{version, notes, published_at, size}` of the newest stable release strictly newer than `current` with an archive and its `.minisig` for this target, `available` whether there is one. Answers are kept six hours (a failure five minutes, reported in `error`, never fatal); a `refresh=1` query parameter (among others) asks again. The API and the downloads are HTTPS only |
 | `POST /api/v1/admin/update/install` | Owner | body exactly `{"version"}`, the release offered: `202` with the first status (`{"step": "download", "version", "from"}`) once the detached helper runs in its own transient user unit `withnav-assistant-update`; `409 update_unavailable` when the channel is disabled, `409 update_not_offered` for any other version, `409 update_running` while the helper unit `withnav-assistant-update` is active (installs are serialised, and a refused start never overwrites a running helper's status), `503 update_launch_failed` (with the reason, recorded as `failed`) when the helper cannot start |
 | `GET /api/v1/admin/update/status` | Owner | `{"step": "idle"}`, or `{step, version, from, updated_at, failed_step?, reason?, restored?}` with `step` one of `download`, `signature`, `install`, `restart`, `health`, `done`, `failed`; for `failed`, `restored` is `{pointer, database, previous_running}` (what the rollback put back) and `pointer` where `bin/current` really points; `stale: true` marks an in-progress step whose helper unit is no longer active (the install is offered again). A host that starts on such a status records it as `failed` with `reason` `interrupted: …`. Read from `data/update/status.json` (folder 0700), so the restarted host serves it too |
@@ -123,6 +113,31 @@ occurs on refusal. Restart the assistant to rebuild the MCP configuration of its
   64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
   cookie are no credential there, and that token opens no other route. Its own budget of 120
   requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
+
+### MCP servers
+
+MCP mutations replace `config/persona-mcp.json` atomically (mode 0600, indented JSON) once the
+runtime loader accepts the result; nothing is written on a refusal. Header and environment values
+are `{env:NAME}` or `{secret:NAME}` references. A new value replaces the header of that name whatever
+its case; a name both set and removed, or stated twice, and an unknown name to remove are refused.
+
+- `400 malformed`: not this body, over 64 KiB, or a field that does not apply to the transport or method.
+- `400 mcp_invalid`, `409 mcp_unreadable` (the file on disk, never rewritten): `errors[0].code` is the
+  reason: `not_json`, `server_id`, `url`, `command`, `literal_value`, `reference`, `secret_missing`,
+  `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name` or
+  `declaration`; for a file that cannot be read at all, `mcp_unreadable`. No value is repeated.
+- `409 mcp_changed` (stale revision), `409 mcp_exists` (duplicate id), `404` (no such server),
+  `409 mcp_linked` (the file is a symbolic link, which is never replaced).
+- `409 mcp_confirm_command`: creating a command server, changing its argv or its environment, enabled
+  or not, and enabling it need `confirm_command: true`. The argv is run without a shell, with the
+  assistant's rights.
+- `409 mcp_origin_changed`: stored headers would go to another origin; `confirm_origin: true`.
+- `409 mcp_in_use`: removing or disabling a server that a persona is granted or a workflow's active
+  version calls needs `confirm_in_use: true`. `errors` holds one entry per user, `code` `persona` or
+  `workflow` and `message` its id.
+
+Running personas get the change at the next start of the assistant. The persona editor lists the tools
+of every enabled server from the current file, so an enabled command can run before that restart.
 
 The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
 `http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is

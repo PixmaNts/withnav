@@ -7,8 +7,11 @@ export type McpServer = {
 
 export type McpState = { revision: string; applies: "restart"; servers: McpServer[] }
 
+/** One entry of a refusal: the reason of a refused declaration, or one user (`persona`, `workflow`) of a server. */
+export type McpDetail = { code: string; message: string }
+
 export class McpError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message) }
+  constructor(readonly status: number, readonly code: string, readonly details: McpDetail[]) { super(code || String(status)) }
 }
 
 export async function mcpRequest(method = "GET", id?: string, body?: object): Promise<McpState> {
@@ -17,6 +20,6 @@ export async function mcpRequest(method = "GET", id?: string, body?: object): Pr
     ...(body && { headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body) }),
   })
   if (response.ok) return response.json()
-  const result = await response.json().catch(() => null)
-  throw new McpError(response.status, result?.code ?? "", result?.diagnostics?.[0]?.message ?? "")
+  const problem = await response.json().catch(() => null)
+  throw new McpError(response.status, problem?.code ?? "", Array.isArray(problem?.errors) ? problem.errors : [])
 }

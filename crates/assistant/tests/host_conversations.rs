@@ -196,6 +196,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
+            .with_assistant_dirs(&dirs)
             .with_conversations(conversations);
         let host_state = state.clone();
         let mut host = Self {
@@ -259,6 +260,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
+            .with_assistant_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
         let host_state = state.clone();
         Self {
@@ -6811,6 +6813,23 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
         )
         .await
         .unwrap();
+    // Withdrawing the server would break this workflow: the refusal names it beside its persona.
+    let servers = json_body(host.read("/api/v1/admin/mcp").await).await;
+    let refused = host
+        .owner(
+            "DELETE",
+            "/api/v1/admin/mcp/searxng",
+            json!({"revision": servers["revision"]}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await;
+    assert_eq!(refused["code"], "mcp_in_use");
+    assert_eq!(
+        refused["errors"],
+        json!([{"code": "persona", "path": "", "message": "shopper"},
+            {"code": "workflow", "path": "", "message": "recherche"}])
+    );
     let run_of = |submitted: NoteSubmitted| match submitted {
         NoteSubmitted::Started(run) => run,
         other => panic!("not started: {other:?}"),

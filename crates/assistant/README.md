@@ -495,7 +495,15 @@ value. A stdio server's process gets only the base environment (`PATH`, `HOME`, 
 `TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
 The program runs with the owner's account: declare only one you trust. Its id, tools and grants
 work as a plain server's; neither its command, URL, headers nor environment is shown to a
-persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+persona or a model. Nothing reads nav's `config.json` to fill this file.
+
+The owner edits this file from the page too, in Administration › Serveurs MCP: servers are listed,
+added, edited, enabled, disabled and removed there. The page shows an HTTP server's origin, a
+program's exact command and the names of the headers and variables, never a reference or the rest of
+an address. It asks for a confirmation before a program is added, changed (arguments or variables) or
+enabled, before stored headers go to another address, and before a server used by a persona or a
+workflow is disabled or removed. A file the loader refuses, or one that is a symbolic link, is left
+untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the

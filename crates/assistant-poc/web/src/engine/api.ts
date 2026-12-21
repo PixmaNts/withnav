@@ -1454,8 +1454,13 @@ export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", 
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
   taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)
 
-export const startTask = (task: EngineTaskDetail) =>
-  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}/start`, "POST", undefined, task.revision, task.id)
+const claimTask = (task: EngineTaskDetail, action: "start" | "relaunch") =>
+  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}/${action}`, "POST", undefined, task.revision, task.id)
+
+export const startTask = (task: EngineTaskDetail) => claimTask(task, "start")
+
+/** Claims one failed persona task for a relaunch at its revision; 202 with the running task. */
+export const relaunchTask = (task: EngineTaskDetail) => claimTask(task, "relaunch")
 
 export const canStopTask = (task: EngineTaskDetail) => task.state === "running" && task.stoppable === true
 

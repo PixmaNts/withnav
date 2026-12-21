@@ -94,9 +94,14 @@ export const afterWords = (t: EngineTask) => {
  * reopened: starting it again is a plain rerun on its title and description), unless it requires rights or waits for
  * a predecessor not yet done. */
 export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
-export const startCandidate = (t: EngineTask, personas: string[]) => personaTask(t) && t.state === "todo"
+const startEligible = (t: EngineTask, personas: string[]) => personaTask(t)
   && personas.includes(t.assignee.id ?? "") && pendingAfter(t).length === 0
+export const startCandidate = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "todo"
 export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
+/** Whether the owner may relaunch a failed persona task: the same target, rights and prerequisite
+ * checks as a start, with the failure state the relaunch claim replaces directly. */
+export const canRelaunch = (t: EngineTaskDetail, personas: string[]) => startEligible(t, personas)
+  && t.state === "failure" && t.required_rights.length === 0
 
 /** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
 export const STARTED_BY_FR: Record<string, string> = {

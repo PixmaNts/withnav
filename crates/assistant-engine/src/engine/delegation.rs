@@ -220,6 +220,41 @@ impl Engine {
         Ok(Some((lock, DelegatedTask { task, generation })))
     }
 
+    /// Claims the failed ordinary task `id` at `revision` for the owner's confirmed relaunch,
+    /// under the same manual turn fence as [`Engine::claim_owner_task`], moving it directly from
+    /// failure to running. The store verifies the task identity, failure state, revision, persona
+    /// assignment, required rights, predecessors and pause state in the same transaction that
+    /// takes the lock. A task that is not eligible, or changed since `revision`, returns `None`
+    /// with nothing written; an automatic dispatcher never claims a failed task.
+    pub async fn relaunch_owner_task(
+        &self,
+        id: &str,
+        revision: u64,
+        persona: &str,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let lock = format!("{OWNER_TASK_LOCK}{attempt}");
+        let Some(generation) = self
+            .store
+            .claim_owner_relaunch(
+                id.into(),
+                revision,
+                persona.into(),
+                lock.clone(),
+                i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
+                self.clock.clone(),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let task = self
+            .task(id)?
+            .ok_or_else(|| EngineError::Store("a relaunched task could not be read back".into()))?;
+        Ok(Some((lock, DelegatedTask { task, generation })))
+    }
+
     /// Reads the automatic-task counts and pause states the host shows: tasks running under an
     /// automatic lock in total and per persona, and per persona the automatic starts recorded
     /// in `dispatcher_usage` for the current UTC hour, all in one read transaction.
@@ -591,6 +626,192 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    // Given a failed task for Shopper with a prior result and evidence, and a failed predecessor
+    // When a relaunch is asked with a wrong state, revision, persona, rights, failed predecessor
+    //   or paused persona, then two confirmations race with an automatic claim at the current
+    //   failure revision
+    // Then every refusal leaves the stored task unchanged and unclaimed; only one manual
+    //   confirmation claims from failure to running at the next generation, preserving the prior
+    //   result and evidence without board evidence or usage, and its turn closes done
+    #[tokio::test]
+    async fn relaunch_owner_task_claims_only_failed_eligible_tasks_once() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Relaunch").await;
+        let lease = Duration::from_secs(60);
+        assert!(
+            engine
+                .relaunch_owner_task(&id, 0, "shopper", "todo", lease)
+                .await
+                .unwrap()
+                .is_none(),
+            "a todo task is not relaunched"
+        );
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                r#"UPDATE task SET state='failure', ever_terminal=1, revision=1,
+                     result='{{"error":"earlier failure"}}', evidence='["prior-evidence"]'
+                   WHERE id='{id}'"#
+            ))
+            .await;
+        for (revision, persona) in [(0, "shopper"), (1, "budget")] {
+            assert!(
+                engine
+                    .relaunch_owner_task(&id, revision, persona, "wrong", lease)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{revision} {persona}"
+            );
+        }
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                r#"UPDATE task SET required_rights='["read"]' WHERE id='{id}'"#
+            ))
+            .await;
+        assert!(
+            engine
+                .relaunch_owner_task(&id, 1, "shopper", "rights", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                r#"UPDATE task SET required_rights='[]' WHERE id='{id}';
+                   INSERT INTO persona(id,state) VALUES ('shopper','paused')
+                     ON CONFLICT(id) DO UPDATE SET state='paused';"#
+            ))
+            .await;
+        assert!(
+            engine
+                .relaunch_owner_task(&id, 1, "shopper", "paused", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        engine
+            .store
+            .execute_batch_for_test("UPDATE persona SET state='enabled' WHERE id='shopper'".into())
+            .await;
+        let predecessor = owner_todo(&engine, "shopper", "Predecessor").await;
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                r#"UPDATE task SET state='failure', ever_terminal=1, revision=1,
+                     result='{{"error":"predecessor failed"}}' WHERE id='{predecessor}';
+                   INSERT INTO task_dependency(task_id,depends_on) VALUES ('{id}','{predecessor}');"#
+            ))
+            .await;
+        let before_dependency = engine.task(&id).unwrap().unwrap();
+        assert!(
+            engine
+                .relaunch_owner_task(&id, 1, "shopper", "dependency", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            engine.task(&id).unwrap().unwrap(),
+            before_dependency,
+            "a rejected predecessor claim preserves the failed task details and revision"
+        );
+        assert!(
+            auto_claim(&engine, &["shopper"], 4, 4, 20, "auto-dependent")
+                .await
+                .is_none()
+        );
+        assert_eq!(engine.task(&id).unwrap().unwrap(), before_dependency);
+        assert_eq!(usage_rows(&engine, "shopper"), "");
+        engine
+            .store
+            .execute_batch_for_test(format!("DELETE FROM task_dependency WHERE task_id='{id}'"))
+            .await;
+        let before_race = engine.task(&id).unwrap().unwrap();
+        assert!(
+            auto_claim(&engine, &["shopper"], 4, 4, 20, "before-open")
+                .await
+                .is_none()
+        );
+        assert!(
+            engine
+                .claim_owner_task(&id, 1, "shopper", "legacy", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(engine.task(&id).unwrap().unwrap(), before_race);
+        assert_eq!(usage_rows(&engine, "shopper"), "");
+        let (first, second, automatic) = tokio::join!(
+            engine.relaunch_owner_task(&id, 1, "shopper", "first", lease),
+            engine.relaunch_owner_task(&id, 1, "shopper", "second", lease),
+            auto_claim(&engine, &["shopper"], 4, 4, 20, "automatic"),
+        );
+        let started: Vec<_> = [first.unwrap(), second.unwrap()]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(started.len(), 1, "{started:?}");
+        assert!(
+            automatic.is_none(),
+            "the automatic dispatcher claimed a failure: {automatic:?}"
+        );
+        let (lock, claimed) = &started[0];
+        assert!(
+            lock == "owner-task:first" || lock == "owner-task:second",
+            "{lock}"
+        );
+        assert_eq!(claimed.generation, 1);
+        assert_eq!(claimed.task.item.state, "running");
+        assert_eq!(claimed.task.item.revision, 2);
+        assert_eq!(claimed.task.item.started_by.as_deref(), Some("owner"));
+        assert_eq!(
+            claimed.task.result,
+            Some(json!({"error": "earlier failure"}))
+        );
+        assert!(
+            claimed
+                .task
+                .evidence
+                .iter()
+                .any(|entry| entry == "prior-evidence")
+        );
+        assert!(
+            !claimed
+                .task
+                .evidence
+                .iter()
+                .any(|entry| entry.starts_with("start:board:"))
+        );
+        assert_eq!(usage_rows(&engine, "shopper"), "");
+        assert_eq!(
+            task_row(&engine, &id),
+            ("running".to_owned(), format!("delegation:{lock}"), 2)
+        );
+        let closed = engine
+            .close_delegated_task(
+                &id,
+                lock,
+                claimed.generation,
+                DelegationEnd::Done {
+                    answer: "relaunched".into(),
+                    evidence: vec!["conversation:shopper/again".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+        assert_eq!(closed.item.revision, 3);
+        assert_eq!(closed.result, Some(json!({"answer": "relaunched"})));
+        assert_eq!(
+            closed.evidence,
+            ["prior-evidence", "conversation:shopper/again"]
         );
     }
 

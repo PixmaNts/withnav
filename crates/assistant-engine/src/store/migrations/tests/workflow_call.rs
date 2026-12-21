@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn version_26_preserves_admitted_calls_and_adds_nested_links() {
+    // Given a version 25 database with a workflow, runs and a call identity.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..25]).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled');
+        INSERT INTO run (id, workflow_id, state, admission_sequence)
+        VALUES ('parent','w','stopped',1), ('child','w','stopped',2);
+        INSERT INTO workflow_call VALUES ('budget','request','child','hash',1);",
+    )
+    .unwrap();
+    let before = rows(&db, "SELECT * FROM workflow_call");
+    let runs = rows(&db, "SELECT * FROM run ORDER BY id");
+    // When the registered upgrade runs, then existing rows are untouched and links enforce depth.
+    apply(&mut db, &path, MIGRATIONS).unwrap();
+    assert_eq!(version(&db), 26);
+    assert_eq!(rows(&db, "SELECT * FROM workflow_call"), before);
+    assert_eq!(rows(&db, "SELECT * FROM run ORDER BY id"), runs);
+    assert!(rows(&db, "SELECT * FROM nested_call").is_empty());
+    assert!(
+        db.execute(
+            "INSERT INTO nested_call VALUES ('parent','invoke','child',6,1)",
+            []
+        )
+        .is_err()
+    );
+    db.execute(
+        "INSERT INTO nested_call VALUES ('parent','invoke','child',5,1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(rows(&db, "SELECT * FROM nested_call").len(), 1);
+}
+
 // Given a database at version 24 holding a workflow and two stopped runs
 // When the registered upgrade runs, then runs again after a reopen
 // Then version 25 adds only the empty call identity table, every earlier row is byte-identical,

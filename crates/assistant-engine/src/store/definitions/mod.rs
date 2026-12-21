@@ -53,6 +53,7 @@ const SUPPORTED_STEPS: &[&str] = &[
     "ask",
     "find_tasks",
     "seen",
+    "call",
 ];
 const TARGET: &str = "workflow";
 
@@ -178,6 +179,7 @@ struct Catalogue {
     kinds: Vec<String>,
     event_schemas: Vec<(String, Value)>,
     workflows: Vec<(String, bool)>,
+    callees: std::collections::BTreeMap<String, Value>,
 }
 
 fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
@@ -208,10 +210,23 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
         .prepare("SELECT id, mode='queued' FROM workflow ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+    let callees = tx
+        .prepare(
+            "SELECT w.id,d.definition FROM workflow w JOIN definition_version d
+        ON d.target_kind='workflow' AND d.target_id=w.id AND d.version=w.active_version",
+        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(id, text)| Some((id, serde_json::from_str(&text).ok()?)))
+        .collect();
     Ok(Catalogue {
         kinds,
         event_schemas,
         workflows,
+        callees,
     })
 }
 
@@ -284,7 +299,7 @@ fn validate(
             .collect::<Vec<_>>(),
     };
     let mut errors: Vec<Diagnostic> =
-        validator::validate_deciding_on(bytes, &context, &host.decision_model)
+        validator::validate_with_callees(bytes, &context, &host.decision_model, &catalogue.callees)
             .into_iter()
             .map(|d| Diagnostic {
                 code: d.code.into(),

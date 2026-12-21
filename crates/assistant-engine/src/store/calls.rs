@@ -35,6 +35,7 @@ const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CallOutcome {
+    Parked,
     Admitted { run_id: String },
     Duplicate { run_id: String },
     Conflict,
@@ -105,14 +106,24 @@ fn validate_arguments(input_schema: &Value, arguments: &Value) -> Result<(), Str
     closed(input_schema, arguments, "")
 }
 
+struct Request<'a> {
+    caller: &'a str,
+    request_id: &'a str,
+    workflow: &'a str,
+    arguments: &'a Value,
+}
+
 fn admit_call(
     tx: &Transaction<'_>,
     boundary: &Boundary,
-    caller: &str,
-    request_id: &str,
-    workflow: &str,
-    arguments: &Value,
+    Request {
+        caller,
+        request_id,
+        workflow,
+        arguments,
+    }: Request<'_>,
     clock: &dyn Clock,
+    parent: Option<(&crate::run::ClaimToken, i64, &str)>,
 ) -> rusqlite::Result<CallOutcome> {
     if !valid_identity(caller) || !valid_identity(request_id) || !valid_identity(workflow) {
         return Ok(CallOutcome::Refused("invalid_request".into()));
@@ -121,6 +132,40 @@ fn admit_call(
         return Ok(CallOutcome::Refused("unavailable".into()));
     }
     let now = crate::run::clock_ms(clock).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let ancestry = if let Some((token, generation, node)) = parent {
+        let live: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running'
+             AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4
+             AND next_node=?5 AND cancel_requested=0)",
+            params![token.run_id(), token.owner(), generation, now, node],
+            |row| row.get(0),
+        )?;
+        if !live {
+            return Ok(CallOutcome::Refused("stale_parent_claim".into()));
+        }
+        let mut ancestor = Some(token.run_id().to_owned());
+        let mut child_depth = 0;
+        for depth in 1..=6 {
+            let Some(id) = ancestor else { break };
+            let (ancestor_workflow, next): (String, Option<String>) = tx.query_row(
+                "SELECT r.workflow_id,n.parent_run_id FROM run r
+                 LEFT JOIN nested_call n ON n.child_run_id=r.id WHERE r.id=?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if ancestor_workflow == workflow {
+                return Ok(CallOutcome::Refused("workflow_call_cycle".into()));
+            }
+            if depth == 6 {
+                return Ok(CallOutcome::Refused("workflow_call_depth_exceeded".into()));
+            }
+            ancestor = next;
+            child_depth = depth;
+        }
+        Some((token.run_id(), node, child_depth))
+    } else {
+        None
+    };
     let canonical = match canonical::encode(arguments) {
         Ok(canonical) => canonical,
         Err(_) => return Ok(CallOutcome::Refused("invalid_input: arguments".into())),
@@ -141,6 +186,15 @@ fn admit_call(
         )
         .optional()?;
     if let Some((run_id, existing_workflow, existing_hash)) = existing {
+        if let Some((parent, step, _)) = ancestry {
+            let linked: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nested_call WHERE parent_run_id=?1 AND step_id=?2 AND child_run_id=?3)",
+                params![parent, step, run_id], |row| row.get(0),
+            )?;
+            if !linked {
+                return Ok(CallOutcome::Conflict);
+            }
+        }
         return Ok(
             if existing_workflow == workflow && existing_hash == arguments_hash {
                 CallOutcome::Duplicate { run_id }
@@ -287,10 +341,30 @@ fn admit_call(
          VALUES (?1,?2,?3,?4,?5)",
         params![caller, request_id, run_id, arguments_hash, now],
     )?;
+    if let Some((parent, step, depth)) = ancestry {
+        tx.execute(
+            "INSERT INTO nested_call VALUES (?1,?2,?3,?4,?5)",
+            params![parent, step, run_id, depth, now],
+        )?;
+    }
     Ok(CallOutcome::Admitted { run_id })
 }
 
 impl Store {
+    pub(crate) async fn wake_workflow_call_parents(&self) -> Result<(), StoreError> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE run SET state='queued', wait_reason=NULL
+                 WHERE state='waiting' AND wait_reason='call' AND (cancel_requested<>0 OR EXISTS
+                 (SELECT 1 FROM nested_call n JOIN run child ON child.id=n.child_run_id
+                  WHERE n.parent_run_id=run.id AND n.step_id=run.next_node
+                  AND child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+    }
     /// Admit one call by authenticated `caller` under `request_id`: validate the active version,
     /// state, pause, grant, typed arguments and daily cap, then store the event, pinned run and
     /// call identity in one writer transaction. A new call for an existing caller/request key
@@ -308,12 +382,70 @@ impl Store {
             admit_call(
                 tx,
                 &boundary,
-                &caller_persona,
-                &request_id,
-                &workflow_id,
-                &arguments,
+                Request {
+                    caller: &caller_persona,
+                    request_id: &request_id,
+                    workflow: &workflow_id,
+                    arguments: &arguments,
+                },
                 clock.as_ref(),
+                None,
             )
+        })
+        .await
+    }
+
+    pub(crate) async fn call_from_run(
+        &self,
+        token: crate::run::ClaimToken,
+        node: String,
+        caller: String,
+        workflow: String,
+        arguments: Value,
+        clock: Arc<dyn Clock>,
+    ) -> Result<CallOutcome, StoreError> {
+        let boundary = self.admission_boundary();
+        let request = format!("{}:{node}", token.run_id());
+        self.write(move |tx| {
+            let generation = token
+                .stored_generation()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let outcome = admit_call(
+                tx,
+                &boundary,
+                Request {
+                    caller: &caller,
+                    request_id: &request,
+                    workflow: &workflow,
+                    arguments: &arguments,
+                },
+                clock.as_ref(),
+                Some((&token, generation, &node)),
+            )?;
+            if let CallOutcome::Admitted { run_id } | CallOutcome::Duplicate { run_id } = &outcome {
+                let pending: bool = tx.query_row(
+                    "SELECT state IN ('queued','running','waiting') FROM run WHERE id=?1",
+                    [run_id],
+                    |row| row.get(0),
+                )?;
+                if pending {
+                    let now = crate::run::clock_ms(clock.as_ref())
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    if !super::cards::park_run(
+                        tx,
+                        token.run_id(),
+                        token.owner(),
+                        generation,
+                        now,
+                        "call",
+                    )? {
+                        // Roll back admission if the claim expired before we could park it.
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                    return Ok(CallOutcome::Parked);
+                }
+            }
+            Ok(outcome)
         })
         .await
     }

@@ -18,6 +18,69 @@ fn document(steps: &str, outputs: &str, subscriptions: &str) -> Vec<u8> {
     format!(r#"{{"lang":1,"kind":"workflow","id":"w","persona":"p","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":{subscriptions},"limits":{{"allowance_s":1}},"outputs":{outputs},"steps":{steps}}}"#).into_bytes()
 }
 #[test]
+fn workflow_call_requires_literal_target_and_expression_arguments() {
+    // Given a validator that supports workflow calls.
+    let mut ctx = context();
+    ctx.supported_kinds = &["call"];
+    let validate_steps = |steps| validate(&document(steps, "{}", "[]"), &ctx);
+    // When the target is literal and the argument is an N0 expression, accept the step.
+    let errors = validate_steps(
+        r#"[{"id":"child","call":{"workflow":"classify","arguments":{"count":"42"}}}]"#,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    // Then reject dynamic targets, unknown fields and invalid expressions independently.
+    for steps in [
+        r#"[{"id":"child","call":{"workflow":"event.payload.target","arguments":{}}}]"#,
+        r#"[{"id":"child","call":{"workflow":"classify","arguments":{},"extra":true}}]"#,
+        r#"[{"id":"child","call":{"workflow":"classify","arguments":{"count":"missing"}}}]"#,
+    ] {
+        assert!(!validate_steps(steps).is_empty(), "{steps}");
+    }
+}
+
+#[test]
+fn workflow_call_checks_the_approved_callee_contract() {
+    // Given a callee requiring an integer and returning a boolean.
+    let mut ctx = context();
+    ctx.supported_kinds = &["call", "output"];
+    let callees = BTreeMap::from([(
+        "child".into(),
+        serde_json::json!({
+            "callable":{"input":{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}},
+            "outputs":{"matched":{"type":"boolean"}}
+        }),
+    )]);
+    let errors = |arguments: &str| {
+        let steps = format!(
+            r#"[{{"id":"invoke","call":{{"workflow":"child","arguments":{arguments}}}}},{{"id":"reply","output":{{"matched":"invoke.outputs.matched"}}}}]"#
+        );
+        validate_with_callees(
+            &document(&steps, r#"{"matched":{"type":"boolean"}}"#, "[]"),
+            &ctx,
+            super::super::DEFAULT_DECISION_MODEL,
+            &callees,
+        )
+    };
+    // When the argument matches, then the declared result is readable and typed.
+    assert!(errors(r#"{"count":"42"}"#).is_empty());
+    // Then bad arguments are refused at their field, not at the result reference.
+    for (arguments, code, field) in [
+        (r#"{"count":"True"}"#, "invalid_call_argument", "count"),
+        (
+            r#"{"count":"42","extra":"True"}"#,
+            "invalid_call_argument",
+            "extra",
+        ),
+        ("{}", "missing_call_argument", "count"),
+    ] {
+        let errors = errors(arguments);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, code);
+        assert_eq!(errors[0].path, format!("/steps/0/call/arguments/{field}"));
+    }
+}
+
+#[test]
 fn valid_workflow_and_type_counterexample() {
     let good = document(
         r#"[{"id":"result","output":{"matched":"True"}}]"#,

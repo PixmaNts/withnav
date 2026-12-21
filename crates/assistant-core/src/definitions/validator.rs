@@ -40,10 +40,10 @@ pub struct Tool<'a> {
 /// `find_tasks` result is route-scoped, an `agent` turn can outlive the run's claim, and a run's
 /// position carries a single iteration number so a loop inside a loop has no place to record its
 /// own. A kind is admitted by removing its entry here.
-const REFUSED_IN_LOOP_BODY: [&str; 4] = ["output", "find_tasks", "agent", "loop"];
+const REFUSED_IN_LOOP_BODY: [&str; 5] = ["output", "find_tasks", "agent", "loop", "call"];
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 11] = [
+const CHECKED_EXECUTORS: [&str; 12] = [
     "output",
     "task",
     "if",
@@ -55,6 +55,7 @@ const CHECKED_EXECUTORS: [&str; 11] = [
     "ask",
     "find_tasks",
     "seen",
+    "call",
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
@@ -139,6 +140,16 @@ pub fn validate_deciding_on(
     context: &Context<'_>,
     decision_model: &str,
 ) -> Vec<shape::Diagnostic> {
+    validate_with_callees(bytes, context, decision_model, &BTreeMap::new())
+}
+
+/// Validate with the approved callee definitions available to the caller.
+pub fn validate_with_callees(
+    bytes: &[u8],
+    context: &Context<'_>,
+    decision_model: &str,
+    callees: &BTreeMap<String, Value>,
+) -> Vec<shape::Diagnostic> {
     let (document, _) = match super::parse_deciding_on(bytes, decision_model) {
         Ok(value) => value,
         Err(_) => return vec![diag("parse", "", None, "invalid definition envelope")],
@@ -200,6 +211,33 @@ pub fn validate_deciding_on(
         .collect();
     workflows.push(candidate);
     errors.extend(references::check_calls(&workflows));
+    for step in blocks::all(&document["steps"]) {
+        let Some(target) = step.pointer("/call/workflow").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut pending = vec![target];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(next) = pending.pop() {
+            if next == id {
+                errors.push(diag(
+                    "workflow_call_cycle",
+                    "/steps",
+                    step["id"].as_str(),
+                    "workflow calls cannot return to the same workflow",
+                ));
+                break;
+            }
+            if visited.insert(next)
+                && let Some(callee) = callees.get(next)
+            {
+                pending.extend(
+                    blocks::all(&callee["steps"])
+                        .into_iter()
+                        .filter_map(|s| s.pointer("/call/workflow").and_then(Value::as_str)),
+                );
+            }
+        }
+    }
     for (i, input) in document["inputs"]
         .as_array()
         .into_iter()
@@ -307,6 +345,7 @@ pub fn validate_deciding_on(
         checker: &checker,
         scope: &initial_scope,
         in_loop_body: false,
+        callees,
     };
     walk(
         &document["steps"],
@@ -400,6 +439,7 @@ struct Walker<'a> {
     scope: &'a scope::Scope,
     /// True while walking a loop body at any depth, including branches inside it.
     in_loop_body: bool,
+    callees: &'a BTreeMap<String, Value>,
 }
 
 /// The outputs written before a step, by name: `true` when every route to it wrote the output,
@@ -493,6 +533,7 @@ fn walk(
             checker: outer.checker,
             scope: &visible,
             in_loop_body: outer.in_loop_body,
+            callees: outer.callees,
         };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
@@ -596,6 +637,71 @@ fn walk(
         if let Some(tool) = step.get("tool").and_then(Value::as_object) {
             tool_call(walker, tool, &ptr(&location, "tool"), id, errors);
         }
+        if let Some(arguments) = step.pointer("/call/arguments").and_then(Value::as_object) {
+            let target = step["call"]["workflow"].as_str().unwrap_or_default();
+            if target.len() > 200
+                || !target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                errors.push(diag(
+                    "invalid_call_target",
+                    &ptr(&ptr(&location, "call"), "workflow"),
+                    Some(id),
+                    "workflow call target must be a literal workflow ID",
+                ));
+            }
+            let arguments_path = ptr(&ptr(&location, "call"), "arguments");
+            let input = walker
+                .callees
+                .get(target)
+                .and_then(|callee| callee.pointer("/callable/input"));
+            if let Some(required) = input.and_then(|input| input["required"].as_array()) {
+                for name in required.iter().filter_map(Value::as_str) {
+                    if !arguments.contains_key(name) {
+                        errors.push(diag(
+                            "missing_call_argument",
+                            &ptr(&arguments_path, name),
+                            Some(id),
+                            "required workflow call argument is missing",
+                        ));
+                    }
+                }
+            }
+            for (name, value) in arguments {
+                let path = ptr(&arguments_path, name);
+                let actual = checked(
+                    walker,
+                    &scope::Expression {
+                        text: value.as_str().unwrap_or_default(),
+                        path: &path,
+                        step_id: id,
+                        kind: scope::ExpressionKind::Value,
+                    },
+                );
+                match actual {
+                    Err(error) => errors.push(error),
+                    Ok(actual) if let Some(input) = input => {
+                        let expected = input["properties"]
+                            .get(name)
+                            .and_then(|field| schema::from_schema(field).ok());
+                        if expected.is_none()
+                            || !(expected == actual
+                                || (expected == Some(schema::Type::Number)
+                                    && actual == Some(schema::Type::Int)))
+                        {
+                            errors.push(diag(
+                                "invalid_call_argument",
+                                &path,
+                                Some(id),
+                                "workflow call argument is unknown or has an incompatible type",
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(agent) = step.get("agent").and_then(Value::as_object) {
             agent_turn(walker, agent, &ptr(&location, "agent"), id, errors);
         }
@@ -673,6 +779,7 @@ fn walk(
                 checker: outer.checker,
                 scope: &body_scope,
                 in_loop_body: true,
+                callees: outer.callees,
             };
             walk(
                 &loop_def["do"],
@@ -837,6 +944,7 @@ fn walk(
                     checker: outer.checker,
                     scope: &branch_scope,
                     in_loop_body: outer.in_loop_body,
+                    callees: outer.callees,
                 };
                 let base = if key == "decide" {
                     ptr(&node_path, "answers")
@@ -888,6 +996,7 @@ fn walk(
                     checker: outer.checker,
                     scope: &arm_scope,
                     in_loop_body: outer.in_loop_body,
+                    callees: outer.callees,
                 };
                 let mut arm = writes.clone();
                 walk(
@@ -920,6 +1029,26 @@ fn walk(
         }
         if step.get("find_tasks").is_none() {
             expose(&mut visible, step, output_schemas);
+            if blocks::readable(id)
+                && let Some(fields) = step
+                    .pointer("/call/workflow")
+                    .and_then(Value::as_str)
+                    .and_then(|target| outer.callees.get(target))
+                    .and_then(|callee| callee["outputs"].as_object())
+            {
+                let fields = fields
+                    .iter()
+                    .filter_map(|(name, field)| {
+                        Some((name.clone(), schema::from_schema(field).ok()?))
+                    })
+                    .collect();
+                visible.entry(id.to_owned()).or_insert_with(|| {
+                    scope::Type::N0(schema::Type::Object(BTreeMap::from([(
+                        "outputs".into(),
+                        schema::Type::Object(fields),
+                    )])))
+                });
+            }
         }
     }
 }

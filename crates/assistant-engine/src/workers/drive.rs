@@ -235,11 +235,15 @@ async fn drain_ids(
     }
     let mut finished = 0;
     let work = Arc::new(DemoWork(sources));
-    while let Some(claimed) = store
-        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
-        .await
-        .map_err(run_error)?
-    {
+    loop {
+        store.wake_workflow_call_parents().await?;
+        let Some(claimed) = store
+            .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
+            .await
+            .map_err(run_error)?
+        else {
+            break;
+        };
         let driven = drive(
             store,
             claimed,
@@ -331,6 +335,14 @@ impl Reading {
             .as_object()
             .cloned()
             .unwrap_or_default();
+        if located.step.get("call").is_some() {
+            if blocks::readable(node)
+                && let Some(value) = json_value(result)
+            {
+                self.results.insert(node.to_owned(), value);
+            }
+            return;
+        }
         let Some(ty) = blocks::result_type(located.step, &outputs) else {
             return;
         };
@@ -1208,7 +1220,105 @@ async fn drive(
                 }
             }
         } else {
-            done = if let Some(transform) = located.step.get("transform") {
+            done = if let Some(call) = located.step.get("call") {
+                use crate::store::calls::CallOutcome;
+                let workflow = call["workflow"].as_str().unwrap_or_default();
+                let env = reading.env();
+                let arguments = call["arguments"].as_object().and_then(|fields| {
+                    fields
+                        .iter()
+                        .map(|(name, expr)| {
+                            Some((name.clone(), value_to_json(&evaluate_value(expr, &env)?)?))
+                        })
+                        .collect::<Option<serde_json::Map<_, _>>>()
+                });
+                let Some(arguments) = arguments else {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        "invalid_workflow_call_arguments",
+                        json!({}),
+                    )
+                    .await;
+                };
+                match store
+                    .call_from_run(
+                        token.clone(),
+                        at.next_node.clone(),
+                        origin.persona.into(),
+                        workflow.into(),
+                        Value::Object(arguments),
+                        clock.clone(),
+                    )
+                    .await?
+                {
+                    CallOutcome::Parked => return Ok(Driven::Waited),
+                    CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
+                        let request = format!("{}:{}", token.run_id(), at.next_node);
+                        let Some(child) = store.workflow_call_state(
+                            origin.persona.into(),
+                            request,
+                            workflow.into(),
+                        )?
+                        else {
+                            return finish_with_code(
+                                store,
+                                &token,
+                                &at,
+                                started,
+                                clock,
+                                "workflow_call_missing",
+                                json!({}),
+                            )
+                            .await;
+                        };
+                        if child.state != "succeeded" {
+                            return finish_with_code(
+                                store,
+                                &token,
+                                &at,
+                                started,
+                                clock,
+                                "workflow_call_child_failed",
+                                json!({"run_id": child.run_id, "state": child.state,
+                                    "cause": child.failure_cause}),
+                            )
+                            .await;
+                        }
+                        Some(StepDone::result(json!({"outputs": child.outputs})))
+                    }
+                    CallOutcome::Refused(reason) if reason == "stale_parent_claim" => {
+                        return Ok(Driven::Lost);
+                    }
+                    CallOutcome::Refused(reason) => {
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            reason.split(':').next().unwrap_or("workflow_call_refused"),
+                            json!({"reason": reason}),
+                        )
+                        .await;
+                    }
+                    CallOutcome::Conflict => {
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "workflow_call_conflict",
+                            json!({}),
+                        )
+                        .await;
+                    }
+                }
+            } else if let Some(transform) = located.step.get("transform") {
                 // One supervised worker process per transform: the runner spawns it and blocks on its
                 // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
                 // breached limit or a result outside the declared shape ends the run here under its
@@ -1491,6 +1601,7 @@ async fn drive(
                                     result,
                                     elapsed_ms,
                                     at.remaining_ms.saturating_sub(elapsed_ms).max(0),
+                                    None,
                                 )),
                             )
                             .await
@@ -1886,6 +1997,16 @@ async fn finish_with_code(
         .checked_duration_since(started)
         .unwrap_or_default();
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+    let failure_cause = if code == "workflow_call_child_failed" {
+        detail["run_id"].as_str().map(|run| {
+            let state = detail["state"].as_str().unwrap_or("unknown");
+            format!("child workflow run {run} ended {state}")
+        })
+    } else if detail.get("reason").is_some() {
+        Some(code.to_owned())
+    } else {
+        None
+    };
     let mut error = json!({"error": code});
     if let (Some(fields), Some(detail)) = (error.as_object_mut(), detail.as_object()) {
         fields.extend(detail.clone());
@@ -1901,6 +2022,7 @@ async fn finish_with_code(
                 error.to_string(),
                 elapsed_ms,
                 at.remaining_ms.saturating_sub(elapsed_ms).max(0),
+                failure_cause,
             )),
         )
         .await

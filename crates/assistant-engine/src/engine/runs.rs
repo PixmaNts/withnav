@@ -144,8 +144,10 @@ impl Engine {
             if let Err(error) = self.drive_event_runs().await {
                 tracing::error!(%error, "driving the runs of notes and demonstrations failed");
             }
-            if let Err(error) = self.drive_call_runs().await {
-                tracing::error!(%error, "driving the runs of persona calls failed");
+            match self.drive_call_runs().await {
+                Ok(finished) if finished > 0 => continue,
+                Ok(_) => {}
+                Err(error) => tracing::error!(%error, "driving the runs of persona calls failed"),
             }
             let wake = self.clock.now() + MAX_EVENT_SLEEP;
             tokio::select! {

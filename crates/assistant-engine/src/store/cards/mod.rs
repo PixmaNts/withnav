@@ -136,17 +136,18 @@ fn invalid(reason: String) -> rusqlite::Error {
 
 /// Release a claimed run into `waiting`, keeping its position and allowance. False when the claim
 /// no longer holds (another owner, generation or an expiry): the run is not this driver's anymore.
-fn park_ask_run(
+pub(in crate::store) fn park_run(
     tx: &Transaction<'_>,
     run_id: &str,
     owner: &str,
     generation: i64,
     now: i64,
+    reason: &str,
 ) -> rusqlite::Result<bool> {
     Ok(tx.execute(
-        "UPDATE run SET state='waiting', claim_owner=NULL, claim_expiry=NULL, wait_reason='ask'
+        "UPDATE run SET state='waiting', claim_owner=NULL, claim_expiry=NULL, wait_reason=?5
          WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
-        params![run_id, owner, generation, now],
+        params![run_id, owner, generation, now, reason],
     )? == 1)
 }
 
@@ -199,14 +200,14 @@ impl Store {
                             )));
                         }
                     }
-                    if !park_ask_run(tx, &run_id, &owner, generation, now)? {
+                    if !park_run(tx, &run_id, &owner, generation, now, "ask")? {
                         return Ok(Err(RunError::StaleClaim));
                     }
                     Ok(Ok(AskResolved::Wait))
                 }
                 Some((state, answer)) => match state.as_str() {
                     "pending" => {
-                        if !park_ask_run(tx, &run_id, &owner, generation, now)? {
+                        if !park_run(tx, &run_id, &owner, generation, now, "ask")? {
                             return Ok(Err(RunError::StaleClaim));
                         }
                         Ok(Ok(AskResolved::Wait))

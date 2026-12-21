@@ -106,6 +106,262 @@ fn call_runs(engine: &Engine, workflow: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+fn invoking(id: &str, target: &str) -> Value {
+    let mut parent = callable_definition(id, &["coordinator", "budget"], &[]);
+    parent["outputs"] = json!({});
+    parent["steps"] = json!([
+        {"id":"invoke", "call":{"workflow":target,
+            "arguments":{"reference":"event.payload.reference"}}}
+    ]);
+    parent
+}
+
+async fn invoke(engine: &Engine, workflow: &str, request: &str) -> String {
+    let WorkflowCall::Admitted { run_id } = engine
+        .call_workflow("coordinator", request, workflow, json!({"reference":"R-9"}))
+        .await
+        .unwrap()
+    else {
+        panic!("expected admission")
+    };
+    run_id
+}
+
+fn failed_step(engine: &Engine, run: &str, code: &str) {
+    let run = engine.run(run).unwrap().unwrap();
+    assert_eq!(run.item.state, "failed");
+    assert_eq!(run.path.len(), 1);
+    assert_eq!(run.path[0].node_id, "invoke");
+    assert_eq!(run.path[0].failure.as_deref(), Some(code));
+    assert!(run.outputs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_preserves_cap_diagnostics_without_admitting_a_second_child() {
+    // Given that the callee has spent its only run today.
+    let home = call_home();
+    let engine = &home.engine;
+    let mut child = callable_definition("child", &["coordinator", "budget"], &[]);
+    child["limits"]["runs_per_day"] = json!(1);
+    propose(engine, &child, true).await;
+    propose(engine, &invoking("parent", "child"), true).await;
+    let first = invoke(engine, "child", "first").await;
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
+    // When the parent attempts another call, then only its own failure and the cap hit are stored.
+    let parent = invoke(engine, "parent", "parent").await;
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
+    failed_step(engine, &parent, "runs_per_day_reached");
+    assert_eq!(
+        call_runs(engine, "child"),
+        vec![(first, "succeeded".into())]
+    );
+    assert!(
+        engine
+            .workflow_call_state("budget", &format!("{parent}:invoke"), "child")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        text(engine, "SELECT CAST(count(*) AS TEXT) FROM event"),
+        "2"
+    );
+    assert_eq!(
+        text(engine, "SELECT CAST(count(*) AS TEXT) FROM workflow_call"),
+        "2"
+    );
+    assert_eq!(
+        text(
+            engine,
+            "SELECT value FROM kv_entry WHERE owner_kind='cap.hit' AND owner_id='child'"
+        ),
+        "1"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_refusal_and_child_failure_end_the_parent_step() {
+    // Given one unauthorized callee and one that fails during a task step.
+    let home = call_home();
+    let engine = &home.engine;
+    let denied = callable_definition("denied", &["coordinator"], &[]);
+    propose(engine, &denied, true).await;
+    let mut broken = callable_definition("broken", &["budget"], &[]);
+    broken["steps"][0]["task"]["create"]["title"] = json!("''");
+    propose(engine, &broken, true).await;
+    propose(engine, &invoking("deny_parent", "denied"), true).await;
+    propose(engine, &invoking("fail_parent", "broken"), true).await;
+    // When each parent runs, then refusal starts no child and execution failure names its child.
+    let denied_parent = invoke(engine, "deny_parent", "deny").await;
+    let failed_parent = invoke(engine, "fail_parent", "fail").await;
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 3);
+    failed_step(engine, &denied_parent, "unauthorized");
+    failed_step(engine, &failed_parent, "workflow_call_child_failed");
+    assert!(call_runs(engine, "denied").is_empty());
+    let child = engine
+        .workflow_call_state("budget", &format!("{failed_parent}:invoke"), "broken")
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.state, "failed");
+    assert!(child.outputs.is_empty());
+    assert_eq!(
+        engine
+            .run(&failed_parent)
+            .unwrap()
+            .unwrap()
+            .item
+            .failure_cause,
+        Some(format!("child workflow run {} ended failed", child.run_id))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_refuses_the_sixth_link() {
+    // Given seven approved workflows in a chain.
+    let home = call_home();
+    let engine = &home.engine;
+    propose(engine, &callable_definition("w6", &["budget"], &[]), true).await;
+    for depth in (0..6).rev() {
+        propose(
+            engine,
+            &invoking(&format!("w{depth}"), &format!("w{}", depth + 1)),
+            true,
+        )
+        .await;
+    }
+    // When the root runs, then the sixth link is refused and every admitted ancestor fails.
+    let root = invoke(engine, "w0", "root").await;
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 6);
+    assert!(call_runs(engine, "w6").is_empty());
+    let last = call_runs(engine, "w5");
+    assert_eq!(last.len(), 1);
+    failed_step(engine, &last[0].0, "workflow_call_depth_exceeded");
+    failed_step(engine, &root, "workflow_call_child_failed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_checks_current_pause_and_revocation() {
+    // Given two approved callees, one paused and the other with a revoked grant.
+    let home = call_home();
+    let engine = &home.engine;
+    for child in ["paused", "revoked"] {
+        propose(engine, &callable_definition(child, &["budget"], &[]), true).await;
+        propose(engine, &invoking(&format!("parent_{child}"), child), true).await;
+    }
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('paused',1);
+        UPDATE grant_right SET revoked_at=1 WHERE holder_kind='persona' AND holder_id='budget'
+        AND target_kind='workflow' AND target_id='revoked' AND right_name='execute';"
+                .into(),
+        )
+        .await;
+    // When the parents try to call, then neither refusal creates a child identity, run or event.
+    for (child, code) in [("paused", "workflow_paused"), ("revoked", "unauthorized")] {
+        let parent = invoke(engine, &format!("parent_{child}"), child).await;
+        assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
+        failed_step(engine, &parent, code);
+        assert!(call_runs(engine, child).is_empty());
+        assert!(
+            engine
+                .workflow_call_state("budget", &format!("{parent}:invoke"), child)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        text(engine, "SELECT CAST(count(*) AS TEXT) FROM event"),
+        "2"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_refuses_a_cycle_through_an_older_pinned_version() {
+    // Given a pinned old A that calls B, and new approved definitions where B calls A.
+    let home = call_home();
+    let engine = &home.engine;
+    let plain_b = callable_definition("b", &["budget"], &[]);
+    propose(engine, &plain_b, true).await;
+    propose(engine, &invoking("a", "b"), true).await;
+    let a = invoke(engine, "a", "root").await;
+    let plain_a = callable_definition("a", &["coordinator", "budget"], &[]);
+    propose(engine, &plain_a, true).await;
+    propose(engine, &invoking("b", "a"), true).await;
+    // When the pinned A runs, then B is admitted but cannot start a second A.
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 2);
+    assert_eq!(call_runs(engine, "a"), vec![(a.clone(), "failed".into())]);
+    let b = call_runs(engine, "b");
+    assert_eq!(b.len(), 1);
+    failed_step(engine, &b[0].0, "workflow_call_cycle");
+    failed_step(engine, &a, "workflow_call_child_failed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_releases_worker_and_returns_the_child_output_after_restart() {
+    // Given a callable child and a parent that forwards its typed result.
+    let home = call_home();
+    let engine = &home.engine;
+    let mut child = callable_definition("child", &["budget"], &[]);
+    child["steps"].as_array_mut().unwrap().insert(0, json!({"id":"ask_owner","ask":{
+        "context":"event.payload.reference", "options":["keep"], "on_answer":{"keep":[]}, "on_refused":[]
+    }}));
+    propose(engine, &child, true).await;
+    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    parent["steps"] = json!([
+        {"id":"invoke", "call":{"workflow":"child", "arguments":{"reference":"event.payload.reference"}}},
+        {"id":"reply", "output":{"echo":"invoke.outputs.echo"}}
+    ]);
+    propose(engine, &parent, true).await;
+    // When the parent runs, its first claim is released so the child can run.
+    let WorkflowCall::Admitted { run_id } = engine
+        .call_workflow(
+            "coordinator",
+            "nested",
+            "parent",
+            json!({"reference":"R-9"}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected admission")
+    };
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 0);
+    assert_eq!(
+        call_runs(engine, "parent"),
+        vec![(run_id.clone(), "waiting".into())]
+    );
+    let children = call_runs(engine, "child");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].1, "waiting");
+    let card = super::ask::pending_card(engine, &children[0].0).await;
+    home.engine.close();
+    let reopened = open(&home.dir.path().join("engine.db"), &home.clock);
+    let engine = &reopened;
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 0);
+    engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 2);
+    assert_eq!(engine.drive_call_runs().await.unwrap(), 0);
+    // Then there is exactly one successful child and the parent returns its declared output.
+    assert_eq!(call_runs(engine, "child").len(), 1);
+    assert_eq!(
+        call_runs(engine, "child"),
+        vec![(children[0].0.clone(), "succeeded".into())]
+    );
+    let state = engine
+        .workflow_call_state("coordinator", "nested", "parent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.run_id, run_id);
+    assert_eq!(state.state, "succeeded");
+    assert_eq!(
+        state.outputs,
+        BTreeMap::from([("echo".into(), json!("R-9"))])
+    );
+}
+
 // Given an approved callable workflow allowed for coordinator and budget
 // When each persona calls it with the same request id and different typed arguments, then the
 //   call runs, then an unallowed persona and malformed arguments call it

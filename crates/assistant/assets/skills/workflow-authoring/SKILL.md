@@ -132,6 +132,18 @@ Use `step_id.field` in an N0 expression in the same run. Give steps descriptive 
 
 Only earlier steps in the current or enclosing sequence are visible. A step inside one branch is private to it. To return a task id from only one branch, declare a string output and write it in both branches, using an agreed fallback in the other. For example, after `created`, use `{"id":"record","output":{"task_ref":"created.task_id"}}` with `"task_ref":{"type":"string"}` in `outputs`. Read the saved id rather than trying to reconstruct it.
 
+## Call a workflow from another workflow
+
+```json
+{"id":"classify","call":{"workflow":"classify-invoice","arguments":{"reference":"event.payload.reference"}}}
+```
+
+Use a literal workflow ID and N0 argument expressions. The callee must grant execute access
+to the parent workflow's persona. Later steps can read `classify.outputs.<name>` using the
+approved callee's declared output types. Calls wait without holding a worker; refusal or child
+failure fails the parent step. A chain permits at most five calls and cannot revisit a workflow.
+Calls are not supported inside loop bodies. Use task steps to delegate autonomous persona work.
+
 ## Let other personas call it
 
 A workflow with a `callable` block can be called by personas, with typed arguments, and returns its

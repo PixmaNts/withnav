@@ -185,6 +185,11 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
                 ),
                 "1"
             );
+            // The step was not run again, so no second call was journaled either.
+            assert_eq!(
+                text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM agent_call"),
+                "1"
+            );
         }
     }
 }

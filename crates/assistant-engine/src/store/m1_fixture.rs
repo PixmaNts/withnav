@@ -64,6 +64,9 @@ pub(crate) fn seed(path: &Path) {
         // Finishing a run as cancelled or timed out also cancels the child of a nested
         // workflow call, so the journey's timeout stage needs the link table to exist.
         include_str!("migrations/nested_workflow_call.sql"),
+        // Finishing a run also reads the agent step call journal to tell an outside effect in
+        // doubt from a clean stop, so every stage needs that table too.
+        include_str!("migrations/agent_call.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }

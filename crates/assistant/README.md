@@ -948,7 +948,11 @@ assistant serve                 # adopts the files on the first start, then serv
   duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
   never touched. The same screen changes the duration (1 to 3650 days) or turns it off
   (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
-  Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
+  until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
+  An older release refuses a database this version upgraded (schema 32): going back means putting
+  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
+  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
   See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ## Telegram

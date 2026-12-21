@@ -28,8 +28,8 @@ pub mod workers;
 pub use engine::{
     ALREADY_ACTIVE, AdminKeyOutcome, AdminWrite, AttemptCallOutcome, AutoTaskCounts,
     AutoTaskLimits, AutoTaskWaitReason, CancelTimer, CardAnswered, CatalogueConsent,
-    CheckedMission, ClaimedMission, DelegatedTask, DelegationEnd, Edit, Engine, EngineError,
-    Finish, ImportOutcome, InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS,
+    CheckedMission, ClaimedMission, ClockConfirmed, DelegatedTask, DelegationEnd, Edit, Engine,
+    EngineError, Finish, ImportOutcome, InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS,
     MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND, NewMission, NewTask, NewTimer, NoteRun,
     NoteSubmitted, PersonaAutoTaskCounts, PersonaAutoTaskLimits, Proposal, ReplacementWrite,
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,

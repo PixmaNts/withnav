@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use assistant_api::admin::{AdminRetention, AdminRetentionPurge, AdminRetentionWrite};
+use assistant_api::admin::{
+    AdminRetention, AdminRetentionPurge, AdminRetentionSuspension, AdminRetentionWrite,
+};
 use assistant_api::web::Diagnostic;
 
 use super::{Engine, EngineError};
@@ -13,9 +15,21 @@ use crate::store::views::instant_text;
 
 /// How long after a purge the next one starts.
 const PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longest the worker sleeps between two looks at the clock, so a machine that slept or
-/// whose clock was set is noticed; also how soon a failed purge is tried again.
-const MAX_SLEEP: Duration = Duration::from_secs(60 * 60);
+/// How soon a failed purge is tried again.
+const RETRY: Duration = Duration::from_secs(60 * 60);
+/// How often the clock is read and its date recorded while the engine runs.
+const LOOK: Duration = Duration::from_secs(10 * 60);
+
+/// What confirming the machine's date did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClockConfirmed {
+    /// The date is believed and the purge goes on.
+    Resumed(AdminRetention),
+    /// The clock is no longer at the date the owner saw: nothing changed.
+    Moved,
+    /// Not an RFC 3339 instant.
+    Unreadable,
+}
 
 /// What saving the retention setting did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +58,13 @@ impl Engine {
                 runs,
             }),
             erased_runs: record.erased_runs,
+            suspended: record
+                .suspension
+                .map(|suspension| AdminRetentionSuspension {
+                    since: instant_text(suspension.since),
+                    trusted_at: instant_text(suspension.trusted_at),
+                    clock_at: instant_text(self.now_ms()),
+                }),
         })
     }
 
@@ -76,7 +97,7 @@ impl Engine {
                     retention,
                     write.confirmed_runs,
                     "owner".into(),
-                    self.clock.clone(),
+                    self.clock_watch.clone(),
                 )
                 .await?
             {
@@ -90,33 +111,59 @@ impl Engine {
         )
     }
 
+    /// The owner confirms the machine's date he was shown (`suspended.clock_at`): the purge
+    /// resumes at once, unless the clock moved by more than an hour since.
+    pub async fn confirm_clock(&self, seen: &str) -> Result<ClockConfirmed, EngineError> {
+        let Some(seen) = assistant_core::input::instant_ms(seen) else {
+            return Ok(ClockConfirmed::Unreadable);
+        };
+        if !self
+            .store
+            .confirm_clock(seen, self.clock_watch.clone())
+            .await?
+        {
+            return Ok(ClockConfirmed::Moved);
+        }
+        self.retention.notify_one();
+        Ok(ClockConfirmed::Resumed(self.retention()?))
+    }
+
     /// Erase the detail of every finished run old enough now, a few runs per transaction, and
     /// record the purge. Returns how many runs this call erased. Stopped at any point, it is
-    /// taken up again by the next call; run again, it finds nothing left to do.
+    /// taken up again by the next call; run again, it finds nothing left to do. While the
+    /// machine's date cannot be believed it erases nothing.
     pub async fn purge_finished_runs(&self) -> Result<u64, EngineError> {
-        self.store.date_ended_runs(self.clock.clone()).await?;
+        let watch = &self.clock_watch;
+        let Some(now) = self.store.date_ended_runs(watch.clone()).await? else {
+            return Ok(0);
+        };
         let mut erased = 0;
         let mut after = None;
         loop {
-            let batch = self.store.erasable_runs(self.now_ms(), after)?;
+            let batch = self.store.erasable_runs(now, after)?;
             let Some(last) = batch.last().cloned() else {
                 break;
             };
             after = Some(last);
-            erased += self.store.erase_runs(batch, self.clock.clone()).await?;
+            let Some(runs) = self.store.erase_runs(batch, watch.clone()).await? else {
+                return Ok(erased);
+            };
+            erased += runs;
         }
-        self.store.finish_retention_pass(self.clock.clone()).await?;
+        self.store.finish_retention_pass(watch.clone()).await?;
         if !self.store.truncate_wal().await? {
             tracing::warn!("the write-ahead log is in use; the next purge empties it");
         }
         Ok(erased)
     }
 
-    /// Purges at once, then once a day and whenever the setting is saved, until the task running
-    /// it is dropped. A failed purge is logged and tried again within the hour.
+    /// Purges at once, then once a day, whenever the setting is saved and when the machine's
+    /// date is believed again, until the task running it is dropped. The clock is read every ten
+    /// minutes meanwhile. A failed purge is logged and tried again within the hour.
     pub async fn run_retention(self) {
         loop {
             let saved = self.retention.notified();
+            tokio::pin!(saved);
             let next = self.clock.now()
                 + match self.purge_finished_runs().await {
                     Ok(erased) => {
@@ -127,19 +174,39 @@ impl Engine {
                     }
                     Err(error) => {
                         tracing::error!(%error, "erasing the detail of finished runs failed");
-                        MAX_SLEEP
+                        RETRY
                     }
                 };
-            tokio::pin!(saved);
-            loop {
-                let now = self.clock.now();
-                if now >= next || next > now + PERIOD {
-                    break;
-                }
+            let mut believed = self.clock_believed(true).await;
+            while !believed || self.clock.now() < next {
+                let look = self.clock.monotonic_now() + LOOK;
                 tokio::select! {
-                    () = self.clock.wait_until(next.min(now + MAX_SLEEP)) => {}
+                    () = self.clock.wait_until_monotonic(look) => {}
                     () = &mut saved => break,
                 }
+                let before = believed;
+                believed = self.clock_believed(before).await;
+                if believed && !before {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Read the clock for the purge; what it was, `before`, when it could not be recorded.
+    async fn clock_believed(&self, before: bool) -> bool {
+        match self.store.observe_clock(self.clock_watch.clone()).await {
+            Ok(believed) => {
+                if before && !believed {
+                    tracing::warn!(
+                        "the machine's date moved unexpectedly: nothing is erased until it is confirmed or stays consistent for a day"
+                    );
+                }
+                believed
+            }
+            Err(error) => {
+                tracing::error!(%error, "recording the clock for the purge failed");
+                before
             }
         }
     }

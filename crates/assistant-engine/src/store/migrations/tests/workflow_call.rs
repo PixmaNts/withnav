@@ -34,6 +34,18 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         rows(&db, "SELECT * FROM retention_pass"),
         [vec![Integer(1), Integer(0), Null, Null]]
     );
+    // The most recent instant recorded: the run's end, there being no later one.
+    assert_eq!(
+        rows(&db, "SELECT * FROM retention_clock"),
+        [vec![
+            Integer(1),
+            Integer(1000),
+            Integer(1),
+            Null,
+            Null,
+            Integer(0)
+        ]]
+    );
     assert!(
         db.execute("INSERT INTO run_erasure VALUES ('absent', 1)", [])
             .is_err()

@@ -7,7 +7,7 @@ use super::callable::callable_definition;
 use super::*;
 use crate::ports::models::{Decision, ModelCall, Usage};
 use crate::test_support::ports::ScriptedModels;
-use crate::{RetentionSaved, WorkflowCall};
+use crate::{ClockConfirmed, RetentionSaved, WorkflowCall};
 use assistant_api::admin::AdminRetentionWrite;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -20,6 +20,16 @@ fn deciding() -> Value {
         {"id":"triage","decide":{"question":"Laquelle ?","arguments":{"text":"event.payload.text"},
             "answers":{"first":[],"unsure":[]}}},
         {"id":"keep","output":{"label":"triage.decision"}}]})
+}
+
+/// `n` days of an engine that keeps running, with its daily purge; the runs erased.
+async fn days(engine: &Engine, clock: &ControlledClock, n: u32) -> u64 {
+    let mut erased = 0;
+    for _ in 0..n {
+        clock.advance(DAY);
+        erased += engine.purge_finished_runs().await.unwrap();
+    }
+    erased
 }
 
 fn stored(engine: &Engine, sql: &'static str) -> Option<String> {
@@ -116,8 +126,8 @@ async fn an_erased_run_says_so_and_its_event_is_still_refused_as_a_duplicate() {
     assert_eq!(shown.path[0].decision.as_deref(), Some("first"));
     assert_eq!(shown.item.detail_erased_at, None);
 
-    clock.advance(31 * DAY);
-    assert_eq!(engine.purge_finished_runs().await.unwrap(), 3);
+    assert_eq!(engine.purge_finished_runs().await.unwrap(), 0);
+    assert_eq!(days(&engine, &clock, 31).await, 3);
     assert_eq!(answers().await, before);
     assert_eq!(
         engine.purge_finished_runs().await.unwrap(),
@@ -176,8 +186,8 @@ async fn a_run_waiting_for_an_answer_survives_the_purge_and_finishes() {
             .unwrap(),
     );
     pending_card(&engine, &run.run_id).await;
-    clock.advance(40 * DAY);
     assert_eq!(engine.purge_finished_runs().await.unwrap(), 0);
+    assert_eq!(days(&engine, &clock, 40).await, 0);
     engine.drain_runs().await.unwrap();
     let detail = engine.run(&run.run_id).unwrap().unwrap();
     assert_eq!(detail.item.state, "succeeded");
@@ -212,11 +222,13 @@ async fn the_worker_purges_at_start_every_day_and_when_the_setting_is_saved() {
         engine.drain_runs().await.unwrap();
     };
     call("first").await;
-    clock.advance(DAY);
+    assert_eq!(engine.purge_finished_runs().await.unwrap(), 0);
+    assert_eq!(days(&engine, &clock, 1).await, 0);
     call("second").await;
-    clock.advance(20 * DAY);
+    assert_eq!(days(&engine, &clock, 20).await, 0);
     call("third").await;
-    clock.advance(9 * DAY + Duration::from_secs(1));
+    assert_eq!(days(&engine, &clock, 9).await, 0);
+    clock.advance(Duration::from_secs(1));
 
     let worker = tokio::spawn(engine.clone().run_retention());
     let erased = || engine.retention().unwrap().erased_runs;
@@ -229,7 +241,7 @@ async fn the_worker_purges_at_start_every_day_and_when_the_setting_is_saved() {
             .is_some_and(|p| p.runs == 1)
     })
     .await;
-    // The worker looks at the clock every hour at most; each look registers a wait again.
+    // The worker reads the clock every ten minutes; each reading registers a wait again.
     for _ in 0..24 {
         until("the worker waits", || clock.pending_waits() > 0).await;
         clock.advance(Duration::from_secs(60 * 60));
@@ -277,4 +289,74 @@ async fn a_duration_out_of_bounds_is_refused() {
     }
     let now = engine.retention().unwrap();
     assert_eq!((now.revision, now.enabled, now.days), (0, true, 30));
+}
+
+// Given a home of the previous version with a run of yesterday and one of 40 days ago
+// When it is upgraded and started by a machine whose date is a year ahead, whose first act is to
+//   admit an event under that date, and the worker runs; then the owner confirms a date the
+//   clock has left, and the right one once corrected
+// Then nothing is erased until the date shown is confirmed, and then only the old run is
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upgraded_home_started_with_a_wrong_date_erases_nothing_until_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let now = crate::run::clock_ms(&clock).unwrap();
+    let day = i64::try_from(DAY.as_millis()).unwrap();
+    crate::store::retention::home_before_retention_for_test(
+        &path,
+        &[("old", now - 40 * day), ("recent", now - day)],
+    );
+    clock.set_wall(morning() + 365 * DAY);
+    let engine = open(&path, &clock);
+    let mut echo = callable_definition("classe", &["coordinator"], &[]);
+    echo["steps"].as_array_mut().unwrap().remove(0);
+    approved(&engine, &echo).await;
+    engine
+        .call_workflow("coordinator", "req", "classe", json!({"reference": "R"}))
+        .await
+        .unwrap();
+    engine.drain_runs().await.unwrap();
+    let worker = tokio::spawn(engine.clone().run_retention());
+    let suspended = || engine.retention().unwrap().suspended;
+    until("the purge is suspended", || suspended().is_some()).await;
+    let shown = suspended().unwrap();
+    assert_eq!(
+        shown.trusted_at,
+        crate::store::views::instant_text(now - day)
+    );
+    assert_eq!(shown.since, shown.clock_at);
+    clock.set_wall(morning());
+    assert_eq!(
+        engine.confirm_clock(&shown.clock_at).await.unwrap(),
+        ClockConfirmed::Moved
+    );
+    assert_eq!(
+        engine.confirm_clock("hier").await.unwrap(),
+        ClockConfirmed::Unreadable
+    );
+    assert_eq!(engine.retention().unwrap().erased_runs, 0);
+    let right = suspended().unwrap().clock_at;
+    let ClockConfirmed::Resumed(state) = engine.confirm_clock(&right).await.unwrap() else {
+        panic!("the right date is refused");
+    };
+    assert_eq!(state.suspended, None);
+    until("the purge after the confirmation", || {
+        engine.retention().unwrap().erased_runs == 1
+    })
+    .await;
+    assert!(
+        engine
+            .run("old")
+            .unwrap()
+            .unwrap()
+            .item
+            .detail_erased_at
+            .is_some()
+    );
+    assert_eq!(
+        engine.run("recent").unwrap().unwrap().item.detail_erased_at,
+        None
+    );
+    worker.abort();
 }

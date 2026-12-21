@@ -62,7 +62,7 @@ pub use delegation::{
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
-pub use retention::RetentionSaved;
+pub use retention::{ClockConfirmed, RetentionSaved};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
@@ -198,6 +198,8 @@ pub struct Engine {
     call_settled: Arc<tokio::sync::Notify>,
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
+    /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
+    clock_watch: Arc<crate::store::retention::ClockWatch>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -257,6 +259,7 @@ impl Engine {
         }
         Ok(Self {
             store: Store::open(path)?,
+            clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
             rules: CardRules {
                 quiet,

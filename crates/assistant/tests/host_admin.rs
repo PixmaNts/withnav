@@ -2168,7 +2168,8 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     let read = async || body(home.read(&cookie, path).await).await;
     assert_eq!(
         read().await,
-        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0})
+        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,
+               "suspended": null})
     );
     let Proposal::Proposed { card, .. } = home
         .engine
@@ -2197,6 +2198,7 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
         .unwrap();
     let day = std::time::Duration::from_secs(24 * 60 * 60);
     let mut runs = Vec::new();
+    let mut erased = 0;
     for (request, then) in [("old", 21), ("recent", 10)] {
         let WorkflowCall::Admitted { run_id } = home
             .engine
@@ -2208,9 +2210,13 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
         };
         home.engine.drain_runs().await.unwrap();
         runs.push(run_id);
-        home.clock.advance(then * day);
+        // Days as an engine that keeps running lives them, with its daily purge.
+        for _ in 0..then {
+            home.clock.advance(day);
+            erased += home.engine.purge_finished_runs().await.unwrap();
+        }
     }
-    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
+    assert_eq!(erased, 1);
     let state = read().await;
     assert_eq!(state["last_purge"]["runs"], 1);
     assert!(state["last_purge"]["at"].is_string());
@@ -2257,4 +2263,32 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
         (status, stale["code"].as_str()),
         (StatusCode::CONFLICT, Some("settings_changed"))
     );
+
+    // The machine's date jumps a year ahead: suspended until the owner confirms the date shown.
+    let resume = async |document: Value| {
+        let response = home
+            .owner(&cookie, "POST", &format!("{path}/resume"), Some(document))
+            .await;
+        (response.status(), body(response).await)
+    };
+    home.clock.advance(365 * day);
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 0);
+    let state = read().await;
+    let shown = state["suspended"].clone();
+    for date in ["since", "trusted_at", "clock_at"] {
+        assert!(shown[date].is_string(), "{state}");
+    }
+    let (status, refused) = resume(json!({"clock_at": shown["trusted_at"]})).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("clock_moved"))
+    );
+    for bad in [json!({"clock_at": "demain"}), json!({})] {
+        assert_eq!(resume(bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(read().await["erased_runs"], 1);
+    let (status, resumed) = resume(json!({"clock_at": shown["clock_at"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resumed["suspended"], json!(null));
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
 }

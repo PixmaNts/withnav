@@ -720,6 +720,8 @@ export type AdminRetention = {
   days: number
   last_purge: { at: string; runs: number } | null
   erased_runs: number
+  /** Set while nothing is erased because the machine's date cannot be believed; `clock_at` is that date now. */
+  suspended: { since: string; trusted_at: string; clock_at: string } | null
 }
 
 /** The saved setting, or the number of runs it would erase at once and that the owner has not agreed to yet. */
@@ -729,9 +731,12 @@ function adminRetention(v: unknown): AdminRetention | null {
   const o = objectValue(v)
   if (!o || typeof o.revision !== "number" || typeof o.enabled !== "boolean" || typeof o.days !== "number" || typeof o.erased_runs !== "number") return null
   const last = objectValue(o.last_purge)
+  const suspended = objectValue(o.suspended)
   return {
     revision: o.revision, enabled: o.enabled, days: o.days, erased_runs: o.erased_runs,
     last_purge: last && typeof last.at === "string" && typeof last.runs === "number" ? { at: last.at, runs: last.runs } : null,
+    suspended: suspended && typeof suspended.since === "string" && typeof suspended.trusted_at === "string" && typeof suspended.clock_at === "string"
+      ? { since: suspended.since, trusted_at: suspended.trusted_at, clock_at: suspended.clock_at } : null,
   }
 }
 
@@ -767,6 +772,15 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
     if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
   }
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** Confirm the machine's date the owner was shown: the purge resumes, or `clock_moved` when the clock has left it. */
+export async function resumeRetention(clockAt: string): Promise<AdminRetention> {
+  const retention = adminRetention(await writeRaw("/api/v1/admin/retention/resume", { clock_at: clockAt }))
+  if (retention) return retention
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
 }
 
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {

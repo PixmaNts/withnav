@@ -198,6 +198,12 @@ pub(super) fn migrate_memory(connection: &mut Connection) -> Result<(), Migratio
     Ok(())
 }
 
+/// Bring an empty database to schema `version`, as a release of that time left it.
+#[cfg(test)]
+pub(super) fn migrate_to_for_test(connection: &mut Connection, path: &Path, version: usize) {
+    apply(connection, path, &MIGRATIONS[..version]).unwrap();
+}
+
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name: OsString = path.as_os_str().to_owned();
     name.push(suffix);

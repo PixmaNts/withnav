@@ -628,9 +628,9 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
         let evidence = task["evidence"]
             .as_array()
             .unwrap()
-            .last()
-            .unwrap()
-            .as_str()
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|entry| entry.starts_with("conversation:coordinator/"))
             .unwrap();
         let conversation = evidence
             .strip_prefix("conversation:coordinator/")

@@ -3,7 +3,7 @@
 //! the kanban's own ([`may_transition`]), fenced by the lock the start took.
 
 use super::*;
-use crate::kanban::{CreateResult, CreateTask};
+use crate::kanban::{CreateResult, CreateTask, IncidentIdentity};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
 use assistant_core::kanban::may_claim;
@@ -86,6 +86,99 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
+fn close_attempt(
+    tx: &Transaction<'_>,
+    task: &str,
+    generation: i64,
+    now: i64,
+    interrupted: bool,
+) -> rusqlite::Result<Option<String>> {
+    let attempt: Option<(String, String, String)> = tx.query_row(
+        "SELECT a.persona,a.conversation_id,t.title FROM delegation_attempt a JOIN task t ON t.id=a.task_id
+         WHERE a.task_id=?1 AND a.generation=?2 AND a.ended_at IS NULL",
+        params![task, generation],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    let Some((persona, conversation, title)) = attempt else {
+        return Ok(None);
+    };
+    let mut calls = Vec::new();
+    if interrupted {
+        let mut stmt = tx.prepare(
+            "SELECT tool_name,call_id FROM delegation_attempt_call
+            WHERE task_id=?1 AND generation=?2 AND read_only=0
+              AND (settled_at IS NULL OR outcome='interrupted') ORDER BY seq",
+        )?;
+        calls = stmt
+            .query_map(params![task, generation], |r| {
+                Ok(format!(
+                    "{} ({})",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    let outcome = if !interrupted {
+        "completed"
+    } else if calls.is_empty() {
+        "stopped"
+    } else {
+        "outcome_unknown"
+    };
+    tx.execute("UPDATE delegation_attempt SET ended_at=?3,outcome=?4 WHERE task_id=?1 AND generation=?2 AND ended_at IS NULL",
+        params![task,generation,now,outcome])?;
+    if calls.is_empty() {
+        return Ok(Some(outcome.into()));
+    }
+    let conversation = format!("conversation:{persona}/{conversation}");
+    let detail = format!(
+        "outcome_unknown: {}. Check outside before relaunching by hand.",
+        calls.join(", ")
+    );
+    let coordinator = "coordinator";
+    let creator = Creator::Watchdog;
+    let incident = check_task(CreateTask {
+        task: assistant_core::kanban::task::Task {
+            id: format!("persona-attempt:{task}:{generation}"),
+            title: format!("Outcome unknown: {title} ({task}, {persona}, attempt {generation})"),
+            description: format!("Task {title} ({task}), persona {persona}, attempt {generation}; {conversation}. {detail}"),
+            category: "persona_attempt".into(),
+            kind: assistant_core::kanban::TaskKind::Incident,
+            state: TaskState::Todo,
+            assignee: Assignee::Persona(coordinator.into()),
+            creator: creator.clone(),
+            parent: None,
+            required_rights: vec![],
+            due_at_ms: None,
+            expires_at_ms: None,
+            data: None,
+            source_label: None,
+            result: None,
+            evidence: vec![conversation],
+            waiting_for: None,
+            block_reason: None,
+            wake_reason: None,
+            lock: None,
+            last_lock_generation: 0,
+            ever_terminal: false,
+            revision: 0,
+        },
+        creator,
+        coordinator: coordinator.into(),
+        incident: Some(IncidentIdentity::TaskInterruption { task_id: task.into(), generation: u64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)? }),
+        result_request: false,
+        after: vec![],
+    }, false, false).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if !matches!(
+        insert_task(tx, &incident)?,
+        CreateResult::Created | CreateResult::DuplicateIncident
+    ) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(Some(detail))
+}
+
 /// Fails, as the system, every running ordinary task under a delegation lock, with `reason`
 /// as its result. When `expired_before` is given only tasks whose lock expired before it are
 /// failed. An owner-task lock keeps the last result and records `block_reason` as before.
@@ -94,11 +187,27 @@ pub(in crate::store) fn fail_running_delegations(
     reason: &str,
     block_reason: &str,
     expired_before: Option<i64>,
+    now: i64,
 ) -> rusqlite::Result<usize> {
     if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
         return Ok(0);
     }
-    tx.execute(
+    let running = {
+        let mut stmt = tx.prepare(
+            "SELECT id,last_lock_generation,evidence FROM task
+          WHERE state='running' AND kind='task' AND instr(lock_owner,?1)=1
+          AND (?2 IS NULL OR lock_expiry < ?2)",
+        )?;
+        stmt.query_map(params![LOCK_PREFIX, expired_before], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let changed = tx.execute(
         "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,
          result=CASE WHEN instr(lock_owner,?4)=1 THEN coalesce(result,?1) ELSE ?1 END,
          block_reason=CASE WHEN instr(lock_owner,?4)=1 THEN ?5 ELSE block_reason END,
@@ -113,7 +222,23 @@ pub(in crate::store) fn fail_running_delegations(
             block_reason,
             expired_before,
         ],
-    )
+    )?;
+    for (task, generation, prior) in running {
+        if let Some(outcome) = close_attempt(tx, &task, generation, now, true)? {
+            let mut evidence: Vec<String> =
+                serde_json::from_str(&prior).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            append_evidence(&mut evidence, format!("attempt:{generation}:{outcome}"));
+            tx.execute(
+                "UPDATE task SET evidence=?2,block_reason=?3 WHERE id=?1",
+                params![
+                    task,
+                    serde_json::Value::from(evidence).to_string(),
+                    format!("{block_reason}; {outcome}")
+                ],
+            )?;
+        }
+    }
+    Ok(changed)
 }
 
 /// How a delegated turn ended, as the task records it.
@@ -128,6 +253,7 @@ pub(crate) struct DelegationClose {
     pub result: Option<serde_json::Value>,
     pub evidence: Vec<String>,
     pub block_reason: Option<String>,
+    pub now: i64,
 }
 
 /// What inserting and starting a delegated task in one store transaction did.
@@ -246,6 +372,22 @@ fn claim_owner_task_from(
 }
 
 impl Store {
+    #[cfg(test)]
+    pub(crate) async fn delegation_attempt_outcome(
+        &self,
+        task: String,
+        generation: u64,
+    ) -> Result<(String, i64), StoreError> {
+        self.write(move |tx| {
+            let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            tx.query_row(
+                "SELECT outcome,ended_at FROM delegation_attempt WHERE task_id=?1 AND generation=?2",
+                params![task, generation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        }).await
+    }
+
     pub(crate) async fn record_attempt_call_dispatched(
         &self,
         task: String,
@@ -258,11 +400,10 @@ impl Store {
         self.write(move |tx| {
             let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
             Ok(tx.execute(
-                "INSERT INTO delegation_attempt_call(task_id,generation,call_id,tool_name,read_only,dispatched_at)
-                 SELECT a.task_id,a.generation,?3,?4,?5,?6 FROM delegation_attempt a JOIN task t ON t.id=a.task_id
+                "INSERT INTO delegation_attempt_call(task_id,generation,seq,call_id,tool_name,read_only,dispatched_at)
+                 SELECT a.task_id,a.generation,(SELECT coalesce(max(seq),0)+1 FROM delegation_attempt_call WHERE task_id=?1 AND generation=?2),?3,?4,?5,?6 FROM delegation_attempt a JOIN task t ON t.id=a.task_id
                  WHERE a.task_id=?1 AND a.generation=?2 AND a.ended_at IS NULL
-                 AND t.state='running' AND t.last_lock_generation=a.generation AND t.lock_expiry>?6
-                 ON CONFLICT(task_id,generation,call_id) DO NOTHING",
+                 AND t.state='running' AND t.last_lock_generation=a.generation AND t.lock_expiry>?6",
                 params![task,generation,call_id,tool,read_only,now],
             )? == 1)
         }).await
@@ -280,7 +421,8 @@ impl Store {
             let generation = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
             tx.execute(
                 "UPDATE delegation_attempt_call SET outcome=?4,settled_at=?5
-                 WHERE task_id=?1 AND generation=?2 AND call_id=?3 AND settled_at IS NULL
+                 WHERE task_id=?1 AND generation=?2 AND seq=(SELECT min(seq) FROM delegation_attempt_call
+                    WHERE task_id=?1 AND generation=?2 AND call_id=?3 AND settled_at IS NULL)
                  AND EXISTS(SELECT 1 FROM delegation_attempt WHERE task_id=?1 AND generation=?2 AND ended_at IS NULL)",
                 params![task,generation,call_id,outcome,now],
             )?;
@@ -632,7 +774,7 @@ impl Store {
             );
             let mut result = close.result.as_ref().map(serde_json::Value::to_string);
             let mut reason = close.block_reason;
-            let evidence = if close.session_id.starts_with(OWNER_TASK_LOCK) {
+            let mut evidence = if close.session_id.starts_with(OWNER_TASK_LOCK) {
                 let mut evidence = serde_json::from_str::<Vec<String>>(&prior_evidence)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 if let Some(prior) = prior_result
@@ -648,6 +790,20 @@ impl Store {
             } else {
                 close.evidence
             };
+            let interrupted = matches!(close.target, TaskState::Failure | TaskState::Cancelled);
+            if let Some(outcome) = close_attempt(tx, &close.task_id, generation, close.now, interrupted)? {
+                for item in serde_json::from_str::<Vec<String>>(&prior_evidence)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)? {
+                    append_evidence(&mut evidence, item);
+                }
+                if interrupted {
+                    append_evidence(&mut evidence, format!("attempt:{generation}:{outcome}"));
+                    reason = Some(match reason.or_else(|| close.result.as_ref()?.get("error")?.as_str().map(str::to_owned)) {
+                        Some(prior) => format!("{prior}; {outcome}"),
+                        None => outcome,
+                    });
+                }
+            }
             let evidence = serde_json::Value::from(evidence).to_string();
             tx.execute(
                 "UPDATE task SET state=?1,lock_owner=NULL,lock_expiry=NULL,result=?2,evidence=?3,block_reason=?4,ever_terminal=CASE WHEN ?5 THEN 1 ELSE ever_terminal END,revision=?6 WHERE id=?7 AND revision=?8",
@@ -677,6 +833,7 @@ impl Store {
     pub(crate) async fn fail_interrupted_delegations(
         &self,
         reason: String,
+        now: i64,
     ) -> Result<usize, StoreError> {
         self.write(move |tx| {
             fail_running_delegations(
@@ -684,6 +841,7 @@ impl Store {
                 &reason,
                 "the assistant stopped before the task turn ended",
                 None,
+                now,
             )
         })
         .await
@@ -704,7 +862,7 @@ impl Store {
             let cutoff = now
                 .checked_sub(margin_ms)
                 .ok_or(rusqlite::Error::InvalidQuery)?;
-            fail_running_delegations(tx, &reason, &reason, Some(cutoff))
+            fail_running_delegations(tx, &reason, &reason, Some(cutoff), now)
         })
         .await
     }

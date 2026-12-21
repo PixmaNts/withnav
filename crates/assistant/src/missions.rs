@@ -77,7 +77,7 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
         },
         Some(target) => match open_task_turn(&host, &target, &cancel).await {
             Ok(turn) => {
-                if let Some(_attempt) = track_attempt(
+                if track_attempt(
                     &host,
                     &engine,
                     &turn,

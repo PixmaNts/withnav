@@ -235,8 +235,8 @@ async fn delegate(
     )
     .await
     {
-        Some(_attempt) => run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await,
-        None => (attempt_open_failed(vec![]), vec![]),
+        true => run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await,
+        false => (attempt_open_failed(vec![]), vec![]),
     };
     let model = turn
         .service
@@ -444,9 +444,7 @@ pub(crate) async fn run_owner_task(
     };
     let end = match open_task_turn(&host, &target, cancel).await {
         Ok(turn) => {
-            if let Some(_attempt) =
-                track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await
-            {
+            if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
                 let prompt = task_instruction(&started.task, start);
                 let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                     .await
@@ -493,31 +491,34 @@ pub(crate) async fn run_owner_task(
     }
 }
 
-pub(crate) async fn track_attempt<'a>(
-    host: &'a HostCore,
+pub(crate) async fn track_attempt(
+    host: &HostCore,
     engine: &Engine,
     turn: &Turn<'_>,
     task: &str,
     lock: &str,
     generation: u64,
-) -> Option<crate::grants::AttemptGuard<'a>> {
+) -> bool {
     let session = turn.id.to_string();
     match engine
         .open_delegation_attempt(task, generation, lock, &session)
         .await
     {
-        Ok(true) => Some(host.files[&turn.target].track_attempt(
-            session,
-            engine.clone(),
-            task.into(),
-            generation,
-        )),
+        Ok(true) => {
+            host.files[&turn.target].track_attempt(
+                session,
+                engine.clone(),
+                task.into(),
+                generation,
+            );
+            true
+        }
         result => {
             tracing::warn!(task, ?result, "could not open a delegated task attempt");
             if let Err(error) = turn.service.close_session(turn.id).await {
                 tracing::warn!(%error, conversation = %turn.id, "closing an unrecorded task conversation");
             }
-            None
+            false
         }
     }
 }

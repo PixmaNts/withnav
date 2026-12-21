@@ -6141,6 +6141,61 @@ fn resolve_unknown_incidents(host: &Host, ids: &[String]) {
 //   nothing new; six hours later one reminder carries six; after resolution nothing is sent
 //   and a new incident opens a fresh line
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persona_attempt_incidents_seed_then_notify_once() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    let incident = |session: &'static str| async {
+        let started = host
+            .engine
+            .start_delegated_task(
+                "coordinator",
+                assistant_engine::NewTask {
+                    title: session.into(),
+                    description: "Check the external order".into(),
+                    category: "delegation".into(),
+                    due_at: None,
+                    assignee: "persona:shopper".into(),
+                    result_request: false,
+                },
+                session,
+                std::time::Duration::from_secs(60),
+                SystemTime::now(),
+            )
+            .await
+            .unwrap();
+        let id = &started.task.item.id;
+        assert!(
+            host.engine
+                .open_delegation_attempt(id, started.generation, session, session)
+                .await
+                .unwrap()
+        );
+        assert!(
+            host.engine
+                .record_attempt_call_dispatched(id, started.generation, "write-1", "order", false)
+                .await
+                .unwrap()
+        );
+        assert_eq!(host.engine.fail_interrupted_delegations().await.unwrap(), 1);
+    };
+    // Given an incident already on the board, the first scan seeds it without a message.
+    incident("Existing order").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    // When a second incident arrives, then it sends one message and is never repeated.
+    incident("New order").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("New order"));
+    assert!(!sent[0].contains("Existing order"));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unresolved_unknown_effects_are_announced_per_workflow_once_and_reminded() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;

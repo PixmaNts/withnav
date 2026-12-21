@@ -1351,7 +1351,7 @@ impl Inner {
             let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
             let mut outgoing = Vec::new();
             let mut marked = false;
-            // Each result is a send of its own, oldest first, one budget slot each; the rest
+            // Each result or persona incident is a send of its own, oldest first, one budget slot each; the rest
             // wait for a later allowed poll.
             for alert in &found.results {
                 if attempt_seen(seen, &alert.key) {
@@ -2014,6 +2014,31 @@ fn workflow_failure_line(
 fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
+    let persona_incidents = engine
+        .tasks(&TaskQuery {
+            category: Some("persona_attempt".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in persona_incidents
+        .items
+        .into_iter()
+        .rev()
+        .filter(|task| task.kind == "incident" && task.creator.kind == "watchdog")
+    {
+        let reference = match web_url {
+            Some(base) => task_link(base, &task.id),
+            None => format!("see incident {} in the web app", task.id),
+        };
+        found.results.push(Alert {
+            key: format!("persona-incident:{}", task.id),
+            line: format!(
+                "{}; check outside before relaunching by hand; {reference}.",
+                clip(&task.title, 140)
+            ),
+        });
+    }
     let page = engine
         .tasks(&TaskQuery {
             category: Some("workflow_failure".into()),
@@ -2127,6 +2152,20 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             }
         }
         if board_started {
+            if matches!(task.state.as_str(), "failure" | "cancelled")
+                && engine
+                    .task(&task.id)
+                    .map_err(failed)?
+                    .is_some_and(|detail| {
+                        let marker = format!("attempt:{generation}:outcome_unknown:");
+                        detail
+                            .evidence
+                            .iter()
+                            .any(|entry| entry.starts_with(&marker))
+                    })
+            {
+                continue;
+            }
             found.lines.push(Alert {
                 key: format!("task-end:{}:{}", task.id, generation),
                 line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),

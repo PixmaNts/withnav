@@ -17,12 +17,13 @@ CREATE TABLE delegation_attempt (
 CREATE TABLE delegation_attempt_call (
     task_id TEXT NOT NULL,
     generation INTEGER NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
     call_id TEXT NOT NULL,
     tool_name TEXT NOT NULL,
     read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
     dispatched_at INTEGER NOT NULL,
     settled_at INTEGER,
-    outcome TEXT CHECK (outcome IN ('ok', 'error', 'denied', 'interrupted', 'not_started')),
-    PRIMARY KEY (task_id, generation, call_id),
+    outcome TEXT CHECK (outcome IN ('ok', 'error', 'interrupted', 'not_started')),
+    PRIMARY KEY (task_id, generation, seq),
     FOREIGN KEY (task_id, generation) REFERENCES delegation_attempt(task_id, generation) ON DELETE CASCADE
 ) STRICT;

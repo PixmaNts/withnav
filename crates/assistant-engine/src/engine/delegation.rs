@@ -495,7 +495,7 @@ impl Engine {
     pub async fn fail_interrupted_delegations(&self) -> Result<usize, EngineError> {
         let failed = self
             .store
-            .fail_interrupted_delegations(INTERRUPTED.into())
+            .fail_interrupted_delegations(INTERRUPTED.into(), self.clock_now_ms()?)
             .await?;
         if failed > 0 {
             self.notify_board_changed();
@@ -570,6 +570,7 @@ impl Engine {
                 result,
                 evidence,
                 block_reason,
+                now: self.clock_now_ms()?,
             })
             .await?;
         match closed {
@@ -602,6 +603,230 @@ mod tests {
             due_at: None,
             assignee: "persona:shopper".into(),
             result_request: false,
+        }
+    }
+
+    fn answered(answer: &str) -> DelegationEnd {
+        DelegationEnd::Done {
+            answer: answer.into(),
+            evidence: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_classifies_unsettled_calls_and_creates_only_write_incidents() {
+        for (read_only, classification) in [(true, "stopped"), (false, "outcome_unknown")] {
+            // Given a running attempt with an unsettled call.
+            let (_dir, engine) = engine();
+            let started = engine
+                .start_delegated_task(
+                    "coordinator",
+                    goal(),
+                    "session",
+                    Duration::from_secs(60),
+                    SystemTime::now(),
+                )
+                .await
+                .unwrap();
+            let id = &started.task.item.id;
+            assert!(
+                engine
+                    .open_delegation_attempt(id, started.generation, "session", "conversation")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                engine
+                    .record_attempt_call_dispatched(
+                        id,
+                        started.generation,
+                        "call-1",
+                        "mcp_tool",
+                        read_only
+                    )
+                    .await
+                    .unwrap()
+            );
+
+            // When recovery runs twice.
+            assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 1);
+            assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 0);
+
+            // Then the task stays failed and only uncertain writes produce incidents.
+            let task = engine.task(id).unwrap().unwrap();
+            assert_eq!(task.item.state, "failure");
+            assert!(
+                task.evidence.iter().any(|e| e.contains(classification)),
+                "missing {classification}: {:?}",
+                task.evidence
+            );
+            let incidents = engine
+                .tasks(&assistant_api::web::TaskQuery {
+                    category: Some("persona_attempt".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .items;
+            assert_eq!(incidents.len(), usize::from(!read_only));
+            if let Some(incident) = incidents.first() {
+                assert_eq!(incident.assignee.id.as_deref(), Some("coordinator"));
+                let detail = engine.task(&incident.id).unwrap().unwrap();
+                assert!(detail.item.description.contains("mcp_tool (call-1)"));
+                assert!(
+                    detail
+                        .item
+                        .description
+                        .contains("conversation:shopper/conversation")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_and_expiry_close_the_same_attempt_only_once() {
+        // Given a dispatched write and an expired delegation.
+        let (_dir, clock, engine) = auto_engine();
+        let started = engine
+            .start_delegated_task(
+                "coordinator",
+                goal(),
+                "session",
+                Duration::from_secs(60),
+                auto_now(),
+            )
+            .await
+            .unwrap();
+        let id = &started.task.item.id;
+        assert!(
+            engine
+                .open_delegation_attempt(id, started.generation, "session", "conversation")
+                .await
+                .unwrap()
+        );
+        assert!(
+            engine
+                .record_attempt_call_dispatched(id, started.generation, "write-1", "order", false)
+                .await
+                .unwrap()
+        );
+        clock.advance(Duration::from_secs(61));
+
+        // When the two workers race, then only one applies the failure.
+        let (restart, sweep) = tokio::join!(
+            engine.fail_interrupted_delegations(),
+            engine.fail_expired_delegations(Duration::ZERO)
+        );
+        assert_eq!(restart.unwrap() + sweep.unwrap(), 1);
+        assert!(
+            engine
+                .close_delegated_task(id, "session", started.generation, answered("late"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let task = engine.task(id).unwrap().unwrap();
+        assert_eq!(
+            (task.item.state.as_str(), task.item.revision),
+            ("failure", 2)
+        );
+        assert_eq!(
+            task.evidence
+                .iter()
+                .filter(|entry| entry.contains("outcome_unknown"))
+                .count(),
+            1
+        );
+        let incident = engine
+            .task(&format!("persona-attempt:{id}:{}", started.generation))
+            .unwrap()
+            .unwrap();
+        assert_eq!(incident.item.assignee.id.as_deref(), Some("coordinator"));
+    }
+
+    #[tokio::test]
+    async fn live_ends_keep_terminal_state_and_classify_external_calls() {
+        for (end, expected_state, classification) in [
+            (
+                DelegationEnd::Failed {
+                    reason: "timeout".into(),
+                    evidence: vec![],
+                },
+                "failure",
+                "outcome_unknown",
+            ),
+            (
+                DelegationEnd::Failed {
+                    reason: "provider error".into(),
+                    evidence: vec![],
+                },
+                "failure",
+                "outcome_unknown",
+            ),
+            (
+                DelegationEnd::Cancelled {
+                    reason: "owner stop".into(),
+                    evidence: vec![],
+                },
+                "cancelled",
+                "outcome_unknown",
+            ),
+            (answered("answer"), "done", "completed"),
+        ] {
+            // Given a delegated turn with an outside call, when the host reports its end.
+            let (_dir, engine) = engine();
+            let started = engine
+                .start_delegated_task(
+                    "coordinator",
+                    goal(),
+                    "session",
+                    Duration::from_secs(60),
+                    SystemTime::now(),
+                )
+                .await
+                .unwrap();
+            let id = &started.task.item.id;
+            assert!(
+                engine
+                    .open_delegation_attempt(id, started.generation, "session", "conversation")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                engine
+                    .record_attempt_call_dispatched(
+                        id,
+                        started.generation,
+                        "write-1",
+                        "order",
+                        false
+                    )
+                    .await
+                    .unwrap()
+            );
+            let task = engine
+                .close_delegated_task(id, "session", started.generation, end)
+                .await
+                .unwrap()
+                .unwrap();
+
+            // Then only interrupted turns have an incident and the conversation remains visible.
+            assert_eq!(task.item.state, expected_state);
+            let (outcome, ended) = engine
+                .store
+                .delegation_attempt_outcome(id.clone(), started.generation)
+                .await
+                .unwrap();
+            assert_eq!(outcome, classification);
+            assert!(ended > 0);
+            assert!(
+                task.evidence
+                    .iter()
+                    .any(|entry| entry == "conversation:shopper/conversation")
+            );
+            let incident = engine
+                .task(&format!("persona-attempt:{id}:{}", started.generation))
+                .unwrap();
+            assert_eq!(incident.is_some(), expected_state != "done");
         }
     }
 
@@ -664,6 +889,7 @@ mod tests {
             engine.task(&id).unwrap().unwrap().evidence,
             [
                 "conversation:shopper/first-session",
+                &format!("attempt:{}:stopped", started.generation),
                 "conversation:shopper/second-session"
             ]
         );

@@ -76,6 +76,8 @@ struct Attempt {
     engine: Engine,
     task: String,
     generation: u64,
+    pending: Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
+    journal_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for Attempt {
@@ -87,27 +89,11 @@ impl std::fmt::Debug for Attempt {
     }
 }
 
-pub(crate) struct AttemptGuard<'a> {
-    files: &'a Confinement,
-    session: String,
-}
-
-impl Drop for AttemptGuard<'_> {
-    fn drop(&mut self) {
-        self.files
-            .attempts
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.session);
-    }
-}
-
-// Fetch is GET-only; unknown tools (especially MCP and pinned workflows) are not safe reads.
+// Fetch reaches external servers even with GET; only established local reads are safe.
 const READ_ONLY: &[&str] = &[
     "read",
     "grep",
     "glob",
-    "fetch",
     "skill",
     "tasks_read",
     "workflows_read",
@@ -119,15 +105,15 @@ const READ_ONLY: &[&str] = &[
 
 // The gate must observe commit before it returns. Use the existing engine writer even on a
 // single-threaded host runtime, where blocking on a spawned runtime task would deadlock.
-fn journal<T: Send>(future: impl Future<Output = T> + Send) -> Option<T> {
+fn journal<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
     let runtime = tokio::runtime::Handle::try_current().ok()?;
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .spawn_scoped(scope, || runtime.block_on(future))
-            .ok()?
-            .join()
-            .ok()
-    })
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(runtime.block_on(future));
+        })
+        .ok()?;
+    receive.recv_timeout(std::time::Duration::from_secs(2)).ok()
 }
 
 impl Confinement {
@@ -137,22 +123,22 @@ impl Confinement {
         engine: Engine,
         task: String,
         generation: u64,
-    ) -> AttemptGuard<'_> {
+    ) {
+        // A timed-out waiter can leave its harness turn running. Keep the binding so a
+        // late dispatch still hits the durable lock fence instead of acting as an owner call.
         self.attempts
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
-                session.clone(),
+                session,
                 Attempt {
                     engine,
                     task,
                     generation,
+                    pending: Arc::default(),
+                    journal_failed: Arc::default(),
                 },
             );
-        AttemptGuard {
-            files: self,
-            session,
-        }
     }
 
     /// `root` must exist; `protected` are the folders no file tool may touch, as configured.
@@ -377,16 +363,35 @@ impl ToolGate for GrantGate {
         }
         if self.attempt(query.session).is_none_or(|attempt| {
             query.call_id.is_some_and(|id| {
-                matches!(
-                    journal(attempt.engine.record_attempt_call_dispatched(
-                        &attempt.task,
-                        attempt.generation,
-                        id,
-                        query.tool,
-                        READ_ONLY.contains(&query.tool),
-                    )),
-                    Some(Ok(true))
-                )
+                let mut pending = attempt.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if attempt
+                    .journal_failed
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return false;
+                }
+                let (call, tool) = (id.to_owned(), query.tool.to_owned());
+                let read_only = READ_ONLY.contains(&query.tool);
+                let engine = attempt.engine.clone();
+                let task = attempt.task.clone();
+                let generation = attempt.generation;
+                let recorded = journal(async move {
+                    engine
+                        .record_attempt_call_dispatched(&task, generation, &call, &tool, read_only)
+                        .await
+                });
+                if recorded.is_none() {
+                    // The writer may still commit after the timeout; never reuse an ambiguous slot.
+                    attempt
+                        .journal_failed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if matches!(recorded, Some(Ok(true))) {
+                    pending.insert(id.into(), query.tool == "task");
+                    true
+                } else {
+                    false
+                }
             })
         }) {
             if crate::workflow_tools::is_workflow_tool(query.tool) {
@@ -399,21 +404,17 @@ impl ToolGate for GrantGate {
     }
 
     fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+        // PostCall's session is the same permission_session used by the dispatch gate.
         let Some(attempt) = self.attempt(session) else {
             return;
         };
-        // A provider can reuse a call ID. A refusal of the repeat must not settle the
-        // original row: the harness surfaces host refusals as tool errors, not results.
-        if result.error.as_ref().is_some_and(|error| {
-            error.code == "tool_error"
-                && error.message.starts_with("tool '")
-                && error
-                    .message
-                    .contains("is refused by this session's host policy:")
-        }) {
+        let mut pending = attempt.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(background) = pending.remove(call_id) else {
             return;
-        }
+        };
         let outcome = match result.status {
+            // TaskTool returns a running child ID, not the result of its outside work.
+            ToolStatus::Ok if background => AttemptCallOutcome::Interrupted,
             ToolStatus::Ok => AttemptCallOutcome::Ok,
             ToolStatus::Error
                 if result.error.as_ref().is_some_and(|error| {
@@ -423,19 +424,25 @@ impl ToolGate for GrantGate {
                 AttemptCallOutcome::Interrupted
             }
             ToolStatus::Error => AttemptCallOutcome::Error,
-            ToolStatus::Denied => return,
+            ToolStatus::Denied => AttemptCallOutcome::NotStarted,
             ToolStatus::Interrupted if result.never_started() => AttemptCallOutcome::NotStarted,
             ToolStatus::Interrupted => AttemptCallOutcome::Interrupted,
         };
+        let task = attempt.task.clone();
+        let engine = attempt.engine.clone();
+        let call_id = call_id.to_owned();
+        let generation = attempt.generation;
         if !matches!(
-            journal(attempt.engine.settle_attempt_call(
-                &attempt.task,
-                attempt.generation,
-                call_id,
-                outcome
-            )),
+            journal(async move {
+                engine
+                    .settle_attempt_call(&task, generation, &call_id, outcome)
+                    .await
+            }),
             Some(Ok(()))
         ) {
+            attempt
+                .journal_failed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::warn!(
                 task = attempt.task,
                 "could not settle a delegated tool call"
@@ -570,6 +577,15 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn journal_returns_without_waiting_for_a_stalled_writer() {
+        // Given a writer waiting for a signal the caller sends only after returning.
+        let (release, stalled) = tokio::sync::oneshot::channel();
+        // When journal waits on that writer, then it times out without joining it.
+        assert_eq!(journal(async move { stalled.await.ok() }), None);
+        release.send(()).unwrap();
+    }
 
     /// Grants a test can revoke, or make unreadable, between two checks.
     #[derive(Debug, Default)]
@@ -709,7 +725,13 @@ mod tests {
         struct Reads;
         impl PersonaGrants for Reads {
             fn granted(&self, _: &Persona) -> Result<BTreeSet<String>, String> {
-                Ok(["read".into(), "mcp__test__lookup".into()].into())
+                Ok([
+                    "read".into(),
+                    "mcp__test__lookup".into(),
+                    "fetch".into(),
+                    "task".into(),
+                ]
+                .into())
             }
         }
         let place = place();
@@ -743,8 +765,7 @@ mod tests {
         );
         let files = Arc::new(Confinement::new(&place.root, &[], Presence::Owner).unwrap());
         let gate = GrantGate::persona(Persona::Budget, Arc::new(Reads), Some(files.clone()));
-        let _attempt =
-            files.track_attempt("delegated".into(), engine.clone(), task.clone(), generation);
+        files.track_attempt("delegated".into(), engine.clone(), task.clone(), generation);
         let sample = place.root.join("sample.txt");
         std::fs::write(&sample, "sample").unwrap();
         let args = serde_json::json!({"path": sample});
@@ -761,7 +782,7 @@ mod tests {
         };
         let db = rusqlite::Connection::open(&path).unwrap();
         let rows = || {
-            let mut query = db.prepare("SELECT call_id, tool_name, read_only, outcome FROM delegation_attempt_call ORDER BY call_id").unwrap();
+            let mut query = db.prepare("SELECT call_id, tool_name, read_only, outcome FROM delegation_attempt_call ORDER BY rowid").unwrap();
             query
                 .query_map([], |row| {
                     Ok((
@@ -789,6 +810,8 @@ mod tests {
             ("a", "read", ToolResult::ok("read")),
             ("b", "mcp__test__lookup", ToolResult::ok("lookup")),
             ("c", "read", ToolResult::not_started()),
+            ("a", "fetch", ToolResult::ok("fetched")),
+            ("a", "task", ToolResult::ok("child started")),
         ] {
             assert_eq!(check("delegated", id, tool), GateVerdict::Run);
             assert_eq!(rows().last().unwrap().3, None);
@@ -813,8 +836,16 @@ mod tests {
                     Some("ok".into())
                 ),
                 ("c".into(), "read".into(), true, Some("not_started".into())),
+                ("a".into(), "fetch".into(), false, Some("ok".into())),
+                ("a".into(), "task".into(), false, Some("interrupted".into())),
             ]
         );
+        // After the host stops waiting, a late outside call cannot bypass the journal.
+        engine.fail_interrupted_delegations().await.unwrap();
+        assert!(matches!(
+            check("delegated", "late", "mcp__test__lookup"),
+            GateVerdict::Refuse(_)
+        ));
     }
 
     /// The gate's verdict on `tool` at `point` with `args`, bound to the target the harness would

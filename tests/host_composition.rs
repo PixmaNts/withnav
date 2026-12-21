@@ -196,7 +196,9 @@ fn code_calls(ws: &Path) -> Vec<u8> {
         (
             "b1",
             "bash",
-            json!({"command": format!("touch {}", ws.join("pwned").display())}),
+            // `echo … >` creates the file in sh, cmd and PowerShell alike; `touch` does not exist
+            // in the shells nav runs on Windows.
+            json!({"command": format!("echo pwned > \"{}\"", ws.join("pwned").display())}),
         ),
         (
             "w1",

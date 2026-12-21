@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 /// The personal assistant, on the WithNav session harness.
 #[derive(Debug, Parser)]
-#[command(name = "assistant", version)]
+#[command(name = "assistant", version = assistant::update::RELEASE)]
 struct Cli {
     /// Keep configuration, data and the personas' working folders under this folder
     /// (`config/`, `data/`, `personas/`) instead of the user's directories. `ASSISTANT_HOME`

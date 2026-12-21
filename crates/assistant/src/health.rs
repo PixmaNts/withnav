@@ -32,6 +32,8 @@ const QUICK_CHECK_ERROR_CHARS: usize = 200;
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthDetail {
     pub version: &'static str,
+    /// The release this binary was built for, or `dev` ([`crate::update::RELEASE`]).
+    pub release: &'static str,
     pub engine_schema: i64,
     pub latest_schema: i64,
     pub quick_check: String,
@@ -117,6 +119,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 .and_then(|occurred| valid_instant(&occurred));
             HealthDetail {
                 version: env!("CARGO_PKG_VERSION"),
+                release: crate::update::RELEASE,
                 engine_schema,
                 latest_schema,
                 quick_check,
@@ -132,6 +135,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         }
         Err(error) => HealthDetail {
             version: env!("CARGO_PKG_VERSION"),
+            release: crate::update::RELEASE,
             engine_schema: 0,
             latest_schema,
             quick_check: safe_quick_check(error.to_string()),

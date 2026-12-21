@@ -795,6 +795,27 @@ Telegram places when opted in (below: the private chat for the Coordinator, foru
 personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
 Telegram routing were removed with it.
 
+## Releases and their signature
+
+`assistant --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
+version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
+compile time), `dev` for any other build. A `dev` build is never offered updates.
+
+A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
+`assistant-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
+each with a minisign signature `.minisig` whose trusted comment is
+`version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
+verifies against the public key embedded at build time from `crates/assistant/release.pub`.
+
+- **The public key** goes in `crates/assistant/release.pub` (the `minisign.pub` that
+  `minisign -G` writes). The committed file is a placeholder: until it is replaced, every build
+  reports « no release key configured » and updates stay disabled.
+- **The secret key never enters the repository.** The owner keeps it, signs locally with
+  `scripts/sign-assistant-release.sh`, and gives the release workflow its content and password as
+  the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
+  release without them fails rather than publish an unsigned archive; manual and pull-request
+  runs build unsigned archives and never publish.
+
 ## Administration
 
 The screen **Administration** (web app, owner only) configures the assistant without editing a file

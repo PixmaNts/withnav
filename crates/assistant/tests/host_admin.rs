@@ -615,6 +615,32 @@ async fn usage_and_malformed_bodies_are_answered_as_the_contract_says() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
+// Given a catalogue whose assistant role names a chat model
+// When the owner previews a replacement with a System One model
+// Then the API refuses it without changing settings or runtime files
+#[tokio::test]
+async fn replacement_preview_rejects_a_different_api_kind() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let models = std::fs::read(home.dirs().models_path()).unwrap();
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fprobe/replace-preview",
+            Some(json!({"to": "local/openrouter/typesafe/jev-1.14"})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(response).await["errors"][0]["code"], "wrong_api");
+    assert_eq!(
+        body(home.read(&cookie, "/api/v1/admin").await).await,
+        before
+    );
+    assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), models);
+}
+
 // Given an imported home
 // When a catalogue the runtime would refuse is written
 // Then it is a 422 naming the file problem and the runtime's file is untouched

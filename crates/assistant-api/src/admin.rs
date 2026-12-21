@@ -331,6 +331,21 @@ pub struct AdminModelUsage {
     pub conversations: u64,
 }
 
+/// A read-only replacement plan, including consumers that must stay pinned.
+#[derive(Serialize)]
+pub struct ReplacementPreview {
+    #[serde(flatten)]
+    pub usage: AdminModelUsage,
+    pub not_changed: Vec<ReplacementExclusion>,
+}
+
+/// An approved workflow that a replacement leaves untouched.
+#[derive(Serialize)]
+pub struct ReplacementExclusion {
+    pub workflow: String,
+    pub reason: &'static str,
+}
+
 /// A refused administration write: one diagnostic per problem, at its pointer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminRefused {

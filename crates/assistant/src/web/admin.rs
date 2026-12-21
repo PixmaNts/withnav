@@ -313,6 +313,36 @@ pub(super) async fn capability_suggestion(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplacementChoice {
+    to: String,
+    variant: Option<String>,
+}
+
+pub(super) async fn replace_preview(
+    State(state): State<HostState>,
+    alias: Result<Path<String>, PathRejection>,
+    body: Result<Json<ReplacementChoice>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let (Ok(Path(alias)), Ok(Json(choice))) = (alias, body) else {
+        return problem::malformed();
+    };
+    match state
+        .engine
+        .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
+    {
+        Ok(usage) => Json(usage).into_response(),
+        Err(assistant_engine::EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "previewing a model replacement failed");
+            problem::internal()
+        }
+    }
+}
+
 pub(super) async fn discover(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,

@@ -475,3 +475,42 @@ fn a_default_variant_discovered_from_the_connection_is_accepted() {
                                    "supports_tools": true, "default_variant": "high"});
     assert_eq!(codes(refuse(document)), vec![]);
 }
+
+// Given a runtime catalogue file that states one model cannot call tools (`supports_tools: false`)
+// When it is imported and the stored document is materialised again
+// Then reading the materialised file gives the same catalogue: a home in sync before the
+//   capability could be left unknown stays in sync after (observed 2026-12-21 on a copy of the
+//   dev home: an explicit false was dropped, so every save-free start reported unsynced files)
+#[test]
+fn an_explicit_no_tools_survives_import_and_materialisation() {
+    let file = json!({
+        "providers": {"omniroute": {
+            "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+            "base_url": "https://omniroute.example.test/v1",
+            "catalog_format": "omniroute"
+        }},
+        "models": {
+            "omniroute/openrouter/typesafe/jev-1.14": {
+                "api": "systemone", "context_window": 64000, "max_output_tokens": 2048,
+                "model": "openrouter/typesafe/jev-1.14", "provider": "omniroute",
+                "supports_parallel_tool_calls": false, "supports_tools": false
+            },
+            "omniroute/combo/claude-opus-5-5": {
+                "context_window": 1000000, "max_output_tokens": 128000,
+                "model": "combo/claude-opus-5-5", "provider": "omniroute", "supports_tools": true
+            }
+        }
+    });
+    let imported = Catalogue::from_runtime_file(file).accepted().unwrap();
+    let again = Catalogue::from_runtime_file(imported.materialised())
+        .accepted()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&imported).unwrap()
+    );
+    assert_eq!(
+        imported.materialised()["models"]["omniroute/openrouter/typesafe/jev-1.14"]["supports_tools"],
+        json!(false)
+    );
+}

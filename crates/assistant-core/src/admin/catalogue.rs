@@ -722,8 +722,11 @@ impl Catalogue {
                 if let Some(tokens) = model.max_output_tokens {
                     entry.insert("max_output_tokens".into(), Value::from(tokens));
                 }
-                if model.supports_tools == Some(true) {
-                    entry.insert("supports_tools".into(), Value::Bool(true));
+                // An explicit `false` is written back like `true`: the runtime file may say a model
+                // cannot call tools, and dropping it made that file read as different from the
+                // stored document, so the screen reported unsynced files on an untouched home.
+                if let Some(tools) = model.supports_tools {
+                    entry.insert("supports_tools".into(), Value::Bool(tools));
                 }
                 if let Some(parallel) = model.supports_parallel_tool_calls {
                     entry.insert("supports_parallel_tool_calls".into(), Value::Bool(parallel));

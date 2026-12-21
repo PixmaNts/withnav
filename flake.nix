@@ -13,8 +13,12 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      # `overlays.default` adds `withnav` (the `nav` binary) and `vscode-withnav` to pkgs.
-      overlays.default = final: _prev: import ./nix/packages.nix { pkgs = final; src = self; };
+      # `overlays.default` adds `withnav` (the `nav` binary) and `vscode-withnav` to pkgs. They are
+      # built with this flake's own nixpkgs: a NixOS release can carry an older Rust than WithNav
+      # needs (NixOS 26.05 has 1.95).
+      overlays.default = final: _prev: {
+        inherit (self.packages.${final.stdenv.hostPlatform.system}) withnav vscode-withnav;
+      };
 
       packages = forAllSystems (
         pkgs:

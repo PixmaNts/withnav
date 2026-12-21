@@ -21,6 +21,9 @@ requests land in `develop`.
 
 ### Fixed
 
+- Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with
+  this flake's own nixpkgs, so it works on NixOS 26.05, whose Rust 1.95 is too old. A nixpkgs with an
+  older Rust than WithNav needs is refused with a message that says so.
 - Assistant, Administration: a discovered model's API type can be set where it is selected. Every
   discovered model was declared as a chat model, so a SystemOne model never appeared among the
   choices of the decision layer, and the Roles screen did not say why. It now does, with a link.

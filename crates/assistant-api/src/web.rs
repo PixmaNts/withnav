@@ -1108,6 +1108,86 @@ pub struct WorkflowVersions {
     pub active_version: Option<u64>,
 }
 
+/// What one workflow right lets happen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRightKind {
+    /// The workflow's steps call one MCP tool.
+    Tool,
+    /// One persona starts the workflow.
+    Execute,
+}
+
+/// One right an approved workflow version holds beyond its persona's definition, held or
+/// withdrawn by the owner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRightItem {
+    pub workflow: String,
+    /// The persona the workflow acts as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    /// `enabled`, `disabled` or `invalid`.
+    pub state: String,
+    /// The active version.
+    pub version: u64,
+    pub kind: WorkflowRightKind,
+    /// `<server>/<tool>` for a tool, the allowed persona's id for execute.
+    pub target: String,
+    /// When the owner first approved a version asking for it (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+    /// The active version's steps that call the tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// Whether the allowed persona also holds the workflow as a direct tool.
+    pub pinned: bool,
+    /// The workflow's runs not finished, of any version.
+    pub unfinished_runs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_at: Option<i64>,
+}
+
+/// `POST /api/v1/admin/rights/workflows/{id}/withdraw` body.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRightWithdrawal {
+    pub kind: WorkflowRightKind,
+    pub target: String,
+}
+
+/// One saved allow rule.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleGrantItem {
+    pub id: i64,
+    /// The tool's name, or `external_directory` or `doom_loop`.
+    pub action: String,
+    /// The exact stored pattern; `*` alone stands for every use of the tool.
+    pub pattern: String,
+    /// `everyone` (every persona), `folder` (whoever works in `folder`), `agent` or
+    /// `persona_folder` (one persona in its folder).
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The personas served now that the rule reaches.
+    pub personas: Vec<String>,
+    /// `always`, `manual` or `flow`.
+    pub origin: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    /// Active workflows whose tool step this rule may let run.
+    pub affects: Vec<String>,
+}
+
+/// `GET /api/v1/admin/rights`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RightsView {
+    /// Whether the saved rules could be listed: false on a host serving no conversation.
+    pub rules_available: bool,
+    pub rules: Vec<RuleGrantItem>,
+    pub workflows: Vec<WorkflowRightItem>,
+}
+
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
 /// again as a new version. Any other field is malformed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

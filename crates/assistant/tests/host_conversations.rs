@@ -7865,3 +7865,268 @@ async fn an_unregistered_pinned_tool_name_is_refused_and_writes_nothing() {
     assert_eq!(host.call_rows("classeur"), (0, 0));
     worker.abort();
 }
+
+const RIGHTS: &str = "/api/v1/admin/rights";
+
+impl Host {
+    async fn rights(&self) -> Value {
+        let response = self.read(RIGHTS).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    async fn withdraw_rule(&self, id: i64) -> Response {
+        self.owner("DELETE", &format!("{RIGHTS}/rules/{id}"), json!({}))
+            .await
+    }
+
+    async fn withdraw_right(&self, workflow: &str, kind: &str, target: &str) -> Response {
+        self.owner(
+            "POST",
+            &format!("{RIGHTS}/workflows/{workflow}/withdraw"),
+            json!({"kind": kind, "target": target}),
+        )
+        .await
+    }
+
+    /// The journal rows the engine keeps of withdrawn rights.
+    fn withdrawals(&self) -> Vec<Value> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.dirs.data_dir.join("engine.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.prepare("SELECT projection FROM change_log WHERE entity_type='grant' ORDER BY sequence")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect()
+    }
+}
+
+/// The one right of `list` whose `key` is `value`.
+fn right_where<'a>(list: &'a Value, key: &str, value: &str) -> Vec<&'a Value> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item[key] == value)
+        .collect()
+}
+
+// Given a write the owner allowed Always, and a written deny rule
+// When the owner reads the rights, withdraws the saved rule and the model writes again
+// Then the screen lists the allow rule alone with its exact pattern, its persona, how it was
+//   given and its last use; only the owner may read or withdraw; the same conversation asks
+//   again at its next call, without a restart; a deny rule is never removed this way
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
+    use withnav_harness::permission::rules::Effect;
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let note = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .canonicalize()
+        .unwrap()
+        .join("note.md");
+    let id = host.create_for("coordinator").await;
+    let said = format!("call write {}", json!({"path": note, "content": "one"}));
+    let frames = host.turn("coordinator", &id, &said).await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    let allowed = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    let deny = host.shopper_rule("bash", Effect::Deny);
+    single_result(&host.turn("coordinator", &id, &said).await);
+    assert!(
+        withnav_harness::permission::store::wait_for_detached_writes(
+            std::time::Duration::from_secs(5)
+        )
+        .await
+    );
+
+    let listed = host.rights().await;
+    let rules = listed["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 1, "{listed}");
+    let rule = &rules[0];
+    assert_eq!(rule["action"], "write");
+    assert!(
+        rule["pattern"].as_str().unwrap().contains("note.md"),
+        "{rule}"
+    );
+    assert_eq!(rule["scope"], "persona_folder");
+    assert_eq!(rule["personas"], json!(["coordinator"]));
+    assert_eq!(rule["origin"], "always");
+    assert!(rule["created_at"].is_string(), "{rule}");
+    assert!(rule["last_used_at"].is_string(), "{rule}");
+    let rule = rule["id"].as_i64().unwrap();
+
+    let bearer = format!("Bearer {TOKEN}");
+    for (method, path) in [
+        ("GET", RIGHTS.to_owned()),
+        ("DELETE", format!("{RIGHTS}/rules/{rule}")),
+    ] {
+        let refused = host
+            .send(method, &path, "{}", &[("authorization", &bearer)])
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
+    }
+
+    let kept = host.withdraw_rule(deny).await;
+    assert_eq!(kept.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(kept).await["code"], "not_a_grant");
+
+    assert_eq!(
+        host.withdraw_rule(rule).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        host.withdraw_rule(rule).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(host.rights().await["rules"], json!([]));
+    let again = host.turn("coordinator", &id, &said).await;
+    assert_eq!(
+        payloads(&again, "permission.requested").len(),
+        1,
+        "the next write asks again: {again:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given an approved workflow whose step calls the Shopper's search tool
+// When the owner withdraws that version's right, then approves a new version and a rollback
+// Then the next run is refused as revoked with no request sent, the withdrawal is journalled
+//   once and listed, and neither a new version nor a return to the first one restores it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
+    use assistant_engine::{NoteSubmitted, Proposal};
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    host.approve_workflow(&search_workflow()).await;
+    let run = |reference: &'static str| async {
+        match host
+            .engine
+            .run_owner_note("recherche", reference, "lamp", None)
+            .await
+            .unwrap()
+        {
+            NoteSubmitted::Started(run) => run,
+            other => panic!("not started: {other:?}"),
+        }
+    };
+    assert_eq!(run("N-1").await.state.as_deref(), Some("succeeded"));
+    let target = format!("searxng/{}", support::SEARCH);
+
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "recherche")[0].clone();
+    assert_eq!(right["kind"], "tool");
+    assert_eq!(right["target"], target.as_str());
+    assert_eq!(right["steps"], json!(["search"]));
+    assert_eq!(right["persona"], "shopper");
+    assert!(right["approved_at"].is_i64(), "{right}");
+    assert!(right.get("withdrawn_at").is_none(), "{right}");
+    assert_eq!(listed["rules"][0]["affects"], json!(["recherche"]));
+
+    for (kind, wrong) in [("tool", "searxng/absent"), ("execute", "shopper")] {
+        let response = host.withdraw_right("recherche", kind, wrong).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{kind}");
+    }
+    let malformed = host.withdraw_right("recherche", "other", &target).await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert!(host.withdrawals().is_empty());
+
+    let withdrawn = host.withdraw_right("recherche", "tool", &target).await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+    let repeated = host.withdraw_right("recherche", "tool", &target).await;
+    assert_eq!(repeated.status(), StatusCode::NOT_FOUND);
+    let journal = host.withdrawals();
+    assert_eq!(journal.len(), 1, "{journal:?}");
+    assert_eq!(journal[0]["workflow"], "recherche");
+    assert_eq!(journal[0]["target"], target.as_str());
+
+    let refused = run("N-2").await;
+    assert_eq!(refused.state.as_deref(), Some("failed"));
+    let detail = host.engine.run(&refused.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause.as_deref(), Some("revoked"));
+    assert_eq!(support::calls(&mcp).await.len(), 1, "no request after it");
+
+    let mut second = search_workflow();
+    second["limits"]["allowance_s"] = json!(90);
+    host.approve_workflow(&second).await;
+    assert_eq!(run("N-3").await.state.as_deref(), Some("failed"));
+    let Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow_rollback("recherche", 1)
+        .await
+        .unwrap()
+    else {
+        panic!("the rollback is refused");
+    };
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/cards/{}/answer", card.id),
+            json!({"option": "approve", "binding": card.binding}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(run("N-4").await.state.as_deref(), Some("failed"));
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "recherche")[0].clone();
+    assert!(right["withdrawn_at"].is_i64(), "{right}");
+    host.personas.close().await;
+}
+
+// Given a callable workflow Budget may execute and holds pinned
+// When the owner withdraws Budget's right, in a conversation that already has the tool
+// Then the next call is refused with no new run, without a restart; after a restart and a new
+//   approved version Budget still may not call it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_execute_right_refuses_the_next_call_and_survives_a_restart() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &["budget"]))
+        .await;
+    host.allow_tools(Persona::Budget, &[CLASSEUR_TOOL]);
+    let budget = host.create_for("budget").await;
+    let first = format!(r#"call {CLASSEUR_TOOL} {{"reference": "E-1"}}"#);
+    let result = single_result(&host.turn("budget", &budget, &first).await);
+    assert_eq!(result["status"], "ok", "{result}");
+
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "classeur")[0].clone();
+    assert_eq!(right["kind"], "execute");
+    assert_eq!(right["target"], "budget");
+    assert_eq!(right["pinned"], true);
+    let withdrawn = host.withdraw_right("classeur", "execute", "budget").await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+
+    let second = format!(r#"call {CLASSEUR_TOOL} {{"reference": "E-2"}}"#);
+    let result = single_result(&host.turn("budget", &budget, &second).await);
+    assert_eq!(result["status"], "error", "{result}");
+    assert_eq!(host.call_rows("classeur"), (1, 1), "no second run");
+
+    worker.abort();
+    let host = host
+        .restart(&[Persona::Budget, Persona::Ops, Persona::Shopper])
+        .await;
+    let mut next = callable_workflow("classeur", &["budget"], &["budget"]);
+    next["limits"]["allowance_s"] = json!(90);
+    host.approve_workflow(&next).await;
+    assert!(host.engine.callable_workflows("budget").unwrap().is_empty());
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "classeur")[0].clone();
+    assert!(right["withdrawn_at"].is_i64(), "{right}");
+    host.personas.close().await;
+}

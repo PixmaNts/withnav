@@ -31,6 +31,7 @@ pub(crate) mod demo;
 mod disk;
 pub(crate) mod drive;
 pub(crate) mod effects;
+mod grants;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
@@ -155,6 +156,7 @@ impl Store {
         let lock = lock_writer(&path)?;
         let mut connection = open_writer(&path)?;
         migrations::migrate(&mut connection, &path)?;
+        grants::keep_withdrawn(&connection)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 

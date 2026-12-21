@@ -42,6 +42,7 @@ mod definitions;
 mod delegation;
 mod missions;
 mod owner_done_wake;
+mod rights;
 mod runs;
 pub(crate) mod simulation;
 mod source;

@@ -27,6 +27,7 @@ mod pause;
 mod persona_definition;
 mod persona_memory;
 mod problem;
+mod rights;
 mod rollback;
 mod serve;
 mod settings;
@@ -114,6 +115,9 @@ const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const ADMIN_UPDATE: &str = "/api/v1/admin/update";
 const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
+const RIGHTS: &str = "/api/v1/admin/rights";
+const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
+const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
@@ -180,6 +184,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
     route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
+    route("GET", RIGHTS, Class::Owner),
+    route("DELETE", RIGHTS_RULE, Class::Owner),
+    route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
     route("POST", "/api/v1/events", Class::Source),
@@ -417,6 +424,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_UPDATE_INSTALL) => post(update::install),
         ("GET", ADMIN_UPDATE_STATUS) => get(update::status),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
+        ("GET", RIGHTS) => get(rights::view),
+        ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
+        ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
         ("POST", "/api/v1/events") => post(events::submit),

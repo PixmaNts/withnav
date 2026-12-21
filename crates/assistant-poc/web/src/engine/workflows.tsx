@@ -737,6 +737,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
         <Part title="Droits déclarés par le workflow">
           {inputs?.length ? <ul className="m-0 flex list-none flex-wrap gap-1 p-0">{inputs.map((input, i) => <li key={i}><Pill className="font-mono">{input}</Pill></li>)}</ul>
             : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
+          <p className="m-0 mt-1"><a className="text-info" href="#administration/droits">Voir et retirer les droits accordés (outils, exécution)</a></p>
         </Part>
         {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} /></Part>}
         <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>

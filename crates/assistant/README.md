@@ -943,6 +943,18 @@ assistant serve                 # adopts the files on the first start, then serv
   change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
   part is shown as not configured.
 
+### Droits: what was allowed, and taking it back
+
+Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
+« Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
+use), the MCP tools an approved workflow's steps may call, and the personas allowed to execute a
+workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
+next call, without a restart. A call already sent is not undone.
+
+A workflow's right withdrawn here stays withdrawn: a new version or a rollback of that workflow
+does not restore it, and nothing on the page grants it again. The screen never adds or widens a
+right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
+
 ## Telegram
 
 Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file

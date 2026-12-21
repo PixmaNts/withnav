@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
+  may call and the personas allowed to execute them are listed and can be withdrawn, with a
+  confirmation that says what will stop working. A withdrawal applies at the next call; a
+  workflow's withdrawn right is not restored by a new version or a rollback.
 - Assistant, Administration: model variants, extra provider headers, the proxy flag and the
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.

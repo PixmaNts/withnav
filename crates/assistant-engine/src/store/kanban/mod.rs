@@ -34,11 +34,11 @@ mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
 mod dependency;
-pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{
     AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, MISSION_LOCK, OWNER_TASK_LOCK,
     auto_task_usage_bucket, started_by,
 };
+pub(in crate::store) use delegation::{start_locked, task_interruption};
 
 fn index_waiting(
     tx: &Transaction<'_>,

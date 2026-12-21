@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
 import { PlayIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { EngineError, getTask, relaunchTask, startTask, type EngineTask, type EngineTaskDetail } from "./api"
-import { canLaunch, canRelaunch, partyFr, stateFr } from "./task-words"
+import { canLaunch, canRelaunch, interruptionWords, partyFr, stateFr } from "./task-words"
 
 type Props = {
   task: EngineTask
@@ -26,6 +26,8 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
   const [verify, setVerify] = useState(false)
   const [error, setError] = useState("")
   const current = latest ?? task
+  // A relaunch after an unknown outcome may repeat an operation that already happened outside.
+  const doubt = latest && latest.state === "failure" ? interruptionWords(latest) : null
   const ready = latest && (canLaunch(latest, personas) || canRelaunch(latest, personas)) && !submitted.current
 
   useEffect(() => {
@@ -85,7 +87,7 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
   }
 
   return (
-    <dialog ref={dialog} data-section="task-start-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-effect`}
+    <dialog ref={dialog} data-section="task-start-dialog" aria-labelledby={`${id}-title`} aria-describedby={doubt?.unknown ? `${id}-effect ${id}-doubt` : `${id}-effect`}
       onCancel={(e) => { if (inFlight.current) e.preventDefault() }}
       onClose={() => { if (!accepted.current) onClose(detail === latest ? undefined : latest, verify) }}
       className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-auto overscroll-contain rounded-xl border bg-card p-4 text-card-foreground shadow-xl backdrop:overflow-hidden backdrop:overscroll-contain backdrop:bg-black/50 sm:p-5">
@@ -96,6 +98,14 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
           {current.description && <p className="m-0 max-h-36 overflow-auto text-sm whitespace-pre-wrap text-muted-foreground">{current.description}</p>}
         </div>
         <p id={`${id}-effect`} className="m-0 text-sm text-muted-foreground">Un tour utilisera le modèle de ce persona en arrière-plan, dans sa propre conversation. Vous retrouverez le résultat sur cette tâche.</p>
+        {doubt?.unknown && (
+          <p id={`${id}-doubt`} role="note" data-section="relaunch-warning" className="m-0 rounded-lg border border-warn/40 bg-warn/6 px-3 py-2 text-sm text-warn [overflow-wrap:anywhere]">
+            {doubt.uncertain_calls.length > 0
+              ? <>{doubt.uncertain_calls.length > 1 ? "Les opérations" : "L’opération"} {doubt.uncertain_calls.map((c, i) => <span key={`${c.call_id}-${i}`}>{i > 0 && ", "}<code className="font-mono">{c.tool}</code></span>)} {doubt.uncertain_calls.length > 1 ? "ont" : "a"} peut-être déjà eu lieu à l’extérieur</>
+              : <>L’opération interrompue a peut-être déjà eu lieu à l’extérieur</>}
+            {" "}(résultat inconnu). Vérifiez avant de relancer : un nouveau tour pourrait la refaire.
+          </p>
+        )}
         {error && <p role="alert" className="m-0 text-sm text-destructive">{error}</p>}
         {(reading || starting) && <p role="status" className="m-0 text-sm text-muted-foreground">{reading ? "Vérification de la tâche…" : "Lancement en cours…"}</p>}
         <div className="flex flex-wrap justify-end gap-2 border-t pt-3">

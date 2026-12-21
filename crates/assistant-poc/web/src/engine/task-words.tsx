@@ -103,6 +103,13 @@ export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandi
 export const canRelaunch = (t: EngineTaskDetail, personas: string[]) => startEligible(t, personas)
   && t.state === "failure" && t.required_rights.length === 0
 
+/** The interruption words of a failed or cancelled persona task, with what the owner must know before relaunching. */
+export const interruptionWords = (t: EngineTaskDetail) => {
+  const i = t.interruption
+  if (!i || (t.state !== "failure" && t.state !== "cancelled")) return null
+  return { ...i, reason: i.outcome === "outcome_unknown" ? "Interrompue : résultat inconnu" : "Interrompue : arrêt propre", unknown: i.outcome === "outcome_unknown" }
+}
+
 /** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
 export const STARTED_BY_FR: Record<string, string> = {
   board: "Lancée automatiquement",

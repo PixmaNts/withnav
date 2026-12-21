@@ -54,7 +54,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     const o = await override?.(c, tasks)
     if (o) return json(o)
     if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, ...item }) => item), watermark: 0 } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, interruption, ...item }) => item), watermark: 0 } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     const withAfter = (b: Record<string, unknown>) => {
@@ -878,6 +878,76 @@ describe("Explicit task launch", () => {
     expect(screen.getByText("Modèle inaccessible.")).toBeTruthy()
     expect(screen.getByRole("region", { name: "Échec" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
+  })
+
+  describe("interrupted attempts", () => {
+    const conversation = "conversation:budget/01ARZ3NDEKTSV4RRFFQ69G5FAX"
+    const unknown = { attempt: 2, outcome: "outcome_unknown", incident_id: "persona-attempt:t-mine:2",
+      uncertain_calls: [{ tool: "commande_envoyer", call_id: "call-7" }, { tool: "bash", call_id: "call-9" }] }
+    const interrupted = (interruption: unknown, over: Partial<Task> = {}) => {
+      const task = host().find((x) => x.id === "t-mine")!
+      Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Le tour a été interrompu." },
+        evidence: [conversation, `attempt:2:${(interruption as { outcome?: string } | undefined)?.outcome}`], interruption, ...over })
+      return task
+    }
+    const card = () => document.querySelector<HTMLElement>('[data-section="task-interruption"]')
+
+    it("tells an unknown outcome on the card with the operations in doubt, the conversation and the incident", async () => {
+      interrupted(unknown)
+      await open("taches/t-mine")
+      await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })
+      const box = within(card()!)
+      expect(box.getByText("Interrompue : résultat inconnu")).toBeTruthy()
+      expect(box.getByText("commande_envoyer")).toBeTruthy()
+      expect(box.getByText("bash")).toBeTruthy()
+      expect(box.getByRole("link", { name: "Ouvrir la conversation" }).getAttribute("href")).toBe("#conversation/budget/01ARZ3NDEKTSV4RRFFQ69G5FAX")
+      expect(box.getByRole("link", { name: "Voir l’incident" }).getAttribute("href")).toBe("#taches/persona-attempt%3At-mine%3A2")
+      expect(card()!.textContent).toMatch(/Vérifiez à l’extérieur avant de relancer/)
+    })
+
+    it("warns before the relaunch confirmation of an unknown outcome, without changing the flow", async () => {
+      const task = interrupted(unknown)
+      await open("taches/t-mine")
+      await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })
+      fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+      await settle()
+      const warning = launchBox().getByRole("note")
+      expect(warning.textContent).toMatch(/peut-être déjà eu lieu à l’extérieur/)
+      expect(warning.textContent).toMatch(/commande_envoyer/)
+      expect(warning.textContent).toMatch(/Vérifiez avant de relancer/)
+      expect(writes()).toEqual([])
+      const order = launchBox().getByRole("note").compareDocumentPosition(confirm())
+      expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      fireEvent.click(confirm())
+      await settle()
+      expect(relaunchCalls()).toHaveLength(1)
+      expect(task.state).toBe("running")
+    })
+
+    it("shows a clean stop as such, with no warning and no incident", async () => {
+      interrupted({ attempt: 1, outcome: "stopped", uncertain_calls: [] })
+      await open("taches/t-mine")
+      await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })
+      const box = within(card()!)
+      expect(box.getByText("Interrompue : arrêt propre")).toBeTruthy()
+      expect(box.getByRole("link", { name: "Ouvrir la conversation" })).toBeTruthy()
+      expect(box.queryByRole("link", { name: "Voir l’incident" })).toBeNull()
+      expect(card()!.textContent).not.toMatch(/Vérifiez/)
+      fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+      await settle()
+      expect(launchBox().queryByRole("note")).toBeNull()
+      expect(confirm().disabled).toBe(false)
+    })
+
+    it("leaves a failure that was not an interruption unchanged", async () => {
+      interrupted(undefined, { evidence: [] })
+      await open("taches/t-mine")
+      await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })
+      expect(card()).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+      await settle()
+      expect(launchBox().queryByRole("note")).toBeNull()
+    })
   })
 
   it("offers Relancer only for an eligible failed persona task and keeps Rouvrir otherwise", async () => {

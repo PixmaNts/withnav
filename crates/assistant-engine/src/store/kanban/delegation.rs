@@ -6,6 +6,7 @@ use super::*;
 use crate::kanban::{CreateResult, CreateTask, IncidentIdentity};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
+use assistant_api::web::{TaskInterruption, UncertainCall};
 use assistant_core::kanban::may_claim;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -86,6 +87,73 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
+/// The Coordinator incident task of an attempt whose outside effect is in doubt: one per task and
+/// attempt, so a second closing of the same attempt finds it instead of raising another.
+fn incident_task_id(task: &str, generation: i64) -> String {
+    format!("persona-attempt:{task}:{generation}")
+}
+
+/// Calls of an attempt whose outside effect is in doubt: able to act outside, and either never
+/// settled or settled as interrupted. The classification and its readers share this one rule.
+const UNCERTAIN_CALLS: &str = "SELECT tool_name,call_id FROM delegation_attempt_call
+    WHERE task_id=?1 AND generation=?2 AND read_only=0
+      AND (settled_at IS NULL OR outcome='interrupted') ORDER BY seq";
+
+/// How the task's latest attempt ended when it did not complete, for the task card: stopped, or
+/// outcome unknown with the calls in doubt and the incident raised for them. `None` while the
+/// latest attempt runs, completed, or does not exist.
+pub(in crate::store) fn task_interruption(
+    tx: &Transaction<'_>,
+    task: &str,
+) -> rusqlite::Result<Option<TaskInterruption>> {
+    let latest: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT generation,outcome FROM delegation_attempt
+             WHERE task_id=?1 AND ended_at IS NOT NULL ORDER BY generation DESC LIMIT 1",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((generation, outcome)) = latest else {
+        return Ok(None);
+    };
+    if outcome == "completed" {
+        return Ok(None);
+    }
+    // A newer attempt that has not ended yet supersedes the last interruption.
+    let running: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delegation_attempt WHERE task_id=?1 AND ended_at IS NULL AND generation>?2)",
+        params![task, generation],
+        |r| r.get(0),
+    )?;
+    if running {
+        return Ok(None);
+    }
+    let mut uncertain_calls = Vec::new();
+    let mut incident_id = None;
+    if outcome == "outcome_unknown" {
+        uncertain_calls = tx
+            .prepare(UNCERTAIN_CALLS)?
+            .query_map(params![task, generation], |r| {
+                Ok(UncertainCall {
+                    tool: r.get(0)?,
+                    call_id: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let id = incident_task_id(task, generation);
+        incident_id = tx
+            .query_row("SELECT id FROM task WHERE id=?1", [&id], |r| r.get(0))
+            .optional()?;
+    }
+    Ok(Some(TaskInterruption {
+        attempt: u64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        outcome,
+        uncertain_calls,
+        incident_id,
+    }))
+}
+
 fn close_attempt(
     tx: &Transaction<'_>,
     task: &str,
@@ -104,11 +172,7 @@ fn close_attempt(
     };
     let mut calls = Vec::new();
     if interrupted {
-        let mut stmt = tx.prepare(
-            "SELECT tool_name,call_id FROM delegation_attempt_call
-            WHERE task_id=?1 AND generation=?2 AND read_only=0
-              AND (settled_at IS NULL OR outcome='interrupted') ORDER BY seq",
-        )?;
+        let mut stmt = tx.prepare(UNCERTAIN_CALLS)?;
         calls = stmt
             .query_map(params![task, generation], |r| {
                 Ok(format!(
@@ -140,7 +204,7 @@ fn close_attempt(
     let creator = Creator::Watchdog;
     let incident = check_task(CreateTask {
         task: assistant_core::kanban::task::Task {
-            id: format!("persona-attempt:{task}:{generation}"),
+            id: incident_task_id(task, generation),
             title: format!("Outcome unknown: {title} ({task}, {persona}, attempt {generation})"),
             description: format!("Task {title} ({task}), persona {persona}, attempt {generation}; {conversation}. {detail}"),
             category: "persona_attempt".into(),

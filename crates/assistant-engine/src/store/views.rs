@@ -146,12 +146,14 @@ impl Store {
                             waiting_for: optional_json(row, 20)?,
                             block_reason: row.get(21)?,
                             wake_reason: row.get(22)?,
+                            interruption: None,
                         })
                     },
                 )
                 .optional()?;
             if let Some(detail) = &mut detail {
                 detail.item.after = dependencies(tx, &detail.item.id)?;
+                detail.interruption = super::kanban::task_interruption(tx, &detail.item.id)?;
             }
             Ok(detail)
         })

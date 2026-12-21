@@ -660,6 +660,9 @@ mod tests {
                 "missing {classification}: {:?}",
                 task.evidence
             );
+            let interruption = task.interruption.clone().expect("interrupted attempt");
+            assert_eq!(interruption.attempt, started.generation);
+            assert_eq!(interruption.outcome, classification);
             let incidents = engine
                 .tasks(&assistant_api::web::TaskQuery {
                     category: Some("persona_attempt".into()),
@@ -668,6 +671,21 @@ mod tests {
                 .unwrap()
                 .items;
             assert_eq!(incidents.len(), usize::from(!read_only));
+            assert_eq!(
+                interruption.incident_id.as_deref(),
+                incidents.first().map(|incident| incident.id.as_str())
+            );
+            assert_eq!(
+                interruption.uncertain_calls,
+                if read_only {
+                    vec![]
+                } else {
+                    vec![assistant_api::web::UncertainCall {
+                        tool: "mcp_tool".into(),
+                        call_id: "call-1".into(),
+                    }]
+                }
+            );
             if let Some(incident) = incidents.first() {
                 assert_eq!(incident.assignee.id.as_deref(), Some("coordinator"));
                 let detail = engine.task(&incident.id).unwrap().unwrap();
@@ -871,8 +889,21 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Then a manual relaunch opens a distinct attempt and retains the prior evidence.
-        let revision = engine.task(&id).unwrap().unwrap().item.revision;
+        // Then the card reads it as stopped, with nothing in doubt.
+        let stopped = engine.task(&id).unwrap().unwrap();
+        assert_eq!(
+            stopped.interruption,
+            Some(assistant_api::web::TaskInterruption {
+                attempt: started.generation,
+                outcome: "stopped".into(),
+                uncertain_calls: vec![],
+                incident_id: None,
+            })
+        );
+
+        // And a manual relaunch opens a distinct attempt, retains the prior evidence and no longer
+        // shows the earlier interruption.
+        let revision = stopped.item.revision;
         let (lock, next) = engine
             .relaunch_owner_task(&id, revision, "shopper", "second", lease)
             .await
@@ -893,6 +924,7 @@ mod tests {
                 "conversation:shopper/second-session"
             ]
         );
+        assert_eq!(engine.task(&id).unwrap().unwrap().interruption, None);
     }
 
     #[tokio::test]

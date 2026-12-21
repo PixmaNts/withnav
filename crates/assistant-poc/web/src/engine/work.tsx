@@ -26,7 +26,7 @@ import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, afterWords, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canRelaunch, canStartWait, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
+  canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -494,6 +494,9 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const showRawResult = task.result !== undefined && answer === null && (failed === null || (cancellation !== null && cancellation !== failed))
   const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
+  // Each relaunch appends its own conversation: the interruption belongs to the latest one.
+  const lastRan = task.evidence.map(evidenceOf).filter((e) => e.kind === "conversation").at(-1)
+  const interruption = interruptionWords(task)
   const following = task.state === "running" && ((personaTask(task) && !mission) || canStopTask(task) || currentStop !== null)
   const startedBy = startedByWords(task)
   const after = afterWords(task)
@@ -555,6 +558,18 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 </dd></>
               )}
                {task.block_reason && task.state !== "cancelled" && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
+              {interruption && (
+                <><dt className="text-muted-foreground">Interruption</dt><dd data-section="task-interruption" className="m-0 flex flex-col gap-1 [overflow-wrap:anywhere]">
+                  <span className={cn("font-medium", interruption.unknown && "text-warn")}>{interruption.reason}</span>
+                  {interruption.unknown && (
+                    <span>Opération{interruption.uncertain_calls.length > 1 ? "s" : ""} dont le résultat est incertain : {interruption.uncertain_calls.map((c, i) => <span key={`${c.call_id}-${i}`}>{i > 0 && ", "}<code className="font-mono">{c.tool}</code></span>)}. Vérifiez à l’extérieur avant de relancer à la main.</span>
+                  )}
+                  <span className="flex flex-wrap gap-x-3 gap-y-1">
+                    {lastRan?.kind === "conversation" && <a href={`#conversation/${encodeURIComponent(lastRan.persona)}/${encodeURIComponent(lastRan.conversation)}`} data-action="interruption-conversation" className="text-info no-underline hover:underline">Ouvrir la conversation</a>}
+                    {interruption.incident_id && <a href={taskHref(interruption.incident_id)} data-action="interruption-incident" className="text-info no-underline hover:underline">Voir l’incident</a>}
+                  </span>
+                </dd></>
+              )}
               {held ? <><dt className="text-muted-foreground">Motif de l’attente</dt><dd data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]">{task.wait_reason}</dd></>
                 : pairs ? <><dt className="text-muted-foreground">En attente de</dt><dd data-section="waiting-pairs" className="m-0 text-meta [overflow-wrap:anywhere]"><ul className="m-0 flex list-none flex-col gap-0.5 p-0">{Object.entries(pairs).map(([key, value]) => <li key={key}><code className="font-mono">{key}</code> = {value}</li>)}</ul><p data-section="waiting-note" className="m-0 mt-1 text-muted-foreground">Un workflow peut clore cette tâche quand ce qu’elle attend arrive. Vous pouvez aussi la terminer ou l’annuler vous-même.</p></dd></>
                   : task.state === "waiting" && task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}

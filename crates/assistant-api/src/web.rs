@@ -232,6 +232,34 @@ pub struct TaskDetail {
     pub block_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_reason: Option<String>,
+    /// How the task's latest persona attempt was interrupted; absent when it never was, or is
+    /// running again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruption: Option<TaskInterruption>,
+}
+
+/// The latest attempt of a persona task when it ended before its turn did, as the task card tells
+/// the owner whether anything may have happened outside.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskInterruption {
+    /// The attempt's lock generation.
+    pub attempt: u64,
+    /// `stopped` (every outside call settled or only read) or `outcome_unknown` (a call that can
+    /// act outside never settled).
+    pub outcome: String,
+    /// For `outcome_unknown`, the calls whose effect is in doubt, in the order they started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncertain_calls: Vec<UncertainCall>,
+    /// The Coordinator's incident task for an `outcome_unknown` attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_id: Option<String>,
+}
+
+/// One tool call an interrupted attempt started and never saw settle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UncertainCall {
+    pub tool: String,
+    pub call_id: String,
 }
 
 /// What a card asks about.
@@ -1235,6 +1263,7 @@ mod tests {
             waiting_for: None,
             block_reason: None,
             wake_reason: None,
+            interruption: None,
         };
         assert_eq!(
             serde_json::to_value(&detail).unwrap(),

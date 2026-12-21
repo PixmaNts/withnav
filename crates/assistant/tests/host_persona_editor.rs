@@ -6195,6 +6195,74 @@ async fn persona_attempt_incidents_seed_then_notify_once() {
     assert_eq!(bot.sent().await.len(), 1);
 }
 
+// Given a persona task interrupted with a write in doubt, and another with only a read
+// When the owner reads each task
+// Then the first names the tool, the attempt, the conversation and the incident, the second is
+//   stopped with nothing in doubt, and an anonymous read is refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_task_read_tells_a_stopped_attempt_from_an_unknown_outcome() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let engine = &host.engine;
+    let interrupted = |session: &'static str, tool: &'static str, read_only: bool| async move {
+        let started = engine
+            .start_delegated_task(
+                "coordinator",
+                assistant_engine::NewTask {
+                    title: session.into(),
+                    description: "Check the external order".into(),
+                    category: "delegation".into(),
+                    due_at: None,
+                    assignee: "persona:shopper".into(),
+                    result_request: false,
+                },
+                session,
+                std::time::Duration::from_secs(60),
+                SystemTime::now(),
+            )
+            .await
+            .unwrap();
+        let id = started.task.item.id.clone();
+        assert!(
+            engine
+                .open_delegation_attempt(&id, started.generation, session, session)
+                .await
+                .unwrap()
+        );
+        assert!(
+            engine
+                .record_attempt_call_dispatched(&id, started.generation, "call-1", tool, read_only)
+                .await
+                .unwrap()
+        );
+        id
+    };
+    let unknown = interrupted("session-a", "order", false).await;
+    let stopped = interrupted("session-b", "read", true).await;
+    assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 2);
+
+    let task = host.task_detail(&unknown).await;
+    assert_eq!(
+        task["interruption"],
+        json!({
+            "attempt": 1,
+            "outcome": "outcome_unknown",
+            "uncertain_calls": [{"tool": "order", "call_id": "call-1"}],
+            "incident_id": format!("persona-attempt:{unknown}:1")
+        }),
+        "{task}"
+    );
+    let task = host.task_detail(&stopped).await;
+    assert_eq!(
+        task["interruption"],
+        json!({"attempt": 1, "outcome": "stopped"}),
+        "{task}"
+    );
+    let anonymous = host
+        .send("GET", &format!("/api/v1/tasks/{unknown}"), "", &[])
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unresolved_unknown_effects_are_announced_per_workflow_once_and_reminded() {
     let bot = FakeBot::start().await;

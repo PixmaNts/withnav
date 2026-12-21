@@ -41,6 +41,20 @@ export type EngineTaskDetail = EngineTask & {
   waiting_for?: unknown
   block_reason?: string
   wake_reason?: string
+  /** How the latest persona attempt was cut short; absent when it never was or runs again. */
+  interruption?: EngineInterruption
+}
+
+/**
+ * A persona attempt that ended before its turn did: `stopped` when every outside call settled or only read,
+ * `outcome_unknown` when a call able to act outside never settled, so its effect may already have happened.
+ */
+export type EngineInterruption = {
+  attempt: number
+  outcome: "stopped" | "outcome_unknown"
+  uncertain_calls: { tool: string; call_id: string }[]
+  /** The Coordinator's incident task, for an unknown outcome. */
+  incident_id?: string
 }
 
 /** `GET /api/v1/auto-tasks`: automatic-start defaults, per-persona resolved limits and live counts. */
@@ -1365,12 +1379,21 @@ export async function getRun(id: string): Promise<RunDetail | null> {
   return body && runDetail(body)
 }
 
+/** The interruption a task read carries; anything unreadable is ignored rather than guessed. */
+function interruptionOf(v: unknown): EngineInterruption | undefined {
+  if (!isObject(v) || !Number.isSafeInteger(v.attempt) || (v.outcome !== "stopped" && v.outcome !== "outcome_unknown")) return undefined
+  return {
+    attempt: v.attempt as number, outcome: v.outcome, incident_id: str(v.incident_id),
+    uncertain_calls: objects(v.uncertain_calls).flatMap((c) => typeof c.tool === "string" && c.tool ? [{ tool: c.tool, call_id: str(c.call_id) ?? "" }] : []),
+  }
+}
+
 function taskDetail(v: unknown, readStop = false): EngineTaskDetail | null {
   const t = task(v)
   if (!t || !isObject(v)) return null
   return {
     ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
-    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason), auto_hold: str(v.auto_hold),
+    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason), auto_hold: str(v.auto_hold), interruption: interruptionOf(v.interruption),
     ...(readStop && v.stoppable === true && Number.isSafeInteger(v.revision) && t.revision >= 0 ? { stoppable: true } : {}),
   }
 }

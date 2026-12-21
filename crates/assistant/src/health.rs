@@ -59,8 +59,29 @@ pub struct VaultHealth {
 pub struct TelegramHealth {
     pub configured: bool,
     pub chat_id_set: bool,
+    /// The file exists, is accepted and does not say `"enabled": false`.
+    pub enabled: bool,
+    /// A host of this home runs the channel now.
+    pub running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_digest_day: Option<String>,
+}
+
+/// The file a host keeps locked while its Telegram channel runs. A lock ends with its process,
+/// so a killed host never reads as running; backups skip `*.lock`.
+const RUNNING_MARK: &str = "telegram-running.lock";
+
+/// Marks the channel of this home as running until the returned file is dropped.
+pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<fs::File> {
+    let mark = fs::File::create(data_dir.join(RUNNING_MARK))?;
+    mark.lock()?;
+    Ok(mark)
+}
+
+fn telegram_running(data_dir: &Path) -> bool {
+    // A shared try: two health reads at once never read each other as a running channel.
+    fs::File::open(data_dir.join(RUNNING_MARK))
+        .is_ok_and(|mark| matches!(mark.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// The facts shown by `GET /api/v1/health/detail` and `assistant health`.
@@ -343,9 +364,9 @@ fn valid_digest_day(value: &str) -> Option<String> {
 }
 
 fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
-    let (configured, chat_id_set) = match telegram::config(config_dir) {
-        Ok(Some(config)) => (true, config.private_chat.is_some()),
-        _ => (false, false),
+    let (configured, chat_id_set, enabled) = match telegram::config(config_dir) {
+        Ok(Some(config)) => (true, config.private_chat.is_some(), config.enabled),
+        _ => (false, false, false),
     };
     let last_digest_day = fs::read(data_dir.join("telegram-state.json"))
         .ok()
@@ -359,6 +380,8 @@ fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
     TelegramHealth {
         configured,
         chat_id_set,
+        enabled,
+        running: telegram_running(data_dir),
         last_digest_day,
     }
 }

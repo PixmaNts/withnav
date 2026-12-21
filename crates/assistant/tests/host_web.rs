@@ -1103,6 +1103,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("PUT", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("PATCH", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("DELETE", "/api/v1/admin/mcp/{id}", Class::Owner),
+        ("GET", "/api/v1/admin/telegram", Class::Owner),
+        ("PUT", "/api/v1/admin/telegram", Class::Owner),
+        ("PUT", "/api/v1/admin/telegram/token", Class::Owner),
+        ("DELETE", "/api/v1/admin/telegram/token", Class::Owner),
+        ("POST", "/api/v1/admin/telegram/test", Class::Owner),
+        ("POST", "/api/v1/admin/telegram/detect", Class::Owner),
         ("GET", "/api/v1/admin/providers/{id}/models", Class::Owner),
         ("GET", "/api/v1/admin/presets", Class::Owner),
         (

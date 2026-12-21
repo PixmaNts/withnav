@@ -8,6 +8,7 @@ import { EngineError } from "../api"
 import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettingsState, type AdminTelegramSettings } from "../admin-api"
 import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
 import { describe, explain } from "./shared"
+import { TelegramSetup } from "./telegram"
 
 type LimitsDraft = {
   quiet_start: string
@@ -83,7 +84,30 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   useEffect(() => { void read() }, [read])
 
   const dirty = settings !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings))
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  const [channelDirty, setChannelDirty] = useState(false)
+  const [saves, setSaves] = useState(0)
+  useEffect(() => { onDirty(dirty || channelDirty) }, [dirty, channelDirty, onDirty])
+
+  // Saving the channel writes the file these settings share: take its new revision, keep the fields being edited.
+  const channelSaved = async () => {
+    try {
+      const next = await getAdminSettings()
+      setDraft((current) => {
+        const fresh = draftFromSettings(next)
+        if (!current || !settings) return fresh
+        const before = draftFromSettings(settings)
+        const edited = (Object.keys(current) as (keyof LimitsDraft)[]).filter((key) => current[key] !== before[key])
+        return { ...fresh, ...Object.fromEntries(edited.map((key) => [key, current[key]])) }
+      })
+      setSettings(next)
+      setConflict(false)
+      setStatus("ready")
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) onSignedOut()
+      else notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
+    }
+  }
+  const channel = <TelegramSetup settingsSaves={saves} onSignedOut={onSignedOut} onSaved={() => void channelSaved()} onDirty={setChannelDirty} />
 
   const update = (patch: Partial<LimitsDraft>) => {
     setErrors({})
@@ -116,6 +140,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       setSettings(next)
       setDraft(draftFromSettings(next))
       setApplies(next.applies)
+      setSaves((count) => count + 1)
       setErrors({})
       notify({ tone: "ok", text: "Réglages enregistrés." })
     } catch (error) {
@@ -153,6 +178,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       <div className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
         <PageHead title="Réglages" sub="Combien l’assistant vous écrit, et combien il travaille seul." />
         <ReadError title="Impossible de lire les réglages" detail={loadError ?? "Les réglages n’ont pas pu être lus."} onRetry={() => void read()} />
+        {channel}
       </div>
     )
   }
@@ -182,11 +208,11 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           Modifiés ailleurs après l’ouverture de cette page. Enregistrer maintenant écraserait ces changements.
         </Banner>
       )}
+      {channel}
       {settings.telegram === null && (
         <Callout tone="muted" title="Telegram n’est pas configuré">
-          Aucun fichier <code className="font-mono">config/telegram.json</code> : les réglages Telegram (heures calmes, notifications,
-          lien et résumé du matin) ne sont pas disponibles. Créez ce fichier pour les régler ici ; les limites des tâches
-          automatiques restent réglables.
+          Les heures calmes, notifications, lien et résumé du matin se règlent une fois le canal enregistré avec « Configurer
+          Telegram » ci-dessus. Les limites des tâches automatiques restent réglables.
         </Callout>
       )}
       {settings.telegram !== null && (

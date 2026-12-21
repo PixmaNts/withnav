@@ -953,12 +953,12 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
-  it("says the bot token of Telegram is not stored here", async () => {
+  it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
-    expect(await screen.findByText(/Le jeton du bot Telegram n’est pas enregistré par cet écran/)).toBeTruthy()
+    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans l’écran Réglages/)).toBeTruthy()
   })
 
   it("shows an empty state when no secret is stored", async () => {
@@ -1111,8 +1111,8 @@ describe("Réglages", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
-    expect(await screen.findByText("Impossible de lire les réglages")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
+    const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement
+    fireEvent.click(within(failed).getByRole("button", { name: /Réessayer/ }))
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   })
 })

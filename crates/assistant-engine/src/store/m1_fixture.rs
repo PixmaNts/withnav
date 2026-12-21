@@ -61,6 +61,9 @@ pub(crate) fn seed(path: &Path) {
         include_str!("migrations/definition_grant_settings.sql"),
         include_str!("migrations/task.sql"),
         include_str!("migrations/effect_checkpoint.sql"),
+        // Finishing a run as cancelled or timed out also cancels the child of a nested
+        // workflow call, so the journey's timeout stage needs the link table to exist.
+        include_str!("migrations/nested_workflow_call.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }

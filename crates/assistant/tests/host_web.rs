@@ -234,6 +234,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
         ("GET", "/api/v1/admin/models/usage", Class::Read),
+        ("GET", "/api/v1/admin/update", Class::Owner),
+        ("POST", "/api/v1/admin/update/install", Class::Owner),
+        ("GET", "/api/v1/admin/update/status", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
@@ -3816,4 +3819,187 @@ async fn a_second_concurrent_preview_is_refused() {
         .await;
     assert_eq!(third.status(), StatusCode::OK);
     assert_eq!(card_row(&host, &card.id), pending());
+}
+
+/// Starts nothing; records what it was asked to start.
+#[derive(Default)]
+struct RecordingLauncher(std::sync::Mutex<Vec<String>>);
+
+impl assistant::update::check::Launcher for RecordingLauncher {
+    fn launch(&self, request: &assistant::update::check::LaunchRequest) -> Result<(), String> {
+        self.0.lock().unwrap().push(request.version.clone());
+        Ok(())
+    }
+}
+
+// Given the host of a dev build (every test binary is one)
+// When the owner, the bearer and an unpaired caller read Administration › Mises à jour, and the
+//   owner asks to install a release
+// Then the owner reads the disabled channel with its reason and no offer; the bearer gets 403
+//   owner_only, the unpaired caller 401; the install is refused 409 update_unavailable (after the
+//   CSRF header and origin checks), and the status stays idle
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dev_build_reports_updates_disabled_and_refuses_an_install() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let with = [("cookie", cookie.as_str())];
+
+    let response = host.get("/api/v1/admin/update", &with).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        json_body(response).await,
+        json!({
+            "current": "dev",
+            "channel": {"state": "disabled", "reason": "dev_build", "detail": "a build made outside the release workflow is never updated"},
+            "latest": null, "available": false, "checked_at": null, "error": null
+        })
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        host.get(
+            "/api/v1/admin/update",
+            &[("authorization", bearer.as_str())],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        host.get("/api/v1/admin/update/status", &[]).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+    )
+    .await;
+
+    let body = json!({"version": "0.2.0"}).to_string();
+    let no_csrf = [("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    assert_problem(
+        host.send("POST", "/api/v1/admin/update/install", &body, &no_csrf)
+            .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/admin/update/install",
+            "{\"version\": 2}",
+            &owner,
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "malformed",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", "/api/v1/admin/update/install", &body, &owner)
+            .await,
+        StatusCode::CONFLICT,
+        "update_unavailable",
+    )
+    .await;
+    let status = host.get("/api/v1/admin/update/status", &with).await;
+    assert_eq!(status.status(), StatusCode::OK);
+    assert_eq!(json_body(status).await, json!({"step": "idle"}));
+}
+
+// Given a host whose updater is enabled and offered 0.2.0 by a local releases fixture
+// When the owner installs 0.1.5, then 0.2.0, then 0.2.0 again
+// Then 0.1.5 is 409 update_not_offered; 0.2.0 is 202 with the first step and starts the helper
+//   once; the status route reports the download step; the second install is 409 update_running
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_installs_the_release_offered_once() {
+    use assistant::update::check::{ServiceProbe, Updater, UpdaterConfig};
+    let server = wiremock::MockServer::start().await;
+    let target = "x86_64-unknown-linux-musl";
+    let archive = format!("assistant-0.2.0-{target}.tar.gz");
+    wiremock::Mock::given(wiremock::matchers::path("/releases"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([{
+            "tag_name": "v0.2.0", "draft": false, "prerelease": false, "body": "## 0.2.0",
+            "published_at": "2026-12-18T10:00:00Z",
+            "assets": [
+                {"name": archive, "browser_download_url": "https://example/a", "size": 10},
+                {"name": format!("{archive}.minisig"), "browser_download_url": "https://example/s", "size": 1}
+            ]
+        }])))
+        .mount(&server)
+        .await;
+    let launcher = std::sync::Arc::new(RecordingLauncher::default());
+    let data = tempfile::tempdir().unwrap();
+    let updater = std::sync::Arc::new(Updater::new(UpdaterConfig {
+        current: "0.1.0".to_owned(),
+        target: target.to_owned(),
+        key_present: true,
+        service: ServiceProbe {
+            under_unit: true,
+            unit_uses_pointer: true,
+            reinstall_command: String::new(),
+        },
+        releases_url: format!("{}/releases", server.uri()),
+        home: Some(data.path().to_path_buf()),
+        status_path: Some(assistant::update::status::path(data.path())),
+        health_url: "http://127.0.0.1:8711/api/v1/health".to_owned(),
+        launcher: launcher.clone(),
+    }));
+    let host = Host::with(config(None), |state| state.with_updates(updater)).await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+
+    let view = json_body(host.get("/api/v1/admin/update", &owner[..1]).await).await;
+    assert_eq!(view["available"], true);
+    assert_eq!(view["latest"]["version"], "0.2.0");
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/admin/update/install",
+            "{\"version\":\"0.1.5\"}",
+            &owner,
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "update_not_offered",
+    )
+    .await;
+    let started = host
+        .send(
+            "POST",
+            "/api/v1/admin/update/install",
+            "{\"version\":\"0.2.0\"}",
+            &owner,
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        json_body(started).await,
+        json!({"step": "download", "version": "0.2.0", "from": "0.1.0"})
+    );
+    assert_eq!(*launcher.0.lock().unwrap(), ["0.2.0"]);
+    let status = json_body(host.get("/api/v1/admin/update/status", &owner[..1]).await).await;
+    assert_eq!(status["step"], "download");
+    assert!(status["updated_at"].is_string());
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/admin/update/install",
+            "{\"version\":\"0.2.0\"}",
+            &owner,
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "update_running",
+    )
+    .await;
+    assert_eq!(launcher.0.lock().unwrap().len(), 1);
 }

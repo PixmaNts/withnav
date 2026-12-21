@@ -1,0 +1,546 @@
+use std::collections::HashMap;
+use std::io::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use blake2::{Blake2b512, Digest};
+use ed25519_dalek::{Signer, SigningKey};
+
+use super::*;
+
+const TARGET: &str = "x86_64-unknown-linux-musl";
+const KEY_ID: [u8; 8] = [7; 8];
+const ARCHIVE_URL: &str = "http://fixture/archive.tar.gz";
+const SIGNATURE_URL: &str = "http://fixture/archive.tar.gz.minisig";
+
+fn signing_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).unwrap();
+    SigningKey::from_bytes(&seed)
+}
+
+fn public_key(key: &SigningKey) -> PublicKey {
+    let mut bytes = b"Ed".to_vec();
+    bytes.extend_from_slice(&KEY_ID);
+    bytes.extend_from_slice(key.verifying_key().as_bytes());
+    PublicKey::parse(&format!(
+        "untrusted comment: minisign public key\n{}\n",
+        STANDARD.encode(bytes)
+    ))
+    .unwrap()
+}
+
+/// A prehashed (`ED`) minisign signature of `file` with `trusted` as its trusted comment.
+fn sign(key: &SigningKey, file: &[u8], trusted: &str) -> Vec<u8> {
+    let signature = key.sign(&Blake2b512::digest(file));
+    let mut bytes = b"ED".to_vec();
+    bytes.extend_from_slice(&KEY_ID);
+    bytes.extend_from_slice(&signature.to_bytes());
+    let mut global = signature.to_bytes().to_vec();
+    global.extend_from_slice(trusted.as_bytes());
+    format!(
+        "untrusted comment: signature from minisign secret key\n{}\ntrusted comment: {trusted}\n{}\n",
+        STANDARD.encode(bytes),
+        STANDARD.encode(key.sign(&global).to_bytes())
+    )
+    .into_bytes()
+}
+
+fn trusted(version: &str, target: &str) -> String {
+    format!(
+        "version:{version} target:{target} file:{}",
+        archive_name(version, target)
+    )
+}
+
+/// A release archive as the release workflow tars it: one folder with both binaries and a licence.
+fn archive(version: &str) -> Vec<u8> {
+    let prefix = format!("assistant-{version}-{TARGET}");
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for (name, body) in [
+        ("assistant", format!("assistant {version}")),
+        ("assistant-n1-worker", format!("worker {version}")),
+        ("LICENSE-MIT", "licence".to_owned()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, format!("{prefix}/{name}"), body.as_bytes())
+            .unwrap();
+    }
+    let mut encoder = builder.into_inner().unwrap();
+    encoder.flush().unwrap();
+    encoder.finish().unwrap()
+}
+
+struct Home {
+    _dir: tempfile::TempDir,
+    layout: Layout,
+}
+
+impl Home {
+    /// A home whose pointer names the release `0.1.0`, installed under `bin/0.1.0`.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(bin_dir.join("0.1.0")).unwrap();
+        fs::write(bin_dir.join("0.1.0/assistant"), "assistant 0.1.0").unwrap();
+        std::os::unix::fs::symlink("0.1.0", bin_dir.join("current")).unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("engine.db"), "schema 31").unwrap();
+        let layout = Layout {
+            bin_dir,
+            engine_db: data.join("engine.db"),
+            status_path: status::path(&data),
+        };
+        Self { _dir: dir, layout }
+    }
+
+    fn pointer(&self) -> PathBuf {
+        fs::read_link(self.layout.bin_dir.join("current")).unwrap()
+    }
+
+    fn status(&self) -> UpdateStatus {
+        status::read(&self.layout.status_path).unwrap().unwrap()
+    }
+}
+
+fn plan(version: &str) -> Plan {
+    Plan {
+        version: version.to_owned(),
+        from: "0.1.0".to_owned(),
+        target: TARGET.to_owned(),
+        archive_url: ARCHIVE_URL.to_owned(),
+        signature_url: SIGNATURE_URL.to_owned(),
+    }
+}
+
+/// Serves fixed files, records every service action, and answers health per release folder.
+#[derive(Default)]
+struct Fake {
+    files: HashMap<String, Vec<u8>>,
+    actions: Vec<String>,
+    healthy_dirs: Vec<PathBuf>,
+    /// Run on `restart`: what the new release does to the home when it starts.
+    on_restart: Option<Box<dyn FnMut()>>,
+}
+
+impl Operations for Fake {
+    async fn download(&mut self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
+        self.actions.push(format!("download {url}"));
+        let bytes = self.files.get(url).cloned().ok_or("404")?;
+        if bytes.len() as u64 > limit {
+            return Err("too large".to_owned());
+        }
+        Ok(bytes)
+    }
+    fn restart(&mut self) -> Result<(), String> {
+        self.actions.push("restart".to_owned());
+        if let Some(hook) = self.on_restart.as_mut() {
+            hook();
+        }
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        self.actions.push("stop".to_owned());
+        Ok(())
+    }
+    fn start(&mut self) -> Result<(), String> {
+        self.actions.push("start".to_owned());
+        Ok(())
+    }
+    async fn healthy(&mut self, release_dir: &Path) -> bool {
+        self.actions.push(format!(
+            "health {}",
+            release_dir.file_name().unwrap().to_string_lossy()
+        ));
+        self.healthy_dirs.iter().any(|dir| dir == release_dir)
+    }
+}
+
+fn fake(archive: Vec<u8>, signature: Vec<u8>) -> Fake {
+    Fake {
+        files: HashMap::from([
+            (ARCHIVE_URL.to_owned(), archive),
+            (SIGNATURE_URL.to_owned(), signature),
+        ]),
+        ..Fake::default()
+    }
+}
+
+#[tokio::test]
+async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_restarted() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let release = home.layout.bin_dir.join("0.2.0");
+    ops.healthy_dirs.push(release.clone());
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.step, Step::Done, "{status:?}");
+    assert_eq!(
+        home.status(),
+        UpdateStatus {
+            updated_at: home.status().updated_at,
+            ..status
+        }
+    );
+    assert_eq!(home.pointer(), Path::new("0.2.0"));
+    assert_eq!(
+        fs::read_to_string(release.join("assistant")).unwrap(),
+        "assistant 0.2.0"
+    );
+    assert_eq!(
+        fs::read_to_string(release.join("assistant-n1-worker")).unwrap(),
+        "worker 0.2.0"
+    );
+    assert!(
+        !release.join("LICENSE-MIT").exists(),
+        "only the binaries are taken"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(release.join("assistant"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+    assert_eq!(
+        ops.actions,
+        [
+            format!("download {ARCHIVE_URL}"),
+            format!("download {SIGNATURE_URL}"),
+            "restart".to_owned(),
+            "health 0.2.0".to_owned(),
+        ]
+    );
+    assert!(
+        home.layout.bin_dir.join("0.1.0/assistant").is_file(),
+        "the previous release is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(&home.layout.engine_db).unwrap(),
+        "schema 31"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_signature_extracts_nothing_and_leaves_the_pointer() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut tampered = bytes.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    let mut ops = fake(tampered, sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.step, Step::Failed);
+    assert_eq!(status.failed_step, Some(Step::Signature));
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("signature refused: the file does not match its signature")
+    );
+    assert_eq!(status.restored, Some(Restored::default()));
+    assert_eq!(home.status().step, Step::Failed);
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+    assert!(!ops.actions.iter().any(|action| action == "restart"));
+    let leftovers: Vec<_> = fs::read_dir(&home.layout.bin_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+}
+
+#[tokio::test]
+async fn a_signature_for_another_target_is_refused() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(
+        bytes.clone(),
+        sign(
+            &key,
+            &bytes,
+            &trusted("0.2.0", "aarch64-unknown-linux-musl"),
+        ),
+    );
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.failed_step, Some(Step::Signature));
+    assert_eq!(
+        status.reason.as_deref(),
+        Some(
+            "the signed target is aarch64-unknown-linux-musl, not x86_64-unknown-linux-musl: refused"
+        )
+    );
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+}
+
+#[tokio::test]
+async fn a_signature_for_another_version_is_refused() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.1.5", TARGET)));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("the signed version is 0.1.5, not 0.2.0: refused")
+    );
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+}
+
+#[tokio::test]
+async fn an_existing_release_folder_is_never_overwritten() {
+    let home = Home::new();
+    let existing = home.layout.bin_dir.join("0.2.0");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("assistant"), "hand-made").unwrap();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.failed_step, Some(Step::Install));
+    assert!(
+        status
+            .reason
+            .unwrap()
+            .contains("already exists and is never overwritten")
+    );
+    assert_eq!(
+        fs::read_to_string(existing.join("assistant")).unwrap(),
+        "hand-made"
+    );
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+    assert!(!ops.actions.iter().any(|action| action == "restart"));
+}
+
+#[tokio::test]
+async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_database() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    ops.healthy_dirs.push(home.layout.bin_dir.join("0.1.0"));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.step, Step::Failed);
+    assert_eq!(status.failed_step, Some(Step::Health));
+    assert_eq!(
+        status.restored,
+        Some(Restored {
+            pointer: true,
+            database: false,
+            previous_running: true
+        })
+    );
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+    assert_eq!(
+        fs::read_to_string(&home.layout.engine_db).unwrap(),
+        "schema 31"
+    );
+    assert_eq!(
+        ops.actions[2..],
+        ["restart", "health 0.2.0", "stop", "start", "health 0.1.0"]
+    );
+    assert!(
+        home.layout.bin_dir.join("0.2.0/assistant").is_file(),
+        "kept for inspection"
+    );
+    assert_eq!(home.status().step, Step::Failed);
+}
+
+#[tokio::test]
+async fn an_unhealthy_release_that_migrated_gets_its_pre_migration_database_back() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
+    let older = db.with_file_name("engine.db.pre-migration-30-to-31.db");
+    fs::write(&older, "schema 30").unwrap();
+    let (hook_db, hook_backup) = (db.clone(), backup.clone());
+    ops.on_restart = Some(Box::new(move || {
+        // What the engine does when the new release opens an older schema.
+        fs::copy(&hook_db, &hook_backup).unwrap();
+        fs::write(&hook_db, "schema 32").unwrap();
+        fs::write(hook_db.with_file_name("engine.db-wal"), "wal 32").unwrap();
+    }));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(
+        status.restored,
+        Some(Restored {
+            pointer: true,
+            database: true,
+            previous_running: false
+        })
+    );
+    assert_eq!(fs::read_to_string(&db).unwrap(), "schema 31");
+    assert!(!db.with_file_name("engine.db-wal").exists());
+    assert!(
+        !backup.exists(),
+        "renamed so the next migration can take its own copy"
+    );
+    assert_eq!(
+        fs::read_to_string(db.with_file_name("engine.db.pre-migration-31-to-32.db.restored"))
+            .unwrap(),
+        "schema 31"
+    );
+    assert_eq!(
+        fs::read_to_string(&older).unwrap(),
+        "schema 30",
+        "an older copy is untouched"
+    );
+    let aside: Vec<String> = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".failed-update-0.2.0-"))
+        .collect();
+    assert_eq!(
+        aside.len(),
+        2,
+        "the migrated database and its WAL are kept aside: {aside:?}"
+    );
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+}
+
+#[tokio::test]
+async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder() {
+    let home = Home::new();
+    let key = signing_key();
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    header.set_mode(0o755);
+    header.set_cksum();
+    builder
+        .append_data(
+            &mut header,
+            format!("assistant-0.2.0-{TARGET}/assistant"),
+            &b"bin"[..],
+        )
+        .unwrap();
+    let bytes = builder.into_inner().unwrap().finish().unwrap();
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.failed_step, Some(Step::Install));
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("the archive has no assistant-0.2.0-x86_64-unknown-linux-musl/assistant-n1-worker")
+    );
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+}
+
+#[tokio::test]
+async fn a_download_failure_is_reported_and_changes_nothing() {
+    let home = Home::new();
+    let key = signing_key();
+    let mut ops = Fake::default();
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.failed_step, Some(Step::Download));
+    assert_eq!(status.reason.as_deref(), Some("404"));
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+}
+
+#[tokio::test]
+async fn a_download_beyond_its_limit_is_refused() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/big"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![0u8; 5000]))
+        .mount(&server)
+        .await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/big", server.uri());
+
+    assert_eq!(download(&client, &url, 5000).await.unwrap().len(), 5000);
+    assert_eq!(
+        download(&client, &url, 4096).await.unwrap_err(),
+        format!("{url} is larger than 4096 bytes: refused")
+    );
+}
+
+#[test]
+fn the_trusted_comment_is_read_field_by_field_and_exactly() {
+    assert_eq!(
+        parse_trusted_comment(
+            "version:0.2.0 target:x86_64-unknown-linux-musl file:assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz"
+        ),
+        Ok(TrustedComment {
+            version: "0.2.0".to_owned(),
+            target: "x86_64-unknown-linux-musl".to_owned(),
+            file: "assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz".to_owned(),
+        })
+    );
+    for refused in [
+        "version:0.2.0 target:t",
+        "version:0.2.0 target:t file:f extra:x",
+        "version:0.2.0 target:t file:f timestamp:1",
+        "target:t version:0.2.0 file:f",
+        "version:0.2.0 version:0.3.0 file:f",
+        "version: target:t file:f",
+        "version:0.2.0  target:t file:f",
+        "version:0.2.0\ttarget:t\tfile:f",
+        " version:0.2.0 target:t file:f",
+        "timestamp:1766300000\tfile:f\tversion:0.2.0",
+        "",
+    ] {
+        assert_eq!(
+            parse_trusted_comment(refused),
+            Err(format!(
+                "the trusted comment is not \"version:<v> target:<t> file:<archive>\": {refused:?}"
+            )),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_signed_comment_with_an_extra_field_is_refused() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let comment = format!("{} note:hello", trusted("0.2.0", TARGET));
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &comment));
+
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+
+    assert_eq!(status.failed_step, Some(Step::Signature));
+    assert!(
+        status
+            .reason
+            .unwrap()
+            .starts_with("the trusted comment is not")
+    );
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+    assert_eq!(home.pointer(), Path::new("0.1.0"));
+}

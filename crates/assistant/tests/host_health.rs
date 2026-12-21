@@ -304,6 +304,10 @@ fn assistant_version_names_a_dev_build_without_a_release_version() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "assistant dev\n");
+    // The crate version keeps two dev builds apart; `(dev)` says it is no release.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        concat!("assistant ", env!("CARGO_PKG_VERSION"), " (dev)\n")
+    );
     assert!(output.stderr.is_empty());
 }

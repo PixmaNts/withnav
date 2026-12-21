@@ -179,11 +179,14 @@ fn install_service_stays_inside_xdg_config_and_escapes_the_unit() {
         "{unit}"
     );
     assert!(!unit.contains("%h/.config/withnav-assistant/env"), "{unit}");
-    let binary = fs::canonicalize(env!("CARGO_BIN_EXE_assistant")).unwrap();
+    // The unit starts the home's launch pointer, quoted and escaped like the home itself.
     let escaped_home = p("home $USER").display().to_string().replace('$', "$$");
     let expected = format!(
-        "ExecStart={} --home \"{escaped_home}\" serve --listen 127.0.0.1:8711\n",
-        binary.display()
+        "ExecStart=\"{escaped_home}/bin/current/assistant\" --home \"{escaped_home}\" serve --listen 127.0.0.1:8711\n"
+    );
+    assert!(
+        !p("a/bin").exists(),
+        "the refused install created no launch pointer"
     );
     assert!(unit.contains(&expected), "{unit}\nexpected:\n{expected}");
 }

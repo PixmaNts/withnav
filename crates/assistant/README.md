@@ -799,7 +799,11 @@ Telegram routing were removed with it.
 
 `assistant --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
 version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
-compile time), `dev` for any other build. A `dev` build is never offered updates.
+compile time), `dev` for any other build, which `--version` prints as `assistant <crate version>
+(dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
+`crates/assistant/release.pub` right after signing, so a tag signed with another key (or while the
+committed key is still the placeholder) fails instead of publishing archives every assistant would
+refuse.
 
 A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
 `assistant-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
@@ -815,6 +819,39 @@ verifies against the public key embedded at build time from `crates/assistant/re
   the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
   release without them fails rather than publish an unsigned archive; manual and pull-request
   runs build unsigned archives and never publish.
+
+### Updating from the web app
+
+Administration › **Mises à jour** shows the release offered, its changelog (the release notes),
+**Installer** and **Plus tard** (which hides the header's notice for that version only). Updates
+are offered only when all of these hold; otherwise the screen says which one does not:
+
+- a release build (never `dev`) with the owner's key in `release.pub`;
+- `serve` runs under `withnav-assistant.service` (its cgroup), not from a terminal or tmux, where
+  a release is installed and restarted by hand;
+- the unit starts `<home>/bin/current/assistant`. `install-service` writes it that way and creates
+  the launch pointer `<home>/bin/current` once, pointing at the folder of the binary that ran it;
+  an older unit is reported with the exact `install-service --force` command to run once.
+
+The host checks the GitHub Releases API of PixmaNts/withnav once a day and when the screen opens
+(answers cached six hours): stable releases only, strictly newer, never a downgrade. Installing
+starts `assistant update-apply` in a transient user unit (`systemd-run --user
+--unit=withnav-assistant-update`), because a process of the assistant's own unit dies with it at
+the restart. The helper writes each step to `data/update/status.json`, which the page follows:
+
+1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
+2. verifies the signature before extracting anything, and requires the signed trusted comment to
+   name this version, this target and this archive;
+3. extracts only `assistant` and `assistant-n1-worker` into `<home>/bin/<version>/` (an existing
+   folder is never overwritten) and switches `bin/current` to it in one rename;
+4. `systemctl --user restart withnav-assistant`, then waits up to 60 s for the health route to
+   answer from the new binary (the unit's main process must run from that folder).
+
+If the restart fails or the new release never answers, the helper stops the unit, points
+`bin/current` back, restores `engine.db` from the copy the engine took before migrating it (only
+when the new release did migrate; the migrated database and its WAL are kept beside it as
+`engine.db.failed-update-<version>-<time>`), starts the previous release again and reports what it
+put back. Previous release folders are kept; removing old ones is left to the owner.
 
 ## Administration
 

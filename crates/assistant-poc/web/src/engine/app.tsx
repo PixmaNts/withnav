@@ -6,6 +6,7 @@ import { Page, useHashHead } from "../app"
 import { Callout, H1, Loading } from "../ui"
 import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
+import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
 import { EngineError, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
@@ -112,7 +113,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const chatHref = threadHref(useCurrentThread())
   const work = load.status === "ready" ? load.data : null
   const reload = () => { void refresh() }
-  const tools: Tools = { busy, refresh: reload, signOut: () => void signOut(), error: load.status === "ready" ? load.error : null }
+  // A release this host may install, until the owner puts it off with « Plus tard ».
+  const offer = useUpdateOffer(onSignedOut)
+  const update = offer.version && !offer.deferred ? offer.version : null
+  const tools: Tools = { busy, refresh: reload, signOut: () => void signOut(), error: load.status === "ready" ? load.error : null, update }
   const side = layout.nav === "left" || layout.nav === "right"
   if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
@@ -126,6 +130,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       <header aria-label="En-tête de l’écran étroit" className="wn-narrow flex h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)]">
         <Brand />
         <span className="ml-auto" />
+        {update && <UpdatePill version={update} compact />}
         <ThemePicker compact side="bottom" />
         <Button variant="ghost" size="sm" onClick={reload} disabled={busy} aria-label="Actualiser">
           <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
@@ -143,7 +148,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   )
 }
 
-type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null }
+type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null; update: string | null }
 type NavProps = { screen: EngineScreen; open: number; chatWaiting: number; chatHref: string; dock: boolean; tools: Tools }
 
 function Brand() {
@@ -169,6 +174,7 @@ function BarNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPro
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="bar" />
       <span className="ml-auto" />
       {tools.error && <span role="status" title={`Dernière lecture échouée : ${tools.error}. L’écran montre l’état lu avant.`} className="max-w-48 truncate px-2 text-meta text-destructive">Lecture échouée</span>}
+      {tools.update && <UpdatePill version={tools.update} />}
       <DockToggle on={dock} />
       <ThemePicker compact layout side={at === "top" ? "bottom" : "top"} />
       <Button variant="ghost" size="sm" onClick={tools.refresh} disabled={tools.busy} aria-label={tools.busy ? "Actualisation…" : "Actualiser"}>
@@ -186,6 +192,7 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
       <div className="px-2 pt-1"><Brand /></div>
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="side" />
       <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
+        {tools.update && <span className="mb-1"><UpdatePill version={tools.update} /></span>}
         <DockToggle on={dock} className="mb-1 w-full justify-start" />
         <ThemePicker layout side={at === "left" ? "right" : "left"} />
         <Button variant="ghost" size="sm" className="w-full justify-start" onClick={tools.refresh} disabled={tools.busy}>

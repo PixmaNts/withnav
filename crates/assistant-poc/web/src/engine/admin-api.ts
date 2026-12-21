@@ -711,3 +711,90 @@ async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   const problem = objectValue(body)
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
+
+// Administration › Mises à jour (`crates/assistant/API.md`, /api/v1/admin/update). The page reads whether this host
+// may update itself and the release offered, starts the install, and follows the helper's steps; the helper itself
+// runs apart from the service, so the page keeps reading its status across the restart.
+
+/** Why this host never updates itself. */
+export type UpdateDisabledReason = "dev_build" | "no_release_key" | "not_under_service" | "service_outdated"
+
+export type UpdateChannel =
+  | { state: "enabled" }
+  | { state: "disabled"; reason: UpdateDisabledReason | string; detail: string; command?: string }
+
+export type UpdateOffer = { version: string; notes: string; published_at: string | null; size: number }
+
+export type UpdateView = {
+  current: string
+  channel: UpdateChannel
+  latest: UpdateOffer | null
+  available: boolean
+  checked_at: string | null
+  error: string | null
+}
+
+export type UpdateStep = "idle" | "download" | "signature" | "install" | "restart" | "health" | "done" | "failed"
+
+export type UpdateStatus = {
+  step: UpdateStep | string
+  version?: string
+  from?: string
+  failed_step?: UpdateStep | string
+  reason?: string
+  restored?: { pointer: boolean; database: boolean; previous_running: boolean }
+  updated_at?: string
+}
+
+export function updateView(v: unknown): UpdateView | null {
+  const o = objectValue(v)
+  const channel = objectValue(o?.channel)
+  if (!o || typeof o.current !== "string" || !channel || typeof channel.state !== "string") return null
+  const latest = objectValue(o.latest)
+  return {
+    current: o.current,
+    channel: channel.state === "enabled"
+      ? { state: "enabled" }
+      : { state: "disabled", reason: str(channel.reason) ?? "", detail: str(channel.detail) ?? "", ...(typeof channel.command === "string" ? { command: channel.command } : {}) },
+    latest: latest && typeof latest.version === "string"
+      ? { version: latest.version, notes: str(latest.notes) ?? "", published_at: str(latest.published_at) ?? null, size: num(latest.size) ?? 0 }
+      : null,
+    available: o.available === true,
+    checked_at: str(o.checked_at) ?? null,
+    error: str(o.error) ?? null,
+  }
+}
+
+export function updateStatus(v: unknown): UpdateStatus | null {
+  const o = objectValue(v)
+  if (!o || typeof o.step !== "string") return null
+  const restored = objectValue(o.restored)
+  return {
+    step: o.step,
+    version: str(o.version), from: str(o.from), failed_step: str(o.failed_step), reason: str(o.reason), updated_at: str(o.updated_at),
+    restored: restored ? { pointer: restored.pointer === true, database: restored.database === true, previous_running: restored.previous_running === true } : undefined,
+  }
+}
+
+/** Whether this host may update itself and the release offered; `refresh` asks the releases API again. */
+export async function getUpdate(refresh = false): Promise<UpdateView> {
+  const view = updateView(await readAdmin(refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update"))
+  if (view) return view
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Start installing `version`, the release offered: the service answers with the first step. */
+export async function installUpdate(version: string): Promise<UpdateStatus> {
+  const status = updateStatus(await writeRaw("/api/v1/admin/update/install", { version }))
+  if (status) return status
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
+/** Where the running update stands, `idle` when none was started. */
+export async function getUpdateStatus(): Promise<UpdateStatus> {
+  const status = updateStatus(await readAdmin("/api/v1/admin/update/status"))
+  if (status) return status
+  throw new EngineError(200, "réponse illisible")
+}

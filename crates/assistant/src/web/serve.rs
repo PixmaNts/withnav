@@ -14,8 +14,11 @@ use crate::persona_host::PersonaHost;
 /// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
 /// systemd credential `host-token` or, when it is absent, `ASSISTANT_TOKEN`. On a signal, the
 /// personas' sessions are closed first (each ends its event stream), then the listener drains.
+/// `home` is the explicit `--home` (or `ASSISTANT_HOME`) the host runs on: only such a host, under
+/// the systemd unit `install-service` wrote for it, may update itself.
 pub async fn serve(
     dirs: AssistantDirs,
+    home: Option<std::path::PathBuf>,
     listen: SocketAddr,
     public_origin: Option<String>,
 ) -> anyhow::Result<()> {
@@ -127,10 +130,16 @@ pub async fn serve(
         listen: listener.local_addr()?,
         public_origin,
     };
+    let updates = std::sync::Arc::new(crate::update::check::Updater::for_host(
+        home.as_deref(),
+        &dirs.data_dir,
+        config.listen,
+    ));
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
-        .with_assistant_dirs(&dirs);
+        .with_assistant_dirs(&dirs)
+        .with_updates(updates.clone());
     if let Some(intake) = &intake {
         state = state.with_mail_intake(intake.info());
     }
@@ -178,6 +187,8 @@ pub async fn serve(
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
+    // Once a day, only when this host may update itself; a failed check is logged, never fatal.
+    let update_check = tokio::spawn(updates.run_daily());
     let intake = intake.map(|intake| {
         eprintln!("mail intake: polling the configured folder (read only)");
         tokio::spawn(intake.run())
@@ -225,6 +236,7 @@ pub async fn serve(
     .await?;
     timers.abort();
     missions.abort();
+    update_check.abort();
     if let Some(telegram) = telegram {
         telegram.abort();
     }

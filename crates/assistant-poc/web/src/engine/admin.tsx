@@ -15,6 +15,8 @@ import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/provid
 import { RolesScreen } from "./admin/roles"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
+import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
+import { useHashArg } from "../app"
 import {
   aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
   type Screen,
@@ -23,7 +25,7 @@ import {
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Five screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Réglages.
+ * Six screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -38,7 +40,11 @@ const NAV: { id: Screen; label: string }[] = [
   { id: "roles", label: "Rôles" },
   { id: "secrets", label: "Secrets" },
   { id: "settings", label: "Réglages" },
+  { id: "updates", label: "Mises à jour" },
 ]
+
+/** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
+const SCREEN_OF_ARG: Partial<Record<string, Screen>> = { "mises-a-jour": "updates" }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
@@ -155,6 +161,12 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setScreen(next)
     setVisited((current) => (current.has(next) ? current : new Set([...current, next])))
   }, [])
+  const arg = useHashArg()
+  useEffect(() => {
+    const target = SCREEN_OF_ARG[arg]
+    if (target) go(target)
+  }, [arg, go])
+  const update = useUpdateOffer(onSignedOut)
 
   // The toast's « Annuler » outlives the render that created it: it reads the latest flags, never the ones it closed over.
   const latest = useRef({ busy, assignmentsDirty })
@@ -365,10 +377,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
     + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
   const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
-  const badges: Partial<Record<Screen, { count: number; tone: "bad" | "warn"; what: string }>> = {
+  const badges: Partial<Record<Screen, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
     models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
     roles: unusable > 0 ? { count: unusable, tone: "bad", what: "modèle indisponible" } : undefined,
+    updates: update.version ? { count: 1, tone: "acc", what: "version disponible" } : undefined,
   }
   const edited: Partial<Record<Screen, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
 
@@ -391,7 +404,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
                       current ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
                     <span className="min-w-0 flex-1 whitespace-nowrap">{label}</span>
                     {badge && (
-                      <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : "bg-warn/18 text-warn")}>{badge.count}</span>
+                      <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : badge.tone === "acc" ? "bg-primary text-primary-foreground" : "bg-warn/18 text-warn")}>{badge.count}</span>
                     )}
                     {edited[id] && <span role="img" aria-label="modifications non enregistrées" className="size-2 shrink-0 rounded-full bg-primary" />}
                   </button>
@@ -468,6 +481,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
+          {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 
           {catalogueDirty && (screen === "providers" || screen === "models") && (
             <SaveBar saving={busy} saveLabel="Enregistrer les fournisseurs et les modèles" discardLabel="Annuler les modifications des fournisseurs et des modèles"

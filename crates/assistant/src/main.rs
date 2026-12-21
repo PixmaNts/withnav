@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 /// The personal assistant, on the WithNav session harness.
 #[derive(Debug, Parser)]
-#[command(name = "assistant", version = assistant::update::RELEASE)]
+#[command(name = "assistant", version = assistant::update::DISPLAY_VERSION)]
 struct Cli {
     /// Keep configuration, data and the personas' working folders under this folder
     /// (`config/`, `data/`, `personas/`) instead of the user's directories. `ASSISTANT_HOME`
@@ -82,6 +82,24 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// The detached helper the web host starts to install one release (download, signature,
+    /// install, restart, health, rollback); it reports to the home's update status file. Not
+    /// meant to be run by hand.
+    #[command(hide = true)]
+    UpdateApply {
+        #[arg(long)]
+        version: String,
+        /// The release running when the update started.
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        archive_url: String,
+        #[arg(long)]
+        signature_url: String,
+        /// The host's public health route, checked after the restart.
+        #[arg(long)]
+        health_url: String,
+    },
     /// Create the encrypted secrets vault's key (never overwriting one) or report its state.
     Vault {
         #[command(subcommand)]
@@ -132,6 +150,19 @@ enum WebhookCommand {
     },
 }
 
+/// The home named by `--home` or `ASSISTANT_HOME`, made absolute, if any.
+fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let home = home.or_else(|| {
+        std::env::var_os("ASSISTANT_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    });
+    Ok(match home {
+        Some(home) => Some(std::path::absolute(home)?),
+        None => None,
+    })
+}
+
 fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
     let home = home.or_else(|| std::env::var_os("ASSISTANT_HOME").map(PathBuf::from));
     let dirs = match home {
@@ -147,8 +178,33 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             listen,
             public_origin,
         } => {
-            assistant::web::serve(dirs(cli.home)?, listen, public_origin).await?;
+            let home = explicit_home(cli.home.clone())?;
+            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
             Ok(ExitCode::SUCCESS)
+        }
+        Commands::UpdateApply {
+            version,
+            from,
+            archive_url,
+            signature_url,
+            health_url,
+        } => {
+            let home = explicit_home(cli.home)?
+                .ok_or_else(|| anyhow::anyhow!("update-apply requires an explicit --home"))?;
+            let plan = assistant::update::apply::Plan {
+                version,
+                from,
+                target: assistant::update::TARGET.to_owned(),
+                archive_url,
+                signature_url,
+            };
+            Ok(
+                if assistant::update::apply::run(&home, plan, health_url).await? {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                },
+            )
         }
         Commands::Pair { url, revoke_all } => {
             let dirs = dirs(cli.home)?;

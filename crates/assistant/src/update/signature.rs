@@ -107,6 +107,13 @@ impl PublicKey {
                 "missing untrusted comment",
             ));
         }
+        // minisign writes exactly four lines: anything after them is not part of this signature,
+        // and accepting it would let a file carry a second, unverified trusted comment.
+        if lines.any(|line| !line.trim().is_empty()) {
+            return Err(SignatureError::MalformedSignature(
+                "unexpected line after the global signature",
+            ));
+        }
         let Some(trusted) = trusted.strip_prefix(TRUSTED_PREFIX) else {
             return Err(SignatureError::MalformedSignature(
                 "missing trusted comment",
@@ -292,6 +299,24 @@ mod tests {
         assert_eq!(
             PublicKey::parse("untrusted comment: minisign public key\nnot base64!\n").unwrap_err(),
             SignatureError::MalformedKey("invalid base64")
+        );
+    }
+
+    #[test]
+    fn a_signature_with_an_extra_line_is_refused() {
+        let key = signing_key();
+        let public = PublicKey::parse(&public_key_text(&key, KEY_ID)).unwrap();
+        let signature = signature_text(&key, *b"ED", KEY_ID, ARCHIVE, TRUSTED);
+        // Trailing blank lines are still the same file.
+        assert!(public.verify(ARCHIVE, &format!("{signature}\n\n")).is_ok());
+        assert_eq!(
+            public.verify(
+                ARCHIVE,
+                &format!("{signature}trusted comment: version:9.9.9\n")
+            ),
+            Err(SignatureError::MalformedSignature(
+                "unexpected line after the global signature"
+            ))
         );
     }
 

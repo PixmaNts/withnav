@@ -85,8 +85,9 @@ fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> St
     )
 }
 
-fn binary_path() -> String {
-    std::fs::canonicalize(BIN).unwrap().display().to_string()
+/// The unit starts the home's launch pointer, never the binary that ran `install-service`.
+fn pointer_binary(home: &Path) -> String {
+    home.join("bin/current/assistant").display().to_string()
 }
 
 #[test]
@@ -122,7 +123,12 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
     let unit = std::fs::read_to_string(&unit_path).unwrap();
     assert_eq!(
         unit,
-        expected_unit(&binary_path(), &home_abs, &env_path, "127.0.0.1:8711")
+        expected_unit(
+            &pointer_binary(&home_abs),
+            &home_abs,
+            &env_path,
+            "127.0.0.1:8711"
+        )
     );
 
     let env = std::fs::read_to_string(&env_path).unwrap();
@@ -352,7 +358,12 @@ fn install_service_refuses_an_existing_unit_until_forced() {
     );
     assert_eq!(
         std::fs::read_to_string(&unit_path).unwrap(),
-        expected_unit(&binary_path(), &home_abs, &env_path, "127.0.0.1:8711")
+        expected_unit(
+            &pointer_binary(&home_abs),
+            &home_abs,
+            &env_path,
+            "127.0.0.1:8711"
+        )
     );
     assert!(env_path.is_file());
 }
@@ -372,12 +383,7 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
     );
     let unit_path = config_home.join("systemd/user/withnav-assistant.service");
     let unit = std::fs::read_to_string(&unit_path).unwrap();
-    let binary = binary_path();
-    let binary_arg = if binary.chars().any(char::is_whitespace) {
-        format!("\"{binary}\"")
-    } else {
-        binary
-    };
+    let binary_arg = format!("\"{}\"", pointer_binary(&home_abs));
     let expected = format!(
         "ExecStart={binary_arg} --home \"{}\" serve --listen 127.0.0.1:9123\n",
         home_abs.display()
@@ -391,4 +397,87 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
     let env_path = config_home.join("withnav-assistant/env");
     let env = std::fs::read_to_string(&env_path).unwrap();
     assert!(env.starts_with("# ASSISTANT_TOKEN=\n"), "{env}");
+}
+
+// Given a home without a launch pointer
+// When `install-service` runs
+// Then `<home>/bin/current` points at the folder of the binary that ran it, and the unit starts
+//   `<home>/bin/current/assistant`; a second forced install keeps a pointer the updater moved
+#[test]
+fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let home_abs = std::path::absolute(&home).unwrap();
+
+    let output = install(&home, &config_home, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pointer = home_abs.join("bin/current");
+    let folder = std::fs::canonicalize(BIN)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_eq!(std::fs::read_link(&pointer).unwrap(), folder);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home_abs.join("bin"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "bin is private");
+    }
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
+        .unwrap();
+    assert!(
+        unit.contains(&format!(
+            "ExecStart={} --home {} serve --listen 127.0.0.1:8711\n",
+            pointer_binary(&home_abs),
+            home_abs.display()
+        )),
+        "{unit}"
+    );
+
+    let release = home_abs.join("bin/0.2.0");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::remove_file(&pointer).unwrap();
+    std::os::unix::fs::symlink("0.2.0", &pointer).unwrap();
+    let output = install(&home, &config_home, &["--force"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_link(&pointer).unwrap(), Path::new("0.2.0"));
+}
+
+// Given a home whose `bin/current` is a regular file
+// When `install-service` runs
+// Then it refuses, names the file, and writes no unit
+#[test]
+fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let home_abs = std::path::absolute(&home).unwrap();
+    write_file(&home_abs.join("bin/current"), b"not a link", 0o644);
+
+    let output = install(&home, &config_home, &[]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("bin/current exists and is not a symlink"),
+        "{stderr}"
+    );
+    assert!(
+        !config_home
+            .join("systemd/user/withnav-assistant.service")
+            .exists()
+    );
 }

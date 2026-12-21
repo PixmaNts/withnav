@@ -552,6 +552,21 @@ export async function testConnection(provider: string): Promise<AdminConnectionT
   throw new EngineError(200, "réponse illisible")
 }
 
+/** Why a decision test failed; the service never sends the provider's own words. */
+export type DecisionTestReason =
+  | "unknown_alias" | "not_decision_model" | "disabled" | "no_key" | "timeout" | "invalid_answer" | "wrong_answer" | "provider_unavailable"
+
+export type AdminDecisionTest = { alias: string; ok: boolean; elapsed_ms: number; reason?: DecisionTestReason }
+
+/** Ask one saved decision model the service's fixed test question. */
+export async function testDecisionModel(alias: string): Promise<AdminDecisionTest> {
+  const body = objectValue(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/decision-test`))
+  if (body && typeof body.ok === "boolean") {
+    return { alias, ok: body.ok, elapsed_ms: num(body.elapsed_ms) ?? 0, reason: str(body.reason) as DecisionTestReason | undefined }
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
 /** What would break if `alias` were removed. */
 export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   const usage = adminUsage(await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)))

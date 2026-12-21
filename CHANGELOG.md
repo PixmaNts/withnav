@@ -12,6 +12,11 @@ requests land in `develop`.
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.
   A catalogue write now refuses a header name stated twice in two cases.
+- Assistant, Administration › Rôles: a model can be declared as a decision model and assigned
+  without leaving the page; « Tester » asks a saved decision model a fixed question and shows the
+  response time or why it failed (`POST /api/v1/admin/models/{alias}/decision-test`); the page says
+  when the built-in workflow decision model is not available, and lists the approved workflows on
+  each decision model with the replacement dialog.
 
 ### Fixed
 

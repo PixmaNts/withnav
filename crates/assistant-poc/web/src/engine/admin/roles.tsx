@@ -6,6 +6,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Pill, plural } from "../../ui"
 import type { AdminAssignment, AdminState } from "../admin-api"
+import { DecisionTest, DecisionUses, DeclareDecision, speaksDecision, type DecisionUse } from "./decisions"
 import { FieldError, Group, PageHead, SELECT } from "./parts"
 import { API_LABEL, LAYER_APIS, modelProblem, roleLabel } from "./shared"
 
@@ -20,6 +21,13 @@ export type RolesProps = {
   replaceDefault: (next: string) => void
   replaceWorkflowDecision: (next: string) => void
   goModels: () => void
+  busy: boolean
+  /** Why a declaration may not write now, `null` when it may. */
+  declareBlocked: string | null
+  declareDecision: (use: DecisionUse, provider: string, model: string) => void
+  onReplace: (alias: string) => void
+  goRoles: () => void
+  onSignedOut: () => void
 }
 
 /** One line of a group: what the choice is for, the choice, and what the page has to say about it. */
@@ -37,7 +45,7 @@ function Row({ what, sub, pick, note, bad, ...rest }: { what: ReactNode; sub?: R
   )
 }
 
-export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision, goModels }: RolesProps) {
+export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision, goModels, busy, declareBlocked, declareDecision, onReplace, goRoles, onSignedOut }: RolesProps) {
   const available = (model: { enabled: boolean; provider_enabled: boolean }) => model.enabled && model.provider_enabled
   const aliases = state.models.filter(available).map((model) => model.alias)
   // Each layer speaks one wire API; offering only the models that speak it avoids a refused save.
@@ -45,6 +53,11 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
     Object.entries(LAYER_APIS).map(([layer, api]) => [layer, state.models.filter((model) => available(model) && model.api === api).map((model) => model.alias)]),
   )
   const decisionAliases = layerAliases.instinct
+  const defaultAvailable = speaksDecision(state, state.workflow_decision_default)
+  const savedInstinct = state.layers.find((layer) => layer.role === "instinct")?.model
+  const instinctTest = (model: string) => (
+    <DecisionTest label="la couche Décision" alias={model} unsaved={model !== savedInstinct} revision={state.revision} onSignedOut={onSignedOut} />
+  )
   const variantsOf = (alias: string) => Object.keys(state.models.find((model) => model.alias === alias)?.variants ?? {})
   // A model its provider no longer announces fails at its next call even though the catalogue still declares it.
   const goneProblem = (alias: string) => {
@@ -150,6 +163,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
         note={<>
           {unavailable(layer.model)}
           {variantReason(layer)}
+          {role === "instinct" && instinctTest(layer.model)}
           <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer la couche ${roleLabel(role)}`} data-action="remove-layer"
             onClick={() => replaceLayers(layers.filter((_, at) => at !== index))}>
             <TrashIcon aria-hidden />
@@ -203,28 +217,38 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
       </Group>
 
       <Group title="Décision" help="Les choix rapides des flows de décision (moins d’une seconde). Facultatif." data-section="admin-layers">
-        {layerRow("instinct", "Couche Décision (SystemOne)", "Le modèle typé de la décision des permissions ; elle n’est jamais un modèle de conversation.")}
+        {layerRow("instinct", "Couche Décision (SystemOne)", "Juge les permissions et les petits choix pendant vos conversations ; elle n’est jamais un modèle de conversation.")}
         <Row data-section="admin-workflow-decision" what={<label htmlFor="admin-workflow-decision">Modèle de décision des workflows</label>}
-          sub={<>Pour les étapes <code className="font-mono">decide</code> des workflows. Indépendant de la couche Décision (<code className="font-mono">instinct</code>), qui règle les permissions.</>}
+          sub={<>Répond aux étapes <code className="font-mono">decide</code> des nouveaux workflows qui ne nomment aucun modèle.</>}
           pick={
             <select id="admin-workflow-decision" className={SELECT} value={workflowDecision} onChange={(event) => replaceWorkflowDecision(event.target.value)}>
-              <option value="">Par défaut ({state.workflow_decision_default})</option>
+              <option value="">Par défaut ({state.workflow_decision_default}{defaultAvailable ? "" : ", indisponible"})</option>
               {workflowDecision && !decisionAliases.includes(workflowDecision) && <option value={workflowDecision}>{workflowDecision} (indisponible)</option>}
               {decisionAliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
             </select>
           }
-          bad={workflowDecision !== "" && problemOf(workflowDecision) !== null}
-          note={workflowDecision === ""
-            ? <span data-workflow-decision-default>Défaut intégré : {state.workflow_decision_default}</span>
-            : <>{unavailable(workflowDecision)}</>} />
+          bad={workflowDecision === "" ? !defaultAvailable : problemOf(workflowDecision) !== null}
+          note={<>
+            {workflowDecision !== "" ? unavailable(workflowDecision) : (
+              <span data-workflow-decision-default>
+                {defaultAvailable
+                  ? `Défaut intégré : ${state.workflow_decision_default}`
+                  : `Le défaut intégré ${state.workflow_decision_default} n’est pas disponible dans votre catalogue : les propositions de workflow dont une étape decide ne nomme aucun modèle seront refusées tant que vous n’en choisissez pas un.`}
+              </span>
+            )}
+            <DecisionTest label="le modèle de décision des workflows" alias={workflowDecision || state.workflow_decision_default}
+              unsaved={workflowDecision !== (state.workflow_decision ?? "")} disabled={workflowDecision === "" && !defaultAvailable}
+              revision={state.revision} onSignedOut={onSignedOut} />
+          </>} />
         <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground" data-section="admin-decision-help">
           Seuls les modèles activés dont le type d’API est « Décision » sont proposés ici.{" "}
           <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline" onClick={goModels}>Choisir le type d’un modèle</button>
         </p>
         <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground">
-          S’applique aux nouvelles versions de workflow dont l’étape <code className="font-mono">decide</code> ne nomme aucun modèle ; les
-          versions approuvées gardent le leur.
+          Les versions approuvées gardent le leur.
         </p>
+        <DecisionUses state={state} busy={busy} onReplace={onReplace} goRoles={goRoles} />
+        <DeclareDecision state={state} busy={busy} blocked={declareBlocked} onDeclare={declareDecision} goModels={goModels} />
       </Group>
 
       <Group title="Code" help="Pour les personas qui écrivent du code." data-section="admin-layer-code">

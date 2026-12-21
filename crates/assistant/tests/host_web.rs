@@ -230,6 +230,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/admin/models/{alias}/replace", Class::Owner),
         (
             "POST",
+            "/api/v1/admin/models/{alias}/decision-test",
+            Class::Owner,
+        ),
+        (
+            "POST",
             "/api/v1/admin/models/replace/{token}/undo",
             Class::Owner,
         ),

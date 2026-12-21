@@ -12,6 +12,42 @@ mod vault_support;
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+#[test]
+fn serve_ignores_legacy_mail_configuration_and_warns() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let file = home.join("config/mail-intake.json");
+    std::fs::write(&file, b"invalid legacy configuration").unwrap();
+    let mut child = assistant(&home)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut warnings = Vec::new();
+    loop {
+        let line = lines.next().expect("server must start").unwrap();
+        if line.contains("mail-intake.json") {
+            warnings.push(line.clone());
+        }
+        if line.starts_with("assistant listening on http://") {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        warnings,
+        ["config/mail-intake.json is ignored; mail now goes through workflows"]
+    );
+    assert_eq!(
+        std::fs::read(file).unwrap(),
+        b"invalid legacy configuration"
+    );
+}
+
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");

@@ -17,8 +17,6 @@
 //!   each in its own session service; [`engine_tools`]: the Coordinator's reads of the engine
 //!   and its task creation; [`grants`]: the tool gate that checks each of their actions against
 //!   the persona's grants.
-//! - [`mail`], [`mailbox`]: the read-only mail connectors (Thunderbird over MCP, a fixture
-//!   folder).
 
 pub mod admin;
 pub mod assets;
@@ -35,10 +33,6 @@ pub mod grants;
 pub mod health;
 pub mod host;
 pub mod introspection;
-pub mod mail;
-pub mod mail_filter;
-pub mod mail_intake;
-pub mod mailbox;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;

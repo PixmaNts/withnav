@@ -289,7 +289,10 @@ impl App {
         {
             Ok(mails) => mails,
             Err(error) => {
-                let kind = if matches!(error.error, assistant::mail::MailError::Configuration) {
+                let kind = if matches!(
+                    error.error,
+                    assistant_poc_mail::mail::MailError::Configuration
+                ) {
                     ErrorKind::Unavailable
                 } else {
                     ErrorKind::BadGateway
@@ -391,7 +394,7 @@ impl App {
                 ));
             }
             Err(FetchError::Read(error)) => {
-                let kind = if matches!(error, assistant::mail::MailError::Configuration) {
+                let kind = if matches!(error, assistant_poc_mail::mail::MailError::Configuration) {
                     ErrorKind::Unavailable
                 } else {
                     ErrorKind::BadGateway

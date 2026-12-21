@@ -21,7 +21,6 @@ mod conversations;
 mod events;
 mod handlers;
 mod limit;
-mod mail_intake;
 mod missions;
 mod page;
 mod pause;
@@ -148,13 +147,6 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/notices", Class::Read),
     route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
-    route("GET", "/api/v1/mail/intake", Class::Owner),
-    route("GET", "/api/v1/mail/quarantine", Class::Owner),
-    route(
-        "POST",
-        "/api/v1/mail/quarantine/{ref}/dismiss",
-        Class::Owner,
-    ),
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
@@ -273,8 +265,6 @@ pub struct HostState {
     /// The automatic-task loop's running turns, so a stopping host stops them before its
     /// personas close and leaves their tasks for the next start's recovery.
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
-    /// The inbound mail intake `serve` runs, when configured.
-    mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
@@ -315,7 +305,6 @@ impl HostState {
             conversations: None,
             owner_turns: Default::default(),
             auto_turns: Default::default(),
-            mail_intake: None,
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             previews: Arc::new(tokio::sync::Semaphore::new(1)),
             decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -334,12 +323,6 @@ impl HostState {
     /// Serve the owner's persona conversations from `conversations`.
     pub fn with_conversations(mut self, conversations: Conversations) -> Self {
         self.conversations = Some(conversations);
-        self
-    }
-
-    /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
-    pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
-        self.mail_intake = Some(info);
         self
     }
 
@@ -401,9 +384,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
         ("GET", "/api/v1/notices") => get(timers::notices),
         ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
-        ("GET", "/api/v1/mail/intake") => get(mail_intake::status),
-        ("GET", "/api/v1/mail/quarantine") => get(mail_intake::quarantine),
-        ("POST", "/api/v1/mail/quarantine/{ref}/dismiss") => post(mail_intake::dismiss),
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),

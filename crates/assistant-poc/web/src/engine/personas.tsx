@@ -22,6 +22,7 @@ import {
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
 import { DEFINITION_SAVED } from "./persona-drafts"
+import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, limitError, mcpAdds, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
@@ -412,6 +413,7 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
               onChange={(gd) => edit((d) => ({ ...d, groups: { ...d.groups, [g.id]: gd } }))} />
           ))}
           <McpCard view={view} draft={draft} invalid={invalid === "mcp"} onChange={(mcp) => edit((d) => ({ ...d, mcp }))} />
+          <WorkflowTools persona={persona} onUnauthorized={onUnauthorized} />
         </div>
       </Section>
 

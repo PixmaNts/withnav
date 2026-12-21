@@ -31,7 +31,7 @@ use std::sync::{Mutex, PoisonError};
 
 use assistant_api::web::CallableWorkflowItem;
 use assistant_engine::{Engine, EngineError, WorkflowCall};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -60,6 +60,11 @@ const MAX_NAME: usize = 64;
 const MAX_FOUND: usize = 20;
 /// The most characters of a description a search shows.
 const MAX_DESCRIPTION: usize = 100;
+
+/// What the owner reads of the two generic tools.
+const SEARCH_SUMMARY: &str =
+    "Lists the other workflows this persona may call, by id and description.";
+const CALL_SUMMARY: &str = "Calls one workflow found with workflow_search and returns its outputs.";
 
 /// Whether `name` is one of these tools: `workflow_search`, `workflow_call` or a pinned one.
 pub fn is_workflow_tool(name: &str) -> bool {
@@ -159,6 +164,69 @@ fn needs_no_change(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// The pinned workflows of `callable` with their model-facing names, in the order they are
+/// registered. The registry and the owner's view read this one function, so the name the owner
+/// sees is the name the model receives.
+fn pinned_names(callable: &[CallableWorkflowItem]) -> Vec<(&CallableWorkflowItem, String)> {
+    let mut taken = BTreeSet::new();
+    // Ids that are their own name are named first, so an id crafted to look like another's
+    // digest-suffixed name cannot take it: a workflow's tool name never depends on which other
+    // workflows are pinned, except in that one case.
+    let mut pinned: Vec<&CallableWorkflowItem> =
+        callable.iter().filter(|item| item.pinned).collect();
+    pinned.sort_by_key(|item| (!needs_no_change(&item.id), item.id.as_str()));
+    pinned
+        .into_iter()
+        .map(|item| {
+            let name = pinned_name(&item.id, &taken);
+            taken.insert(name.clone());
+            (item, name)
+        })
+        .collect()
+}
+
+/// One workflow tool of a persona as the owner reads it: what its model receives, never a right.
+#[derive(Debug, Serialize)]
+pub struct OfferedTool {
+    /// The name the model calls.
+    pub name: String,
+    /// `pinned` (one workflow as a direct tool), `search` or `call`.
+    pub kind: &'static str,
+    /// The workflow a pinned tool runs; absent for `search` and `call`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// A short description: the workflow's own for a pinned tool.
+    pub description: String,
+}
+
+/// The workflow tools a persona holding `callable` is offered, in registration order: the pinned
+/// ones, then `workflow_search` and `workflow_call`. None when it may call no
+/// workflow, as [`install`] registers none then.
+pub fn offered(callable: &[CallableWorkflowItem]) -> Vec<OfferedTool> {
+    if callable.is_empty() {
+        return Vec::new();
+    }
+    let pinned = pinned_names(callable)
+        .into_iter()
+        .map(|(item, name)| OfferedTool {
+            name,
+            kind: "pinned",
+            workflow: Some(item.id.clone()),
+            description: bounded(&item.description, MAX_DESCRIPTION),
+        });
+    let generic = [
+        (WORKFLOW_SEARCH, "search", SEARCH_SUMMARY),
+        (WORKFLOW_CALL, "call", CALL_SUMMARY),
+    ]
+    .map(|(name, kind, description)| OfferedTool {
+        name: name.to_owned(),
+        kind,
+        workflow: None,
+        description: description.to_owned(),
+    });
+    pinned.chain(generic).collect()
+}
+
 /// Installs the workflow tools `persona` holds in `session`: none unless it may call at least
 /// one workflow now; then `workflow_search` and `workflow_call`, and one tool per pinned
 /// workflow. Read when the session is built: a workflow approved later reaches the persona's
@@ -184,16 +252,7 @@ pub(crate) fn install(
         persona: persona.clone(),
         session: session.id.to_string(),
     };
-    let mut taken = BTreeSet::new();
-    // Ids that are their own name are named first, so an id crafted to look like another's
-    // digest-suffixed name cannot take it: a workflow's tool name never depends on which other
-    // workflows are pinned, except in that one case.
-    let mut pinned: Vec<&CallableWorkflowItem> =
-        callable.iter().filter(|item| item.pinned).collect();
-    pinned.sort_by_key(|item| (!needs_no_change(&item.id), item.id.as_str()));
-    for item in pinned {
-        let name = pinned_name(&item.id, &taken);
-        taken.insert(name.clone());
+    for (item, name) in pinned_names(&callable) {
         actor.registry.register(Box::new(WorkflowTool {
             caller: caller.clone(),
             name,

@@ -709,7 +709,7 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
         ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : callableContract(card.change.definition) !== undefined
-        ? `${name} est activé : contrat d’outil enregistré, l’appel direct par un persona n’est pas encore disponible ; aucune exécution automatique pour l’instant.`
+        ? `${name} est activé : contrat d’outil enregistré, les personas autorisées le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }
     return answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false } : { text: `${name} : ${cardStateFr(answered)}.`, bad: false }

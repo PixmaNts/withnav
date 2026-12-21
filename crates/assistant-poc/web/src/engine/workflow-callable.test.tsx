@@ -91,7 +91,12 @@ describe("a callable workflow contract", () => {
     expect(document.querySelector('[data-callable-input]')?.textContent).toContain("lines (liste de string, facultatif)")
     expect(document.querySelector('[data-callable-allow]')?.textContent).toContain("coordinator, budget")
     expect(document.querySelector('[data-callable-pin]')?.textContent).toContain("coordinator")
-    expect(document.querySelector('[data-callable-limits]')?.textContent).toContain("pas encore disponible")
+    // Activation exposes the workflow to the model: a pinned persona gets it as a tool, the others find it by search.
+    const limits = document.querySelector('[data-callable-limits]')?.textContent ?? ""
+    expect(limits).toContain("outil direct")
+    expect(limits).toContain("workflow_search")
+    expect(limits).toContain("Épingler ne donne aucun droit d’exécuter")
+    expect(limits).not.toContain("pas encore disponible")
     fireEvent.click(screen.getByRole("button", { name: "Activer classeur version 1" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-callable" }), "approve")
   })

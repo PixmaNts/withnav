@@ -7376,6 +7376,82 @@ async fn a_persona_with_no_callable_workflow_gets_no_workflow_search() {
     worker.abort();
 }
 
+/// `GET .../workflow-tools` with the paired browser's cookie.
+async fn workflow_tools_of(host: &Host, persona: &str) -> (StatusCode, Value) {
+    let response = host
+        .read(&format!("/api/v1/personas/{persona}/workflow-tools"))
+        .await;
+    (response.status(), json_body(response).await)
+}
+
+// Given one callable workflow allowed for Budget and Ops and pinned for Budget alone, Shopper
+//   allowed nothing
+// When the owner reads each persona's workflow tools, and the read-only bearer reads Budget's
+// Then Budget is shown the pinned tool with its workflow id and description, then the search and
+//   the call; Ops the search and the call only; Shopper none; the bearer is refused owner_only,
+//   an unserved persona is unknown, and no model request or conversation was made
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_reads_the_workflow_tools_a_persona_is_offered() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    host.approve_workflow(&callable_workflow(
+        "classeur",
+        &["budget", "ops"],
+        &["budget"],
+    ))
+    .await;
+
+    let (status, budget) = workflow_tools_of(&host, "budget").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(budget["persona"], "budget");
+    let tools = budget["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, [CLASSEUR_TOOL, "workflow_search", "workflow_call"]);
+    assert_eq!(tools[0]["kind"], "pinned");
+    assert_eq!(tools[0]["workflow"], "classeur");
+    assert_eq!(
+        tools[0]["description"],
+        "Classe un document et renvoie sa décision."
+    );
+    assert_eq!(tools[1]["kind"], "search");
+    assert_eq!(tools[2]["kind"], "call");
+    assert!(tools[1].get("workflow").is_none() && tools[2].get("workflow").is_none());
+    assert!(
+        !tools[1]["description"].as_str().unwrap().is_empty()
+            && !tools[2]["description"].as_str().unwrap().is_empty()
+    );
+
+    let (status, ops) = workflow_tools_of(&host, "ops").await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = ops["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["workflow_search", "workflow_call"]);
+
+    let (status, shopper) = workflow_tools_of(&host, "shopper").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shopper, json!({"persona": "shopper", "tools": []}));
+
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host
+        .send(
+            "GET",
+            "/api/v1/personas/budget/workflow-tools",
+            "",
+            &[("authorization", &bearer)],
+        )
+        .await;
+    assert_problem(refused, StatusCode::FORBIDDEN, "owner_only").await;
+    for persona in ["coordinator", "assistant", "Budget", "%20"] {
+        let (status, _) = workflow_tools_of(&host, persona).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{persona}");
+    }
+    assert!(support::model_requests(&host.provider).await.is_empty());
+    worker.abort();
+}
+
 // Given a callable workflow allowed and pinned for Budget, with the owner's allow rule on its
 //   tool, and an owner's task assigned to Budget that asks for the call
 // When the owner starts the task, so Budget's turn runs with nobody there to answer a question

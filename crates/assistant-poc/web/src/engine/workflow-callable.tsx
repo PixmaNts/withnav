@@ -1,7 +1,7 @@
 import { callableCheck, callableContract, type CallableContract, type EngineCard } from "./api"
 
-/** What activating a callable contract does today, and what it does not do yet. */
-export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisées. L’appel direct d’un workflow par un persona n’est pas encore disponible : aucun outil n’est exposé au modèle et ce contrat ne déclenche aucune exécution. Épingler ne donne aucun droit d’exécuter le workflow."
+/** What activating a callable contract does for the model, and what it does not grant. */
+export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisées. Dès leur prochaine conversation, une persona épinglée reçoit ce workflow comme outil direct ; une autre persona autorisée le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
 
 type PersonaChanges = { allowAdded: string[]; allowRemoved: string[]; pinAdded: string[]; pinRemoved: string[] }
 

@@ -86,6 +86,7 @@ const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissi
 const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
 const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
+const WORKFLOW_TOOLS: &str = "/api/v1/personas/{persona}/workflow-tools";
 const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
@@ -175,6 +176,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+    route("GET", WORKFLOW_TOOLS, Class::Owner),
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
     route("GET", DEFINITION, Class::Owner),
     route("PUT", DEFINITION, Class::Owner),
@@ -401,6 +403,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
+        ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
         ("GET", DEFINITION) => get(persona_definition::get),
         ("PUT", DEFINITION) => put(persona_definition::put),

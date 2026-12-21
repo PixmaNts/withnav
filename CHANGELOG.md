@@ -6,6 +6,16 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-21
+
+Dependency updates only: nav, the assistant and the extension behave as before.
+
+### Changed
+
+- Rust dependencies: rmcp 3.12, htmd 0.8, evalexpr 14, nix 0.32, and minor and patch updates.
+- Web page and VS Code extension dependencies: minor and patch updates.
+- GitHub Actions used by the CI, documentation and release workflows: minor and patch updates.
+
 ## [0.10.0] - 2026-12-21
 
 First release of **WithNav Assistant**, a self-hosted personal assistant built on nav's harness,

@@ -790,13 +790,18 @@ describe("Rôles", () => {
     await open({ ...STATE, workflow_decision: null, workflow_decision_default: "systemone/built-in" })
     const field = screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement
     expect([...field.options].map((option) => option.value)).toEqual(["", JEV_ALIAS])
-    expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in)")
-    expect(document.querySelector("[data-workflow-decision-default]")!.textContent).toBe("Défaut intégré : systemone/built-in")
+    expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in, indisponible)")
     expect(screen.getByText(/versions approuvées gardent le leur/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect("workflow_decision" in documentOf()).toBe(false)
+  })
+
+  it("names an available built-in decision model plainly", async () => {
+    await open({ ...STATE, workflow_decision: null, workflow_decision_default: JEV_ALIAS })
+    expect((screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement).options[0].textContent).toBe(`Par défaut (${JEV_ALIAS})`)
+    expect(document.querySelector("[data-workflow-decision-default]")!.textContent).toBe(`Défaut intégré : ${JEV_ALIAS}`)
   })
 
   it("sends the workflow decision model the owner chose, and shows the stored one", async () => {

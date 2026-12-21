@@ -3,7 +3,7 @@ import { PlusIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { FieldError } from "./parts"
+import { FoldSummary, FieldError } from "./parts"
 
 type Variants = Record<string, Record<string, unknown>>
 
@@ -111,7 +111,7 @@ export function VariantsEditor({ variants = {}, generated, usersOf, onChange }: 
             <datalist id="variant-efforts">{["minimal", "low", "medium", "high"].map((effort) => <option key={effort} value={effort} />)}</datalist>
           </Field>
           <details open={editing.json ? true : undefined}>
-            <summary className="inline-flex min-h-7 items-center text-sm font-medium pointer-coarse:min-h-11">Réglages avancés</summary>
+            <FoldSummary>Réglages avancés</FoldSummary>
             <Field className="pt-2">
               <FieldLabel htmlFor="variant-json">Autres réglages (JSON)</FieldLabel>
               <textarea id="variant-json" rows={5} spellCheck={false} value={editing.json}

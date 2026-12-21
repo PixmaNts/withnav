@@ -198,6 +198,34 @@ pub struct AdminDiscoveredModel {
     pub declared: bool,
 }
 
+/// Why a decision test did not get the known answer. The provider's own words are never carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionTestReason {
+    UnknownAlias,
+    NotDecisionModel,
+    /// The model or its connection is switched off.
+    Disabled,
+    NoKey,
+    Timeout,
+    /// The answer does not have the form of a decision.
+    InvalidAnswer,
+    /// A well-formed answer that is not the known one, `unsure` included.
+    WrongAnswer,
+    ProviderUnavailable,
+}
+
+/// The result of asking one saved decision model the fixed test question.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminDecisionTest {
+    pub alias: String,
+    pub ok: bool,
+    /// Milliseconds the call took; `0` when nothing was sent.
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DecisionTestReason>,
+}
+
 /// The result of testing one connection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminConnectionTest {

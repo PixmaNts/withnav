@@ -12,8 +12,8 @@
 //! making a missing key impossible to diagnose.
 
 use assistant_api::admin::{
-    AdminAssignmentsRequest, AdminCatalogueRequest, AdminKeyRequest, AdminKeyStored,
-    AdminSecretRequest, AdminSecrets, AdminState,
+    AdminAssignmentsRequest, AdminCatalogueRequest, AdminDecisionTest, AdminKeyRequest,
+    AdminKeyStored, AdminSecretRequest, AdminSecrets, AdminState, DecisionTestReason,
 };
 use assistant_engine::{AdminKeyOutcome, AdminWrite};
 use axum::Json;
@@ -474,6 +474,52 @@ pub(super) async fn test(
             problem::internal()
         }
     }
+}
+
+/// How long a decision test waits for the provider.
+const DECISION_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `POST /api/v1/admin/models/{alias}/decision-test`: ask one saved decision model the fixed
+/// synthetic question, nothing stored. One test at a time: each one may be billed.
+pub(super) async fn decision_test(
+    State(state): State<HostState>,
+    alias: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(alias)) = alias else {
+        return problem::not_found();
+    };
+    let Some(config_dir) = state.config_dir.clone() else {
+        return unavailable();
+    };
+    let Ok(_running) = state.decision_tests.try_acquire() else {
+        return problem::problem(StatusCode::CONFLICT, "test_running", vec![]);
+    };
+    let admin = match state.engine.admin_state() {
+        Ok(admin) => admin,
+        Err(_) => return problem::internal(),
+    };
+    let refused = match admin.models.iter().find(|model| model.alias == alias) {
+        None => Some(DecisionTestReason::UnknownAlias),
+        Some(model) if model.api != "systemone" => Some(DecisionTestReason::NotDecisionModel),
+        Some(model) if !model.enabled || !model.provider_enabled => {
+            Some(DecisionTestReason::Disabled)
+        }
+        Some(_) => None,
+    };
+    let (reason, elapsed) = match refused {
+        Some(reason) => (Some(reason), std::time::Duration::ZERO),
+        None => {
+            crate::decision_models::test_saved_model(config_dir, &alias, DECISION_TEST_TIMEOUT)
+                .await
+        }
+    };
+    Json(AdminDecisionTest {
+        alias,
+        ok: reason.is_none(),
+        elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        reason,
+    })
+    .into_response()
 }
 
 /// `GET /api/v1/admin/models/usage?alias=gateway/id`: what would break if the model were removed.

@@ -788,6 +788,41 @@ async fn discovery_and_a_connection_test_report_without_storing() {
     );
 }
 
+// Given a declared model its provider answers for but never lists, and one it used to list
+// When the listing is refreshed several times
+// Then only the one that was listed is gone, for as long as it stays absent
+#[tokio::test]
+async fn only_a_model_that_was_once_announced_can_be_gone() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    engine.store_admin_key("omniroute", "sk-value").unwrap();
+    let gone = |engine: &Engine| {
+        let state = engine.admin_state().unwrap();
+        state
+            .gone_models
+            .into_iter()
+            .map(|model| model.model)
+            .collect::<Vec<_>>()
+    };
+    admin.announcing("omniroute", vec![announced("combo/other")]);
+    engine.discover_models("omniroute").await.unwrap();
+    assert!(gone(&engine).is_empty(), "never announced is not gone");
+
+    admin.announcing("omniroute", vec![announced("combo/claude-opus-5-5")]);
+    engine.discover_models("omniroute").await.unwrap();
+    admin.announcing("omniroute", vec![announced("combo/other")]);
+    for _ in 0..3 {
+        engine.discover_models("omniroute").await.unwrap();
+        assert_eq!(gone(&engine), ["combo/claude-opus-5-5"]);
+    }
+    admin.announcing("omniroute", vec![announced("combo/claude-opus-5-5")]);
+    engine.discover_models("omniroute").await.unwrap();
+    assert!(gone(&engine).is_empty(), "it came back");
+}
+
 fn announced(id: &str) -> crate::ports::admin::AnnouncedModel {
     crate::ports::admin::AnnouncedModel {
         id: id.into(),

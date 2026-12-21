@@ -1947,3 +1947,204 @@ async fn a_locked_vault_refuses_secret_writes_with_409_and_reports_its_state() {
     assert_eq!(body(refused).await["code"], json!("vault_locked"));
     assert!(assistant::secrets::get(&config, "gateway_token").is_err());
 }
+
+fn decision_test_path(alias: &str) -> String {
+    format!(
+        "/api/v1/admin/models/{}/decision-test",
+        alias.replace('/', "%2F")
+    )
+}
+
+/// A home with a stored key and a scripted System One endpoint answering `choice`.
+async fn decision_home(provider: &MockServer, key: bool) -> (Home, String) {
+    let home = Home::new(&provider.uri()).await;
+    let cookie = home.cookie().await;
+    if key {
+        let stored = home
+            .owner(
+                &cookie,
+                "POST",
+                "/api/v1/admin/providers/local/key",
+                Some(json!({"api_key": "sk-decision-test-secret"})),
+            )
+            .await;
+        assert_eq!(stored.status(), StatusCode::OK);
+    }
+    (home, cookie)
+}
+
+fn decision_answer(choice: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"answers": {"decision": {
+        "type": "choice", "choice": choice,
+        "probabilities": {"yes": 0.9, "no": 0.05, "unsure": 0.05}, "confidence": 0.9
+    }}}))
+}
+
+async fn decision_test(home: &Home, cookie: &str, alias: &str) -> Value {
+    let response = home
+        .owner(cookie, "POST", &decision_test_path(alias), None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = body(response).await;
+    let text = answer.to_string();
+    assert!(!text.contains("sk-decision-test-secret"), "{text}");
+    assert!(!text.contains("PROVIDER-RAW-TEXT"), "{text}");
+    assert_eq!(answer["alias"], alias);
+    assert!(answer["elapsed_ms"].is_u64(), "{text}");
+    answer
+}
+
+#[tokio::test]
+async fn a_saved_decision_model_is_tested_with_one_fixed_question() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/systemone"))
+        .respond_with(decision_answer("yes"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let (home, cookie) = decision_home(&provider, true).await;
+    let answer = decision_test(&home, &cookie, DECISION).await;
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer.get("reason"), None);
+    let sent: Value =
+        serde_json::from_slice(&provider.received_requests().await.unwrap()[0].body).unwrap();
+    assert_eq!(sent["model"], "openrouter/typesafe/jev-1.14");
+    assert_eq!(sent["state"], "{}");
+}
+
+#[tokio::test]
+async fn a_decision_test_names_why_it_failed_without_the_providers_words() {
+    for (template, reason) in [
+        (decision_answer("no"), "wrong_answer"),
+        (decision_answer("unsure"), "wrong_answer"),
+        (
+            ResponseTemplate::new(200).set_body_string("PROVIDER-RAW-TEXT"),
+            "invalid_answer",
+        ),
+        (
+            ResponseTemplate::new(500).set_body_string("PROVIDER-RAW-TEXT"),
+            "provider_unavailable",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_string("PROVIDER-RAW-TEXT"),
+            "provider_unavailable",
+        ),
+    ] {
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/systemone"))
+            .respond_with(template)
+            .mount(&provider)
+            .await;
+        let (home, cookie) = decision_home(&provider, true).await;
+        let answer = decision_test(&home, &cookie, DECISION).await;
+        assert_eq!(answer["ok"], false, "{reason}");
+        assert_eq!(answer["reason"], reason);
+    }
+}
+
+#[tokio::test]
+async fn a_decision_test_that_cannot_be_sent_calls_nothing() {
+    let provider = MockServer::start().await;
+    let (home, cookie) = decision_home(&provider, false).await;
+    for (alias, reason) in [
+        ("local/absent", "unknown_alias"),
+        ("local/probe", "not_decision_model"),
+        (DECISION, "no_key"),
+    ] {
+        let answer = decision_test(&home, &cookie, alias).await;
+        assert_eq!(answer["ok"], false, "{alias}");
+        assert_eq!(answer["reason"], reason, "{alias}");
+    }
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let off = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": state["revision"], "catalogue": {"version": 1,
+                "providers": {"local": {"base_url": provider.uri(), "api_key_env": "ADMIN_TEST_KEY"}},
+                "models": [
+                    {"provider": "local", "model": "probe", "api": "chat"},
+                    {"provider": "local", "model": "openrouter/typesafe/jev-1.14",
+                     "api": "systemone", "enabled": false}
+                ]}})),
+        )
+        .await;
+    assert_eq!(off.status(), StatusCode::OK);
+    let answer = decision_test(&home, &cookie, DECISION).await;
+    assert_eq!(answer["reason"], "disabled");
+    assert!(provider.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_one_decision_test_runs_at_a_time_and_only_the_owner_may_ask() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/systemone"))
+        .respond_with(decision_answer("yes").set_delay(std::time::Duration::from_millis(600)))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let (home, cookie) = decision_home(&provider, true).await;
+    let target = decision_test_path(DECISION);
+    let (first, second) = tokio::join!(home.owner(&cookie, "POST", &target, None), async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        home.owner(&cookie, "POST", &target, None).await
+    });
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    assert_eq!(body(second).await["code"], "test_running");
+    // The slot is free again once the first one has answered.
+    assert_eq!(
+        decision_test(&home, &cookie, DECISION).await["ok"],
+        json!(true)
+    );
+
+    let bearer = home
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&target)
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
+}
+
+// The sentence the page shows when the built-in model is missing from the catalogue rests on this.
+#[tokio::test]
+async fn an_unavailable_default_decision_model_refuses_proposals_until_one_is_chosen() {
+    let home = Home::deciding("http://127.0.0.1:9").await;
+    let mut definition = decision_workflow("unnamed", DECISION, None);
+    definition["steps"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    let bytes = serde_json::to_vec(&definition).unwrap();
+    let refused = home.engine.propose_workflow(bytes.clone()).await;
+    let text = format!("{refused:?}");
+    assert!(text.contains("unavailable_model"), "{text}");
+
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let chosen = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({"revision": state["revision"], "assignments": {
+                "version": 1, "agents": {}, "workflow_decision": DECISION}})),
+        )
+        .await;
+    assert_eq!(chosen.status(), StatusCode::OK);
+    let accepted = home.engine.propose_workflow(bytes).await;
+    let text = format!("{accepted:?}");
+    assert!(!text.contains("unavailable_model"), "{text}");
+}

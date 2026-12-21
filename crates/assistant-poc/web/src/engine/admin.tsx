@@ -13,6 +13,7 @@ import { ModelsScreen } from "./admin/models"
 import { ReceiptBanner, ReplaceDialog, replacementRefusal, usagesOf, type Receipt } from "./admin/replace"
 import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/providers"
 import { RolesScreen } from "./admin/roles"
+import type { DecisionUse } from "./admin/decisions"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
 import { McpScreen } from "./admin/mcp"
@@ -350,6 +351,59 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     }
   }
 
+  /**
+   * Declare a decision model and assign it from Rôles: the catalogue first, then the assignment, each through its own
+   * route. The first write can succeed and the second fail, so the message says which of the two is stored.
+   */
+  const declareDecision = async (use: DecisionUse, provider: string, model: string) => {
+    if (!state || busy) return
+    if (conflict) {
+      notify({ tone: "bad", text: conflictRefusal })
+      return
+    }
+    if (catalogueDirty || assignmentsDirty) return
+    const alias = aliasFor(provider, model)
+    const what = use === "instinct" ? "la couche Décision" : "la décision des workflows"
+    const saved = state.models.map(modelDraftOf)
+    const at = saved.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
+    const declared = at >= 0 && saved[at].api === "systemone" && saved[at].enabled !== false
+    let current = state
+    let written = false
+    setBusy(true)
+    notify(null)
+    try {
+      if (!declared) {
+        const entry: ModelDraft = { ...(at >= 0 ? saved[at] : { provider, model }), api: "systemone", enabled: true }
+        const models = at >= 0 ? saved.map((other, index) => (index === at ? entry : other)) : [...saved, entry]
+        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), models), false, importConfirmed)
+        written = true
+        adopt(current, "catalogue")
+      }
+      const layers = use === "instinct" ? [...current.layers.filter((layer) => layer.role !== "instinct"), { role: "instinct", model: alias }] : current.layers
+      const workflow = use === "workflow" ? alias : current.workflow_decision ?? ""
+      adopt(await writeAssignments(current.revision, assignmentsOf(current.agents, layers, current.default_agent, workflow)), "assignments")
+      notify({ tone: "ok", text: `Enregistré : ${alias} ${written ? "est déclaré et affecté" : "est affecté"} à ${what}.` })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      const unknown = error instanceof EngineError && error.unknown
+      if (unknown || (error instanceof EngineError && error.status === 409 && error.code === "settings_changed")) await read("none")
+      if (!written) notify({ tone: "bad", text: explain(error).text })
+      else {
+        notify({
+          tone: "bad",
+          text: `Enregistré : ${alias} est déclaré comme modèle de décision. ` + (unknown
+            ? `Réponse perdue pour son affectation à ${what} : vérifiez le choix ci-dessus avant de réessayer.`
+            : `Non enregistré : son affectation à ${what} (${describe(error)}). Choisissez-le dans la liste puis « Enregistrer les rôles ».`),
+        })
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const recordTest = useCallback((id: string, result: AdminConnectionTest) => setTests((current) => ({ ...current, [id]: { result, at: Date.now() } })), [])
   const runTest = useCallback(async (id: string) => {
     setTesting((current) => ({ ...current, [id]: true }))
@@ -482,6 +536,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               state={state} agents={agents} layers={layers} defaultAgent={defaultAgent} workflowDecision={workflowDecision}
               replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent} replaceWorkflowDecision={editWorkflowDecision}
               goModels={() => go("models")}
+              busy={busy} onReplace={setReplacing} goRoles={() => go("roles")} onSignedOut={onSignedOut}
+              declareDecision={(use, provider, model) => void declareDecision(use, provider, model)}
+              declareBlocked={catalogueDirty
+                ? "Des modifications non enregistrées dans Fournisseurs ou Modèles : enregistrez-les ou annulez-les d’abord."
+                : assignmentsDirty ? "Des modifications non enregistrées dans Rôles : enregistrez-les ou annulez-les d’abord." : null}
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}

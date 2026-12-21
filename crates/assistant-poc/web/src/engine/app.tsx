@@ -4,6 +4,9 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Page, useHashHead } from "../app"
 import { Callout, H1, Loading } from "../ui"
+import { getAdmin } from "./admin-api"
+import { FirstRun } from "./admin/first-run"
+import { needsFirstRun } from "./admin/shared"
 import { EngineError, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
@@ -72,6 +75,22 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     const timer = setInterval(() => void refresh(), POLL_MS)
     return () => clearInterval(timer)
   }, [refresh, screen])
+  // Whether this home can hold a first conversation: read once when the page opens. A home that cannot gets the first-run
+  // flow instead of an empty Today or Conversation, and keeps it until the owner opens the Coordinator, even after the
+  // steps are done, so the last step is seen. A read that fails (no administration on this home) never shows it.
+  const [setup, setSetup] = useState<"checking" | "needed" | "done">("checking")
+  useEffect(() => {
+    let live = true
+    getAdmin().then(
+      (state) => { if (live) setSetup(needsFirstRun(state) ? "needed" : "done") },
+      (e: unknown) => {
+        if (!live) return
+        if (e instanceof EngineError && e.status === 401) onSignedOut()
+        else setSetup("done")
+      },
+    )
+    return () => { live = false }
+  }, [onSignedOut])
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
@@ -95,6 +114,9 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const reload = () => { void refresh() }
   const tools: Tools = { busy, refresh: reload, signOut: () => void signOut(), error: load.status === "ready" ? load.error : null }
   const side = layout.nav === "left" || layout.nav === "right"
+  if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
+  // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
+  if (setup === "needed" && screen !== "administration") return <FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} />
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
       {side

@@ -53,12 +53,12 @@ export type ProvidersProps = {
   onAdd: (draft: ProviderDraft) => void
 }
 
-const BLANK: ProviderDraft = { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }
+export const BLANK: ProviderDraft = { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }
 
-const PROTOCOL: Record<string, string> = { anthropic: "Anthropic", gemini: "Gemini" }
+export const PROTOCOL: Record<string, string> = { anthropic: "Anthropic", gemini: "Gemini" }
 
 /** The draft a preset fills in: its address and key variable, its proxy flag, and the catalogue format when it has one. `custom` stays blank. */
-function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): ProviderDraft {
+export function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): ProviderDraft {
   if (preset.id === "custom") return { ...BLANK }
   let id = preset.id
   for (let n = 2; taken.has(id); n += 1) id = `${preset.id}-${n}`

@@ -11,7 +11,7 @@ import { Banner, ConsumerLinks, EmptyState, type Notify } from "./parts"
 import { MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
 
 /** A group shows this many ids, then the rest on request: a catalogue of hundreds stays readable. */
-const GROUP_LIMIT = 20
+export const GROUP_LIMIT = 20
 
 type Listing = { data?: AdminDiscovery; failure?: string; loading: boolean }
 
@@ -52,7 +52,7 @@ function rowsOf(data: AdminDiscovery): Row[] {
 }
 
 /** What the provider announced for one id, as one muted line; nothing announced is said as such, never guessed. */
-function announcedLine(model: AdminDiscoveredModel | undefined) {
+export function announcedLine(model: AdminDiscoveredModel | undefined) {
   if (!model) return null
   const known = [
     model.context_window !== undefined ? `contexte ${thousands(model.context_window)}` : "",

@@ -2,7 +2,7 @@ import { plural } from "../../ui"
 import { EngineError } from "../api"
 import { CAPABILITIES } from "../admin-api"
 import type {
-  AdminAssignment, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
+  AdminAssignment, AdminState, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
   ProviderDraft,
 } from "../admin-api"
 
@@ -266,4 +266,27 @@ export function modelProblem(models: AdminModel[], alias: string): string | null
   if (!model.enabled) return "Modèle désactivé"
   if (!model.provider_enabled) return "Fournisseur désactivé"
   return null
+}
+
+/**
+ * A connection a conversation can reach: switched on, and either holding a credential or naming no key variable at
+ * all. A keyless local server has no credential to show, so its absence only counts against a connection that
+ * says it needs one.
+ */
+export const reachable = (provider: AdminProvider) => provider.enabled && (provider.credential !== "missing" || !provider.api_key_env)
+
+/** Whether a call to `alias` can be served as a chat turn: declared, a chat model, switched on, on a reachable connection. */
+export function servesChat(state: AdminState, alias: string): boolean {
+  const model = state.models.find((entry) => entry.alias === alias)
+  const provider = model && state.providers.find((entry) => entry.id === model.provider)
+  return model !== undefined && model.api === "chat" && model.enabled && model.provider_enabled && provider !== undefined && reachable(provider)
+}
+
+/**
+ * Whether the home still lacks what a first conversation needs: a usable chat model on the default role. Nothing else
+ * is asked: the decision layer, the other roles and the other connections are never a condition.
+ */
+export function needsFirstRun(state: AdminState): boolean {
+  const role = state.agents.find((agent) => agent.role === state.default_agent)
+  return !role || !servesChat(state, role.model)
 }

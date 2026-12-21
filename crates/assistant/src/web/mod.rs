@@ -33,6 +33,7 @@ mod serve;
 mod settings;
 mod simulation;
 mod timers;
+mod update;
 
 pub use conversations::Conversations;
 pub use serve::serve;
@@ -110,6 +111,9 @@ const ADMIN_REPLACE: &str = "/api/v1/admin/models/{alias}/replace";
 const ADMIN_REPLACE_UNDO: &str = "/api/v1/admin/models/replace/{token}/undo";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
+const ADMIN_UPDATE: &str = "/api/v1/admin/update";
+const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
+const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
@@ -178,6 +182,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
+    route("GET", ADMIN_UPDATE, Class::Owner),
+    route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
+    route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
@@ -274,6 +281,8 @@ pub struct HostState {
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
     events_limit: Arc<limit::RateLimit>,
+    /// Administration › Mises à jour: the channel, the release offered and the install.
+    updates: Arc<crate::update::check::Updater>,
 }
 
 impl HostState {
@@ -307,7 +316,14 @@ impl HostState {
             previews: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            updates: Arc::new(crate::update::check::Updater::unconfigured()),
         })
+    }
+
+    /// Serve Administration › Mises à jour from `updates`.
+    pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
+        self.updates = updates;
+        self
     }
 
     /// Serve the owner's persona conversations from `conversations`.
@@ -411,6 +427,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_REPLACE_UNDO) => post(admin::replace_undo),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),
+        ("GET", ADMIN_UPDATE) => get(update::view),
+        ("POST", ADMIN_UPDATE_INSTALL) => post(update::install),
+        ("GET", ADMIN_UPDATE_STATUS) => get(update::status),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),

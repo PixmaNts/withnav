@@ -21,6 +21,11 @@ fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
+    // The updater installs the release archive built for this binary's own target.
+    println!(
+        "cargo:rustc-env=ASSISTANT_TARGET={}",
+        std::env::var("TARGET").expect("cargo sets TARGET")
+    );
     // The shared assistant web app; its committed bundle is rebuilt by `npm run build` there.
     let source = Path::new("../assistant-poc/web/dist-single");
     println!("cargo:rerun-if-changed=../assistant-poc/web/dist-single");

@@ -123,6 +123,8 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    // Test builds never carry ASSISTANT_RELEASE_VERSION, so they identify as a dev build.
+    assert_eq!(body["release"], "dev");
     assert_eq!(
         body["engine_schema"],
         assistant_engine::latest_schema_version()
@@ -193,6 +195,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["product"], "assistant");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["release"], "dev");
     assert_eq!(report["status"], "ok");
     assert_eq!(
         report["engine_schema"],
@@ -291,4 +294,20 @@ fn assistant_health_reports_the_vault_state_and_never_a_secret() {
     assert_eq!(health(&key)["vault"]["state"], "locked:key_wrong");
     std::fs::remove_file(&key).unwrap();
     assert_eq!(health(&key)["vault"]["state"], "locked:key_missing");
+}
+
+#[test]
+fn assistant_version_names_a_dev_build_without_a_release_version() {
+    let output = Command::new(BIN)
+        .arg("--version")
+        .env_remove("ASSISTANT_HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    // The crate version keeps two dev builds apart; `(dev)` says it is no release.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        concat!("assistant ", env!("CARGO_PKG_VERSION"), " (dev)\n")
+    );
+    assert!(output.stderr.is_empty());
 }

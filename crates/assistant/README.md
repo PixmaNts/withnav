@@ -795,6 +795,70 @@ Telegram places when opted in (below: the private chat for the Coordinator, foru
 personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
 Telegram routing were removed with it.
 
+## Releases and their signature
+
+`assistant --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
+version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
+compile time), `dev` for any other build, which `--version` prints as `assistant <crate version>
+(dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
+`crates/assistant/release.pub` right after signing, so a tag signed with another key (or while the
+committed key is still the placeholder) fails instead of publishing archives every assistant would
+refuse.
+
+A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
+`assistant-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
+each with a minisign signature `.minisig` whose trusted comment is
+`version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
+verifies against the public key embedded at build time from `crates/assistant/release.pub`.
+
+- **The public key** goes in `crates/assistant/release.pub` (the `minisign.pub` that
+  `minisign -G` writes). The committed file is a placeholder: until it is replaced, every build
+  reports « no release key configured » and updates stay disabled.
+- **The secret key never enters the repository.** The owner keeps it, signs locally with
+  `scripts/sign-assistant-release.sh`, and gives the release workflow its content and password as
+  the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
+  release without them fails rather than publish an unsigned archive; manual and pull-request
+  runs build unsigned archives and never publish.
+
+### Updating from the web app
+
+Administration › **Mises à jour** shows the release offered, its changelog (the release notes),
+**Installer** and **Plus tard** (which hides the header's notice for that version only). Updates
+are offered only when all of these hold; otherwise the screen says which one does not:
+
+- a release build (never `dev`) with the owner's key in `release.pub`;
+- `serve` runs under `withnav-assistant.service` (its cgroup), not from a terminal or tmux, where
+  a release is installed and restarted by hand;
+- the unit starts `<home>/bin/current/assistant`. `install-service` writes it that way and creates
+  the launch pointer `<home>/bin/current` once, pointing at the folder of the binary that ran it;
+  an older unit is reported with the exact `install-service --force` command to run once.
+
+The host checks the GitHub Releases API of PixmaNts/withnav once a day and when the screen opens
+(answers cached six hours): stable releases only, strictly newer, never a downgrade. Installing
+starts `assistant update-apply` in a transient user unit (`systemd-run --user
+--unit=withnav-assistant-update`), because a process of the assistant's own unit dies with it at
+the restart. The helper writes each step to `data/update/status.json`, which the page follows:
+
+1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
+2. verifies the signature before extracting anything, and requires the signed trusted comment to
+   name this version, this target and this archive;
+3. extracts only `assistant` and `assistant-n1-worker` into `<home>/bin/<version>/` (an existing
+   folder is never overwritten) and switches `bin/current` to it in one rename;
+4. `systemctl --user restart withnav-assistant`, then waits up to 60 s for the health route to
+   answer from the new binary (the unit's main process must run from that folder).
+
+The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
+only. If the restart fails or the new release never answers, the helper stops the unit, points
+`bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
+when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
+database first (`engine.db.restoring`, synced) and renamed in after the migrated database and its
+WAL are moved aside as `engine.db.failed-update-<version>-<time>`, so a failed copy leaves the
+migrated database in place. It then starts the previous release, renames the failed release folder
+to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
+and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
+owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
+helper) records the update as interrupted, and the screen offers the install again.
+
 ## Administration
 
 The screen **Administration** (web app, owner only) configures the assistant without editing a file

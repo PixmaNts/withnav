@@ -6,6 +6,11 @@
 //! `$XDG_CONFIG_HOME/withnav-assistant/env` with commented variable names and no values. Every
 //! sealed `.cred` file already in the credentials folder is wired into the unit with
 //! `LoadCredentialEncrypted=`; nothing is sealed here.
+//!
+//! The unit starts the binary through the home's stable launch pointer `<home>/bin/current`, a
+//! symlink to the folder of the release to run: the updater installs a release beside the others
+//! and switches that pointer, so the unit never has to be rewritten for an update. The first
+//! install points it at the folder of the binary running the command.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -21,7 +26,8 @@ use crate::backup::{set_dir_mode, set_file_mode};
 use crate::dirs::{AssistantDirs, create_private};
 use crate::telegram;
 
-const UNIT_NAME: &str = "withnav-assistant.service";
+/// The systemd user unit `install-service` writes and the updater restarts.
+pub const UNIT_NAME: &str = "withnav-assistant.service";
 const ENV_DIR: &str = "withnav-assistant";
 const ENV_FILE: &str = "env";
 const CREDENTIALS_DIR: &str = "credentials";
@@ -96,12 +102,11 @@ pub fn install(
         }
     };
 
-    let binary =
-        std::path::absolute(std::env::current_exe().context("resolve the assistant binary path")?)?;
     let home = std::path::absolute(home)?;
+    ensure_launch_pointer(&home)?;
     let credential_names = credential_names(&dirs.config_dir);
     let unit = render_unit(
-        &binary,
+        &pointer_binary(&home),
         &home,
         &env_path,
         listen,
@@ -141,6 +146,81 @@ pub fn install(
         seal_commands,
         uncommented_env_names,
     })
+}
+
+/// The home's stable launch pointer: a symlink to the folder of the release the unit runs.
+pub fn launch_pointer(home: &Path) -> PathBuf {
+    home.join("bin").join("current")
+}
+
+/// The binary the unit starts: `assistant` in the folder [`launch_pointer`] names.
+pub fn pointer_binary(home: &Path) -> PathBuf {
+    launch_pointer(home).join("assistant")
+}
+
+/// The user unit's path under `$XDG_CONFIG_HOME` (or `~/.config`).
+///
+/// # Errors
+/// No configuration home can be resolved.
+pub fn unit_path() -> anyhow::Result<PathBuf> {
+    Ok(config_home()?.join("systemd").join("user").join(UNIT_NAME))
+}
+
+/// Whether `unit` (the unit file's text) starts this home's `serve` through its launch pointer,
+/// and the pointer exists. A unit written before the pointer existed starts a fixed binary path:
+/// switching the pointer would not change what it runs, so an update would restart the old
+/// release and report it unhealthy.
+pub fn unit_uses_pointer(home: &Path, unit: &str) -> bool {
+    let expected = format!(
+        "ExecStart={} --home {} serve ",
+        systemd_argument(&pointer_binary(home).to_string_lossy(), true),
+        systemd_argument(&home.to_string_lossy(), true)
+    );
+    let pointer_is_link = fs::symlink_metadata(launch_pointer(home))
+        .is_ok_and(|metadata| metadata.file_type().is_symlink());
+    pointer_is_link && unit.lines().any(|line| line.starts_with(&expected))
+}
+
+/// Creates `<home>/bin/current` pointing at the folder of the running binary, unless a pointer
+/// already exists: the updater owns it from then on, and replacing it here would silently move the
+/// service back to whatever binary ran `install-service`.
+fn ensure_launch_pointer(home: &Path) -> anyhow::Result<()> {
+    let pointer = launch_pointer(home);
+    match fs::symlink_metadata(&pointer) {
+        Ok(metadata) if metadata.file_type().is_symlink() => return Ok(()),
+        Ok(_) => bail!(
+            "{} exists and is not a symlink; move it aside so the launch pointer can be created",
+            pointer.display()
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("check {}", pointer.display()));
+        }
+    }
+    let binary =
+        fs::canonicalize(std::env::current_exe().context("resolve the assistant binary path")?)
+            .context("resolve the assistant binary path")?;
+    let folder = binary
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("{} has no folder", binary.display()))?;
+    let bin = home.join("bin");
+    match fs::symlink_metadata(&bin) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            bail!("{} exists and is not a directory", bin.display());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => create_private(&bin)?,
+        Err(error) => return Err(error).with_context(|| format!("check {}", bin.display())),
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder, &pointer)
+        .with_context(|| format!("create the launch pointer {}", pointer.display()))?;
+    #[cfg(not(unix))]
+    bail!(
+        "the launch pointer {} needs a Unix symlink",
+        pointer.display()
+    );
+    Ok(())
 }
 
 /// Every credential the service reads, in unit order.

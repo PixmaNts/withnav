@@ -9,6 +9,7 @@
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`service`]: write the systemd user unit and private env template.
 //! - [`health`]: engine counts, schema and quick check for the owner and the CLI.
+//! - [`update`]: the build's release identity and release signature verification.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -60,6 +61,7 @@ pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;
 pub mod telegram;
+pub mod update;
 pub mod vault;
 pub mod web;
 pub mod webhook;

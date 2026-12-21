@@ -14,7 +14,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | --- | --- | --- |
 | `GET /`, `GET /assets/*` | Public | the web app; strict Content-Security-Policy (inline scripts allowed by SHA-256 only), `Referrer-Policy: no-referrer` |
 | `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
-| `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, last_cron_admission?, telegram: {configured, chat_id_set, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
+| `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, last_cron_admission?, telegram: {configured, chat_id_set, enabled, running, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
 | `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
 | `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>"}` or `{"via": "bearer"}` |
 | `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |
@@ -29,7 +29,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked`, manually waiting or a workflow's structured wait, `404 not_found` |
 | `GET /api/v1/timers?state=active\|all` | Read | `{"timers": [TimerItem]}`, newest first, at most 200; `active` by default. TimerItem: `id`, `label`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once ended), `state` (`active`/`done`/`cancelled`), `created_by` (`{"kind":"owner"}` or `{"kind":"persona","id"}`), `conversation`? (the persona's conversation it was set in), `created_at` |
 | `POST /api/v1/timers` | Owner | `{"label", "in_minutes"?, "at"?, "every_minutes"?}`: once in `in_minutes` or at `at` (RFC 3339, within a year), repeating every `every_minutes` when given (alone: first one interval from now); minutes 1 to 527040, label 1 to 200 characters, at most 100 active timers. Created by the owner (set by the server; any other field is `400 malformed`). `201` with the TimerItem; `422 invalid` |
-| (Telegram) | — | no route: the owner's Telegram places (the private chat with the Coordinator, the topics of a forum supergroup with their personas) are a channel of `serve` itself, opted in by `config/telegram.json` (its fields, `forum.topics` and `notify` included, are described in the README, Telegram) and `ASSISTANT_TELEGRAM_BOT_TOKEN`. Each place's active conversation and the ones `/new` closed are ordinary conversations of its persona under `/api/v1/personas/<id>/conversations` |
+| (Telegram) | — | no route: the owner's Telegram places (the private chat with the Coordinator, the topics of a forum supergroup with their personas) are a channel of `serve` itself, opted in by `config/telegram.json` (written from Administration or by hand; its fields, `forum.topics` and `notify` included, are described in the README, Telegram) and `ASSISTANT_TELEGRAM_BOT_TOKEN`. Each place's active conversation and the ones `/new` closed are ordinary conversations of its persona under `/api/v1/personas/<id>/conversations` |
 | `GET /api/v1/missions?state=active\|all` | Read | `{"missions": [MissionItem]}`, newest first, at most 200; `active` by default. MissionItem: `id`, `persona`, `title`, `goal`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once done or stopped), `state` (`active`/`done`/`stopped`), `created_at`, `last_fired_at`?, `last_task`? (`{"id", "state"}`: the task of its last firing; outcome and evidence in `GET /api/v1/tasks/{id}`) |
 | `POST /api/v1/missions` | Owner | `{"persona", "goal", "title"?, "in_minutes"?, "at"?, "every_minutes"?}`: one turn of `persona` (a persona the host runs) on `goal` (1 to 4000 characters) at each deadline; timing as `POST /api/v1/timers`; `title` 1 to 200 characters, the goal's first line by default; at most 20 active missions. Scheduled by the owner (any other field is `400 malformed`). `201` with the MissionItem; `422 invalid` (diagnostic code `invalid_mission`, path the field) |
 | `POST /api/v1/missions/{id}/stop` | Owner | empty body: no further firing; a task already running goes on. `200` with the MissionItem; `409 mission_not_active` once done or stopped; `404` |
@@ -60,7 +60,18 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value |
 | `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked |
 | `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
+| `GET /api/v1/admin/mcp` | Owner | `200` with `{revision, applies: "restart", servers}`; HTTP origins only (never the path or query), a local command's whole argv (may contain confidential arguments), header and environment names with `set` markers |
+| `POST /api/v1/admin/mcp` | Owner | `{revision, id, type?, url?, headers?, command?, env?, startup_timeout_ms?, call_timeout_ms?, enabled?, confirm_command?}` creates an HTTP or stdio server; `201` with the list |
+| `PUT /api/v1/admin/mcp/{id}` | Owner | the editable fields of POST, plus `remove_headers`, `remove_env` (lists of names), `confirm_origin` and `confirm_in_use`; the transport and id cannot change, omitted fields and references are kept, a `null` timeout goes back to the default; `200` with the list |
+| `PATCH /api/v1/admin/mcp/{id}` | Owner | `{revision, enabled, confirm_in_use?, confirm_command?}`, nothing else, enables or disables a server; `200` with the list |
+| `DELETE /api/v1/admin/mcp/{id}` | Owner | `{revision, confirm_in_use?}` removes a server; `200` with the list |
 | `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "restart"` |
+| `GET /api/v1/admin/telegram` | Owner | `{revision, configured, problem, enabled, owner_user_id, chat_id, forum: {chat_id, topics: [{topic, persona}]} \| null, token: {source: "credential"\|"environment"\|"secret"\|"none", editable, stored, vault, problem}, channel_running, restart_needed, start_problem, personas: [id]}`: never the bot token; `start_problem` is why the channel did not start; `problem` is why the file on disk is refused; `503 telegram_unavailable` on a host built without the channel |
+| `PUT /api/v1/admin/telegram` | Owner | `{revision, enabled, owner_user_id, chat_id, forum}`: creates or edits `config/telegram.json`, checked as at start, written atomically and owner-only, its other fields kept; `200` with the state; `400 invalid` naming the field (a topic naming a persona this host does not run included); `409 settings_changed` on a moved revision; `409 telegram_file_invalid` when the file on disk is one the loader refuses, which is left as it is |
+| `PUT /api/v1/admin/telegram/token` | Owner | `{token}` (letters, digits, `:`, `_`, `-`, at most 200): stored as the secret `telegram_bot_token`; `200` with the state; `409 token_overridden` when the credential or the variable gives the token; `409 vault_locked`; `400 invalid`, never echoing it |
+| `DELETE /api/v1/admin/telegram/token` | Owner | forgets the stored secret: `200` with the state, `404` when none is stored, `409 vault_locked` |
+| `POST /api/v1/admin/telegram/test` | Owner | `getMe`, no message sent: `{ok, bot?, reason?}`, `reason` one of `no_token`, `token_unreadable`, `unauthorized`, `conflict`, `rate_limited`, `unreachable`, `refused` |
+| `POST /api/v1/admin/telegram/detect` | Owner | who wrote to the bot, body empty or `{code}` (1 to 12 letters and digits): `{ok, reason?, candidates: [{user_id, name, username, chat_id, chat_type, chat_title, topic, sent_code}]}` from one `getUpdates` without offset (nothing confirmed, no text returned, nothing saved; `sent_code` marks a private chat that sent exactly the code; relayed messages are ignored; names are stripped of control and format characters and cut at 64); `409 channel_running` while this process polls |
 | `GET /api/v1/admin/update` | Owner | `{current, channel, latest, available, checked_at, error}`: `channel` is `{"state": "enabled"}` or `{"state": "disabled", "reason", "detail", "command"?}` with `reason` `dev_build` (a build outside the release workflow), `no_release_key` (`release.pub` is the placeholder), `not_under_service` (not running under `withnav-assistant.service`: install and restart by hand) or `service_outdated` (the unit does not start `<home>/bin/current/assistant`; `command` is the one-time reinstall). Only an enabled channel asks the GitHub Releases API: `latest` is `{version, notes, published_at, size}` of the newest stable release strictly newer than `current` with an archive and its `.minisig` for this target, `available` whether there is one. Answers are kept six hours (a failure five minutes, reported in `error`, never fatal); a `refresh=1` query parameter (among others) asks again. The API and the downloads are HTTPS only |
 | `POST /api/v1/admin/update/install` | Owner | body exactly `{"version"}`, the release offered: `202` with the first status (`{"step": "download", "version", "from"}`) once the detached helper runs in its own transient user unit `withnav-assistant-update`; `409 update_unavailable` when the channel is disabled, `409 update_not_offered` for any other version, `409 update_running` while the helper unit `withnav-assistant-update` is active (installs are serialised, and a refused start never overwrites a running helper's status), `503 update_launch_failed` (with the reason, recorded as `failed`) when the helper cannot start |
 | `GET /api/v1/admin/update/status` | Owner | `{"step": "idle"}`, or `{step, version, from, updated_at, failed_step?, reason?, restored?}` with `step` one of `download`, `signature`, `install`, `restart`, `health`, `done`, `failed`; for `failed`, `restored` is `{pointer, database, previous_running}` (what the rollback put back) and `pointer` where `bin/current` really points; `stale: true` marks an in-progress step whose helper unit is no longer active (the install is offered again). A host that starts on such a status records it as `failed` with `reason` `interrupted: …`. Read from `data/update/status.json` (folder 0700), so the restarted host serves it too |
@@ -112,6 +123,46 @@ Every route has one class; any other method or path answers `404 not_found`, nev
   64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
   cookie are no credential there, and that token opens no other route. Its own budget of 120
   requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
+
+### MCP servers
+
+MCP mutations replace `config/persona-mcp.json` atomically (mode 0600, indented JSON) once the
+runtime loader accepts the result; nothing is written on a refusal. Header and environment values
+are `{env:NAME}` or `{secret:NAME}` references; one written here is a single reference, optionally
+after `Bearer`, `Basic` or `Token` and one space, while a hand-written value that mixes text and a
+reference is kept. A variable that changes how a program is found or loaded (`PATH`, `LD_*`, `DYLD_*`,
+`NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV` and the like) is refused; one written by hand is listed and can
+be removed, and while it stays the command and its variables cannot be edited. A new value replaces the header of that name whatever
+its case; a name both set and removed, or stated twice, and an unknown name to remove are refused.
+
+- `400 malformed`: not this body, over 64 KiB, or a field that does not apply to the transport or method.
+- `400 mcp_invalid`, `409 mcp_unreadable` (the file on disk, never rewritten): `errors[0].code` is the
+  reason: `not_json`, `server_id`, `url`, `command`, `literal_value`, `reference`, `secret_missing`,
+  `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name`,
+  `value_form`, `loader_name`, `loader_name_kept`, `secret_invalid` or
+  `declaration`; for a file that cannot be read at all, `mcp_unreadable`. No value is repeated.
+- `409 mcp_changed` (stale revision), `409 mcp_exists` (duplicate id), `404` (no such server),
+  `409 mcp_linked` (the file is a symbolic link, which is never replaced).
+- `409 mcp_confirm_command`: creating a command server, changing its argv or its environment, enabled
+  or not, and enabling it need `confirm_command: true`. The argv is run without a shell, with the
+  assistant's rights.
+- `409 mcp_origin_changed`: stored headers would go to another origin; `confirm_origin: true`.
+- `409 mcp_in_use`: removing or disabling a server that a persona is granted or a workflow's active
+  version calls needs `confirm_in_use: true`. `errors` holds one entry per user, `code` `persona` or
+  `workflow` and `message` its id, and one of code `incomplete` when the persona definitions could not
+  all be read: the confirmation is then needed even with no known user.
+
+A server whose secret reference cannot be resolved now carries `unresolved: {code, secret}` (`code`
+`secret_missing`, `secret_unreadable` or `secret_invalid`; `null` otherwise). A start refuses the file
+until it is corrected, whether the server is enabled or not. That server can be disabled (`PATCH`) or
+removed as it is; every other write needs all references to resolve, and its refusal's
+`errors[0].path` is `/<server id>` of the one at fault.
+
+The file is compared with what was read just before it is replaced, and a file that appeared meanwhile
+is never replaced; a hand edit made in the instant between that comparison and the rename is lost.
+
+Running personas get the change at the next start of the assistant. The persona editor lists the tools
+of every enabled server from the current file, so an enabled command can run before that restart.
 
 The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
 `http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is

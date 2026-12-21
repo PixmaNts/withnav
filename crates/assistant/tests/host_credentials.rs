@@ -13,6 +13,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "support/vault.rs"]
+mod vault_support;
+
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN_CREDENTIAL: &str = "credential-host-token-0123456789abcdef";
 const TOKEN_ENV: &str = "environment-host-token-0123456789abcdef";
@@ -512,4 +515,84 @@ fn serving_without_a_token_names_both_sources() {
         String::from_utf8(output.stderr).unwrap(),
         "error: the host-token credential or ASSISTANT_TOKEN must be set before serving\n"
     );
+}
+
+/// Pairs a browser with the served home and reads the Telegram setup it is shown.
+fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> Value {
+    let paired = assistant(home, scratch)
+        .args(["pair", "--url", &format!("http://{address}")])
+        .output()
+        .unwrap();
+    let link = String::from_utf8(paired.stdout).unwrap();
+    let code = link.lines().next().unwrap().split("#pair=").nth(1).unwrap();
+    let body = json!({ "code": code }).to_string();
+    let exchanged = http(
+        address,
+        &format!(
+            "POST /api/v1/pair/exchange HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Assistant-Request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    let cookie = exchanged
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|line| line.split(';').next())
+        .expect("a session cookie");
+    let response = http(
+        address,
+        &format!(
+            "GET /api/v1/admin/telegram HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+// Given an opted-in config, a stored token and blank values where the service gives the token
+// When `serve` starts
+// Then the stored token is the one in use, a blank credential still hides the environment
+//   variable, and both the setup page and health say the channel runs until the host stops
+#[test]
+fn blank_token_values_leave_the_stored_one_and_serve_reports_the_channel_running() {
+    for blank_credential in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let scratch = root.path().join("scratch");
+        let config = home.join("config");
+        let key = root.path().join("vault.key");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("telegram.json"),
+            json!({"owner_user_id": 7, "chat_id": 7}).to_string(),
+        )
+        .unwrap();
+        vault_support::install_key(&config, &key, 0x21);
+        assistant::secrets::set(&config, "telegram_bot_token", "123456:stored").unwrap();
+
+        let mut command = assistant(&home, &scratch);
+        command
+            .env("ASSISTANT_TOKEN", TOKEN_ENV)
+            .env(assistant::vault::KEY_FILE_ENV, &key)
+            // Nothing answers there: the channel runs and retries.
+            .env("ASSISTANT_TELEGRAM_API", "http://127.0.0.1:1");
+        if blank_credential {
+            let credentials = root.path().join("credentials");
+            write_credential(&credentials, "telegram-bot-token", b" \n");
+            command
+                .env(assistant::vault::CREDENTIALS_ENV, &credentials)
+                .env("ASSISTANT_TELEGRAM_BOT_TOKEN", "654321:environment");
+        } else {
+            command.env("ASSISTANT_TELEGRAM_BOT_TOKEN", "   ");
+        }
+        let (mut child, address, received, pre) = start_serve(command);
+        let state = telegram_setup(&home, &scratch, address);
+        assert_eq!(state["token"]["source"], "secret", "{state} {pre:?}");
+        assert_eq!(state["channel_running"], true, "{state} {pre:?}");
+        assert_eq!(state["start_problem"], Value::Null);
+        let health = health_detail(address, TOKEN_ENV);
+        assert!(health.contains("\"running\":true"), "{health}");
+        stop(&mut child, received, pre);
+        let detail =
+            assistant::health::detail(&home.join("data/engine.db"), &config, &home.join("data"), 0);
+        assert!(!detail.telegram.running);
+    }
 }

@@ -21,6 +21,37 @@ pub struct AgentRequest {
     pub timeout: Duration,
 }
 
+/// A sessionless workflow step whose approved tool list is its capability grant.
+pub struct BoundedAgentRequest {
+    pub turn: AgentRequest,
+    pub run_id: String,
+    pub step_id: String,
+    pub tools: Vec<String>,
+    pub max_turns: usize,
+    pub observer: std::sync::Arc<dyn AgentCallObserver>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentCallOutcome {
+    Ok,
+    Error,
+    Denied,
+    Interrupted,
+}
+
+pub type CallRecord<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
+/// Records each call under the run claim. A false result stops the turn.
+pub trait AgentCallObserver: Send + Sync {
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    fn settled<'a>(
+        &'a self,
+        id: &'a str,
+        tool: &'a str,
+        outcome: AgentCallOutcome,
+    ) -> CallRecord<'a>;
+}
+
 /// Why a turn gave no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentFailure {
@@ -44,4 +75,8 @@ pub trait PersonaAgents: Send + Sync {
 
     /// Runs one turn; the answer is finished, not blank and within the request's bounds.
     fn run(&self, request: AgentRequest) -> AgentFuture<'_>;
+
+    fn run_bounded(&self, _request: BoundedAgentRequest) -> AgentFuture<'_> {
+        Box::pin(async { Err(AgentFailure::Unavailable) })
+    }
 }

@@ -7449,6 +7449,124 @@ async fn one_shot_model() -> MockServer {
 
 const ONE_SHOT_GOAL: &str = "Name the item the data asks about, in one word. GOAL-MARKER";
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_turn_restricts_requests_and_awaits_the_dispatch_record() {
+    use assistant_engine::ports::agents::{
+        AgentCallObserver, AgentCallOutcome, AgentRequest, BoundedAgentRequest, CallRecord,
+    };
+    use withnav_harness::session::OneShotError;
+
+    struct Observer {
+        allow: bool,
+        events: std::sync::Mutex<Vec<String>>,
+    }
+    impl AgentCallObserver for Observer {
+        fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
+            Box::pin(async move {
+                self.events.lock().unwrap().push(format!("{id}:{tool}"));
+                self.allow
+            })
+        }
+
+        fn settled<'a>(
+            &'a self,
+            id: &'a str,
+            tool: &'a str,
+            outcome: AgentCallOutcome,
+        ) -> CallRecord<'a> {
+            Box::pin(async move {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("{id}:{tool}:{outcome:?}"));
+                true
+            })
+        }
+    }
+
+    for allow in [true, false] {
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body = String::from_utf8_lossy(&request.body);
+                if body.contains("remaining: 3") {
+                    support::call_tool("write", &json!({"path":"unlisted.txt","content":"bad"}))
+                } else {
+                    support::call_tool("read", &json!({"path":"input.txt"}))
+                }
+            })
+            .mount(&provider)
+            .await;
+        let host = Host::build(provider, None, &[], false).await;
+        let root = host.personas.workspace(Persona::Shopper);
+        std::fs::write(root.join("input.txt"), "fixture contents").unwrap();
+        let before = host.conversation_count("shopper").await;
+        let observer = Arc::new(Observer {
+            allow,
+            events: Default::default(),
+        });
+        let result = host
+            .personas
+            .bounded_turn(
+                BoundedAgentRequest {
+                    turn: AgentRequest {
+                        persona: "shopper".into(),
+                        goal: ONE_SHOT_GOAL.into(),
+                        data: "{}".into(),
+                        max_output_tokens: 50,
+                        max_answer_bytes: 100,
+                        timeout: Duration::from_secs(10),
+                    },
+                    run_id: "run".into(),
+                    step_id: "step".into(),
+                    tools: vec!["read".into()],
+                    max_turns: 3,
+                    observer: observer.clone(),
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+        let requests = one_shot_requests(&host.provider).await;
+        assert_eq!(requests.len(), if allow { 3 } else { 2 });
+        for (index, request) in requests.iter().enumerate() {
+            let body = request.to_string();
+            assert!(body.contains(&format!(
+                "Model requests remaining: {} (including this one)",
+                3 - index
+            )));
+            let tools: Vec<_> = request["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|tool| tool["function"]["name"].as_str().unwrap())
+                .collect();
+            if index == 2 {
+                assert!(tools.is_empty());
+                assert!(body.contains("An answer is required now."));
+                assert!(body.contains("fixture contents"));
+            } else {
+                assert_eq!(tools, ["read"]);
+            }
+        }
+        assert_eq!(
+            result,
+            Err(if allow {
+                OneShotError::TurnLimitReached
+            } else {
+                OneShotError::CallNotRecorded
+            })
+        );
+        let events = observer.events.lock().unwrap().clone();
+        assert_eq!(events.len(), if allow { 2 } else { 1 });
+        assert!(events[0].ends_with(":read"));
+        if allow {
+            assert_eq!(events[1], format!("{}:Ok", events[0]));
+        }
+        assert!(!root.join("unlisted.txt").exists());
+        assert_eq!(host.conversation_count("shopper").await, before);
+    }
+}
+
 fn one_shot_limits() -> assistant::persona_host::OneShotLimits {
     assistant::persona_host::OneShotLimits {
         max_output_tokens: 50,

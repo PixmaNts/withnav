@@ -29,16 +29,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistant_engine::ports::agents::{AgentCallObserver, AgentCallOutcome, BoundedAgentRequest};
 use assistant_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
-use withnav_harness::agent::host::HostComposition;
+use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposition};
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{
-    OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId, StartedSession,
+    BoundedTurn, OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId,
+    StartedSession,
 };
+use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
@@ -49,6 +52,27 @@ use crate::personas::{Persona, Roster};
 /// The harness source the owner's authenticated words carry. The harness knows no Telegram
 /// source; the channel itself is recorded on the stored message, not in the session.
 const OWNER_SOURCE: &str = "user:http";
+
+struct WorkflowObserver<'a>(&'a dyn AgentCallObserver);
+
+impl BoundedCallObserver for WorkflowObserver<'_> {
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
+        self.0.dispatched(id, tool)
+    }
+
+    fn settled<'a>(&'a self, id: &'a str, tool: &'a str, status: ToolStatus) -> CallRecord<'a> {
+        self.0.settled(
+            id,
+            tool,
+            match status {
+                ToolStatus::Ok => AgentCallOutcome::Ok,
+                ToolStatus::Error => AgentCallOutcome::Error,
+                ToolStatus::Denied => AgentCallOutcome::Denied,
+                ToolStatus::Interrupted => AgentCallOutcome::Interrupted,
+            },
+        )
+    }
+}
 
 /// Text the owner wrote, received over an authenticated channel. Only this crate builds one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,6 +630,70 @@ impl PersonaHost {
     fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {
         self.service(persona)
             .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
+    }
+
+    /// Runs an approved workflow step without starting a persona conversation.
+    pub async fn bounded_turn(
+        &self,
+        request: BoundedAgentRequest,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let roster = self.core.live.current();
+        let persona = roster
+            .persona(&request.turn.persona)
+            .ok_or(OneShotError::Unprepared)?;
+        let service = self.service(persona).ok_or(OneShotError::Unprepared)?;
+        let root = self
+            .core
+            .roots
+            .get(persona)
+            .ok_or(OneShotError::Unprepared)?;
+        let files = self
+            .core
+            .files
+            .get(persona)
+            .cloned()
+            .ok_or(OneShotError::Unprepared)?;
+        let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
+        Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
+        let run = async {
+            let tools = crate::workflow_tools::bounded_tools(
+                &self.core.engine,
+                persona,
+                format!("{}:{}", request.run_id, request.step_id),
+                &request.tools,
+            )
+            .await
+            .map_err(|_| OneShotError::Unprepared)?;
+            let observer = WorkflowObserver(request.observer.as_ref());
+            service
+                .bounded_turn(
+                    BoundedTurn {
+                        turn: OneShotTurn {
+                            workspace: root,
+                            agent: persona.id(),
+                            model: self.core.model.as_deref(),
+                            host,
+                            goal: &request.turn.goal,
+                            data: &request.turn.data,
+                            max_output_tokens: request.turn.max_output_tokens,
+                            max_answer_bytes: request.turn.max_answer_bytes,
+                            deadline: request.turn.timeout,
+                        },
+                        native_tools: &request.tools,
+                        host_tools: tools,
+                        max_turns: request.max_turns,
+                        observer: &observer,
+                    },
+                    cancel,
+                )
+                .await
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(OneShotError::Cancelled),
+            result = tokio::time::timeout(request.turn.timeout, run) => result.unwrap_or(Err(OneShotError::TimedOut)),
+        }
     }
 
     /// The folder `persona`'s sessions work in: its root. Mail extraction has none.

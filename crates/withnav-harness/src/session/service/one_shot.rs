@@ -29,6 +29,15 @@ use crate::agent::host::{HostComposition, ToolCeiling};
 use crate::agent::run_loop::{RunOutcome, run_agent};
 use crate::provider::openai::UserProvenance;
 
+/// A sessionless turn with an exact capability set and a request budget.
+pub struct BoundedTurn<'a> {
+    pub turn: OneShotTurn<'a>,
+    pub native_tools: &'a [String],
+    pub host_tools: Vec<Box<dyn crate::tools::Tool>>,
+    pub max_turns: usize,
+    pub observer: &'a dyn crate::agent::host::BoundedCallObserver,
+}
+
 /// One turn a host asks for.
 #[derive(Debug, Clone)]
 pub struct OneShotTurn<'a> {
@@ -72,6 +81,8 @@ pub enum OneShotError {
     NoStep,
     Blank,
     TooLong,
+    TurnLimitReached,
+    CallNotRecorded,
 }
 
 impl std::fmt::Display for OneShotError {
@@ -88,6 +99,8 @@ impl std::fmt::Display for OneShotError {
             Self::NoStep => "the configured step limit allows no model step",
             Self::Blank => "the answer is blank",
             Self::TooLong => "the answer is longer than allowed",
+            Self::TurnLimitReached => "the model request limit was reached without a final answer",
+            Self::CallNotRecorded => "the tool call could not be recorded",
         })
     }
 }
@@ -108,7 +121,22 @@ impl Service {
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err(OneShotError::Cancelled),
-            outcome = tokio::time::timeout(turn.deadline, self.run_one_shot(&turn, cancel)) => {
+            outcome = tokio::time::timeout(turn.deadline, self.run_one_shot(&turn, cancel, None)) => {
+                outcome.unwrap_or(Err(OneShotError::TimedOut))
+            }
+        }
+    }
+
+    pub async fn bounded_turn(
+        &self,
+        mut bounded: BoundedTurn<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let turn = bounded.turn.clone();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(OneShotError::Cancelled),
+            outcome = tokio::time::timeout(turn.deadline, self.run_one_shot(&turn, cancel, Some(&mut bounded))) => {
                 outcome.unwrap_or(Err(OneShotError::TimedOut))
             }
         }
@@ -118,6 +146,7 @@ impl Service {
         &self,
         turn: &OneShotTurn<'_>,
         cancel: &CancellationToken,
+        bounded: Option<&mut BoundedTurn<'_>>,
     ) -> Result<String, OneShotError> {
         // Admitted like a session start: a closing service refuses it, and its drain waits for
         // it to end.
@@ -149,6 +178,16 @@ impl Service {
             ..(*turn.host).clone()
         });
         actor.registry.retain(|_| false);
+        if let Some(bounded) = bounded.as_ref() {
+            actor.registry = super::super::actor::build_registry(None, false, &[]);
+            actor.registry.retain(|name| {
+                bounded.native_tools.iter().any(|allowed| allowed == name)
+                    && matches!(
+                        name,
+                        "read" | "write" | "edit" | "grep" | "glob" | "fetch" | "bash"
+                    )
+            });
+        }
         actor.rules = Default::default();
         actor.skills = Default::default();
         actor.tool_context.readable_roots.clear();
@@ -165,7 +204,9 @@ impl Service {
         actor.input_budget = Some(prepared.limits.budget.input_budget);
         actor.watchdog_steps_left = None;
         // One step at most; a stricter configured limit (`WITHNAV_MAX_STEPS=0`) stays.
-        actor.max_steps = actor.max_steps.min(1);
+        if bounded.is_none() {
+            actor.max_steps = actor.max_steps.min(1);
+        }
         // The output ceiling is the strictest of the request's, the model's configured limit
         // and the output reserve its budget was computed with; the provider's reported count is
         // held to the same ceiling.
@@ -186,6 +227,7 @@ impl Service {
         actor.role = Some(prepared.role);
         actor.system_prompt = Some(turn.goal.to_owned());
         actor.cancel = cancel.child_token();
+        let _cancel_on_drop = bounded.is_some().then(|| actor.cancel.clone().drop_guard());
         actor.transcript.clear();
         actor.push_user_with_provenance(
             format!("{DATA_PREFACE}{}", turn.data),
@@ -196,15 +238,51 @@ impl Service {
         // so every call is settled as interrupted and nothing runs.
         let stop = actor.cancel.clone();
         let mut asked_tool = false;
-        let outcome = run_agent(&mut actor, &mut |event| {
-            if let crate::agent::run_loop::AgentEvent::Response(message) = event
-                && !message.tool_calls.is_empty()
-            {
-                asked_tool = true;
-                stop.cancel();
+        let outcome = if let Some(bounded) = bounded {
+            for tool in std::mem::take(&mut bounded.host_tools) {
+                actor.registry.register(tool);
             }
-        })
-        .await;
+            Arc::make_mut(&mut actor.host).tools = ToolCeiling::only(actor.registry.names());
+            actor.yolo = false;
+            actor.tool_context.writable_roots = vec![turn.workspace.to_path_buf()];
+            let outcome = crate::agent::run_loop::run_bounded(
+                &mut actor,
+                bounded.max_turns,
+                bounded.observer,
+                ceiling,
+            )
+            .await;
+            match outcome {
+                Ok(RunOutcome::StepBudgetExhausted) => return Err(OneShotError::TurnLimitReached),
+                Ok(RunOutcome::Done(ref answer))
+                    if answer.text.trim().is_empty()
+                        || answer.finish_reason.as_deref() != Some("stop") =>
+                {
+                    return Err(OneShotError::TurnLimitReached);
+                }
+                Err(crate::error::AgentError::Tool(crate::error::ToolError::Denied {
+                    ref code,
+                    ..
+                })) if code == "bounded_call_not_recorded" => {
+                    return Err(OneShotError::CallNotRecorded);
+                }
+                Err(crate::error::AgentError::Tool(crate::error::ToolError::Denied {
+                    ref code,
+                    ..
+                })) if code == "bounded_output_limit" => return Err(OneShotError::TooLong),
+                other => other,
+            }
+        } else {
+            run_agent(&mut actor, &mut |event| {
+                if let crate::agent::run_loop::AgentEvent::Response(message) = event
+                    && !message.tool_calls.is_empty()
+                {
+                    asked_tool = true;
+                    stop.cancel();
+                }
+            })
+            .await
+        };
         if asked_tool {
             return Err(OneShotError::ToolCall);
         }

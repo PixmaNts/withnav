@@ -144,7 +144,7 @@ async fn run_steps(
     budget: usize,
 ) -> Result<RunOutcome, AgentError> {
     let mut state = RunState(actor, false);
-    let outcome = run_steps_inner(&mut *state.0, observe, budget).await;
+    let outcome = run_steps_inner(&mut *state.0, observe, budget, None).await;
     state.1 = true;
     if matches!(
         &outcome,
@@ -153,6 +153,18 @@ async fn run_steps(
         state.0.end_skill_turn();
     }
     outcome
+}
+
+type Bounded<'a> = (&'a dyn super::host::BoundedCallObserver, u64);
+
+pub(crate) async fn run_bounded(
+    actor: &mut AgentActor,
+    budget: usize,
+    observer: &dyn super::host::BoundedCallObserver,
+    ceiling: u64,
+) -> Result<RunOutcome, AgentError> {
+    let budget = budget.min(actor.max_steps);
+    run_steps_inner(actor, &mut |_| {}, budget, Some((observer, ceiling))).await
 }
 
 /// An early error or dropped run cannot leave an inactive actor running.
@@ -173,6 +185,7 @@ async fn run_steps_inner(
     actor: &mut AgentActor,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
     budget: usize,
+    bounded: Option<Bounded<'_>>,
 ) -> Result<RunOutcome, AgentError> {
     actor.state = AgentState::Running;
     while let Some((generation, id)) = actor.selected_skill_snapshots.first().cloned() {
@@ -287,7 +300,20 @@ async fn run_steps_inner(
         let role_message = actor.role_message();
         // Read once per request: a `/goal` change between two steps reaches the next request,
         // never half of one.
-        let goal_message = actor.goal_message();
+        let mut goal_message = actor.goal_message();
+        let remaining = budget - step;
+        let final_request = bounded.is_some() && remaining == 1;
+        if bounded.is_some() {
+            let goal = goal_message.get_or_insert_with(String::new);
+            use std::fmt::Write as _;
+            let _ = write!(
+                goal,
+                "\nModel requests remaining: {remaining} (including this one)"
+            );
+            if final_request {
+                goal.push_str("\nAn answer is required now. No tools are available.");
+            }
+        }
         let mut transcript_history = actor.effective_history();
         // Whatever a value reached the transcript by, the model never reads it. Redacted before
         // the image plan, so every history built from it below is redacted too.
@@ -299,7 +325,11 @@ async fn run_steps_inner(
         let image_plan = crate::agent::images::plan(&transcript_history, actor.images);
         let image_ids = image_plan.send_ids(&transcript_history);
         let mut history = actor.request_history(transcript_history.clone());
-        let tools = actor.effective_tool_schemas();
+        let tools = if final_request {
+            Vec::new()
+        } else {
+            actor.effective_tool_schemas()
+        };
         if actor.input_budget.is_some_and(|budget| {
             actor
                 .components(role_message.as_deref(), goal_message.as_deref(), &tools)
@@ -425,6 +455,14 @@ async fn run_steps_inner(
             mut message,
             opaque,
         } = turn;
+        if let Some((_, ceiling)) = bounded
+            && message
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.completion_tokens > ceiling)
+        {
+            return Err(bounded_refusal("bounded_output_limit"));
+        }
         if let Some(secrets) = &actor.tool_context.secrets {
             secrets.redact_in_place(&mut message.text);
             secrets.redact_in_place(&mut message.thinking);
@@ -448,6 +486,39 @@ async fn run_steps_inner(
             _ => observe(AgentEvent::Response(&message)),
         }
         observe(AgentEvent::ContextEstimated(actor.context_breakdown()));
+
+        if let Some((observer, _)) = bounded {
+            if message.tool_calls.is_empty()
+                && message.finish_reason.as_deref() == Some("stop")
+                && !message.text.trim().is_empty()
+            {
+                return Ok(RunOutcome::Done(message));
+            }
+            if final_request {
+                return Ok(RunOutcome::StepBudgetExhausted);
+            }
+            for call in &message.tool_calls {
+                if actor.cancel.is_cancelled() {
+                    return Ok(RunOutcome::Interrupted);
+                }
+                let target = bind_target(actor, call);
+                if let Err(reason) = preflight(actor, call, target.as_deref()) {
+                    reject_call(actor, call, reason, observe);
+                    continue;
+                }
+                let result = execute_call_observed(
+                    actor,
+                    call,
+                    target.as_deref(),
+                    None,
+                    observe,
+                    Some(observer),
+                )
+                .await?;
+                append_tool_result(actor, &call.id, &result);
+            }
+            continue;
+        }
 
         let sibling_ids: Vec<String> = message.tool_calls.iter().map(|tc| tc.id.clone()).collect();
         // A human call the host refuses to yield for settles once, with that refusal: it is
@@ -1738,14 +1809,34 @@ async fn execute_call(
     note: Option<serde_json::Value>,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
 ) -> ToolResult {
+    execute_call_observed(actor, call, destination, note, observe, None)
+        .await
+        .unwrap_or_else(|error| ToolResult::error("tool_error", error.to_string()))
+}
+
+fn bounded_refusal(code: &str) -> AgentError {
+    AgentError::Tool(crate::error::ToolError::Denied {
+        code: code.into(),
+        message: "bounded turn refused".into(),
+    })
+}
+
+async fn execute_call_observed(
+    actor: &AgentActor,
+    call: &ToolCall,
+    destination: Option<&Path>,
+    note: Option<serde_json::Value>,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+    observer: Option<&dyn super::host::BoundedCallObserver>,
+) -> Result<ToolResult, AgentError> {
     if let Some(role) = actor.role.as_deref().filter(|_| !actor.yolo)
         && let Err(message) =
             role.validate_write_scope(&call.name, &call.args, &actor.tool_context.workspace)
     {
-        return ToolResult::error("agent_write_scope", message);
+        return Ok(ToolResult::error("agent_write_scope", message));
     }
     if actor.cancel.is_cancelled() {
-        return ToolResult::not_started();
+        return Ok(ToolResult::not_started());
     }
     observe_pre_call(
         actor,
@@ -1755,9 +1846,16 @@ async fn execute_call(
     );
     // The host's last word, after every decision and under yolo too: a refusal replaces the
     // run, and the call settles below with one `PostCall` like any other result.
+    let mut recorded = false;
     let dispatched = match actor.gate_refusal(GatePoint::Dispatch, call, destination) {
         Some(message) => Ok(ToolResult::error("tool_error", message)),
         None => {
+            if let Some(observer) = observer {
+                if !observer.dispatched(&call.id, &call.name).await {
+                    return Err(bounded_refusal("bounded_call_not_recorded"));
+                }
+                recorded = true;
+            }
             let args = call.args.clone();
             let mut cx = actor.tool_context.clone();
             if actor.yolo {
@@ -1784,6 +1882,11 @@ async fn execute_call(
         Ok(result) => result,
         Err(e) => ToolResult::error("tool_error", e.to_string()),
     };
+    if let Some(observer) = observer.filter(|_| recorded)
+        && !observer.settled(&call.id, &call.name, result.status).await
+    {
+        return Err(bounded_refusal("bounded_call_not_recorded"));
+    }
     // Images go into the session's store before anything is published, so the event and the
     // transcript only ever carry references to stored rows.
     store_tool_images(actor, &mut result).await;
@@ -1799,7 +1902,7 @@ async fn execute_call(
         name: &call.name,
         result: &result,
     });
-    result
+    Ok(result)
 }
 
 fn merge_approval_metadata(metadata: &mut serde_json::Value, note: &serde_json::Value) {

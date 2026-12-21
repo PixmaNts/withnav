@@ -27,7 +27,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use assistant_api::web::CallableWorkflowItem;
 use assistant_engine::{Engine, EngineError, WorkflowCall};
@@ -251,6 +251,7 @@ pub(crate) fn install(
         engine: engine.clone(),
         persona: persona.clone(),
         session: session.id.to_string(),
+        sequence: None,
     };
     for (item, name) in pinned_names(&callable) {
         actor.registry.register(Box::new(WorkflowTool {
@@ -272,12 +273,53 @@ pub(crate) fn install(
     }
 }
 
+pub(crate) async fn bounded_tools(
+    engine: &Engine,
+    persona: &Persona,
+    scope: String,
+    tools: &[String],
+) -> Result<Vec<Box<dyn Tool>>, EngineError> {
+    let caller = Caller {
+        engine: engine.clone(),
+        persona: persona.clone(),
+        session: scope,
+        sequence: Some(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+    };
+    if !tools.iter().any(|name| name.starts_with("workflow:")) {
+        return Ok(Vec::new());
+    }
+    let callable = caller.callable().await?;
+    let mut taken = BTreeSet::new();
+    let mut registered: Vec<Box<dyn Tool>> = Vec::new();
+    for id in tools
+        .iter()
+        .filter_map(|name| name.strip_prefix("workflow:"))
+    {
+        let Some(item) = callable.iter().find(|item| item.id == id) else {
+            continue;
+        };
+        let name = pinned_name(id, &taken);
+        taken.insert(name.clone());
+        registered.push(Box::new(WorkflowTool {
+            caller: caller.clone(),
+            name,
+            kind: Kind::Pinned {
+                workflow: item.id.clone(),
+                description: item.description.clone(),
+                input: item.input.clone(),
+            },
+        }));
+    }
+    Ok(registered)
+}
+
 /// Who is calling, from the host: never read from the model's arguments.
 #[derive(Clone)]
 struct Caller {
     engine: Engine,
     persona: Persona,
     session: String,
+    sequence: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 enum Kind {
@@ -358,7 +400,11 @@ impl Tool for WorkflowTool {
         Box::pin(async move {
             // The call id is taken before anything can return early (a cancel, malformed
             // arguments): an id left noted would be read by a later call of the same tool.
-            let call_id = take_dispatch(&self.caller.session, &self.name);
+            let call_id = if let Some(sequence) = &self.caller.sequence {
+                Some((sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1).to_string())
+            } else {
+                take_dispatch(&self.caller.session, &self.name)
+            };
             if cancel.is_cancelled() {
                 return Err(ToolError::Canceled);
             }

@@ -7,7 +7,9 @@
 
 use std::sync::{Arc, Weak};
 
-use assistant_engine::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
+use assistant_engine::ports::agents::{
+    AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
+};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::session::OneShotError;
 
@@ -44,12 +46,30 @@ fn failure(error: OneShotError) -> AgentFailure {
         OneShotError::Incomplete => AgentFailure::Rejected("the answer did not finish"),
         OneShotError::Blank => AgentFailure::Rejected("the answer is blank"),
         OneShotError::TooLong => AgentFailure::Rejected("the answer is longer than allowed"),
+        OneShotError::TurnLimitReached => {
+            AgentFailure::Rejected("the model request limit was reached without a final answer")
+        }
+        OneShotError::CallNotRecorded => {
+            AgentFailure::Rejected("the tool call could not be recorded")
+        }
     }
 }
 
 impl PersonaAgents for HostAgents {
     fn serves(&self, persona: &str) -> bool {
         self.core.upgrade().is_some_and(|core| core.serves(persona))
+    }
+
+    fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+        Box::pin(async move {
+            let core = self.core.upgrade().ok_or(AgentFailure::Unavailable)?;
+            let cancel = CancellationToken::new();
+            let _guard = cancel.clone().drop_guard();
+            PersonaHost::from_core(core)
+                .bounded_turn(request, &cancel)
+                .await
+                .map_err(failure)
+        })
     }
 
     fn run(&self, request: AgentRequest) -> AgentFuture<'_> {

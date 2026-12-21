@@ -134,6 +134,19 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// A sessionless caller's record of admitted work, awaited on both sides of dispatch.
+pub trait BoundedCallObserver: Send + Sync {
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    fn settled<'a>(
+        &'a self,
+        id: &'a str,
+        tool: &'a str,
+        status: crate::tools::ToolStatus,
+    ) -> CallRecord<'a>;
+}
+
+pub type CallRecord<'a> = std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// A host's session composition. Cheap to share behind an `Arc`.
 #[derive(Debug, Clone)]
 pub struct HostComposition {

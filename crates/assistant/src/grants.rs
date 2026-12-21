@@ -209,6 +209,10 @@ impl Confinement {
 
     /// Why the file call in `query` may not go on, if it may not.
     fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
+        self.file_refusal(query, self.presence_in(query.session))
+    }
+
+    fn file_refusal(&self, query: &GateQuery<'_>, presence: Presence) -> Option<String> {
         let writes = matches!(query.tool, "write" | "edit");
         let search = matches!(query.tool, "grep" | "glob");
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -309,13 +313,29 @@ impl Confinement {
         if confined {
             return None;
         }
-        match self.presence_in(query.session) {
+        match presence {
             Presence::Owner => None,
             Presence::Unattended => Some(format!(
                 "{} is outside the persona's working folder and the owner is not here to allow it",
                 target.display()
             )),
         }
+    }
+}
+
+/// A workflow's approved step is its grant, but not permission to escape its file root.
+#[derive(Debug)]
+pub(crate) struct WorkflowGate(pub Arc<Confinement>);
+
+impl ToolGate for WorkflowGate {
+    fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
+        if query.point != GatePoint::Offer
+            && FILE_TOOLS.contains(&query.tool)
+            && let Some(reason) = self.0.file_refusal(query, Presence::Unattended)
+        {
+            return GateVerdict::Refuse(reason);
+        }
+        GateVerdict::Run
     }
 }
 

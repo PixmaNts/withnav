@@ -138,7 +138,7 @@ pub fn native_tool_names() -> Vec<String> {
     names
 }
 
-fn build_registry(
+pub(super) fn build_registry(
     allowed_tools: Option<std::collections::BTreeMap<String, bool>>,
     read_only: bool,
     mcp: &[crate::mcp::McpTool],

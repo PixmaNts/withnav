@@ -193,6 +193,27 @@ async fn body(response: Response) -> Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
+#[tokio::test]
+async fn only_the_owner_can_read_provider_presets() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let path = "/api/v1/admin/presets";
+    assert_eq!(
+        home.bearer("GET", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = home.read(&home.cookie().await, path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let presets = body(response).await;
+    assert_eq!(presets.as_array().unwrap().len(), 12);
+    assert!(
+        presets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "omniroute" && entry["proxy"] == true)
+    );
+}
+
 fn catalogue(base_url: &str) -> Value {
     json!({
         "version": 1,

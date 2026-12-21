@@ -8,10 +8,25 @@ fn version_29_preserves_existing_runs() {
     apply(&mut db, &path, &MIGRATIONS[..28]).unwrap();
     db.execute_batch("INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled'); INSERT INTO run (id, workflow_id, state, admission_sequence) VALUES ('run','w','stopped',1);").unwrap();
     let before = rows(&db, "SELECT * FROM run");
-    apply(&mut db, &path, MIGRATIONS).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..29]).unwrap();
     assert_eq!(version(&db), 29);
     assert_eq!(rows(&db, "SELECT * FROM run"), before);
     assert!(rows(&db, "SELECT * FROM agent_call").is_empty());
+}
+
+#[test]
+fn version_30_preserves_existing_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..29]).unwrap();
+    db.execute_batch("INSERT INTO setting(key,value,revision) VALUES ('existing','{}',0)")
+        .unwrap();
+    let before = rows(&db, "SELECT * FROM setting");
+    apply(&mut db, &path, &MIGRATIONS[..30]).unwrap();
+    assert_eq!(version(&db), 30);
+    assert_eq!(rows(&db, "SELECT * FROM setting"), before);
+    assert!(rows(&db, "SELECT * FROM admin_discovery").is_empty());
 }
 
 #[test]

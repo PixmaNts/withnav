@@ -432,3 +432,10 @@ sessions and use the same code (`withnav-session-http`); only security differs:
 message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
 `413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with
 `Retry-After`). Every `/api/` answer is `Cache-Control: no-store`.
+### Provider discovery and capability provenance
+
+- `GET /api/v1/admin/presets` (owner) returns provider presets with `id`, `label`, `protocol`, `api`, `base_url`, `api_key_env`, `catalog_format`, and `proxy`. An empty base URL requires an owner-supplied endpoint. Presets describe setup options; they do not enable new wire protocols.
+- Successful `GET /api/v1/admin/providers/{id}/models` saves the latest announced IDs and returns `fetched_at`, `new`, and `gone`. The first success reports all IDs as new. Failures do not change the snapshot. Each model's `prefix` is the part before the first `/`, otherwise before the first `-`, otherwise the entire ID. Discovery does not change model declarations.
+- Admin state includes `gone_models` (`alias`, `provider`, `model`, `used_by`) for declared IDs absent from their provider's last successful snapshot. Providers without a snapshot do not contribute missing models.
+- Model declarations accept optional `capability_sources` for `context_window`, `max_output_tokens`, `supports_tools`, `images`, and `thinking`: `provider`, `models_dev`, `owner`, or `unknown`. A present value defaults to `owner`; an absent value is `unknown`. Provenance is not emitted to runtime files.
+- `POST /api/v1/admin/models/{alias}/capability-suggestion` (owner, normal write CSRF guard) accepts a URL-encoded alias and returns available capability values and their `capability_sources`. It does not write anything; apply a suggestion via the catalogue save. Unknown aliases or unmatched IDs return 404, and catalogue fetch failures return 503. The public models.dev catalogue is cached after its first successful fetch.

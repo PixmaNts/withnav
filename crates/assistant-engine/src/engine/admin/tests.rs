@@ -68,6 +68,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
             revision: 0,
             providers: vec![],
             models: vec![],
+            gone_models: vec![],
             agents: vec![],
             layers: vec![],
             default_agent: "assistant".into(),
@@ -599,6 +600,32 @@ async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
 // Then the announced models are reported with whether they are already declared, and the test
 //   reports the connection as reachable without storing anything
 #[tokio::test]
+async fn capability_sources_round_trip_without_changing_runtime_files() {
+    let (_dir, engine, admin) = engine();
+    let mut document = catalogue();
+    engine
+        .write_catalogue(0, document.clone(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let legacy = engine.admin_state().unwrap();
+    assert_eq!(
+        legacy.models[0].capability_sources["supports_tools"],
+        "owner"
+    );
+    assert_eq!(legacy.models[0].capability_sources["images"], "unknown");
+    document["models"][0]["capability_sources"] = json!({"supports_tools": "models_dev"});
+    engine
+        .write_catalogue(1, document, CatalogueConsent::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.admin_state().unwrap().models[0].capability_sources["supports_tools"],
+        "models_dev"
+    );
+    assert_eq!(admin.writes().count, 1);
+}
+
+#[tokio::test]
 async fn discovery_and_a_connection_test_report_without_storing() {
     let (_dir, engine, admin) = engine();
     engine
@@ -627,20 +654,55 @@ async fn discovery_and_a_connection_test_report_without_storing() {
     );
     let discovery = engine.discover_models("omniroute").await.unwrap();
     assert!(discovery.ok);
+    assert_eq!(
+        serde_json::to_value(&discovery).unwrap()["new"],
+        json!(["combo/claude-opus-5-5", "combo/new-model"])
+    );
     assert_eq!(discovery.models.len(), 2);
     assert!(
         discovery.models[0].declared,
         "an already declared alias is marked"
     );
     assert!(!discovery.models[1].declared);
-    assert_eq!(discovery.models[0].effort_tiers, ["low", "high"]);
+    assert!(discovery.models[0].effort_tiers.is_empty());
+    assert_eq!(discovery.models[0].prefix, "combo");
+    assert_eq!(discovery.models[0].context_window, None);
 
     let tested = engine.test_connection("omniroute").await.unwrap();
     assert!(tested.ok);
     assert_eq!(tested.models, Some(2));
     assert_eq!(admin.writes().count, 1, "a test stores nothing");
 
+    admin.announcing(
+        "omniroute",
+        vec![crate::ports::admin::AnnouncedModel {
+            id: "fresh-model".into(),
+            context_window: None,
+            max_output_tokens: None,
+            supports_tools: false,
+            effort_tiers: vec![],
+        }],
+    );
+    let refreshed = engine.discover_models("omniroute").await.unwrap();
+    assert_eq!(refreshed.new, ["fresh-model"]);
+    assert_eq!(refreshed.gone, ["combo/claude-opus-5-5", "combo/new-model"]);
+    let before = engine.admin_state().unwrap();
+    assert!(
+        before
+            .gone_models
+            .iter()
+            .any(|model| model.model == "combo/claude-opus-5-5")
+    );
+    assert!(
+        before
+            .gone_models
+            .iter()
+            .all(|model| model.model != "combo/new-model")
+    );
+
     admin.failing("omniroute", "the model list could not be read: 401");
+    assert!(engine.discover_models("omniroute").await.is_err());
+    assert_eq!(engine.admin_state().unwrap(), before);
     let failed = engine.test_connection("omniroute").await.unwrap();
     assert!(!failed.ok);
     assert_eq!(

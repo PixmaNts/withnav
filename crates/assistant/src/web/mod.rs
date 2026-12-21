@@ -103,6 +103,8 @@ const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
+const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
+const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
@@ -164,6 +166,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
+    route("GET", ADMIN_PRESETS, Class::Owner),
+    route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
@@ -391,6 +395,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", ADMIN_SETTINGS) => get(settings::get),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
+        ("GET", ADMIN_PRESETS) => get(admin::presets),
+        ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),

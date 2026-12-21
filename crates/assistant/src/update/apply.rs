@@ -532,8 +532,10 @@ impl SystemOperations {
             .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
+        // The health probe asks this host's own listener; a redirect would send it elsewhere.
         let health_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {

@@ -165,27 +165,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assistant"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "directories",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ulid",
- "wiremock",
- "withnav-harness",
-]
-
-[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4691,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.8.4"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

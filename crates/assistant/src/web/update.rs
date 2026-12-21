@@ -21,7 +21,9 @@ const MAX_INSTALL_BODY_BYTES: usize = 1024;
 /// The channel, the release offered and whether it is newer; `?refresh=1` asks the releases API
 /// again instead of the six-hour cache.
 pub(super) async fn view(State(state): State<HostState>, RawQuery(query): RawQuery) -> Response {
-    let refresh = query.as_deref() == Some("refresh=1");
+    let refresh = query
+        .as_deref()
+        .is_some_and(|query| query.split('&').any(|pair| pair == "refresh=1"));
     Json(state.updates.view(refresh).await).into_response()
 }
 

@@ -3830,6 +3830,11 @@ impl assistant::update::check::Launcher for RecordingLauncher {
         self.0.lock().unwrap().push(request.version.clone());
         Ok(())
     }
+
+    /// A launched helper runs until the test ends.
+    fn helper_active(&self) -> bool {
+        !self.0.lock().unwrap().is_empty()
+    }
 }
 
 // Given the host of a dev build (every test binary is one)
@@ -3959,6 +3964,14 @@ async fn the_owner_installs_the_release_offered_once() {
 
     let view = json_body(host.get("/api/v1/admin/update", &owner[..1]).await).await;
     assert_eq!(view["available"], true);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    // `refresh=1` is one query parameter among others: it asks the releases API again.
+    host.get("/api/v1/admin/update?tab=maj&refresh=1", &owner[..1])
+        .await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    host.get("/api/v1/admin/update?refresh=0", &owner[..1])
+        .await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
     assert_eq!(view["latest"]["version"], "0.2.0");
     assert_problem(
         host.send(

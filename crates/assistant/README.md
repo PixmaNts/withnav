@@ -847,11 +847,17 @@ the restart. The helper writes each step to `data/update/status.json`, which the
 4. `systemctl --user restart withnav-assistant`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
 
-If the restart fails or the new release never answers, the helper stops the unit, points
-`bin/current` back, restores `engine.db` from the copy the engine took before migrating it (only
-when the new release did migrate; the migrated database and its WAL are kept beside it as
-`engine.db.failed-update-<version>-<time>`), starts the previous release again and reports what it
-put back. Previous release folders are kept; removing old ones is left to the owner.
+The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
+only. If the restart fails or the new release never answers, the helper stops the unit, points
+`bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
+when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
+database first (`engine.db.restoring`, synced) and renamed in after the migrated database and its
+WAL are moved aside as `engine.db.failed-update-<version>-<time>`, so a failed copy leaves the
+migrated database in place. It then starts the previous release, renames the failed release folder
+to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
+and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
+owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
+helper) records the update as interrupted, and the screen offers the install again.
 
 ## Administration
 

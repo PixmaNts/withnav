@@ -66,6 +66,13 @@ pub struct UpdateStatus {
     /// For `failed`: what was put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored: Option<Restored>,
+    /// For `failed`: where `bin/current` points once the helper stopped, read from the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<String>,
+    /// An in-progress step whose helper no longer runs: it died without writing an end, so the
+    /// step will never move and another install may start. Computed when read, never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
     /// When this step was written (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -81,6 +88,8 @@ impl UpdateStatus {
             failed_step: None,
             reason: None,
             restored: None,
+            pointer: None,
+            stale: false,
             updated_at: None,
         }
     }
@@ -122,13 +131,15 @@ pub fn read(path: &Path) -> io::Result<Option<UpdateStatus>> {
 /// The folder or the file could not be written.
 pub fn write(path: &Path, status: &UpdateStatus) -> io::Result<()> {
     let mut status = status.clone();
+    status.stale = false;
     status.updated_at = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .ok();
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "status path has no folder"))?;
-    fs::create_dir_all(parent)?;
+    // The status names the home's paths and releases: private to the owner like the data folder.
+    crate::dirs::create_private(parent).map_err(io::Error::other)?;
     let bytes = serde_json::to_vec_pretty(&status).map_err(io::Error::other)?;
     let next = parent.join(".status.json.next");
     fs::write(&next, bytes)?;

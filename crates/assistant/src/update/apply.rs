@@ -84,16 +84,22 @@ pub(crate) trait Operations {
     fn restart(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<(), String>;
     fn start(&mut self) -> Result<(), String>;
+    /// Whether the assistant's unit is confirmed stopped: engine.db is replaced only then, never
+    /// under a process that may still write it.
+    fn inactive(&mut self) -> bool;
     /// Whether the host answers its health route from the binary in `release_dir`, within the
     /// deadline.
     async fn healthy(&mut self, release_dir: &Path) -> bool;
 }
 
 /// Applies `plan` and returns the final status, written to the status file at every step.
+/// `own_release` is the helper's own [`super::RELEASE`]: it installs only a strictly newer stable
+/// release, whatever the host asked, so a stale or forged request can never downgrade.
 pub(crate) async fn apply(
     plan: &Plan,
     layout: &Layout,
     key: &PublicKey,
+    own_release: &str,
     ops: &mut impl Operations,
 ) -> UpdateStatus {
     let report = |step: Step| {
@@ -105,15 +111,28 @@ pub(crate) async fn apply(
         status.failed_step = Some(step);
         status.reason = Some(reason);
         status.restored = Some(restored);
+        status.pointer = fs::read_link(layout.bin_dir.join("current"))
+            .ok()
+            .map(|target| target.display().to_string());
         record(layout, &status);
         status
     };
 
     report(Step::Download);
-    if stable_version(&plan.version).is_none() {
+    let Some(wanted) = stable_version(&plan.version) else {
         return fail(
             Step::Download,
             format!("{} is not a stable release version", plan.version),
+            Restored::default(),
+        );
+    };
+    if stable_version(own_release).is_none_or(|own| wanted <= own) {
+        return fail(
+            Step::Download,
+            format!(
+                "{} is not newer than the running release {own_release}: refused",
+                plan.version
+            ),
             Restored::default(),
         );
     }
@@ -186,6 +205,20 @@ pub(crate) async fn apply(
         return done;
     };
     let restored = roll_back(plan, layout, &previous, &sidecars_before, ops).await;
+    // Kept for inspection, out of the way: the same version can be installed again later. Only
+    // once the pointer no longer names it, or the unit would start a missing folder.
+    if !restored.pointer {
+        return fail(step, reason, restored);
+    }
+    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+    let failed_dir = layout
+        .bin_dir
+        .join(format!("{}.failed-{stamp}", plan.version));
+    if let Err(error) =
+        fs::rename(&release_dir, &failed_dir).and_then(|()| sync_dir(&layout.bin_dir))
+    {
+        tracing::warn!(%error, "moving the failed release folder aside failed");
+    }
     fail(step, reason, restored)
 }
 
@@ -198,15 +231,21 @@ async fn roll_back(
     ops: &mut impl Operations,
 ) -> Restored {
     let mut restored = Restored::default();
-    if let Err(error) = ops.stop() {
-        tracing::warn!(%error, "stopping the service before the rollback failed");
-    }
+    let stopped = match ops.stop() {
+        Ok(()) => ops.inactive(),
+        Err(error) => {
+            tracing::warn!(%error, "stopping the service before the rollback failed");
+            false
+        }
+    };
     match switch_pointer(&layout.bin_dir, previous) {
         Ok(()) => restored.pointer = true,
         Err(error) => tracing::error!(%error, "restoring the launch pointer failed"),
     }
     let after = migration_backups(&layout.engine_db);
-    if let Some(backup) = after.difference(sidecars_before).next() {
+    if let Some(backup) = after.difference(sidecars_before).next()
+        && stopped
+    {
         let backup = layout
             .engine_db
             .parent()
@@ -315,19 +354,34 @@ fn install(archive: &[u8], plan: &Plan, bin_dir: &Path, release_dir: &Path) -> R
     fs::create_dir(&staging)
         .map_err(|error| format!("creating {} failed: {error}", staging.display()))?;
     let prefix = format!("assistant-{}-{}", plan.version, plan.target);
-    extract(archive, &prefix, &staging)?;
-    if fs::symlink_metadata(release_dir).is_ok() {
-        return Err(format!(
-            "{} appeared during the install",
-            release_dir.display()
-        ));
+    let moved = extract(archive, &prefix, &staging).and_then(|()| {
+        if fs::symlink_metadata(release_dir).is_ok() {
+            return Err(format!(
+                "{} appeared during the install",
+                release_dir.display()
+            ));
+        }
+        fs::rename(&staging, release_dir)
+            .and_then(|()| sync_dir(bin_dir))
+            .map_err(|error| {
+                format!(
+                    "moving the release into {} failed: {error}",
+                    release_dir.display()
+                )
+            })
+    });
+    if moved.is_err() && fs::symlink_metadata(&staging).is_ok() {
+        // The helper's own half-extracted folder: nothing else ever lives under this name.
+        if let Err(error) = fs::remove_dir_all(&staging) {
+            tracing::warn!(%error, "removing the staging folder failed");
+        }
     }
-    fs::rename(&staging, release_dir).map_err(|error| {
-        format!(
-            "moving the release into {} failed: {error}",
-            release_dir.display()
-        )
-    })
+    moved
+}
+
+/// Makes a rename inside `dir` durable: without it a power cut can bring back the old name.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
 }
 
 /// Takes `<prefix>/assistant` and `<prefix>/assistant-n1-worker` out of the gzip tar archive, as
@@ -395,7 +449,8 @@ fn switch_pointer(bin_dir: &Path, target: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, &next)?;
     #[cfg(not(unix))]
     return Err(io::Error::other("the launch pointer needs a Unix symlink"));
-    fs::rename(&next, bin_dir.join("current"))
+    fs::rename(&next, bin_dir.join("current"))?;
+    sync_dir(bin_dir)
 }
 
 /// The engine's pre-migration copies of `engine_db` (`engine.db.pre-migration-<from>-to-<to>.db`):
@@ -419,9 +474,11 @@ fn migration_backups(engine_db: &Path) -> BTreeSet<OsString> {
         .collect()
 }
 
-/// Moves the migrated database (and its WAL, shared memory and migration marker) aside, puts the
-/// pre-migration copy in its place, and renames that copy so the next migration can take a new
-/// one. Nothing is deleted.
+/// Copies the pre-migration backup beside engine.db first (`engine.db.restoring`, synced), and only
+/// then moves the migrated database (with its WAL, shared memory and migration marker) aside and
+/// renames the copy in: a failed copy leaves the migrated database where it was, so the home always
+/// has an engine.db. The backup is renamed so the next migration can take a new one. Nothing is
+/// deleted.
 fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Result<()> {
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
     let with = |path: &Path, suffix: &str| {
@@ -429,6 +486,16 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
         name.push(suffix);
         PathBuf::from(name)
     };
+    let restoring = with(engine_db, ".restoring");
+    if let Err(error) =
+        fs::copy(backup, &restoring).and_then(|_| fs::File::open(&restoring)?.sync_all())
+    {
+        if fs::symlink_metadata(&restoring).is_ok() {
+            // Only the copy this function just started; the backup itself is untouched.
+            let _ = fs::remove_file(&restoring);
+        }
+        return Err(error);
+    }
     for suffix in ["", "-wal", "-shm", ".migration-in-progress"] {
         let file = with(engine_db, suffix);
         if fs::symlink_metadata(&file).is_ok() {
@@ -438,27 +505,42 @@ fn restore_database(engine_db: &Path, backup: &Path, version: &str) -> io::Resul
             )?;
         }
     }
-    fs::copy(backup, engine_db)?;
-    fs::File::open(engine_db)?.sync_all()?;
-    fs::rename(backup, with(backup, ".restored"))
+    fs::rename(&restoring, engine_db)?;
+    fs::rename(backup, with(backup, ".restored"))?;
+    match engine_db.parent() {
+        Some(parent) => sync_dir(parent),
+        None => Ok(()),
+    }
 }
 
 /// The real world: HTTP downloads, `systemctl --user` on the assistant's unit, and the health
 /// route checked against the unit's main process.
 pub struct SystemOperations {
     client: reqwest::Client,
+    /// The health probe goes to the host's own loopback listener, which serves plain HTTP: it
+    /// gets a client of its own, so the download client can refuse anything but HTTPS.
+    health_client: reqwest::Client,
     health_url: String,
 }
 
 impl SystemOperations {
     pub fn new(health_url: String) -> Self {
         let client = reqwest::Client::builder()
+            .https_only(!cfg!(debug_assertions))
             .timeout(DOWNLOAD_TIMEOUT)
             .connect_timeout(Duration::from_secs(15))
             .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
-        Self { client, health_url }
+        let health_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_default();
+        Self {
+            client,
+            health_client,
+            health_url,
+        }
     }
 
     fn systemctl(verb: &str) -> Result<(), String> {
@@ -508,6 +590,19 @@ impl Operations for SystemOperations {
         Self::systemctl("start")
     }
 
+    fn inactive(&mut self) -> bool {
+        // Only a state systemd names: a systemctl that could not answer is not "stopped".
+        std::process::Command::new("systemctl")
+            .args(["--user", "is-active", crate::service::UNIT_NAME])
+            .output()
+            .is_ok_and(|output| {
+                matches!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    "inactive" | "failed"
+                )
+            })
+    }
+
     async fn healthy(&mut self, release_dir: &Path) -> bool {
         let Ok(expected) = fs::canonicalize(release_dir) else {
             return false;
@@ -516,9 +611,8 @@ impl Operations for SystemOperations {
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let answered = self
-                .client
+                .health_client
                 .get(&self.health_url)
-                .timeout(Duration::from_secs(5))
                 .send()
                 .await
                 .is_ok_and(|response| response.status().is_success());
@@ -541,6 +635,7 @@ pub(crate) async fn download(
     url: &str,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
+    super::check::check_url(url)?;
     let mut response = client
         .get(url)
         .send()
@@ -591,7 +686,7 @@ pub async fn run(home: &Path, plan: Plan, health_url: String) -> anyhow::Result<
         }
     };
     let mut ops = SystemOperations::new(health_url);
-    let status = apply(&plan, &layout, &key, &mut ops).await;
+    let status = apply(&plan, &layout, &key, super::RELEASE, &mut ops).await;
     Ok(status.step == Step::Done)
 }
 

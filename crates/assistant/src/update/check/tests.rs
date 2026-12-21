@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -33,10 +34,12 @@ fn release(tag: &str, prerelease: bool, draft: bool) -> Value {
     })
 }
 
+/// Records launches; a launched helper stays active until the test says otherwise.
 #[derive(Default)]
 struct RecordingLauncher {
     launched: Mutex<Vec<LaunchRequest>>,
     refuse: bool,
+    active: AtomicBool,
 }
 
 impl Launcher for RecordingLauncher {
@@ -44,13 +47,21 @@ impl Launcher for RecordingLauncher {
         if self.refuse {
             return Err("systemd-run failed: no user manager".to_owned());
         }
+        if self.active.load(Ordering::SeqCst) {
+            return Err("Unit withnav-assistant-update.service was already loaded".to_owned());
+        }
         self.launched.lock().unwrap().push(request.clone());
+        self.active.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn helper_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
     }
 }
 
 struct Setup {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     server: MockServer,
     status_path: PathBuf,
     launcher: Arc<RecordingLauncher>,
@@ -67,7 +78,7 @@ impl Setup {
         let dir = tempfile::tempdir().unwrap();
         let status_path = status::path(&dir.path().join("data"));
         Self {
-            _dir: dir,
+            dir,
             server,
             status_path,
             launcher: Arc::new(RecordingLauncher::default()),
@@ -81,7 +92,7 @@ impl Setup {
             key_present: true,
             service: enabled_service(),
             releases_url: format!("{}/releases", self.server.uri()),
-            home: Some(PathBuf::from("/h")),
+            home: Some(self.dir.path().to_path_buf()),
             status_path: Some(self.status_path.clone()),
             health_url: "http://127.0.0.1:8711/api/v1/health".to_owned(),
             launcher: self.launcher.clone(),
@@ -312,7 +323,7 @@ async fn installing_the_offered_release_launches_the_helper_once() {
     assert_eq!(
         *setup.launcher.launched.lock().unwrap(),
         [LaunchRequest {
-            home: PathBuf::from("/h"),
+            home: setup.dir.path().to_path_buf(),
             version: "0.2.0".to_owned(),
             from: "0.1.0".to_owned(),
             archive_url: format!("https://example/assistant-0.2.0-{TARGET}.tar.gz"),
@@ -348,4 +359,105 @@ async fn a_helper_that_cannot_start_is_recorded_as_failed() {
         status.reason.as_deref(),
         Some("the update helper could not start: systemd-run failed: no user manager")
     );
+}
+
+async fn offering_setup() -> Setup {
+    Setup::new(ResponseTemplate::new(200).set_body_json(json!([release("v0.2.0", false, false)])))
+        .await
+}
+
+#[tokio::test]
+async fn two_concurrent_installs_launch_one_helper() {
+    let setup = offering_setup().await;
+    let updater = setup.updater("0.1.0");
+
+    let (first, second) = tokio::join!(updater.install("0.2.0"), updater.install("0.2.0"));
+
+    let mut results = [first.is_ok(), second.is_ok()];
+    results.sort();
+    assert_eq!(results, [false, true]);
+    assert!([first, second].contains(&Err(InstallRefusal::Running)));
+    assert_eq!(setup.launcher.launched.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_running_helper_refuses_an_install_and_keeps_its_status() {
+    let setup = offering_setup().await;
+    let updater = setup.updater("0.1.0");
+    let mut running = UpdateStatus::at(Step::Health, "0.2.0", "0.1.0");
+    running.reason = None;
+    status::write(&setup.status_path, &running).unwrap();
+    setup.launcher.active.store(true, Ordering::SeqCst);
+
+    assert_eq!(updater.install("0.2.0").await, Err(InstallRefusal::Running));
+
+    assert_eq!(updater.status().step, Step::Health);
+    assert!(!updater.status().stale);
+    assert!(setup.launcher.launched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_helper_that_died_mid_way_is_stale_and_recorded_as_interrupted_at_start() {
+    let setup = offering_setup().await;
+    let bin = setup.dir.path().join("bin");
+    std::fs::create_dir_all(bin.join("0.2.0")).unwrap();
+    std::os::unix::fs::symlink("0.2.0", bin.join("current")).unwrap();
+    status::write(
+        &setup.status_path,
+        &UpdateStatus::at(Step::Restart, "0.2.0", "0.1.0"),
+    )
+    .unwrap();
+    let updater = setup.updater("0.1.0");
+
+    let read = serde_json::to_value(updater.status()).unwrap();
+    assert_eq!(read["step"], "restart");
+    assert_eq!(read["stale"], true);
+
+    updater.recover_interrupted();
+
+    let status = updater.status();
+    assert_eq!(status.step, Step::Failed);
+    assert_eq!(status.failed_step, Some(Step::Restart));
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("interrupted: the update helper stopped before finishing")
+    );
+    assert_eq!(status.pointer.as_deref(), Some("0.2.0"));
+    assert!(!status.stale);
+    assert!(
+        updater.install("0.2.0").await.is_ok(),
+        "the install is offered again"
+    );
+}
+
+#[tokio::test]
+async fn recovery_leaves_a_finished_or_running_update_alone() {
+    let setup = offering_setup().await;
+    let updater = setup.updater("0.1.0");
+    let done = UpdateStatus::at(Step::Done, "0.2.0", "0.1.0");
+    status::write(&setup.status_path, &done).unwrap();
+    updater.recover_interrupted();
+    assert_eq!(updater.status().step, Step::Done);
+
+    status::write(
+        &setup.status_path,
+        &UpdateStatus::at(Step::Download, "0.2.0", "0.1.0"),
+    )
+    .unwrap();
+    setup.launcher.active.store(true, Ordering::SeqCst);
+    updater.recover_interrupted();
+    assert_eq!(updater.status().step, Step::Download);
+}
+
+#[test]
+fn the_status_folder_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = status::path(&dir.path().join("data"));
+    status::write(&path, &UpdateStatus::idle()).unwrap();
+    let mode = std::fs::metadata(path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
 }

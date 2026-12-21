@@ -129,6 +129,8 @@ struct Fake {
     healthy_dirs: Vec<PathBuf>,
     /// Run on `restart`: what the new release does to the home when it starts.
     on_restart: Option<Box<dyn FnMut()>>,
+    /// The unit is still reported active after `stop`.
+    still_active: bool,
 }
 
 impl Operations for Fake {
@@ -154,6 +156,9 @@ impl Operations for Fake {
     fn start(&mut self) -> Result<(), String> {
         self.actions.push("start".to_owned());
         Ok(())
+    }
+    fn inactive(&mut self) -> bool {
+        !self.still_active
     }
     async fn healthy(&mut self, release_dir: &Path) -> bool {
         self.actions.push(format!(
@@ -183,7 +188,14 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
     let release = home.layout.bin_dir.join("0.2.0");
     ops.healthy_dirs.push(release.clone());
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.step, Step::Done, "{status:?}");
     assert_eq!(
@@ -243,7 +255,14 @@ async fn a_bad_signature_extracts_nothing_and_leaves_the_pointer() {
     tampered[last] ^= 1;
     let mut ops = fake(tampered, sign(&key, &bytes, &trusted("0.2.0", TARGET)));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.step, Step::Failed);
     assert_eq!(status.failed_step, Some(Step::Signature));
@@ -277,7 +296,14 @@ async fn a_signature_for_another_target_is_refused() {
         ),
     );
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.failed_step, Some(Step::Signature));
     assert_eq!(
@@ -297,7 +323,14 @@ async fn a_signature_for_another_version_is_refused() {
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.1.5", TARGET)));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(
         status.reason.as_deref(),
@@ -316,7 +349,14 @@ async fn an_existing_release_folder_is_never_overwritten() {
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.failed_step, Some(Step::Install));
     assert!(
@@ -341,7 +381,14 @@ async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_data
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
     ops.healthy_dirs.push(home.layout.bin_dir.join("0.1.0"));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.step, Step::Failed);
     assert_eq!(status.failed_step, Some(Step::Health));
@@ -363,9 +410,11 @@ async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_data
         ["restart", "health 0.2.0", "stop", "start", "health 0.1.0"]
     );
     assert!(
-        home.layout.bin_dir.join("0.2.0/assistant").is_file(),
-        "kept for inspection"
+        !home.layout.bin_dir.join("0.2.0").exists(),
+        "moved out of the way"
     );
+    assert_eq!(failed_dirs(&home).len(), 1, "kept for inspection");
+    assert_eq!(status.pointer.as_deref(), Some("0.1.0"));
     assert_eq!(home.status().step, Step::Failed);
 }
 
@@ -387,7 +436,14 @@ async fn an_unhealthy_release_that_migrated_gets_its_pre_migration_database_back
         fs::write(hook_db.with_file_name("engine.db-wal"), "wal 32").unwrap();
     }));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(
         status.restored,
@@ -448,7 +504,14 @@ async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder()
     let bytes = builder.into_inner().unwrap().finish().unwrap();
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.failed_step, Some(Step::Install));
     assert_eq!(
@@ -457,6 +520,18 @@ async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder()
     );
     assert!(!home.layout.bin_dir.join("0.2.0").exists());
     assert_eq!(home.pointer(), Path::new("0.1.0"));
+    let staging = fs::read_dir(&home.layout.bin_dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".staging-")
+        })
+        .count();
+    assert_eq!(staging, 0, "the half-extracted folder is removed");
 }
 
 #[tokio::test]
@@ -465,7 +540,14 @@ async fn a_download_failure_is_reported_and_changes_nothing() {
     let key = signing_key();
     let mut ops = Fake::default();
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.failed_step, Some(Step::Download));
     assert_eq!(status.reason.as_deref(), Some("404"));
@@ -532,7 +614,14 @@ async fn a_signed_comment_with_an_extra_field_is_refused() {
     let comment = format!("{} note:hello", trusted("0.2.0", TARGET));
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &comment));
 
-    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
 
     assert_eq!(status.failed_step, Some(Step::Signature));
     assert!(
@@ -543,4 +632,182 @@ async fn a_signed_comment_with_an_extra_field_is_refused() {
     );
     assert!(!home.layout.bin_dir.join("0.2.0").exists());
     assert_eq!(home.pointer(), Path::new("0.1.0"));
+}
+
+fn failed_dirs(home: &Home) -> Vec<String> {
+    fs::read_dir(&home.layout.bin_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("0.2.0.failed-"))
+        .collect()
+}
+
+/// A fake whose new release migrates engine.db (31 to 32) when it starts.
+fn migrating(ops: &mut Fake, home: &Home) {
+    let db = home.layout.engine_db.clone();
+    let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
+    ops.on_restart = Some(Box::new(move || {
+        fs::copy(&db, &backup).unwrap();
+        fs::write(&db, "schema 32").unwrap();
+    }));
+}
+
+#[tokio::test]
+async fn a_release_not_newer_than_the_helper_itself_is_refused() {
+    for (own, version) in [("0.2.0", "0.2.0"), ("0.3.0", "0.2.0"), ("dev", "0.2.0")] {
+        let home = Home::new();
+        let key = signing_key();
+        let bytes = archive(version);
+        let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted(version, TARGET)));
+
+        let status = apply(
+            &plan(version),
+            &home.layout,
+            &public_key(&key),
+            own,
+            &mut ops,
+        )
+        .await;
+
+        assert_eq!(status.failed_step, Some(Step::Download), "{own}");
+        assert_eq!(
+            status.reason.as_deref(),
+            Some(
+                format!("{version} is not newer than the running release {own}: refused").as_str()
+            )
+        );
+        assert!(
+            ops.actions.is_empty(),
+            "nothing downloaded: {:?}",
+            ops.actions
+        );
+        assert_eq!(home.pointer(), Path::new("0.1.0"));
+    }
+}
+
+#[tokio::test]
+async fn a_rolled_back_release_can_be_installed_again() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let signature = sign(&key, &bytes, &trusted("0.2.0", TARGET));
+    let mut first = fake(bytes.clone(), signature.clone());
+    let failed = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut first,
+    )
+    .await;
+    assert_eq!(failed.step, Step::Failed);
+
+    let mut second = fake(bytes, signature);
+    second.healthy_dirs.push(home.layout.bin_dir.join("0.2.0"));
+    let done = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut second,
+    )
+    .await;
+
+    assert_eq!(done.step, Step::Done, "{done:?}");
+    assert_eq!(home.pointer(), Path::new("0.2.0"));
+    assert_eq!(failed_dirs(&home).len(), 1);
+}
+
+#[tokio::test]
+async fn the_database_is_left_alone_while_the_unit_still_runs_after_stop() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    migrating(&mut ops, &home);
+    ops.still_active = true;
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(
+        status.restored.as_ref().map(|r| (r.pointer, r.database)),
+        Some((true, false))
+    );
+    assert_eq!(
+        fs::read_to_string(&home.layout.engine_db).unwrap(),
+        "schema 32"
+    );
+    assert!(
+        home.layout
+            .engine_db
+            .with_file_name("engine.db.pre-migration-31-to-32.db")
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn a_failing_restore_copy_leaves_the_migrated_database_in_place() {
+    let home = Home::new();
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    let db = home.layout.engine_db.clone();
+    ops.on_restart = Some(Box::new(move || {
+        // A backup that cannot be copied: a folder where the file should be.
+        fs::create_dir(db.with_file_name("engine.db.pre-migration-31-to-32.db")).unwrap();
+        fs::write(&db, "schema 32").unwrap();
+    }));
+
+    let status = apply(
+        &plan("0.2.0"),
+        &home.layout,
+        &public_key(&key),
+        "0.1.0",
+        &mut ops,
+    )
+    .await;
+
+    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
+    assert_eq!(
+        fs::read_to_string(&home.layout.engine_db).unwrap(),
+        "schema 32"
+    );
+    assert!(
+        !home
+            .layout
+            .engine_db
+            .with_file_name("engine.db.restoring")
+            .exists()
+    );
+    let aside = fs::read_dir(home.layout.engine_db.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".failed-update-")
+        })
+        .count();
+    assert_eq!(aside, 0, "nothing moved aside when the copy failed");
+}
+
+#[test]
+fn a_plain_http_download_is_refused_outside_the_loopback_fixture() {
+    assert_eq!(
+        crate::update::check::check_url("http://github.com/a.tar.gz"),
+        Err("http://github.com/a.tar.gz is not HTTPS: refused".to_owned())
+    );
+    assert_eq!(
+        crate::update::check::check_url("https://github.com/a.tar.gz"),
+        Ok(())
+    );
 }

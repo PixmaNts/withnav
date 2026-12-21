@@ -170,13 +170,14 @@ describe("the updates screen", () => {
       step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "health",
       reason: "the new release did not answer its health check within 60 s",
       restored: { pointer: true, database: true, previous_running: true },
+      pointer: "/opt/assistant/0.1.0",
     }
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: failed } : undefined))
     render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
     const banner = await waitFor(() => { const found = document.querySelector("[data-section=update-failed]"); expect(found).toBeTruthy(); return found as HTMLElement })
     expect(banner.textContent).toContain("La mise à jour vers 0.2.0 a échoué à l’étape « contrôle de santé ».")
     expect(banner.textContent).toContain("the new release did not answer its health check within 60 s")
-    expect(banner.textContent).toContain("le lien bin/current pointe de nouveau sur 0.1.0")
+    expect(banner.textContent).toContain("le lien bin/current pointe de nouveau sur /opt/assistant/0.1.0")
     expect(banner.textContent).toContain("la base engine.db d’avant la migration a été remise en place")
     expect(banner.textContent).toContain("0.1.0 répond de nouveau.")
   })
@@ -201,5 +202,24 @@ describe("the updates screen", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Installer 0.2.0" }))
     await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "bad", text: "Une installation est déjà en cours." }))
     expect(screen.queryByText("Installation de 0.2.0")).toBeNull()
+  })
+
+  it("offers the install again when the helper of a running step is gone", async () => {
+    const stale = { step: "install", version: "0.2.0", from: "0.1.0", stale: true }
+    serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: stale } : undefined))
+    render(<UpdatesScreen onSignedOut={signedOut} notify={notify} pollMs={20} />)
+    expect(await screen.findByRole("button", { name: "Installer 0.2.0" })).toBeTruthy()
+    expect(screen.queryByText("Installation de 0.2.0")).toBeNull()
+    expect(document.querySelector("[data-section=update-stale]")?.textContent).toContain("L’installation de 0.2.0 s’est arrêtée à l’étape « installation »")
+  })
+
+  it("names an interrupted update and where bin/current points now", async () => {
+    const interrupted = { step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "restart", reason: "interrupted: the update helper stopped before finishing", pointer: "0.2.0" }
+    serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: interrupted } : undefined))
+    render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
+    const banner = await waitFor(() => { const found = document.querySelector("[data-section=update-failed]"); expect(found).toBeTruthy(); return found as HTMLElement })
+    expect(banner.textContent).toContain("La mise à jour vers 0.2.0 a été interrompue à l’étape « redémarrage du service ».")
+    expect(banner.textContent).toContain("bin/current pointe sur 0.2.0")
+    expect(screen.getByRole("button", { name: "Installer 0.2.0" })).toBeTruthy()
   })
 })

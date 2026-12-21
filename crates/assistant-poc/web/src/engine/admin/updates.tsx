@@ -73,7 +73,9 @@ const STEPS: { step: string; label: string }[] = [
   { step: "done", label: "Rechargement de la page" },
 ]
 const stepLabel = (step: string | undefined) => STEPS.find((entry) => entry.step === step)?.label.toLowerCase() ?? step ?? "inconnue"
-const running = (status: UpdateStatus | null) => status !== null && ["download", "signature", "install", "restart", "health"].includes(status.step)
+/** A step still moving: an in-progress step whose helper is gone (`stale`) never will. */
+const running = (status: UpdateStatus | null) => status !== null && !status.stale && ["download", "signature", "install", "restart", "health"].includes(status.step)
+const INTERRUPTED = "interrupted:"
 
 /** Why this host never updates itself, in the owner's words. */
 function Disabled({ view }: { view: UpdateView }) {
@@ -136,7 +138,15 @@ function Progress({ status, reconnecting }: { status: UpdateStatus; reconnecting
 function Failure({ status }: { status: UpdateStatus }) {
   const restored = status.restored
   const lines: string[] = []
-  if (restored?.pointer) lines.push(`le lien bin/current pointe de nouveau sur ${status.from ?? "la version précédente"}`)
+  if (restored?.pointer) lines.push(`le lien bin/current pointe de nouveau sur ${status.pointer ?? status.from ?? "la version précédente"}`)
+  if (status.reason?.startsWith(INTERRUPTED)) return (
+    <Banner tone="bad" data-section="update-failed"
+      title={`La mise à jour vers ${status.version ?? "la nouvelle version"} a été interrompue à l’étape « ${stepLabel(status.failed_step)} ».`}>
+      L’assistant d’installation s’est arrêté avant la fin (redémarrage de la machine, processus tué) et rien n’a été remis en place automatiquement.
+      {status.pointer ? <> Aujourd’hui, <code className="font-mono">bin/current</code> pointe sur <code className="font-mono">{status.pointer}</code>.</> : null}
+      {" "}Vous pouvez relancer l’installation.
+    </Banner>
+  )
   if (restored?.database) lines.push("la base engine.db d’avant la migration a été remise en place (la base migrée est gardée à côté)")
   const touched = status.failed_step === "restart" || status.failed_step === "health"
   return (
@@ -240,6 +250,12 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
       {head}
       <Disabled view={view} />
       {status?.step === "failed" && <Failure status={status} />}
+      {status?.stale && (
+        <Callout tone="warn" title="Installation arrêtée">
+          <span data-section="update-stale">L’installation de {status.version} s’est arrêtée à l’étape « {stepLabel(status.step)} » : son assistant ne tourne plus.
+            {" "}Vous pouvez la relancer.</span>
+        </Callout>
+      )}
       {status?.step === "done" && status.version === view.current && (
         <Banner tone="ok" data-section="update-done" title={`Vous utilisez maintenant ${status.version}.`}>
           {status.updated_at ? `Le service a redémarré le ${dateLabel(status.updated_at)} ; tout est à jour.` : "Tout est à jour."}

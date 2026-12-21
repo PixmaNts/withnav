@@ -135,6 +135,11 @@ pub async fn serve(
         &dirs.data_dir,
         config.listen,
     ));
+    // An update this process finds in progress with no helper running was interrupted (the
+    // machine rebooted, the helper was killed): recorded as failed so the screen offers it again.
+    if updates.channel() == &crate::update::check::Channel::Enabled {
+        updates.recover_interrupted();
+    }
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)

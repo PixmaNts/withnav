@@ -31,9 +31,6 @@ const MAX_RELEASES_BYTES: usize = 4 * 1024 * 1024;
 /// A release's notes as shown on the screen; the rest of a longer body is cut.
 const MAX_NOTES_CHARS: usize = 16 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// An update whose status has not moved for this long is no longer considered running: its helper
-/// died without writing an end, and the owner must be able to start another one.
-const STALE_RUN: Duration = Duration::from_secs(15 * 60);
 
 /// Why updates are disabled on this host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -269,6 +266,10 @@ pub trait Launcher: Send + Sync {
     /// # Errors
     /// The helper could not be started; nothing was changed.
     fn launch(&self, request: &LaunchRequest) -> Result<(), String>;
+
+    /// Whether a helper is running now. Its unit, not the age of the status file, says so: a
+    /// download may legitimately take twenty minutes, and a helper that died says nothing.
+    fn helper_active(&self) -> bool;
 }
 
 /// What the helper is started with.
@@ -323,12 +324,15 @@ pub struct Updater {
     channel: Channel,
     client: reqwest::Client,
     cache: tokio::sync::Mutex<Option<Checked>>,
+    /// Held across a whole install: two requests must never both pass the checks and launch.
+    install_lock: tokio::sync::Mutex<()>,
 }
 
 impl Updater {
     pub fn new(config: UpdaterConfig) -> Self {
         let channel = channel(&config.current, config.key_present, &config.service);
         let client = reqwest::Client::builder()
+            .https_only(!cfg!(debug_assertions))
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
@@ -339,6 +343,7 @@ impl Updater {
             channel,
             client,
             cache: tokio::sync::Mutex::new(None),
+            install_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -444,6 +449,7 @@ impl Updater {
     }
 
     async fn fetch(&self) -> Result<Vec<GithubRelease>, String> {
+        check_url(&self.config.releases_url)?;
         let mut response = self
             .client
             .get(&self.config.releases_url)
@@ -473,9 +479,11 @@ impl Updater {
             .map_err(|error| format!("the releases API answer is not a release list: {error}"))
     }
 
-    /// The current update's progress, `idle` when none was ever started.
+    /// The current update's progress, `idle` when none was ever started; an in-progress step
+    /// whose helper no longer runs is marked `stale`.
     pub fn status(&self) -> UpdateStatus {
-        self.config
+        let mut status = self
+            .config
             .status_path
             .as_deref()
             .and_then(|path| match status::read(path) {
@@ -485,7 +493,39 @@ impl Updater {
                     None
                 }
             })
-            .unwrap_or_else(UpdateStatus::idle)
+            .unwrap_or_else(UpdateStatus::idle);
+        status.stale = status.step.in_progress() && !self.config.launcher.helper_active();
+        status
+    }
+
+    /// At start: an update still in progress whose helper no longer runs was interrupted (the
+    /// machine rebooted, the helper was killed). It is recorded as failed at the step it reached,
+    /// with where `bin/current` really points, so the screen stops showing a step that will never
+    /// move and offers the install again.
+    pub fn recover_interrupted(&self) {
+        let (Some(status_path), Some(home)) = (
+            self.config.status_path.as_deref(),
+            self.config.home.as_deref(),
+        ) else {
+            return;
+        };
+        let current = self.status();
+        if !current.stale {
+            return;
+        }
+        let mut failed = UpdateStatus::at(
+            Step::Failed,
+            current.version.as_deref().unwrap_or_default(),
+            current.from.as_deref().unwrap_or_default(),
+        );
+        failed.failed_step = Some(current.step);
+        failed.reason = Some("interrupted: the update helper stopped before finishing".to_owned());
+        failed.pointer = std::fs::read_link(crate::service::launch_pointer(home))
+            .ok()
+            .map(|target| target.display().to_string());
+        if let Err(error) = status::write(status_path, &failed) {
+            tracing::warn!(%error, "recording the interrupted update failed");
+        }
     }
 
     /// Starts installing `version`: only the release currently offered, while no other update
@@ -501,7 +541,8 @@ impl Updater {
         ) else {
             return Err(InstallRefusal::Unavailable);
         };
-        if self.running(status_path) {
+        let _installing = self.install_lock.lock().await;
+        if self.config.launcher.helper_active() {
             return Err(InstallRefusal::Running);
         }
         let offer = match self.checked(false).await.result {
@@ -520,6 +561,11 @@ impl Updater {
             health_url: self.config.health_url.clone(),
         };
         if let Err(error) = self.config.launcher.launch(&request) {
+            // A helper of another host process (or one started by hand) holds the unit name: its
+            // status is the one to keep, never overwritten by this refusal.
+            if self.config.launcher.helper_active() {
+                return Err(InstallRefusal::Running);
+            }
             let mut failed = UpdateStatus::at(Step::Failed, &offer.version, &self.config.current);
             failed.failed_step = Some(Step::Download);
             failed.reason = Some(format!("the update helper could not start: {error}"));
@@ -532,21 +578,6 @@ impl Updater {
         Ok(first)
     }
 
-    fn running(&self, status_path: &Path) -> bool {
-        let Ok(Some(status)) = status::read(status_path) else {
-            return false;
-        };
-        if !status.step.in_progress() {
-            return false;
-        }
-        // A helper that died mid-way leaves its last step behind: after a while it is stale.
-        std::fs::metadata(status_path)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_none_or(|age| age < STALE_RUN)
-    }
-
     /// Checks for a release once a day while the host runs, so the header shows an update the
     /// owner did not go looking for. Returns at once when updates are disabled.
     pub async fn run_daily(self: Arc<Self>) {
@@ -557,6 +588,22 @@ impl Updater {
             let _ = self.checked(true).await;
             tokio::time::sleep(DAILY).await;
         }
+    }
+}
+
+/// Release downloads and the releases API go over HTTPS only. A debug build (tests, never a
+/// release: the release workflow builds `--release`, and a `dev` build is never updated) may also
+/// reach a plain-HTTP loopback fixture.
+pub(crate) fn check_url(url: &str) -> Result<(), String> {
+    let parsed =
+        reqwest::Url::parse(url).map_err(|error| format!("{url} is not a URL: {error}"))?;
+    let loopback_fixture = cfg!(debug_assertions)
+        && parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() == "https" || loopback_fixture {
+        Ok(())
+    } else {
+        Err(format!("{url} is not HTTPS: refused"))
     }
 }
 
@@ -596,6 +643,13 @@ impl Launcher for SystemdLauncher {
                 String::from_utf8_lossy(&output.stderr).trim()
             ))
         }
+    }
+
+    fn helper_active(&self) -> bool {
+        std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", HELPER_UNIT])
+            .status()
+            .is_ok_and(|status| status.success())
     }
 }
 

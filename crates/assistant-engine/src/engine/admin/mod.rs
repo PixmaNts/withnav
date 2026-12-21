@@ -952,8 +952,11 @@ fn redirected_providers(
                     .and_then(|previous| previous.headers.as_ref())
                     .zip(provider.headers.as_ref())
                     .is_some_and(|(stored, kept)| {
-                        kept.iter()
-                            .any(|(header, value)| stored.get(header) == Some(value))
+                        kept.iter().any(|(header, value)| {
+                            stored.iter().any(|(name, old)| {
+                                name.eq_ignore_ascii_case(header) && old == value
+                            })
+                        })
                     });
             (carries_header
                 || environment.credential(name, provider.api_key_env.as_deref())

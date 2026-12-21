@@ -451,7 +451,15 @@ impl Catalogue {
                     format!("at most {MAX_HEADERS} headers"),
                 ));
             }
+            let mut names = BTreeSet::new();
             for (header, value) in &headers {
+                if !names.insert(header.to_ascii_lowercase()) {
+                    errors.push(diag(
+                        "duplicate_header_name",
+                        pointer(&pointer(&base, "headers"), header),
+                        "header names ignore case: this one is stated twice",
+                    ));
+                }
                 if !valid_header_name(header) {
                     errors.push(diag(
                         "invalid_header_name",
@@ -622,13 +630,17 @@ impl Catalogue {
                 continue;
             }
             let headers = provider.headers.get_or_insert_default();
+            // A new value wins over a kept name in any case: HTTP sees one header, and the old
+            // value must not travel beside the new one.
+            let stated: BTreeSet<String> = headers.keys().map(|h| h.to_ascii_lowercase()).collect();
             provider.keep_headers.retain(|header| {
+                if stated.contains(&header.to_ascii_lowercase()) {
+                    return false;
+                }
                 let Some(value) = stored.and_then(|stored| stored.get(header)) else {
                     return true;
                 };
-                headers
-                    .entry(header.clone())
-                    .or_insert_with(|| value.clone());
+                headers.insert(header.clone(), value.clone());
                 false
             });
         }

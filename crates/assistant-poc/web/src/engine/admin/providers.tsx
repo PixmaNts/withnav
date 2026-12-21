@@ -92,7 +92,9 @@ export function ProvidersScreen(props: ProvidersProps) {
   }
   const add = (draft: ProviderDraft) => {
     setPicker(null)
-    props.onAdd(draft)
+    // A connection added here starts with no header. Saying so keeps one removed and added again under the
+    // same identifier from getting its old headers back, unseen.
+    props.onAdd({ ...draft, headers: {} })
   }
   return (
     <div className="flex flex-col gap-4" data-screen-panel="providers">

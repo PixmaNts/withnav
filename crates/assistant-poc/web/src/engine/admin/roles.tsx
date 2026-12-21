@@ -83,8 +83,16 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
     <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline pointer-coarse:min-h-11" onClick={goModels}>{label}</button>
   )
   const noVariant = (assignment: AdminAssignment) => variantsOf(assignment.model).length === 0 && !assignment.variant
-  const variantReason = (assignment: AdminAssignment) =>
-    noVariant(assignment) ? <span>Ce modèle n’a aucune variante. {toModels("Ajouter une variante")}</span> : null
+  const generated = (alias: string) => {
+    const provider = state.models.find((model) => model.alias === alias)?.provider
+    return state.providers.find((entry) => entry.id === provider)?.catalog_format === "omniroute"
+  }
+  const variantReason = (assignment: AdminAssignment) => {
+    if (!noVariant(assignment)) return null
+    return generated(assignment.model)
+      ? <span>Le catalogue OmniRoute fournit les variantes de ce modèle. {toModels("Déclarer les vôtres")}</span>
+      : <span>Ce modèle n’a aucune variante. {toModels("Ajouter une variante")}</span>
+  }
 
   /** A model select and its variant select: changing the model drops a variant the new model does not declare. */
   const pick = (kind: "rôle" | "couche", assignment: AdminAssignment, options: string[], id: string, set: (next: AdminAssignment) => void) => {

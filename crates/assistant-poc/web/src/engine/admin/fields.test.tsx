@@ -29,6 +29,8 @@ function serve(state: unknown = STATE) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call = { method: init?.method ?? "GET", path: new URL(String(input), "http://127.0.0.1").pathname, body: init?.body ? JSON.parse(String(init.body)) : null }
     calls.push(call)
+    // No presets: the picker then offers the blank form.
+    if (call.path.endsWith("/presets")) return { ok: false, status: 500, headers: new Headers(), json: async () => null } as Response
     return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => state } as Response
   }))
 }
@@ -153,7 +155,8 @@ describe("extra headers", () => {
     await openProvider()
     click("Retirer l’en-tête X-Old")
     click("Retirer l’en-tête X-Title")
-    expect(await provider()).toMatchObject({ headers: {}, keep_headers: [] })
+    const sent = await provider()
+    expect([sent.headers, sent.keep_headers]).toEqual([{}, []])
   })
 
   it("keeps a removal reversible", async () => {
@@ -179,6 +182,53 @@ describe("extra headers", () => {
     click("Ajouter l’en-tête")
     expect(screen.getByRole("alert").textContent).toMatch(/lettres/)
     expect(saveBar()).toBeNull()
+  })
+})
+
+describe("headers and a connection that is added again, moved or renamed", () => {
+  it("never restores the headers of a removed connection added again under the same identifier", async () => {
+    await openProvider({ ...STATE, agents: [], models: [{ ...STATE.models[0], used_by: [] }] })
+    click(/Retirer ce fournisseur/)
+    click(/Confirmer le retrait/)
+    fireEvent.click(screen.getAllByRole("button", { name: /Ajouter un fournisseur/ })[0])
+    fireEvent.click(await screen.findByRole("button", { name: "Formulaire vide" }))
+    type("Identifiant", "local")
+    type("URL de base", "https://local.example/v1")
+    const sent = (await save()).providers.local
+    expect([sent.headers, sent.keep_headers]).toEqual([{}, undefined])
+  })
+
+  it.each(["X-Title", "x-title"])("asks for consent when the address moves and %s is typed again", async (header) => {
+    await openProvider({ ...STATE, providers: [{ ...STATE.providers[0], header_names: ["X-Title"], credential: "missing" }] })
+    type("URL de base", "https://elsewhere.example/v1")
+    type("Nom du nouvel en-tête", header)
+    type("Valeur du nouvel en-tête", "same")
+    click("Ajouter l’en-tête")
+    expect(document.querySelector("[data-confirm-redirect]")).toBeTruthy()
+  })
+})
+
+describe("variants of an OmniRoute catalogue", () => {
+  const state = {
+    ...STATE,
+    providers: [{ ...STATE.providers[0], catalog_format: "omniroute", proxy: true }],
+    models: [{ ...STATE.models[0], variants: {}, default_variant: undefined }],
+    agents: [{ role: "assistant", model: ALIAS }],
+  }
+
+  it("warns before the first one that it replaces every effort variant of the catalogue", async () => {
+    await openModel(state)
+    const section = document.querySelector("[data-section=model-variants]") as HTMLElement
+    expect(section.textContent).toContain("toutes les variantes d’effort du catalogue disparaissent")
+    expect(document.body.textContent).not.toContain("Aucune variante : ajoutez-en une ci-dessous.")
+  })
+
+  it("does not say on Rôles that such a model has no variant", async () => {
+    await open(state)
+    nav("Rôles")
+    const row = document.querySelector('[data-agent="assistant"]') as HTMLElement
+    expect(row.textContent).toContain("Le catalogue OmniRoute fournit les variantes de ce modèle.")
+    expect(row.textContent).not.toContain("aucune variante")
   })
 })
 

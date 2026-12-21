@@ -637,6 +637,41 @@ async fn a_stored_header_is_never_redirected_by_an_edit_alone() {
     ));
 }
 
+// Given a connection whose stored header the page keeps by name, as its saves do
+// When the same write moves the connection to another base URL
+// Then it is refused without consent and applied with it, the header still there
+#[tokio::test]
+async fn a_header_kept_by_name_moves_only_with_consent() {
+    let (_dir, engine, _admin) = engine();
+    let mut first = catalogue();
+    first["providers"]["omniroute"]["headers"] = json!({"X-Auth": "stored-secret"});
+    engine
+        .write_catalogue(0, first, CatalogueConsent::default())
+        .await
+        .unwrap();
+    let current = engine.admin_state().unwrap();
+    let mut moved = catalogue();
+    moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
+    moved["providers"]["omniroute"]["keep_headers"] = json!(["X-Auth"]);
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(current.revision, moved.clone(), CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a kept header was redirected by an edit alone");
+    };
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "redirect_unconfirmed");
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(current.revision, moved, CatalogueConsent::REDIRECT)
+        .await
+        .unwrap()
+    else {
+        panic!("a confirmed redirection was refused");
+    };
+    assert_eq!(state.providers[0].header_names, ["X-Auth"]);
+}
+
 // Given a stored catalogue with one connection and a stored key
 // When the connection is discovered and tested
 // Then the announced models are reported with whether they are already declared, and the test

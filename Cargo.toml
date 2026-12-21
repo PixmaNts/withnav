@@ -5,7 +5,7 @@ resolver = "2"
 # The version WithNav releases under, shared by `nav` and the harness it is built on so that the
 # version they report agrees.
 [workspace.package]
-version = "0.10.0"
+version = "0.10.1"
 
 # Versions used by more than one crate. Members add their own `features`; the base entry carries
 # only what every user needs.

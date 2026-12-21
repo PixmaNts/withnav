@@ -136,6 +136,153 @@ fn failed_step(engine: &Engine, run: &str, code: &str) {
     assert!(run.outputs.is_empty());
 }
 
+async fn queued_nested_child(engine: &Engine) -> String {
+    propose(
+        engine,
+        &callable_definition("child", &["budget"], &[]),
+        true,
+    )
+    .await;
+    let mut parent = invoking("parent", "child");
+    parent["subscribe"] = json!([{"event":"owner.note@1"}]);
+    parent["callable"]["input"] = mixed_input();
+    propose(engine, &parent, true).await;
+    let WorkflowCall::Admitted { run_id } = engine
+        .call_workflow(
+            "coordinator",
+            "parent",
+            "parent",
+            json!({"reference":"R-9", "text":"note"}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("parent admission")
+    };
+    assert_eq!(
+        engine
+            .drain_stopping(&|_, step| step != "make_task")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(call_runs(engine, "parent")[0].1, "waiting");
+    run_id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_wait_expires_and_requests_child_cancel() {
+    // Given a parent waiting for a child that cannot make progress.
+    let home = call_home();
+    let engine = &home.engine;
+    let parent = queued_nested_child(engine).await;
+    engine.store.execute_batch_for_test("INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('child',1); UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE workflow_id='child'".into()).await;
+    // When the wait exceeds a day, then the parent fails and cancellation is requested.
+    home.clock.advance(Duration::from_secs(86_401));
+    engine.drive_call_runs().await.unwrap();
+    failed_step(engine, &parent, "workflow_call_wait_expired");
+    let child = &call_runs(engine, "child")[0].0;
+    assert!(
+        engine
+            .run(&parent)
+            .unwrap()
+            .unwrap()
+            .item
+            .failure_cause
+            .unwrap()
+            .contains(child)
+    );
+    assert_eq!(
+        text(
+            engine,
+            "SELECT CAST(cancel_requested AS TEXT) FROM run WHERE workflow_id='child'"
+        ),
+        "1"
+    );
+    assert!(calls_tasks(engine).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_nested_wait_prevents_the_child_step() {
+    // Given a waiting parent and its child held before its first step.
+    let home = call_home();
+    let engine = &home.engine;
+    let parent = queued_nested_child(engine).await;
+    // When the parent is cancelled and the child claim expires, then neither starts an effect.
+    engine.store.execute_batch_for_test("UPDATE run SET cancel_requested=1 WHERE workflow_id='parent'; UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE workflow_id='child'".into()).await;
+    engine.drive_call_runs().await.unwrap();
+    assert_eq!(
+        engine.run(&parent).unwrap().unwrap().item.state,
+        "cancelled"
+    );
+    assert_eq!(call_runs(engine, "child")[0].1, "cancelled");
+    assert_eq!(
+        text(
+            engine,
+            "SELECT CAST(cancel_requested AS TEXT) FROM run WHERE workflow_id='child'"
+        ),
+        "1"
+    );
+    assert!(calls_tasks(engine).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_call_refuses_output_contract_drift() {
+    // Given a parent approved when the child declared `echo`.
+    let home = call_home();
+    let engine = &home.engine;
+    let mut child = callable_definition("child", &["budget"], &[]);
+    propose(engine, &child, true).await;
+    let mut parent = invoking("parent", "child");
+    parent["outputs"] = json!({"answer":{"type":"string"}});
+    parent["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"reply","output":{"answer":"invoke.outputs.echo"}}));
+    propose(engine, &parent, true).await;
+    // When the child no longer declares it, then the calling step fails before the next step.
+    child["outputs"] = json!({});
+    child["steps"].as_array_mut().unwrap().pop();
+    propose(engine, &child, true).await;
+    let parent = invoke(engine, "parent", "root").await;
+    engine.drive_call_runs().await.unwrap();
+    assert_eq!(call_runs(engine, "child")[0].1, "succeeded");
+    failed_step(engine, &parent, "workflow_call_output_mismatch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_and_timed_out_children_fail_the_parent() {
+    // Given a child queued before it can do work, exercise each terminal path independently.
+    for (update, state) in [
+        ("cancel_requested=1", "cancelled"),
+        ("remaining_allowance_ms=0", "timed_out"),
+    ] {
+        let home = call_home();
+        let engine = &home.engine;
+        let parent = queued_nested_child(engine).await;
+        let child = call_runs(engine, "child")[0].0.clone();
+        // When its cancellation or exhausted allowance is observed, then neither run writes outputs.
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                "UPDATE run SET state='queued',claim_owner=NULL,
+            claim_expiry=NULL,{update} WHERE workflow_id='child'"
+            ))
+            .await;
+        assert_eq!(engine.drive_call_runs().await.unwrap(), 2);
+        assert_eq!(
+            call_runs(engine, "child"),
+            vec![(child.clone(), state.into())]
+        );
+        failed_step(engine, &parent, "workflow_call_child_failed");
+        assert_eq!(
+            engine.run(&parent).unwrap().unwrap().item.failure_cause,
+            Some(format!("child workflow run {child} ended {state}"))
+        );
+        assert!(calls_tasks(engine).is_empty());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nested_call_preserves_cap_diagnostics_without_admitting_a_second_child() {
     // Given that the callee has spent its only run today.

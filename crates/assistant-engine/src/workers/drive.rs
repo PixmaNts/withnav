@@ -236,7 +236,9 @@ async fn drain_ids(
     let mut finished = 0;
     let work = Arc::new(DemoWork(sources));
     loop {
-        store.wake_workflow_call_parents().await?;
+        store
+            .wake_workflow_call_parents(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
+            .await?;
         let Some(claimed) = store
             .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
             .await
@@ -1256,6 +1258,22 @@ async fn drive(
                     .await?
                 {
                     CallOutcome::Parked => return Ok(Driven::Waited),
+                    CallOutcome::CancelRequested => {
+                        return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
+                            .await;
+                    }
+                    CallOutcome::WaitExpired { run_id } => {
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "workflow_call_wait_expired",
+                            json!({"run_id":run_id}),
+                        )
+                        .await;
+                    }
                     CallOutcome::Duplicate { .. } | CallOutcome::Admitted { .. } => {
                         let request = format!("{}:{}", token.run_id(), at.next_node);
                         let Some(child) = store.workflow_call_state(
@@ -1285,6 +1303,18 @@ async fn drive(
                                 "workflow_call_child_failed",
                                 json!({"run_id": child.run_id, "state": child.state,
                                     "cause": child.failure_cause}),
+                            )
+                            .await;
+                        }
+                        if !store.nested_outputs_match(token.run_id(), &at.next_node, &child)? {
+                            return finish_with_code(
+                                store,
+                                &token,
+                                &at,
+                                started,
+                                clock,
+                                "workflow_call_output_mismatch",
+                                json!({"run_id": child.run_id}),
                             )
                             .await;
                         }
@@ -2002,7 +2032,11 @@ async fn finish_with_code(
             let state = detail["state"].as_str().unwrap_or("unknown");
             format!("child workflow run {run} ended {state}")
         })
-    } else if detail.get("reason").is_some() {
+    } else if code == "workflow_call_wait_expired" {
+        detail["run_id"]
+            .as_str()
+            .map(|run| format!("{code}: child workflow run {run}"))
+    } else if detail.get("reason").is_some() || code == "workflow_call_output_mismatch" {
         Some(code.to_owned())
     } else {
         None

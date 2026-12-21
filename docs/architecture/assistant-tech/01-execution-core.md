@@ -226,10 +226,12 @@ if it had produced no effect yet, otherwise its task becomes `blocked: interrupt
 - The tool set of a session is fixed when it starts: a workflow approved or pinned later reaches the
   persona's next conversation, and a revoked grant is refused at the call.
 - **A workflow calling a workflow is always synchronous** and releases its worker while it waits.
-   A `call` step uses the parent's persona and the stable request ID `<run id>:<step id>`.
-   Admission and parking are atomic; the worker requeues the parent after the child is terminal.
-   Waiting does not consume the parent's allowance. Success exposes `<step>.outputs.<name>`;
-   refusal or unsuccessful completion fails the step. Cycles and a sixth call are refused.
+  A `call` step uses the parent's persona and the stable request ID `<run id>:<step id>`.
+  Admission and parking are atomic; the worker requeues the parent after the child is terminal.
+  Waiting does not consume the parent's allowance. Success exposes `<step>.outputs.<name>`;
+  a changed output contract, refusal, or unsuccessful completion fails the step.
+  Cycles and a sixth call are refused.
+  After 24 hours the wait expires; expiry or cancellation of the parent requests cancellation of the child.
 
 ```mermaid
 flowchart LR
@@ -244,7 +246,7 @@ flowchart LR
 ## 8. Limits, failures, cancellation
 
 **Time limits.** Each run has an **execution allowance** (about 3 minutes, configurable per
- workflow) that counts its own worker time only: node execution and retries. Time waiting in the
+workflow) that counts its own worker time only: node execution and retries. Time waiting in the
 queue, waiting for a card and host downtime do not count. The remaining allowance is saved with
 each checkpoint, so a restart does not reset it. Each node also has a timeout. When a node or the
 allowance runs out, the run stops starting new effects, any effect in flight is treated as a doubt

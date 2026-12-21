@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 26);
+    assert_eq!(latest, 27);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -327,6 +327,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
         "workflow",
         "workflow_call",
         "nested_call",
+        "workflow_call_output_contract",
         "setting",
         "event",
         "run",

@@ -113,6 +113,9 @@ impl Store {
             let next = match decision.streak { Streak::Zero => 0, Streak::One => 1, Streak::Two => 2, Streak::Invalid => 3 };
             let seq: i64 = tx.query_row("SELECT COALESCE(MAX(finished_sequence),0) + 1 FROM run", [], |r| r.get(0))?;
             if tx.execute("UPDATE run SET state=?1,claim_owner=NULL,claim_expiry=NULL,finished_at=?2,finished_sequence=?3,failure_cause=?4 WHERE id=?5 AND state='running' AND claim_owner=?6 AND claim_generation=?7 AND claim_expiry>?2", params![outcome.state(),now,seq,failure_cause,token.run_id(),token.owner(),generation])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            if matches!(outcome, FinishOutcome::Cancelled | FinishOutcome::TimedOut) {
+                super::calls::cancel_linked_child(tx, token.run_id(), &expected_node)?;
+            }
             if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
             if decision.invalidate_and_create_incident { insert_incident(tx, &format!("workflow-failure:{}:{}",workflow,token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
             Ok(Ok(()))

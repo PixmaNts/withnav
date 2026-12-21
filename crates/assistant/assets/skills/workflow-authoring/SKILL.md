@@ -143,6 +143,7 @@ to the parent workflow's persona. Later steps can read `classify.outputs.<name>`
 approved callee's declared output types. Calls wait without holding a worker; refusal or child
 failure fails the parent step. A chain permits at most five calls and cannot revisit a workflow.
 Calls are not supported inside loop bodies. Use task steps to delegate autonomous persona work.
+The parent waits up to 24 hours; expiry or cancellation of the parent requests cancellation of the child.
 
 ## Let other personas call it
 

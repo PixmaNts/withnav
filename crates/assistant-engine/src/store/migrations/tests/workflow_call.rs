@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn version_27_keeps_existing_nested_calls() {
+    // Given a version 26 database containing an admitted nested call.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..26]).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled');
+         INSERT INTO run (id, workflow_id, state, admission_sequence)
+         VALUES ('parent','w','stopped',1), ('child','w','stopped',2);
+         INSERT INTO nested_call VALUES ('parent','invoke','child',1,1);",
+    )
+    .unwrap();
+    let before = rows(&db, "SELECT * FROM nested_call");
+    // When upgraded, then older links survive and have no fabricated output snapshot.
+    apply(&mut db, &path, MIGRATIONS).unwrap();
+    assert_eq!(version(&db), 27);
+    assert_eq!(rows(&db, "SELECT * FROM nested_call"), before);
+    assert!(rows(&db, "SELECT * FROM workflow_call_output_contract").is_empty());
+}
+
+#[test]
 fn version_26_preserves_admitted_calls_and_adds_nested_links() {
     // Given a version 25 database with a workflow, runs and a call identity.
     let dir = tempfile::tempdir().unwrap();
@@ -17,7 +39,7 @@ fn version_26_preserves_admitted_calls_and_adds_nested_links() {
     let before = rows(&db, "SELECT * FROM workflow_call");
     let runs = rows(&db, "SELECT * FROM run ORDER BY id");
     // When the registered upgrade runs, then existing rows are untouched and links enforce depth.
-    apply(&mut db, &path, MIGRATIONS).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..26]).unwrap();
     assert_eq!(version(&db), 26);
     assert_eq!(rows(&db, "SELECT * FROM workflow_call"), before);
     assert_eq!(rows(&db, "SELECT * FROM run ORDER BY id"), runs);

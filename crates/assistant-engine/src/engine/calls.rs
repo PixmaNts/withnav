@@ -103,7 +103,13 @@ impl Engine {
             CallOutcome::Duplicate { run_id } => WorkflowCall::Duplicate { run_id },
             CallOutcome::Conflict => WorkflowCall::Conflict,
             CallOutcome::Refused(reason) => WorkflowCall::Refused(reason),
-            CallOutcome::Parked => unreachable!("direct calls have no parent to park"),
+            CallOutcome::Parked
+            | CallOutcome::CancelRequested
+            | CallOutcome::WaitExpired { .. } => {
+                return Err(EngineError::Store(
+                    "unexpected nested workflow call outcome".into(),
+                ));
+            }
         })
     }
 

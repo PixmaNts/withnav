@@ -1316,6 +1316,20 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
     // The version's execute grants for the personas its callable contract allows; pins are not
     // rights and derive nothing.
     callable::activate(tx, &change.target_id, change.proposed_version, definition)?;
+    for step in blocks::all(&definition["steps"]) {
+        if let (Some(id), Some(target)) = (
+            step["id"].as_str(),
+            step.pointer("/call/workflow").and_then(Value::as_str),
+        ) {
+            tx.execute(
+                "INSERT INTO workflow_call_output_contract
+                 SELECT ?1,?2,?3,json_extract(d.definition,'$.outputs')
+                 FROM workflow w JOIN definition_version d ON d.target_kind='workflow'
+                  AND d.target_id=w.id AND d.version=w.active_version WHERE w.id=?4",
+                params![change.target_id, change.proposed_version, id, target],
+            )?;
+        }
+    }
     for subscription in definition["subscribe"].as_array().into_iter().flatten() {
         let event = subscription["event"].as_str().unwrap_or_default();
         let (kind, version) = event

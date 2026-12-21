@@ -405,6 +405,9 @@ async fn timed_out_effect_recovery_never_resumes_run() {
         }
         writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',50);").unwrap();
         writer.execute("INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,?1,'dispatching')",[class]).unwrap();
+        writer
+            .execute_batch(include_str!("../migrations/nested_workflow_call.sql"))
+            .unwrap();
         let store = Store::start_writer(path.clone(), writer, 4).unwrap();
         let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
         store

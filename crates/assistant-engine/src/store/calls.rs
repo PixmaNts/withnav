@@ -32,10 +32,14 @@ pub(crate) const KIND_VERSION: i64 = 1;
 const MAX_IDENTITY: usize = 200;
 /// The largest canonical arguments text stored with a call.
 const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
+/// A paused callee must not hold its caller forever; the owner can relaunch the failed run.
+pub(crate) const NESTED_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CallOutcome {
     Parked,
+    CancelRequested,
+    WaitExpired { run_id: String },
     Admitted { run_id: String },
     Duplicate { run_id: String },
     Conflict,
@@ -49,6 +53,20 @@ pub(crate) struct CallSnapshot {
     pub(crate) terminal: bool,
     pub(crate) failure_cause: Option<String>,
     pub(crate) outputs: BTreeMap<String, Value>,
+    pub(crate) declared: BTreeMap<String, Value>,
+}
+
+pub(super) fn cancel_linked_child(
+    tx: &Transaction<'_>,
+    parent: &str,
+    step: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE run SET cancel_requested=1 WHERE state IN ('queued','running','waiting')
+        AND id=(SELECT child_run_id FROM nested_call WHERE parent_run_id=?1 AND step_id=?2)",
+        params![parent, step],
+    )?;
+    Ok(())
 }
 
 fn valid_identity(text: &str) -> bool {
@@ -133,15 +151,19 @@ fn admit_call(
     }
     let now = crate::run::clock_ms(clock).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let ancestry = if let Some((token, generation, node)) = parent {
-        let live: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running'
+        let cancelled: Option<bool> = tx
+            .query_row(
+                "SELECT cancel_requested<>0 FROM run WHERE id=?1 AND state='running'
              AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4
-             AND next_node=?5 AND cancel_requested=0)",
-            params![token.run_id(), token.owner(), generation, now, node],
-            |row| row.get(0),
-        )?;
-        if !live {
-            return Ok(CallOutcome::Refused("stale_parent_claim".into()));
+             AND next_node=?5",
+                params![token.run_id(), token.owner(), generation, now, node],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match cancelled {
+            None => return Ok(CallOutcome::Refused("stale_parent_claim".into())),
+            Some(true) => return Ok(CallOutcome::CancelRequested),
+            Some(false) => {}
         }
         let mut ancestor = Some(token.run_id().to_owned());
         let mut child_depth = 0;
@@ -351,15 +373,31 @@ fn admit_call(
 }
 
 impl Store {
-    pub(crate) async fn wake_workflow_call_parents(&self) -> Result<(), StoreError> {
-        self.write(|tx| {
+    pub(crate) async fn wake_workflow_call_parents(&self, now: i64) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            let deadline = now.saturating_sub(NESTED_WAIT_MS);
+            let cancel: Vec<(String, String)> = tx.prepare(
+                "SELECT r.id,r.next_node FROM run r JOIN nested_call n
+                   ON n.parent_run_id=r.id AND n.step_id=r.next_node
+                 JOIN run child ON child.id=n.child_run_id
+                 WHERE child.cancel_requested=0 AND child.state IN ('queued','running','waiting')
+                   AND ((r.state='waiting' AND r.wait_reason='call' AND
+                        (r.cancel_requested<>0 OR n.created_at<=?1))
+                    OR r.state IN ('cancelled','timed_out','stopped'))")?
+                .query_map([deadline], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (parent, step) in cancel {
+                cancel_linked_child(tx, &parent, &step)?;
+            }
             tx.execute(
                 "UPDATE run SET state='queued', wait_reason=NULL
-                 WHERE state='waiting' AND wait_reason='call' AND (cancel_requested<>0 OR EXISTS
+                 WHERE state='waiting' AND ((cancel_requested<>0 AND (wait_reason='call' OR
+                   EXISTS(SELECT 1 FROM nested_call n WHERE n.child_run_id=run.id))) OR
+                  (wait_reason='call' AND EXISTS
                  (SELECT 1 FROM nested_call n JOIN run child ON child.id=n.child_run_id
                   WHERE n.parent_run_id=run.id AND n.step_id=run.next_node
-                  AND child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))",
-                [],
+                  AND (n.created_at<=?1 OR child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))))",
+                [deadline],
             )?;
             Ok(())
         })
@@ -406,48 +444,102 @@ impl Store {
     ) -> Result<CallOutcome, StoreError> {
         let boundary = self.admission_boundary();
         let request = format!("{}:{node}", token.run_id());
-        self.write(move |tx| {
-            let generation = token
-                .stored_generation()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let outcome = admit_call(
-                tx,
-                &boundary,
-                Request {
-                    caller: &caller,
-                    request_id: &request,
-                    workflow: &workflow,
-                    arguments: &arguments,
-                },
-                clock.as_ref(),
-                Some((&token, generation, &node)),
-            )?;
-            if let CallOutcome::Admitted { run_id } | CallOutcome::Duplicate { run_id } = &outcome {
-                let pending: bool = tx.query_row(
-                    "SELECT state IN ('queued','running','waiting') FROM run WHERE id=?1",
-                    [run_id],
-                    |row| row.get(0),
+        let result = self
+            .write(move |tx| {
+                let generation = token
+                    .stored_generation()
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let outcome = admit_call(
+                    tx,
+                    &boundary,
+                    Request {
+                        caller: &caller,
+                        request_id: &request,
+                        workflow: &workflow,
+                        arguments: &arguments,
+                    },
+                    clock.as_ref(),
+                    Some((&token, generation, &node)),
                 )?;
-                if pending {
+                if let CallOutcome::Admitted { run_id } | CallOutcome::Duplicate { run_id } =
+                    &outcome
+                {
                     let now = crate::run::clock_ms(clock.as_ref())
                         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    if !super::cards::park_run(
-                        tx,
-                        token.run_id(),
-                        token.owner(),
-                        generation,
-                        now,
-                        "call",
-                    )? {
-                        // Roll back admission if the claim expired before we could park it.
-                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    let (pending, expired): (bool, bool) = tx.query_row(
+                        "SELECT r.state IN ('queued','running','waiting'),
+                     COALESCE(r.finished_at,?2)>=n.created_at+?3 AND ?2>=n.created_at+?3
+                     FROM run r JOIN nested_call n ON n.child_run_id=r.id WHERE r.id=?1",
+                        params![run_id, now, NESTED_WAIT_MS],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    if expired {
+                        cancel_linked_child(tx, token.run_id(), &node)?;
+                        return Ok(CallOutcome::WaitExpired {
+                            run_id: run_id.clone(),
+                        });
                     }
-                    return Ok(CallOutcome::Parked);
+                    if pending {
+                        if !super::cards::park_run(
+                            tx,
+                            token.run_id(),
+                            token.owner(),
+                            generation,
+                            now,
+                            "call",
+                        )? {
+                            // Roll back admission if the claim expired before we could park it.
+                            return Err(rusqlite::Error::QueryReturnedNoRows);
+                        }
+                        return Ok(CallOutcome::Parked);
+                    }
                 }
+                Ok(outcome)
+            })
+            .await;
+        match result {
+            Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {
+                Ok(CallOutcome::Refused("stale_parent_claim".into()))
             }
-            Ok(outcome)
-        })
-        .await
+            result => result,
+        }
+    }
+
+    pub(crate) fn nested_outputs_match(
+        &self,
+        parent: &str,
+        node: &str,
+        child: &CallSnapshot,
+    ) -> Result<bool, StoreError> {
+        let expected = self.read(|tx| {
+            tx.query_row(
+                "SELECT c.outputs FROM workflow_call_output_contract c JOIN run r
+              ON r.workflow_id=c.workflow_id AND r.definition_version=c.version
+              WHERE r.id=?1 AND c.step_id=?2",
+                params![parent, node],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+        })?;
+        let expected = match expected {
+            Some(text) => match serde_json::from_str(&text) {
+                Ok(expected) => expected,
+                Err(_) => return Ok(false),
+            },
+            // Earlier approvals did not record their callee contract. At least check the
+            // outputs against the version this child actually executed.
+            None => child.declared.clone(),
+        };
+        Ok(expected.iter().all(|(name, field)| {
+            child.declared.get(name) == Some(field)
+                && child
+                    .outputs
+                    .get(name)
+                    .zip(schema::from_schema(field).ok())
+                    .is_some_and(|(value, ty)| {
+                        value::Value::from_committed_json(value, &ty).is_ok()
+                    })
+        }))
     }
 
     /// The time budget, in milliseconds, of the version the call `caller_persona` made under
@@ -539,6 +631,7 @@ impl Store {
                 terminal,
                 failure_cause,
                 outputs,
+                declared,
             }))
         })
     }

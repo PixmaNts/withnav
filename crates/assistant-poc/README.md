@@ -11,7 +11,7 @@ This throwaway prototype reads one or more Thunderbird folders on demand and pro
    {
      "account_id": "ACCOUNT_ID",
      "folder_path": "FOLDER_URI",
-     "mcp": { "command": ["node", "/home/pixma/.local/share/thunderbird-mcp/mcp-bridge.cjs"] }
+     "mcp": { "command": ["node", "<path to thunderbird-mcp>/mcp-bridge.cjs"] }
    }
    ```
 
@@ -19,7 +19,7 @@ This throwaway prototype reads one or more Thunderbird folders on demand and pro
 
    ```json
    {
-     "mcp": { "command": ["node", "/home/pixma/.local/share/thunderbird-mcp/mcp-bridge.cjs"] },
+     "mcp": { "command": ["node", "<path to thunderbird-mcp>/mcp-bridge.cjs"] },
      "accounts": [
        { "account_id": "ACCOUNT_ID_1", "folder_path": "FOLDER_URI_1" },
        { "account_id": "ACCOUNT_ID_2", "folder_path": "FOLDER_URI_2" }

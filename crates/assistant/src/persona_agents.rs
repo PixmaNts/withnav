@@ -68,7 +68,12 @@ impl PersonaAgents for HostAgents {
             PersonaHost::from_core(core)
                 .bounded_turn(request, &cancel)
                 .await
-                .map_err(failure)
+                .map_err(|error| match error {
+                    OneShotError::TurnLimitReached => AgentFailure::TurnLimitReached,
+                    OneShotError::Blank | OneShotError::TooLong => AgentFailure::AnswerOutOfBounds,
+                    OneShotError::CallNotRecorded => AgentFailure::Cancelled,
+                    _ => failure(error),
+                })
         })
     }
 

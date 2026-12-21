@@ -40,11 +40,12 @@ use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
-use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
+use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
 use crate::ports::transform::{TransformReply, TransformRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
+use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
 use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement};
 use crate::store::{
@@ -1191,6 +1192,18 @@ async fn drive(
                 AgentStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
                 }
+                AgentStep::Code(code) => {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code}),
+                    )
+                    .await;
+                }
                 AgentStep::Lost => return Ok(Driven::Lost),
             }
         }
@@ -1843,9 +1856,7 @@ async fn drive(
                 }
             } else {
                 match located.step.get("if") {
-                    _ if answered.is_some() => answered
-                        .take()
-                        .map(|answer| StepDone::result(json!({"answer": answer}))),
+                    _ if answered.is_some() => answered.take().map(StepDone::result),
                     Some(expression) => match condition(expression, &reading.env()) {
                         Ok(value) => {
                             let taken = blocks::branch(value);
@@ -2363,7 +2374,8 @@ struct AgentTurn<'a> {
 /// How an agent step ended.
 enum AgentStep {
     /// The persona's finished answer, to commit with the run's next position.
-    Answered(String),
+    Answered(Value),
+    Code(&'static str),
     /// No answer: the run ends at the step, as `OutsideServiceUnavailable` when the persona
     /// cannot be reached, `Revoked` when the workflow no longer runs at this version or its
     /// persona is paused, `Cancelled` when the owner cancelled the run, `TimedOut` when the
@@ -2393,6 +2405,29 @@ async fn ask_agent(
     agents: Option<&dyn PersonaAgents>,
     clock: Arc<dyn Clock>,
 ) -> Result<AgentStep, EngineError> {
+    let tools: Vec<String> = turn.agent["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let max_turns = turn.agent["max_turns"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(1);
+    let result = turn.agent.get("result");
+    let bounded = !tools.is_empty() || max_turns > 1 || result.is_some();
+    if bounded {
+        let unknown = store.agent_calls(
+            token.run_id().to_owned(),
+            at.next_node.clone(),
+            at.iteration,
+        )?;
+        if unknown.is_some() {
+            return Ok(AgentStep::Failed(FinishOutcome::Failed));
+        }
+    }
     let fail = |outcome: FinishOutcome, reason: &str| {
         tracing::warn!(
             run_id = token.run_id(),
@@ -2484,12 +2519,71 @@ async fn ask_agent(
         timeout,
     };
     // The host gives up at the same deadline; this bound holds a host that does not to it.
-    let answer = tokio::time::timeout_at(deadline, agents.run(request))
+    let future = if bounded {
+        agents.run_bounded(BoundedAgentRequest {
+            turn: request,
+            run_id: token.run_id().to_owned(),
+            step_id: at.next_node.clone(),
+            tools,
+            max_turns,
+            observer: Arc::new(Journal {
+                store: store.clone(),
+                token: token.clone(),
+                step: at.next_node.clone(),
+                iteration: at.iteration,
+                clock: clock.clone(),
+                active: Default::default(),
+            }),
+        })
+    } else {
+        agents.run(request)
+    };
+    let answer = tokio::time::timeout_at(deadline, future)
         .await
         .unwrap_or(Err(AgentFailure::TimedOut));
+    if answer == Err(AgentFailure::Cancelled) {
+        return Ok(AgentStep::Lost);
+    }
+    if bounded {
+        let unknown = store.agent_calls(
+            token.run_id().to_owned(),
+            at.next_node.clone(),
+            at.iteration,
+        )?;
+        if unknown.is_some() {
+            return Ok(AgentStep::Failed(FinishOutcome::Failed));
+        }
+    }
     match answer {
+        Ok(answer) if result.is_some() => {
+            let schema = result.unwrap_or(&Value::Null);
+            let projected = (answer.len() <= MAX_AGENT_ANSWER_BYTES)
+                .then(|| serde_json::from_str::<Value>(&answer).ok())
+                .flatten()
+                .and_then(|answer| {
+                    let typed = schema::from_schema(schema).ok()?;
+                    let projected = value::Value::from_json(&answer, &typed)
+                        .ok()?
+                        .to_json()
+                        .ok()?;
+                    let properties = schema.get("properties")?.as_object()?;
+                    let present = Value::Object(
+                        properties
+                            .iter()
+                            .filter(|(name, _)| projected.get(*name).is_some())
+                            .map(|(name, field)| (name.clone(), field.clone()))
+                            .collect(),
+                    );
+                    declared_result(&answer, &present, MAX_AGENT_ANSWER_BYTES)
+                });
+            Ok(
+                projected.map_or(AgentStep::Code("agent_result_mismatch"), |result| {
+                    AgentStep::Answered(json!({"result":result}))
+                }),
+            )
+        }
         Ok(answer) if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES => {
-            Ok(AgentStep::Answered(answer))
+            Ok(AgentStep::Answered(json!({"answer":answer})))
         }
         Ok(_) => fail(FinishOutcome::Failed, "the answer is blank or too long"),
         Err(AgentFailure::Unavailable) => fail(
@@ -2498,6 +2592,13 @@ async fn ask_agent(
         ),
         Err(AgentFailure::Cancelled) => Ok(AgentStep::Lost),
         Err(AgentFailure::TimedOut) => fail(FinishOutcome::TimedOut, "the step's deadline passed"),
+        Err(AgentFailure::TurnLimitReached) => Ok(AgentStep::Code("agent_turn_limit")),
+        Err(AgentFailure::AnswerOutOfBounds) if result.is_some() => {
+            Ok(AgentStep::Code("agent_result_mismatch"))
+        }
+        Err(AgentFailure::AnswerOutOfBounds) => {
+            fail(FinishOutcome::Failed, "the answer is blank or too long")
+        }
         Err(AgentFailure::Rejected(reason)) => fail(FinishOutcome::Failed, reason),
     }
 }

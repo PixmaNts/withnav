@@ -93,6 +93,254 @@ fn text(engine: &Engine, sql: &'static str) -> String {
     engine.store.text_for_test(sql).unwrap_or_default()
 }
 
+// Given a committed dispatch, when the claim expires before settlement, then only reads replay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_agent_recovers_only_read_only_dispatches() {
+    use crate::ports::agents::{AgentCallOutcome, BoundedAgentRequest};
+    struct Cut(Mutex<usize>);
+    impl PersonaAgents for Cut {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            unreachable!()
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            let first = {
+                let mut calls = self.0.lock().unwrap();
+                *calls += 1;
+                *calls == 1
+            };
+            Box::pin(async move {
+                let tool = &request.tools[0];
+                assert!(request.observer.dispatched("id", tool).await);
+                if first {
+                    return Err(AgentFailure::Cancelled);
+                }
+                assert!(
+                    request
+                        .observer
+                        .settled("id", tool, AgentCallOutcome::Ok)
+                        .await
+                );
+                Ok("urgent".into())
+            })
+        }
+    }
+    for tool in ["read", "bash", "fetch", "workflow:lookup"] {
+        let (_dir, clock, engine) = fresh();
+        let agents = Arc::new(Cut(Mutex::new(0)));
+        engine.set_agents(agents.clone());
+        if tool.starts_with("workflow:") {
+            propose(
+                &engine,
+                &super::callable::callable_definition("lookup", &["budget"], &[]),
+                true,
+            )
+            .await;
+        }
+        let mut workflow = classify_workflow("tri");
+        workflow["steps"][0]["agent"]["tools"] = json!([tool]);
+        workflow["steps"][0]["agent"]["max_turns"] = json!(2);
+        propose(&engine, &workflow, true).await;
+        let run = started(
+            engine
+                .run_owner_note("tri", "C-1", "note", None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            text(
+                &engine,
+                "SELECT seq || ':' || tool FROM agent_call WHERE settled_at IS NULL"
+            ),
+            format!("1:{tool}")
+        );
+        clock.advance(Duration::from_secs(90));
+        engine.drain_runs().await.unwrap();
+        let detail = engine.run(&run.run_id).unwrap().unwrap();
+        if tool == "read" {
+            assert_eq!(detail.item.state, "succeeded");
+            assert_eq!(*agents.0.lock().unwrap(), 2);
+            assert_eq!(
+                text(
+                    &engine,
+                    "SELECT seq || ':' || outcome FROM agent_call WHERE settled_at IS NOT NULL"
+                ),
+                "2:ok"
+            );
+        } else {
+            assert_eq!(detail.item.state, "failed");
+            assert_eq!(detail.item.failure_cause.as_deref(), Some("effect_unknown"));
+            assert_eq!(*agents.0.lock().unwrap(), 1);
+            assert_eq!(
+                text(
+                    &engine,
+                    "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE creator_kind='effect_recovery'"
+                ),
+                "1"
+            );
+        }
+    }
+}
+
+// Given a declared result, when the bounded port returns JSON, then a later step reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_agent_returns_typed_result() {
+    use crate::ports::agents::{AgentCallOutcome, BoundedAgentRequest};
+    struct Bounded;
+    impl PersonaAgents for Bounded {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            Box::pin(async { Err(AgentFailure::Unavailable) })
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            Box::pin(async move {
+                assert_eq!(request.max_turns, 3);
+                assert_eq!(request.tools, ["read", "workflow:lookup"]);
+                let data: Value = serde_json::from_str(&request.turn.data).unwrap();
+                match data["text"].as_str().unwrap() {
+                    "limit" => return Err(AgentFailure::TurnLimitReached),
+                    "invalid" => return Ok("not JSON".into()),
+                    "shape" => return Ok(r#"{"label":false}"#.into()),
+                    _ => {}
+                }
+                assert!(request.observer.dispatched("read-1", "read").await);
+                assert!(
+                    request
+                        .observer
+                        .settled("read-1", "read", AgentCallOutcome::Ok)
+                        .await
+                );
+                assert!(
+                    request
+                        .observer
+                        .dispatched("lookup-1", "workflow:lookup")
+                        .await
+                );
+                assert!(
+                    request
+                        .observer
+                        .settled("lookup-1", "workflow:lookup", AgentCallOutcome::Ok)
+                        .await
+                );
+                Ok(r#"{"label":"urgent"}"#.into())
+            })
+        }
+    }
+    let (_dir, _clock, engine) = fresh();
+    engine.install_owner_note().await.unwrap();
+    engine.set_agents(Arc::new(Bounded));
+    propose(
+        &engine,
+        &super::callable::callable_definition("lookup", &["budget"], &[]),
+        true,
+    )
+    .await;
+    let mut workflow = classify_workflow("typed");
+    workflow["steps"][0]["agent"]["max_turns"] = json!(3);
+    workflow["steps"][0]["agent"]["tools"] = json!(["read", "workflow:lookup"]);
+    workflow["steps"][0]["agent"]["result"] = json!({
+        "type": "object", "properties": {"label": {"type": "string"}},
+        "required": ["label"]
+    });
+    workflow["steps"][1] = json!({"id":"flag", "output":{"urgent":"True"}});
+    workflow["steps"][2]["output"]["label"] = json!("classify.result.label");
+    let proposal = engine
+        .propose_workflow(workflow.to_string().into_bytes())
+        .await
+        .unwrap();
+    let Proposal::Proposed { card, .. } = proposal else {
+        panic!("the typed workflow was refused: {proposal:?}");
+    };
+    engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    let run = started(
+        engine
+            .run_owner_note("typed", "R-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    assert_eq!(
+        route(&engine, &run.run_id).1,
+        [
+            ("urgent".into(), json!(true)),
+            ("label".into(), json!("urgent"))
+        ]
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT group_concat(entry) FROM (SELECT seq || ':' || tool || ':' || read_only || ':' || outcome AS entry FROM agent_call WHERE settled_at >= dispatched_at ORDER BY seq)"
+        ),
+        "1:read:1:ok,2:workflow:lookup:0:ok"
+    );
+    for (note, cause) in [
+        ("limit", "agent_turn_limit"),
+        ("invalid", "agent_result_mismatch"),
+        ("shape", "agent_result_mismatch"),
+    ] {
+        let run = started(
+            engine
+                .run_owner_note("typed", note, note, None)
+                .await
+                .unwrap(),
+        );
+        let detail = engine.run(&run.run_id).unwrap().unwrap();
+        assert_eq!(detail.item.state, "failed");
+        assert_eq!(detail.item.failure_cause.as_deref(), Some(cause));
+        assert!(route(&engine, &run.run_id).1.is_empty());
+    }
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM agent_call"),
+        "2"
+    );
+}
+
+// Given a stale claim, when a tool asks to dispatch, then no acknowledgment or row is issued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_agent_refuses_stale_dispatch() {
+    use crate::ports::agents::BoundedAgentRequest;
+    struct Stale(ControlledClock);
+    impl PersonaAgents for Stale {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            unreachable!()
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            Box::pin(async move {
+                self.0.advance(Duration::from_secs(90));
+                assert!(!request.observer.dispatched("id", "bash").await);
+                Err(AgentFailure::Cancelled)
+            })
+        }
+    }
+    let (_dir, clock, engine) = fresh();
+    engine.set_agents(Arc::new(Stale(clock.clone())));
+    let mut workflow = classify_workflow("tri");
+    workflow["steps"][0]["agent"]["tools"] = json!(["bash"]);
+    propose(&engine, &workflow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("tri", "C-1", "note", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("running"));
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM agent_call"),
+        "0"
+    );
+    assert!(route(&engine, &run.run_id).0.is_empty());
+}
+
 // Given Budget served by the host, and the classification workflow proposed
 // When the card is read and approved, then an urgent and an ordinary note are sent
 // Then the card names the persona, the goal and the limits and asks for no right; each note is

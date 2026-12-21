@@ -20,6 +20,7 @@ pub(crate) enum FinishOutcome {
     Revoked,
     RevokedFailureBranch,
     OutsideServiceUnavailable,
+    AgentEffectUnknown(i64),
 }
 
 impl FinishOutcome {
@@ -29,6 +30,7 @@ impl FinishOutcome {
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
             Self::Failed
+            | Self::AgentEffectUnknown(_)
             | Self::InvalidModelResponse
             | Self::Revoked
             | Self::OutsideServiceUnavailable => "failed",
@@ -38,7 +40,9 @@ impl FinishOutcome {
         match self {
             Self::Succeeded => CompletedRun::Succeeded,
             Self::FailureBranch => CompletedRun::FailureBranch,
-            Self::Failed | Self::InvalidModelResponse => CompletedRun::Failed,
+            Self::Failed | Self::InvalidModelResponse | Self::AgentEffectUnknown(_) => {
+                CompletedRun::Failed
+            }
             Self::TimedOut => CompletedRun::TimedOut,
             Self::Cancelled => CompletedRun::Cancelled,
             Self::Revoked | Self::RevokedFailureBranch => CompletedRun::Revoked,
@@ -48,6 +52,7 @@ impl FinishOutcome {
     fn cause(self) -> Option<&'static str> {
         match self {
             Self::Failed => Some("failure"),
+            Self::AgentEffectUnknown(_) => Some("effect_unknown"),
             Self::InvalidModelResponse => Some("invalid_response"),
             Self::TimedOut => Some("timeout"),
             Self::Revoked => Some("revoked"),
@@ -100,8 +105,16 @@ impl Store {
                 let live: Option<(Option<String>,i64,bool)> = tx.query_row("SELECT next_node,iteration,EXISTS(SELECT 1 FROM effect WHERE run_id=run.id AND state='dispatching') FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",params![token.run_id(),token.owner(),generation,now],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
                 return Ok(Err(match live { None => RunError::StaleClaim, Some((node,current,_)) if node.as_deref()!=Some(expected_node.as_str()) || current!=iteration => RunError::IterationMismatch, Some(_) => RunError::InvalidTransition }));
             };
+            let unknown_call: Option<i64> = tx.query_row("SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3 AND read_only=0 AND (outcome IS NULL OR outcome='interrupted')", params![token.run_id(), expected_node, iteration], |r| r.get(0))?;
+            let outcome = unknown_call.map_or(outcome, FinishOutcome::AgentEffectUnknown);
+            let result = if unknown_call.is_some() {
+                Some((serde_json::json!({"error":"effect_unknown"}).to_string(), 0, result.as_ref().map_or_else(|| tx.query_row("SELECT remaining_allowance_ms FROM run WHERE id=?1", [token.run_id()], |r| r.get(0)), |r| Ok(r.2))?, None))
+            } else { result };
             if outcome == FinishOutcome::Cancelled && cancel_requested == 0 { return Ok(Err(RunError::InvalidTransition)); }
-            if result.is_some() && cancel_requested != 0 { return Ok(Err(RunError::InvalidTransition)); }
+            if result.is_some() && cancel_requested != 0 && !matches!(outcome, FinishOutcome::AgentEffectUnknown(_)) { return Ok(Err(RunError::InvalidTransition)); }
+            if let FinishOutcome::AgentEffectUnknown(seq) = outcome {
+                super::effects::insert_unknown_incident(tx, token.run_id(), &format!("agent:{}:{expected_node}:{seq}", token.run_id()), &coordinator, "an agent tool may have acted before its outcome was recorded")?;
+            }
             let mut failure_cause = outcome.cause().map(str::to_owned);
             if let Some((result, duration_ms, remaining_ms, detail)) = result {
                 tx.execute("INSERT INTO node_result (run_id,node_id,iteration,result,duration_ms) VALUES (?1,?2,?3,?4,?5)", params![token.run_id(), expected_node, iteration, result, duration_ms])?;

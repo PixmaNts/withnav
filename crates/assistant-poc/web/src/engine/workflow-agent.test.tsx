@@ -131,11 +131,11 @@ describe("a change card with persona steps", () => {
   })
 })
 
-// GET /api/v1/workflows/persona-note draws the persona-note.json definition this way.
+// Representative workflow graph with an approved bounded persona step.
 const graph: WorkflowGraph = {
   nodes: [
     { id: "event", kind: "trigger", label: "owner.note@1" },
-    { id: "classify", kind: "agent", label: "persona shopper : « GOAL-CLASSIFY: classify the supplied text. Reply priority or routine. » (64 jetons max, 15 s, sans outil)" },
+    { id: "classify", kind: "agent", label: "persona shopper : « GOAL-CLASSIFY: classify the supplied text. Reply priority or routine. » (64 jetons max, 15 s, 3 tours max, outils : read)" },
     { id: "check", kind: "if", label: "si classify.answer == 'priority'" },
     { id: "yes", kind: "output", label: "matched = True" },
     { id: "no", kind: "output", label: "matched = False" },
@@ -163,6 +163,7 @@ describe("a persona step on the canvas and in a run", () => {
     expect(node("classify").dataset.nodeKind).toBe("agent")
     expect(node("classify").textContent).toContain("Persona")
     expect(node("classify").textContent).toContain("persona shopper : « GOAL-CLASSIFY")
+    expect(node("classify").textContent).toContain("3 tours max, outils : read")
   })
 
   it("says an answer was recorded only when the run went past the step", () => {

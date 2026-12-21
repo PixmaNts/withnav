@@ -662,6 +662,7 @@ impl PersonaHost {
                 persona,
                 format!("{}:{}", request.run_id, request.step_id),
                 &request.tools,
+                request.observer.clone(),
             )
             .await
             .map_err(|_| OneShotError::Unprepared)?;

@@ -278,12 +278,13 @@ pub(crate) async fn bounded_tools(
     persona: &Persona,
     scope: String,
     tools: &[String],
+    observer: Arc<dyn assistant_engine::ports::agents::AgentCallObserver>,
 ) -> Result<Vec<Box<dyn Tool>>, EngineError> {
     let caller = Caller {
         engine: engine.clone(),
         persona: persona.clone(),
         session: scope,
-        sequence: Some(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+        sequence: Some(observer),
     };
     if !tools.iter().any(|name| name.starts_with("workflow:")) {
         return Ok(Vec::new());
@@ -319,7 +320,7 @@ struct Caller {
     engine: Engine,
     persona: Persona,
     session: String,
-    sequence: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    sequence: Option<Arc<dyn assistant_engine::ports::agents::AgentCallObserver>>,
 }
 
 enum Kind {
@@ -401,7 +402,7 @@ impl Tool for WorkflowTool {
             // The call id is taken before anything can return early (a cancel, malformed
             // arguments): an id left noted would be read by a later call of the same tool.
             let call_id = if let Some(sequence) = &self.caller.sequence {
-                Some((sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1).to_string())
+                sequence.sequence().map(|seq| seq.to_string())
             } else {
                 take_dispatch(&self.caller.session, &self.name)
             };

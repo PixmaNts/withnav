@@ -48,8 +48,22 @@ fn transform_arguments(step: &Value) -> String {
 /// A task step names its category and the expression of its title.
 fn label(step: &Value, persona: &str) -> String {
     if let Some(agent) = step.get("agent") {
+        let tools = agent["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        let turns = agent["max_turns"].as_u64().unwrap_or(1);
+        let capability = if tools.is_empty() && turns == 1 {
+            "sans outil".to_owned()
+        } else if tools.is_empty() {
+            format!("{turns} tours max, sans outil")
+        } else {
+            format!("{turns} tours max, outils : {}", tools.join(", "))
+        };
         return format!(
-            "persona {persona} : « {} » ({} jetons max, {} s, sans outil)",
+            "persona {persona} : « {} » ({} jetons max, {} s, {capability})",
             agent["goal"].as_str().unwrap_or("?"),
             agent["max_output_tokens"],
             agent["timeout_s"]

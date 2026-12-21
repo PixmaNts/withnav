@@ -7,7 +7,7 @@ use super::*;
 use crate::{WorkflowCall, WorkflowCallState};
 use assistant_api::web::{RunQuery, TaskQuery};
 
-fn callable_definition(id: &str, allow: &[&str], pin: &[&str]) -> Value {
+pub(super) fn callable_definition(id: &str, allow: &[&str], pin: &[&str]) -> Value {
     let mut value = json!({
         "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],

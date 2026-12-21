@@ -58,6 +58,20 @@ pub(super) fn record_unknown(
     coordinator: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
+    let incident = insert_unknown_incident(tx, run_id, effect_id, coordinator, reason)?;
+    if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    // Pilot timeout ruling: a timed-out run remains terminal while its effect is resolved.
+    if tx.execute("UPDATE run SET state=CASE WHEN state='timed_out' THEN state ELSE 'stopped' END,claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state IN ('running','timed_out')", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(())
+}
+
+pub(super) fn insert_unknown_incident(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<String> {
     let incident = format!("effect-recovery:{effect_id}");
     super::kanban::insert_incident(
         tx,
@@ -68,10 +82,7 @@ pub(super) fn record_unknown(
         reason,
         &format!("run={run_id} effect={effect_id}"),
     )?;
-    if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-    // Pilot timeout ruling: a timed-out run remains terminal while its effect is resolved.
-    if tx.execute("UPDATE run SET state=CASE WHEN state='timed_out' THEN state ELSE 'stopped' END,claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state IN ('running','timed_out')", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-    Ok(())
+    Ok(incident)
 }
 
 impl Store {

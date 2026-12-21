@@ -159,6 +159,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 28,
         sql: include_str!("delegation_attempt.sql"),
     },
+    Migration {
+        version: 29,
+        sql: include_str!("agent_call.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.

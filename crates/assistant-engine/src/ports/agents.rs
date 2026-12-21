@@ -43,6 +43,10 @@ pub type CallRecord<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// Records each call under the run claim. A false result stops the turn.
 pub trait AgentCallObserver: Send + Sync {
+    /// Sequence of the acknowledged dispatch, if this observer assigns one.
+    fn sequence(&self) -> Option<i64> {
+        None
+    }
     fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,
@@ -61,6 +65,8 @@ pub enum AgentFailure {
     Cancelled,
     /// The turn did not finish before its deadline.
     TimedOut,
+    TurnLimitReached,
+    AnswerOutOfBounds,
     /// The turn ran and gave no usable answer: a tool call, an unfinished, blank or over-long
     /// answer, or a request over the model's input budget.
     Rejected(&'static str),

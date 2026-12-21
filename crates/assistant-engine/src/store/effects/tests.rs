@@ -408,6 +408,9 @@ async fn timed_out_effect_recovery_never_resumes_run() {
         writer
             .execute_batch(include_str!("../migrations/nested_workflow_call.sql"))
             .unwrap();
+        writer
+            .execute_batch(include_str!("../migrations/agent_call.sql"))
+            .unwrap();
         let store = Store::start_writer(path.clone(), writer, 4).unwrap();
         let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
         store

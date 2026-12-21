@@ -57,10 +57,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
-      - run: python scripts/ci/check_withnav_features.py
-      - run: python -m unittest discover -s scripts/ci -p test_withnav_features.py -v
       - run: cargo build --workspace --bins
       - run: cargo test --workspace --features test-support
+      # nav ships built on its own (release.yml builds the nav binary from its package alone), so
+      # its features are not unified with the assistant's: test it that way too. Since the
+      # assistant joined the workspace (2026-12), its dependencies enable extra features of shared
+      # crates (serde_json float_roundtrip, rusqlite wal, rmcp server), so a workspace test run
+      # alone would not exercise nav as shipped.
+      - run: cargo test -p withnav --features test-support
       - run: cargo test -p assistant-engine --doc
       - run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
       # The test-point registry compiles only under the feature: release builds
@@ -106,8 +110,6 @@ jobs:
           key: x86_64-pc-windows-msvc
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
-      - run: python scripts/ci/check_withnav_features.py
-      - run: python -m unittest discover -s scripts/ci -p test_withnav_features.py -v
       - run: cargo build --workspace --bins --locked --target x86_64-pc-windows-msvc
       - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc
       - run: cargo test -p assistant-engine --doc --locked

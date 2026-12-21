@@ -43,9 +43,16 @@ fn rlim(value: u64) -> Result<libc::rlim_t, String> {
         .map_err(|_| format!("limit {value} does not fit the platform's rlim_t"))
 }
 
+/// The type `setrlimit` takes its resource as: glibc names it `__rlimit_resource_t`, musl and the
+/// other Unix libcs take a plain `c_int`, so a static musl release build needs the latter.
+#[cfg(all(unix, target_env = "gnu"))]
+type Resource = libc::__rlimit_resource_t;
+#[cfg(all(unix, not(target_env = "gnu")))]
+type Resource = libc::c_int;
+
 #[cfg(unix)]
 fn set(
-    resource: libc::__rlimit_resource_t,
+    resource: Resource,
     name: &str,
     soft: libc::rlim_t,
     hard: libc::rlim_t,

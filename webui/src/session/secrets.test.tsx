@@ -15,6 +15,10 @@ vi.mock("../api/queries", () => ({
   useSessionSummary: (id: string | null) => ({ data: id ? { session_id: id, actor_state: "idle", workspace: "/work", bypass: false, bypass_seq: 0, read_only: false } : undefined }),
   useAgents: () => ({}), useModels: () => ({}), useContextSnapshot: () => ({}),
 }));
+vi.mock("./chatQueries", () => ({
+  useSummaryQuery: (_client: unknown, id: string | null) => ({ data: id ? { session_id: id, actor_state: "idle", workspace: "/work", bypass: false, bypass_seq: 0, read_only: false } : undefined }),
+  useAgentsQuery: () => ({}), useModelsQuery: () => ({}), useContextQuery: () => ({}),
+}));
 vi.mock("./useSessionStream", () => ({ useSessionStream: () => ({ view: emptyView() }) }));
 
 const secret = (name: string): SecretView => ({ name, scope: "session", ttl: "1h", created_at: "", use_count: 0, last4: name.slice(-4) });

@@ -1,14 +1,14 @@
 // Server-sent events over `fetch`.
 //
-// EventSource cannot send an `Authorization` header, so the stream is read by
-// hand: one `fetch` per connection, its body decoded frame by frame. The SSE
+// The stream is read by hand (EventSource can neither send nav's bearer
+// header nor a chosen `Last-Event-ID`): one request per connection, opened by
+// the product's client, its body decoded frame by frame. The SSE
 // `id:` of every frame is the envelope `seq`; a reconnect sends the highest seq
 // delivered as `Last-Event-ID` so the server replays only what was missed. A
 // `resync` control frame means the cursor was rejected: the consumer drops its
 // projection and the next connection replays everything.
 
 import type { Envelope } from "./types";
-import { authHeaders, reportUnauthorized } from "./http";
 
 export interface Frame {
   event: string;
@@ -71,19 +71,22 @@ export function nextBackoff(current: number): number {
   return Math.min(current * 2, BACKOFF_MAX_MS);
 }
 
+/** Opens one connection of the stream: `lastSeq` is sent as `Last-Event-ID` when not null. */
+export type OpenStream = (lastSeq: number | null, abort: AbortSignal) => Promise<Response>;
+
 /**
- * Follows `/v1/sessions/{id}/events` until `session.end`, a fatal answer, or
+ * Follows a session's events until `session.end`, a fatal answer, or
  * `abort`. `cursor` is the last seq already applied (null = full history).
  * A connection lost to the network is retried with backoff; one the server
  * closes cleanly is retried once, then reported `closed`. With `once` (a
  * conversation known to be stopped) the first clean close ends it.
  */
 export async function followSession(
-  sessionId: string,
+  open: OpenStream,
   cursor: number | null,
   onSignal: (signal: StreamSignal) => void,
   abort: AbortSignal,
-  options: { once?: boolean } = {},
+  options: { once?: boolean; onUnauthorized?: () => void } = {},
 ): Promise<void> {
   let backoff = BACKOFF_START_MS;
   let attempt = 0;
@@ -92,11 +95,9 @@ export async function followSession(
     let delivered = false;
     let resynced = false;
     try {
-      const headers = authHeaders({ accept: "text/event-stream" });
-      if (last !== null) headers.set("last-event-id", String(last));
-      const response = await fetch(`/v1/sessions/${encodeURIComponent(sessionId)}/events`, { headers, signal: abort });
+      const response = await open(last, abort);
       if (response.status === 401) {
-        reportUnauthorized();
+        options.onUnauthorized?.();
         onSignal({ type: "ended", reason: "fatal", message: "Session expired" });
         return;
       }

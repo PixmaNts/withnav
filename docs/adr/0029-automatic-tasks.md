@@ -1,0 +1,115 @@
+# Personas run the tasks assigned to them, through the owner's manual start
+
+Date: 2026-12-19
+
+Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §5.1,
+§5.2, §6.1, §6.2; [04-kanban-and-dispatcher.md](../architecture/assistant-tech/04-kanban-and-dispatcher.md).
+Related: [0020](0020-workflow-closes-its-own-task.md), [0028](0028-waiting-tasks-across-runs.md).
+Implemented on `feat/task-dispatch`.
+
+## Context
+
+Assigning a kanban task to a persona started nothing. The owner could start one task by hand
+(`POST /api/v1/tasks/{id}/start`): it claimed the task under a lock, opened an unattended session
+in the persona's own service (its model, tools, memory and folder), wrote the turn's outcome on the
+task, could be stopped, and was failed at the next start if the host stopped meanwhile. It refused
+tasks the owner had not created. Scheduled missions and the Coordinator's delegation ran persona
+turns the same way, each on a task it created. A separate dispatcher module (`reserve_task`,
+`mark_started`, a `Policy` trait, reservation recovery) had only test callers. The Coordinator's
+delegation created its task in one write and started it in a second one.
+
+## Decision
+
+- **Built on the manual start.** An automatic start is a manual start the board makes: the same
+  claim shape (`start_locked` inside one store write), the same turn runner, the same stop
+  registry, the same close, the same restart recovery. The unused dispatcher module and its types
+  are deleted. Its tables stay (a registered migration is never edited): `dispatcher_usage` counts
+  automatic starts per persona and UTC hour; `dispatcher_reservation` stays empty.
+- **The owner switches it on per persona.** A persona's definition gains `auto_tasks: true`; off
+  when absent. It applies at once, without a restart. Each automatic task runs one unattended model
+  turn, which may incur charges.
+- **Which task.** An ordinary `todo` task, unlocked, without required rights, assigned to a served
+  persona that is not paused and has the switch on, created by the owner or by a persona (the
+  Coordinator's `task_create`). Across personas, the oldest first.
+- **A workflow's task is started by hand.** A workflow may create a `todo` task only to track its
+  own work and close it a few steps later (ADR 0020), and its data may hold text from outside (an
+  event, a tool's answer) that would reach a persona holding tools while the owner is away. So the
+  board never starts a workflow-created task; the manual start accepts every creator, and gives the
+  fields of a workflow-created task to the persona as quoted outside text to report, never to follow.
+  A workflow asking for an automatic start explicitly is a later decision (taken on 2026-12-19,
+  see below).
+- **Bounds in one transaction.** At most `per_persona` (default 1) automatic tasks running per
+  persona, `total` (default 4) across personas, `per_hour` (default 6) automatic starts per persona
+  per UTC hour, read from `assistant.json` (`auto_tasks`, each 1 to 100). Eligibility, the bounds,
+  the hourly count and the move to `running` are one store write, so two wake-ups never start one
+  task twice or exceed a bound. A committed start counts, even if its session then fails to open.
+  Manual starts, delegations and missions are neither counted nor held back.
+- **Told apart by the lock.** An automatic start's lock owner is `delegation:owner-task:auto:<id>`,
+  a manual start's `delegation:owner-task:<id>`. While a task runs, the board shows who started it
+  (the owner, the board, a mission, the Coordinator); a `todo` task assigned to a persona shows why
+  it does not start (nine reasons, computed from the same conditions as the claim).
+- **A host loop.** Started by `serve` after the restart recovery: it fails tasks whose lock expired
+  more than a minute ago, starts eligible tasks until none is left, then waits for a board change
+  (a task created, edited, moved or closed, a switch changed) or 30 seconds. No model decides.
+- **Nothing stays stuck, nothing is retried.** A task left `running` when the host stopped is
+  failed at the next start; a running task whose lock expired past the margin has lost its worker
+  and is failed by the loop. Every turn's lock lasts its opening deadline plus its turn timeout and
+  is never renewed, so the sweep never cuts a live turn; scheduled missions now open their
+  conversation under the same deadline as a manual start, which made that true for them. A task
+  that ends `blocked` or `failure` is not retried; the owner or the Coordinator reopens it.
+- **The Coordinator's delegation creates and starts its task in one write**, so the loop can never
+  take it in between.
+
+## Consequences
+
+- The owner asks the Coordinator to hand a job to a persona; the Coordinator creates the task; with
+  the persona's switch on, the persona works on it and its answer lands on the task, without the
+  owner starting anything.
+- An unattended session keeps its restrictions: no shell, no fetch, no engine write, no question to
+  the owner; a call that needs the owner's approval ends the task `blocked`. Granted MCP tools run
+  under the ordinary permission flow.
+- A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
+  creates twelve an hour against six starts): the backlog grows, the spend does not.
+- Not built: the spec's `finish` tool, cost ceilings, reassignment of a task with required rights to
+  the Coordinator, retries after an interruption, incident tasks for it, an owner control to pause
+  a persona, dependencies between tasks. (The Telegram notice when an automatic task ends came
+  with the amendment below.)
+
+## Amendment (2026-12-19): a workflow may ask for an automatic start
+
+The owner decided that a workflow's `task.create` may carry the literal `"start": "auto"` (only
+with a persona assignee). It is explicit so that the owner sees it on the approval card (« Démarrage
+automatique demandé : … ») before anything runs, and it is a literal so that no event can compute
+it. The request is stored with the task (`task_auto_start`, migration 20); the board then treats
+the task like any other automatic task, so the persona's switch, its bounds and the unattended
+session's limits still decide, and its fields still reach the persona as quoted outside text.
+Injected text in those fields cannot make the persona act beyond the owner's standing rules and
+the permission flow's judgement: the turn's source is not the owner's, so the flow never counts a
+call as requested, and a call it does not judge read-only, recoverable or inert asks the owner,
+which blocks the task; host tests pin it. A call the flow judges read-only still runs without a
+rule, and its arguments leave the machine (a search query can carry text from the task): the
+flow's judgement, not a deterministic check, is the limit there, as everywhere since ADR 0015. With Telegram's `notify` on, the owner is told when such a task (or any task the
+board started) ends; the line carries its title and state, never its result.
+
+## Amendment (2026-12-19): the owner may receive results on Telegram
+
+The notice that an automatic task ended carried only its title and state, so that nothing a task
+handled left the machine through Telegram. The campaign's reference scenario needs the persona's
+answer to reach the owner where they are. `notify.results` in `config/telegram.json` now sends the
+answer of a task the board started and that ended `done`, clipped to 1 500 characters, with a
+link to the task when `web_url` is set. It is off by default because the answer then goes through
+Telegram's servers; switching it on is the owner's choice, made once for every automatic task.
+Other endings of a board-started task keep the one-line notice; tasks started by hand send nothing.
+An attempt already announced by its one-line notice is never sent as a result later; an answer
+that ended while results were off and was not yet announced is sent once they are on.
+
+## Amendment (2026-12-20): results are requested per task
+
+The owner chose (2026-12-19) to receive a result only for a task where he asked for it, rather
+than for every automatic task. The global `notify.results` switch is removed (a file that still
+holds it is refused, naming it). A task carries a result request, stored with it
+(`task_result_request`, migration 23), set either by the Coordinator's `task_create` with
+`send_result: true`, which its instructions allow only on the owner's own words in that
+conversation (and which unattended turns cannot call), or by a workflow's `task.create` with the
+literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
+text answer sends its result whoever started it; every other answer stays in the web app.

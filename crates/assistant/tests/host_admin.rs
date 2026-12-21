@@ -1,0 +1,1949 @@
+//! Administration through the real host: a temporary home, the real files, the real credential
+//! store, and a scripted provider. The routes are exercised as a browser reaches them.
+//!
+//! Nothing here reads the machine's own configuration: every directory is temporary and the
+//! provider is a local fake, so a key written by a test never leaves it.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use assistant::AssistantDirs;
+use assistant::admin::HostAdmin;
+use assistant::pairing::PairingStore;
+use assistant::personas::Roster;
+use assistant::web::{HostConfig, HostState, router};
+use assistant_engine::cards::Surface;
+use assistant_engine::ports::models::{
+    CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
+};
+use assistant_engine::{Engine, Proposal};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use wiremock::matchers::{method, path};
+
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+}
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[path = "support/clock.rs"]
+mod clock;
+use clock::HandClock;
+
+#[path = "support/vault.rs"]
+mod vault_support;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const ORIGIN: &str = "http://127.0.0.1:8711";
+
+struct Home {
+    root: tempfile::TempDir,
+    key_dir: tempfile::TempDir,
+    app: axum::Router,
+    engine: Engine,
+    /// The engine's clock, which a test moves to pass a one-shot workflow's instant.
+    clock: std::sync::Arc<HandClock>,
+}
+
+impl Home {
+    /// A home whose files already name one connection, and whose engine has adopted them.
+    async fn new(api: &str) -> Self {
+        Self::build(api, false).await
+    }
+
+    /// [`Home::new`] with a second decision model, `local/decide-other`, to replace the first by.
+    async fn deciding(api: &str) -> Self {
+        Self::build(api, true).await
+    }
+
+    async fn build(api: &str, second_decision_model: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let key_dir = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(root.path()).unwrap();
+        dirs.create().unwrap();
+        vault_support::install_key(&dirs.config_dir, &key_dir.path().join("vault.key"), 0x31);
+        let mut models = json!({
+            "providers": {"local": {"base_url": api, "api_key_env": "ADMIN_TEST_KEY"}},
+            "models": {
+                "local/probe": {"provider": "local", "model": "probe", "api": "chat",
+                                "supports_tools": true, "context_window": 32000,
+                                "max_output_tokens": 4000},
+                "local/replacement": {"provider": "local", "model": "replacement", "api": "chat"},
+                "local/openrouter/typesafe/jev-1.14": {
+                    "provider": "local", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"
+                }
+            }
+        });
+        if second_decision_model {
+            models["models"]["local/decide-other"] =
+                json!({"provider": "local", "model": "decide-other", "api": "systemone"});
+        }
+        std::fs::write(
+            dirs.models_path(),
+            serde_json::to_vec_pretty(&models).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            serde_json::to_vec_pretty(&json!({
+                "agents": {"assistant": {"model": "local/probe"}},
+                "tui": {"theme": "dark"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let clock = std::sync::Arc::new(HandClock::new(std::time::SystemTime::now()));
+        let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
+        engine.set_personas(["coordinator", "budget"]);
+        if second_decision_model {
+            engine.set_models(std::sync::Arc::new(Decisions));
+        }
+        engine.set_admin_environment(std::sync::Arc::new(HostAdmin::new(
+            dirs.config_dir.clone(),
+            dirs.models_path(),
+            dirs.personas_dir.clone(),
+            Roster::load(&dirs.personas_dir).unwrap(),
+            BTreeMap::new(),
+        )));
+        let outcome = engine.import_admin_documents().await.unwrap();
+        eprintln!("import outcome: {outcome:?}");
+        let config = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+            .unwrap()
+            .with_config_dir(dirs.config_dir.clone());
+        Self {
+            root,
+            key_dir,
+            app: router(state),
+            engine,
+            clock,
+        }
+    }
+
+    fn dirs(&self) -> AssistantDirs {
+        AssistantDirs::under(self.root.path()).unwrap()
+    }
+
+    fn key_path(&self) -> std::path::PathBuf {
+        self.key_dir.path().join("vault.key")
+    }
+
+    async fn cookie(&self) -> String {
+        let mut store = PairingStore::open(&self.dirs().browser_db()).unwrap();
+        let code = store.mint_code(now_ms()).unwrap();
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/pair/exchange")
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"code": code}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split_once("; ")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    async fn owner(&self, cookie: &str, method: &str, path: &str, body: Option<Value>) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, cookie)
+            .header("x-assistant-request", "1");
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        self.app
+            .clone()
+            .oneshot(
+                request
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn read(&self, cookie: &str, path: &str) -> Response {
+        self.app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(path)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn bearer(&self, method: &str, path: &str, body: Option<Value>) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        self.app
+            .clone()
+            .oneshot(
+                request
+                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+}
+
+async fn body(response: Response) -> Value {
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn only_the_owner_can_read_provider_presets() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let path = "/api/v1/admin/presets";
+    assert_eq!(
+        home.bearer("GET", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = home.read(&home.cookie().await, path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let presets = body(response).await;
+    assert_eq!(presets.as_array().unwrap().len(), 12);
+    assert!(
+        presets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "omniroute" && entry["proxy"] == true)
+    );
+    let by_id = |id: &str| {
+        presets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(by_id("omniroute")["catalog_format"], json!("omniroute"));
+    assert_eq!(by_id("litellm")["proxy"], json!(true));
+    assert_eq!(by_id("openrouter")["proxy"], json!(false));
+    assert!(
+        by_id("openai").get("catalog_format").is_none(),
+        "only a preset the runtime can read a format for states one"
+    );
+}
+
+// Given an imported home whose connection is flagged as a proxy
+// When the owner asks for a capability suggestion, a bearer client asks, and the alias is unknown
+// Then the proxy alias is refused with 422 `proxy_alias` before any lookup, the bearer client is
+//   refused, and an unknown alias is a plain 404
+#[tokio::test]
+async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let mut document = catalogue("http://127.0.0.1:9/v1");
+    document["providers"]["local"]["proxy"] = json!(true);
+    let written = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": state["revision"], "catalogue": document})),
+        )
+        .await;
+    assert_eq!(written.status(), StatusCode::OK);
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["proxy"], json!(true));
+    let runtime: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
+    assert!(
+        runtime["providers"]["local"].get("proxy").is_none(),
+        "the proxy flag never reaches the runtime's file"
+    );
+
+    let path = "/api/v1/admin/models/local%2Fprobe/capability-suggestion";
+    let refused = home.owner(&cookie, "POST", path, None).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(refused).await["code"], json!("proxy_alias"));
+    assert_eq!(
+        home.bearer("POST", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let unknown = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fabsent/capability-suggestion",
+            None,
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body(unknown).await["code"], json!("not_found"));
+}
+
+fn catalogue(base_url: &str) -> Value {
+    json!({
+        "version": 1,
+        "providers": {
+            "local": {
+                "base_url": base_url,
+                "api_key_env": "ADMIN_TEST_KEY",
+                "label": "Le serveur du poste"
+            }
+        },
+        "models": [
+            {"provider": "local", "model": "probe", "api": "chat", "supports_tools": true,
+             "context_window": 32000, "max_output_tokens": 4000},
+            {"provider": "local", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"}
+        ]
+    })
+}
+
+fn assignments() -> Value {
+    json!({
+        "version": 1,
+        "default_agent": "assistant",
+        "agents": {"assistant": {"model": "local/probe"}},
+        "layers": {"instinct": {"model": "local/openrouter/typesafe/jev-1.14"}}
+    })
+}
+
+// Given a home whose files already name one connection
+// When the screen reads its administration state
+// Then the imported document is there, the files are in sync, and no key is reported as present
+#[tokio::test]
+async fn the_imported_home_reads_back_through_the_route() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["id"], json!("local"));
+    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+    assert_eq!(
+        state["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["alias"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "local/openrouter/typesafe/jev-1.14",
+            "local/probe",
+            "local/replacement"
+        ],
+        "the catalogue lists its aliases in key order"
+    );
+    assert_eq!(state["files_in_sync"], json!(true));
+    assert_eq!(state["agents"][0]["model"], json!("local/probe"));
+    assert!(state["revision"].as_u64().unwrap() >= 1);
+}
+
+// Given an imported home
+// When the owner writes a new catalogue at the revision read
+// Then the runtime's own file holds the materialised catalogue, the other client's key of
+//   `config.json` is kept, and the labels stay out of it
+#[tokio::test]
+async fn a_write_materialises_the_runtimes_files_and_keeps_other_keys() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let revision = state["revision"].as_u64().unwrap();
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": catalogue("http://127.0.0.1:9/v1")})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
+    assert_eq!(
+        written["providers"]["local"]["base_url"],
+        json!("http://127.0.0.1:9/v1")
+    );
+    assert!(
+        written["providers"]["local"]["label"].is_null(),
+        "a display label never reaches the runtime"
+    );
+    assert_eq!(
+        written["models"]["local/probe"]["supports_tools"],
+        json!(true)
+    );
+    assert_eq!(
+        written["models"]["local/openrouter/typesafe/jev-1.14"]["api"],
+        json!("systemone")
+    );
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["tui"]["theme"],
+        json!("dark"),
+        "another client's key is kept"
+    );
+}
+
+// Given an imported home
+// When the owner writes assignments, then a stale catalogue at the old revision
+// Then the assignments are saved and the stale write is refused with 409 and changes nothing
+#[tokio::test]
+async fn a_stale_write_is_a_conflict() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
+        .as_u64()
+        .unwrap();
+    let applied = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({"revision": revision, "assignments": assignments()})),
+        )
+        .await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    let stale = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": catalogue("http://127.0.0.1:9/v1")})),
+        )
+        .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(body(stale).await["code"], json!("settings_changed"));
+}
+
+// Given an imported home
+// When a role is assigned a model the catalogue does not hold, or the decision layer is given a
+//   chat model
+// Then the write is 422 with the diagnostic at its pointer
+#[tokio::test]
+async fn an_invalid_assignment_is_unprocessable() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
+        .as_u64()
+        .unwrap();
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({
+                "revision": revision,
+                "assignments": {"agents": {"assistant": {"model": "local/absent"}}}
+            })),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let problem = body(response).await;
+    assert_eq!(problem["code"], json!("invalid"));
+    assert!(
+        problem["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"] == json!("/agents/assistant/model")),
+        "{problem}"
+    );
+}
+
+// Given an imported home whose connection announces two models
+// When the owner tests it and discovers its models
+// Then both report the announced ids, the test stores nothing, and the declared alias is marked
+#[tokio::test]
+async fn a_connection_is_tested_and_discovered_without_storing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                {"id": "probe", "context_length": 32000, "supported_parameters": ["tools"],
+                 "capabilities": {"effort_tiers": ["low", "high"]}},
+                {"id": "openrouter/typesafe/jev-1.14", "context_length": 16000}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    let home = Home::new(&format!("{}/v1", server.uri())).await;
+    let cookie = home.cookie().await;
+    // The connection reads the key this home stores; the environment fallback it names is a name,
+    // and a name alone is not proof that it is set.
+    let stored = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key",
+            Some(json!({"api_key": "sk-local-test"})),
+        )
+        .await;
+    assert_eq!(stored.status(), StatusCode::OK);
+
+    let discovered = home
+        .read(&cookie, "/api/v1/admin/providers/local/models")
+        .await;
+    assert_eq!(discovered.status(), StatusCode::OK);
+    let discovery = body(discovered).await;
+    assert_eq!(discovery["models"][0]["id"], json!("probe"));
+    assert_eq!(
+        discovery["models"][0]["effort_tiers"],
+        json!(["low", "high"])
+    );
+    assert!(
+        discovery["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["declared"] == json!(true)),
+        "both announced ids are already declared: {discovery}"
+    );
+
+    let tested = home
+        .owner(&cookie, "POST", "/api/v1/admin/providers/local/test", None)
+        .await;
+    assert_eq!(tested.status(), StatusCode::OK);
+    let report = body(tested).await;
+    assert_eq!(report["ok"], json!(true));
+    assert_eq!(report["models"], json!(2));
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("stored"));
+}
+
+// Given an imported home
+// When a key is stored, then cleared
+// Then the state reports it, the body never holds it, the file is private, and clearing restores
+//   the missing state
+#[tokio::test]
+async fn a_key_is_stored_privately_and_never_returned() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let stored = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key",
+            Some(json!({"api_key": "sk-host-test"})),
+        )
+        .await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    let answer = body(stored).await;
+    assert_eq!(answer["credential"], json!("stored"));
+    assert!(!answer.to_string().contains("sk-host-test"));
+    let auth: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(auth["local"]["api_key"], json!("sk-host-test"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.dirs().config_dir.join("auth.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "a stored key is readable by its owner alone");
+    }
+    let cleared = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key/clear",
+            None,
+        )
+        .await;
+    assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+    assert!(!state.to_string().contains("sk-host-test"));
+}
+
+// Given a connection with a stored key
+// When the key is stored again, then the connection is moved to another base URL and saved without
+//   consent, then with it
+// Then the rotation is accepted at once, the move is a 409 asking for consent and changes nothing,
+//   and the confirmed move is accepted
+#[tokio::test]
+async fn a_key_rotation_is_immediate_and_a_redirection_asks_first() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let stored = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key",
+            Some(json!({"api_key": "sk-one"})),
+        )
+        .await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    // Same connection, same address: a rotation, not a redirection.
+    let rotated = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key",
+            Some(json!({"api_key": "sk-two"})),
+        )
+        .await;
+    assert_eq!(rotated.status(), StatusCode::OK);
+    let auth = std::fs::read_to_string(home.dirs().config_dir.join("auth.json")).unwrap();
+    assert!(auth.contains("sk-two"));
+    assert!(!auth.contains("sk-one"));
+
+    // Moving that connection elsewhere would send the stored key to another host.
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let revision = state["revision"].as_u64().unwrap();
+    let mut moved = catalogue("https://elsewhere.example/v1");
+    let asked = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": moved.clone()})),
+        )
+        .await;
+    assert_eq!(asked.status(), StatusCode::CONFLICT);
+    let problem = body(asked).await;
+    assert_eq!(problem["code"], json!("redirect_unconfirmed"));
+    assert!(
+        problem["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"] == json!("/providers/local/base_url")),
+        "{problem}"
+    );
+    let unchanged = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(
+        unchanged["providers"][0]["base_url"],
+        json!("http://127.0.0.1:9/v1")
+    );
+    assert_eq!(unchanged["revision"], json!(revision));
+
+    moved["providers"]["local"]["base_url"] = json!("https://elsewhere.example/v1");
+    let confirmed = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": moved, "confirm_redirect": true})),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
+    assert_eq!(
+        file["providers"]["local"]["base_url"],
+        json!("https://elsewhere.example/v1")
+    );
+}
+
+// Given an imported home
+// When the usage of a model is read
+// Then the role that names it is reported, and an unknown path or a malformed body is refused
+#[tokio::test]
+async fn usage_and_malformed_bodies_are_answered_as_the_contract_says() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let usage = home
+        .read(&cookie, "/api/v1/admin/models/usage?alias=local/probe")
+        .await;
+    assert_eq!(usage.status(), StatusCode::OK);
+    let usage = body(usage).await;
+    assert_eq!(usage["alias"], json!("local/probe"));
+    assert_eq!(usage["roles"], json!(["agents.assistant"]));
+
+    for (path, body_value) in [
+        ("/api/v1/admin/catalogue", json!({"revision": 1})),
+        (
+            "/api/v1/admin/catalogue",
+            json!({"revision": 1, "catalogue": {}, "extra": 1}),
+        ),
+        ("/api/v1/admin/catalogue", json!([1, 2])),
+        (
+            "/api/v1/admin/assignments",
+            json!({"revision": "one", "assignments": {}}),
+        ),
+    ] {
+        let response = home
+            .owner(&cookie, "POST", path, Some(body_value.clone()))
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "{path} {body_value}"
+        );
+    }
+    let missing = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/absent/key",
+            Some(json!({"api_key": "k"})),
+        )
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+// Given a catalogue whose assistant role names a chat model
+// When the owner previews a replacement with a System One model
+// Then the API refuses it without changing settings or runtime files
+#[tokio::test]
+async fn replacement_preview_rejects_a_different_api_kind() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let models = std::fs::read(home.dirs().models_path()).unwrap();
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fprobe/replace-preview",
+            Some(json!({"to": "local/openrouter/typesafe/jev-1.14"})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(response).await["errors"][0]["code"], "wrong_api");
+    assert_eq!(
+        body(home.read(&cookie, "/api/v1/admin").await).await,
+        before
+    );
+    assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), models);
+}
+
+// Given an imported home
+// When the owner applies a replacement from a stale revision
+// Then the server refuses it without advancing the revision or rewriting the runtime files
+#[tokio::test]
+async fn replacement_apply_refuses_a_stale_revision() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let files = [
+        home.dirs().models_path(),
+        home.dirs().config_dir.join("config.json"),
+    ];
+    let bytes = files.each_ref().map(|file| std::fs::read(file).unwrap());
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fprobe/replace",
+            Some(json!({"to": "local/probe", "revision": 0})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "settings_changed");
+    assert_eq!(
+        body(home.read(&cookie, "/api/v1/admin").await).await,
+        before
+    );
+    assert_eq!(
+        files.each_ref().map(|file| std::fs::read(file).unwrap()),
+        bytes
+    );
+}
+
+// Given an assigned chat model and a second chat model
+// When the owner replaces it and uses the returned token
+// Then the runtime assignment changes once and is restored, and the token cannot be reused
+#[tokio::test]
+async fn replacement_round_trip_and_owner_boundary() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = home.engine.admin_state().unwrap();
+    let path = "/api/v1/admin/models/local%2Fprobe/replace";
+    let request = json!({"to": "local/replacement", "revision": before.revision});
+    assert_eq!(
+        home.bearer("POST", path, Some(request.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let wrong = home
+        .owner(
+            &cookie,
+            "POST",
+            path,
+            Some(json!({"to": "local/openrouter/typesafe/jev-1.14", "revision": before.revision})),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(wrong).await["errors"][0]["code"], "wrong_api");
+    assert_eq!(home.engine.admin_state().unwrap(), before);
+    let result = home.owner(&cookie, "POST", path, Some(request)).await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let result = body(result).await;
+    assert_eq!(result["revision"], before.revision + 1);
+    assert_eq!(result["card_ids"], json!([]));
+    let config = home.dirs().config_dir.join("config.json");
+    let assignment = || {
+        serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["assistant"]["model"].clone()
+    };
+    assert_eq!(assignment(), "local/replacement");
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        home.bearer("POST", &undo, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(assignment(), "local/probe");
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// The two decision models the host offers a workflow; nothing is ever decided in these tests.
+struct Decisions;
+
+impl Models for Decisions {
+    fn supports(&self, model: &str) -> bool {
+        [DECISION, OTHER_DECISION].contains(&model)
+    }
+    fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: std::time::Duration::ZERO,
+            }
+        })
+    }
+    fn complete(&self, _: CompleteRequest) -> ModelFuture<'_, Value> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: std::time::Duration::ZERO,
+            }
+        })
+    }
+}
+
+/// The decision model the approved workflows below run on, and the one they are moved to.
+const DECISION: &str = "local/openrouter/typesafe/jev-1.14";
+const OTHER_DECISION: &str = "local/decide-other";
+
+/// A workflow `id` of Budget's whose only decision runs on `model`; woken by the owner's notes,
+/// or once at `at` when given.
+fn decision_workflow(id: &str, model: &str, at: Option<&str>) -> Value {
+    let subscribe = at.map_or_else(
+        || json!([{"event": "owner.note@1"}]),
+        |at| json!([{"event": "clock.once@1", "at": at}]),
+    );
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": subscribe,
+        "limits": {"allowance_s": 60}, "outputs": {"label": {"type": "string"}},
+        "steps": [
+            {"id": "triage", "model": model, "decide": {
+                "question": "Which category?",
+                "answers": {"first": [], "second": [], "unsure": []}}},
+            {"id": "keep", "output": {"label": "triage.decision"}}
+        ]
+    })
+}
+
+fn replace_path(alias: &str) -> String {
+    format!("/api/v1/admin/models/{}/replace", alias.replace('/', "%2F"))
+}
+
+impl Home {
+    /// Proposes `definition` and approves it as the owner would; returns the definition as the
+    /// approval card showed it, which is the approved version's canonical text.
+    async fn approve_workflow(&self, definition: &Value) -> String {
+        let proposal = self
+            .engine
+            .propose_workflow(serde_json::to_vec(definition).unwrap())
+            .await
+            .unwrap();
+        let Proposal::Proposed { card, .. } = proposal else {
+            panic!("workflow refused: {proposal:?}");
+        };
+        let shown = card.change.as_ref().unwrap().definition.clone();
+        self.engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+        shown
+    }
+
+    /// The cards the web app lists in `state`.
+    async fn cards(&self, cookie: &str, state: &str) -> Vec<Value> {
+        let page = body(
+            self.read(cookie, &format!("/api/v1/cards?state={state}"))
+                .await,
+        )
+        .await;
+        page["items"].as_array().unwrap().clone()
+    }
+
+    /// The active version number of workflow `id`, as the workflow route reads it.
+    async fn active_version(&self, cookie: &str, id: &str) -> Value {
+        let detail = body(self.read(cookie, &format!("/api/v1/workflows/{id}")).await).await;
+        detail["active_version"].clone()
+    }
+
+    async fn replace_decision(&self, cookie: &str) -> Value {
+        let revision = self.engine.admin_state().unwrap().revision;
+        let response = self
+            .owner(
+                cookie,
+                "POST",
+                &replace_path(DECISION),
+                Some(json!({"to": OTHER_DECISION, "revision": revision})),
+            )
+            .await;
+        let status = response.status();
+        let result = body(response).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        result
+    }
+}
+
+/// `definition` (canonical JSON text) with the decision step's model set to `model`.
+fn on_model(definition: &str, model: &str) -> Value {
+    let mut document: Value = serde_json::from_str(definition).unwrap();
+    document["steps"][0]["model"] = json!(model);
+    document
+}
+
+// Given two approved workflows that decide on one model, and a second decision model
+// When the owner replaces the first model by the second
+// Then exactly two pending cards exist, each proposing the approved definition unchanged but for
+//   that model; both approved versions stay the active ones until a card is approved
+#[tokio::test]
+async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let approved = [
+        (
+            "tri-a",
+            home.approve_workflow(&decision_workflow("tri-a", DECISION, None))
+                .await,
+        ),
+        (
+            "tri-b",
+            home.approve_workflow(&decision_workflow("tri-b", DECISION, None))
+                .await,
+        ),
+    ];
+    assert!(home.cards(&cookie, "pending").await.is_empty());
+
+    let result = home.replace_decision(&cookie).await;
+
+    assert_eq!(result["not_changed"], json!([]));
+    let pending = home.cards(&cookie, "pending").await;
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    let mut proposed_ids = pending
+        .iter()
+        .map(|card| card["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    proposed_ids.sort();
+    let mut reported = result["card_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    reported.sort();
+    assert_eq!(reported, proposed_ids, "the answer names the cards it made");
+    for (id, shown) in &approved {
+        let card = pending
+            .iter()
+            .find(|card| card["change"]["target_id"] == *id)
+            .unwrap_or_else(|| panic!("no pending card for {id}: {pending:?}"));
+        let change = &card["change"];
+        assert_eq!(
+            serde_json::from_str::<Value>(change["definition"].as_str().unwrap()).unwrap(),
+            on_model(shown, OTHER_DECISION),
+            "{id}: the proposal differs from the approved version by the model alone"
+        );
+        assert_eq!(change["base_definition"].as_str(), Some(shown.as_str()));
+        assert_eq!(change["base_version"], json!(1));
+        assert_eq!(change["version"], json!(2));
+        assert_eq!(home.active_version(&cookie, id).await, json!(1));
+    }
+
+    // Approval is the normal one: it alone moves a workflow to the replacement.
+    let first = pending
+        .iter()
+        .find(|card| card["change"]["target_id"] == "tri-a")
+        .unwrap();
+    let answered = home
+        .owner(
+            &cookie,
+            "POST",
+            &format!("/api/v1/cards/{}/answer", first["id"].as_str().unwrap()),
+            Some(json!({"option": "approve", "binding": first["binding"]})),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
+    assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
+}
+
+// Given an approved one-shot workflow whose instant has passed, and an ordinary approved workflow,
+//   both deciding on one model
+// When the owner previews and applies the replacement of that model
+// Then the one-shot is listed as `one_shot_past` in both answers and gets no card, while the
+//   ordinary workflow is proposed as usual
+#[tokio::test]
+async fn a_past_one_shot_workflow_is_listed_apart_and_gets_no_card() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let at = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    home.approve_workflow(&decision_workflow("once", DECISION, Some(&at)))
+        .await;
+    home.approve_workflow(&decision_workflow("daily", DECISION, None))
+        .await;
+    let preview_path = format!("{}-preview", replace_path(DECISION));
+    let ahead = body(
+        home.owner(
+            &cookie,
+            "POST",
+            &preview_path,
+            Some(json!({"to": OTHER_DECISION})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(ahead["workflows"], json!(["daily", "once"]));
+    assert_eq!(ahead["not_changed"], json!([]));
+    home.clock.advance(std::time::Duration::from_secs(2 * 3600));
+    let excluded = json!([{"workflow": "once", "reason": "one_shot_past"}]);
+
+    let preview = home
+        .owner(
+            &cookie,
+            "POST",
+            &preview_path,
+            Some(json!({"to": OTHER_DECISION})),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview = body(preview).await;
+    assert_eq!(preview["workflows"], json!(["daily"]));
+    assert_eq!(preview["not_changed"], excluded);
+
+    let result = home.replace_decision(&cookie).await;
+
+    assert_eq!(result["not_changed"], excluded);
+    assert_eq!(result["changed"]["workflows"], json!(["daily"]));
+    assert_eq!(result["card_ids"].as_array().unwrap().len(), 1);
+    let pending = home.cards(&cookie, "pending").await;
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0]["change"]["target_id"], "daily");
+    let approved = home.cards(&cookie, "approved").await;
+    assert_eq!(
+        approved
+            .iter()
+            .filter(|card| card["change"]["target_id"] == "once")
+            .count(),
+        1,
+        "the one-shot keeps only the card its own approval answered"
+    );
+    assert_eq!(home.active_version(&cookie, "once").await, json!(1));
+}
+
+// Given a replacement that proposed two workflows, one of which the owner approved
+// When the owner undoes the replacement
+// Then the still-pending card is withdrawn and named in the answer, the approved card and its
+//   activated version are left alone, and the token cannot be used again
+#[tokio::test]
+async fn undo_withdraws_the_pending_cards_and_leaves_an_approved_one() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for id in ["tri-a", "tri-b"] {
+        home.approve_workflow(&decision_workflow(id, DECISION, None))
+            .await;
+    }
+    let result = home.replace_decision(&cookie).await;
+    let pending = home.cards(&cookie, "pending").await;
+    let card_of = |id: &str| {
+        pending
+            .iter()
+            .find(|card| card["change"]["target_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let (approved, left) = (card_of("tri-a"), card_of("tri-b"));
+    let answered = home
+        .owner(
+            &cookie,
+            "POST",
+            &format!("/api/v1/cards/{}/answer", approved["id"].as_str().unwrap()),
+            Some(json!({"option": "approve", "binding": approved["binding"]})),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    let undone = home.owner(&cookie, "POST", &undo, None).await;
+    assert_eq!(undone.status(), StatusCode::OK);
+    let undone = body(undone).await;
+
+    assert_eq!(undone["withdrawn_card_ids"], json!([left["id"]]));
+    let card_state = |id: &Value| {
+        let id = id.as_str().unwrap().to_owned();
+        let cookie = cookie.clone();
+        let home = &home;
+        async move {
+            body(home.read(&cookie, &format!("/api/v1/cards/{id}")).await).await["state"].clone()
+        }
+    };
+    assert_eq!(card_state(&left["id"]).await, json!("withdrawn"));
+    assert_eq!(card_state(&approved["id"]).await, json!("approved"));
+    let withdrawn = body(
+        home.read(
+            &cookie,
+            &format!("/api/v1/cards/{}", left["id"].as_str().unwrap()),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        withdrawn["withdrawal"], "invalidated",
+        "the proposal's replacement was undone, so it no longer stands; it was not a cancelled run"
+    );
+    assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
+    assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
+    assert!(home.cards(&cookie, "pending").await.is_empty());
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+// Given an imported home
+// When a catalogue the runtime would refuse is written
+// Then it is a 422 naming the file problem and the runtime's file is untouched
+#[tokio::test]
+async fn a_catalogue_the_runtime_refuses_never_reaches_the_file() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
+        .as_u64()
+        .unwrap();
+    let before = std::fs::read(home.dirs().models_path()).unwrap();
+    let mut broken = catalogue("http://127.0.0.1:9/v1");
+    // An identity the provider crate refuses: the key does not name its own gateway.
+    broken["models"][0]["provider"] = json!("elsewhere");
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": broken})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), before);
+    assert_eq!(
+        home.engine.admin_state().unwrap().revision,
+        revision,
+        "a refused catalogue never advances the revision"
+    );
+}
+
+// Given two homes with their own files
+// When each writes its own catalogue
+// Then neither home's file holds the other's connection
+#[tokio::test]
+async fn two_homes_keep_their_own_files() {
+    let first = Home::new("http://127.0.0.1:9/v1").await;
+    let second = Home::new("http://127.0.0.1:8/v1").await;
+    for (home, base) in [
+        (&first, "http://127.0.0.1:9/v1"),
+        (&second, "http://127.0.0.1:8/v1"),
+    ] {
+        let cookie = home.cookie().await;
+        let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
+            .as_u64()
+            .unwrap();
+        let response = home
+            .owner(
+                &cookie,
+                "POST",
+                "/api/v1/admin/catalogue",
+                Some(json!({"revision": revision, "catalogue": catalogue(base)})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(Path::new(&home.dirs().models_path())).unwrap())
+                .unwrap();
+        assert_eq!(written["providers"]["local"]["base_url"], json!(base));
+    }
+}
+
+// Given an owner's paired browser on an imported home
+// When a named secret is stored, listed, replaced and deleted, and a bearer asks the same routes
+// Then the list shows its name and set time and never its value, the file is private, the
+//   replacement replaces it, deleting removes it (a second delete is 404), and the bearer gets
+//   403 owner_only
+#[tokio::test]
+async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_returned() {
+    const FIRST: &str = "sk-host-secret-never-echoed";
+    const SECOND: &str = "sk-host-secret-replacement";
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let put = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": FIRST})),
+        )
+        .await;
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+    assert!(
+        put.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty(),
+        "a stored secret answers an empty 204"
+    );
+    let listed = home.read(&cookie, "/api/v1/admin/secrets").await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let answer = body(listed).await;
+    assert_eq!(answer["state"], json!("unlocked"));
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["items"][0]["name"], json!("gateway_token"));
+    assert!(
+        answer["items"][0]["set_at"]
+            .as_str()
+            .is_some_and(|at| !at.is_empty()),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains(FIRST));
+
+    let path = home.dirs().config_dir.join(assistant::vault::FILE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the secret vault is readable by its owner alone"
+        );
+    }
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !stored.contains(FIRST) && !stored.contains(SECOND),
+        "the vault never holds a plaintext secret"
+    );
+    assert_eq!(
+        assistant::secrets::get(&home.dirs().config_dir, "gateway_token").unwrap(),
+        Some(FIRST.to_owned())
+    );
+
+    let replaced = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": SECOND})),
+        )
+        .await;
+    assert_eq!(replaced.status(), StatusCode::NO_CONTENT);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"].as_array().unwrap().len(), 1);
+    assert!(!answer.to_string().contains(SECOND));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(!stored.contains(SECOND) && !stored.contains(FIRST));
+    assert_eq!(
+        assistant::secrets::get(&home.dirs().config_dir, "gateway_token").unwrap(),
+        Some(SECOND.to_owned())
+    );
+
+    let deleted = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let again = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(answer["items"], json!([]));
+
+    for (method, path, payload) in [
+        ("GET", "/api/v1/admin/secrets", None),
+        (
+            "PUT",
+            "/api/v1/admin/secrets/other_name",
+            Some(json!({"value": "sk-bearer-must-not-store"})),
+        ),
+        ("DELETE", "/api/v1/admin/secrets/other_name", None),
+    ] {
+        let response = home.bearer(method, path, payload).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let refused = body(response).await;
+        assert_eq!(refused["code"], json!("owner_only"), "{method} {path}");
+    }
+}
+
+// Given an owner's paired browser
+// When a secret name holding a slash or a parent segment is sent, or an empty or too-long value
+// Then each is refused 400 naming its field, and the refused value never appears in the answer
+#[tokio::test]
+async fn a_malformed_secret_name_or_value_names_the_field_without_echoing_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for name in ["a%2Fb", "..", "UPPER_CASE"] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("/api/v1/admin/secrets/{name}"),
+                Some(json!({"value": "ok"})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        let problem = body(response).await;
+        assert_eq!(
+            problem["errors"][0]["path"],
+            json!("name"),
+            "{name}: {problem}"
+        );
+    }
+    for value in [String::new(), format!("{}MARKER", "x".repeat(4097))] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                "/api/v1/admin/secrets/valid_name",
+                Some(json!({"value": value})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = body(response).await;
+        assert_eq!(problem["errors"][0]["path"], json!("value"), "{problem}");
+        assert!(!problem.to_string().contains("MARKER"), "{problem}");
+        assert!(!problem.to_string().contains(&"x".repeat(64)), "{problem}");
+    }
+    let at_limit = "x".repeat(4096);
+    let accepted = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/valid_name",
+            Some(json!({"value": at_limit})),
+        )
+        .await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert!(!listed.to_string().contains(&at_limit[..64]));
+}
+
+// Given an imported home with no settings files
+// When the owner reads the settings, then saves new automatic-task bounds and no Telegram settings
+// Then defaults are returned, the write creates only assistant.json, the bounds round-trip in a
+//   fresh read, and the revision moves
+#[tokio::test]
+async fn settings_round_trip_writes_assistant_json_without_creating_telegram_json() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let first = home.read(&cookie, "/api/v1/admin/settings").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body(first).await;
+    let revision = first["revision"]
+        .as_str()
+        .expect("a revision string")
+        .to_owned();
+    assert_eq!(first["telegram"], json!(null));
+    assert_eq!(
+        first["auto_tasks"],
+        json!({"per_persona": 1, "total": 4, "per_hour": 6})
+    );
+    assert_eq!(first["applies"], json!("restart"));
+
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(saved["telegram"], json!(null));
+    assert_eq!(
+        saved["auto_tasks"],
+        json!({"per_persona": 2, "total": 5, "per_hour": 9})
+    );
+    assert_eq!(saved["applies"], json!("restart"));
+    let new_revision = saved["revision"].as_str().unwrap().to_owned();
+    assert_ne!(new_revision, revision);
+    assert!(
+        !home.dirs().config_dir.join("telegram.json").exists(),
+        "telegram.json is never created when absent"
+    );
+    let assistant: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        assistant["auto_tasks"],
+        json!({"per_persona": 2, "total": 5, "per_hour": 9})
+    );
+    assert_eq!(
+        home.dirs().configured().unwrap().auto_tasks,
+        assistant::dirs::AutoTaskSettings {
+            per_persona: 2,
+            total: 5,
+            per_hour: 9,
+        }
+    );
+    let second = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_eq!(second["revision"], json!(new_revision));
+    assert_eq!(second["auto_tasks"], saved["auto_tasks"]);
+}
+
+// Given a home whose telegram.json sets notify and a web_url, and whose
+//   assistant.json moves the persona roots
+// When the owner reads the settings, then writes new Telegram settings and bounds
+// Then the defaults show first, the write updates only the fields it owns, keeps the other
+//   fields, the files parse for the next start, and the result carries the new values
+#[tokio::test]
+async fn settings_update_telegram_json_and_assistant_json_preserving_other_fields() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let roots = home.root.path().join("persona-roots");
+    std::fs::write(
+        home.dirs().config_dir.join("assistant.json"),
+        serde_json::to_vec_pretty(&json!({"persona_roots": roots})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.dirs().config_dir.join("telegram.json"),
+        serde_json::to_vec_pretty(&json!({
+            "owner_user_id": 7,
+            "chat_id": 7,
+            "notify": {"enabled": false, "max_per_hour": 3},
+            "web_url": "https://old.example/"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_eq!(
+        first["telegram"],
+        json!({
+            "quiet_start": "22:00",
+            "quiet_end": "08:00",
+            "notify_enabled": false,
+            "max_per_hour": 3,
+            "web_url": "https://old.example",
+            "digest_at": "08:00"
+        })
+    );
+    assert_eq!(
+        first["auto_tasks"],
+        json!({"per_persona": 1, "total": 4, "per_hour": 6})
+    );
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": {
+                    "quiet_start": "21:30",
+                    "quiet_end": "07:15",
+                    "notify_enabled": true,
+                    "max_per_hour": 12,
+                    "web_url": "https://assistant.example/",
+                    "digest_at": null
+                },
+                "auto_tasks": {"per_persona": 3, "total": 6, "per_hour": 10}
+            })),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(
+        saved["telegram"],
+        json!({
+            "quiet_start": "21:30",
+            "quiet_end": "07:15",
+            "notify_enabled": true,
+            "max_per_hour": 12,
+            "web_url": "https://assistant.example",
+            "digest_at": null
+        })
+    );
+    assert_eq!(saved["applies"], json!("restart"));
+    let telegram: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(telegram["owner_user_id"], json!(7));
+    assert_eq!(telegram["chat_id"], json!(7));
+    assert_eq!(telegram["notify"]["enabled"], json!(true));
+    assert_eq!(telegram["notify"]["max_per_hour"], json!(12));
+    assert_eq!(telegram["web_url"], json!("https://assistant.example"));
+    assert_eq!(telegram["quiet_start"], json!("21:30"));
+    assert_eq!(telegram["quiet_end"], json!("07:15"));
+    assert_eq!(telegram["digest_at"], json!(null));
+    let assistant: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(assistant["persona_roots"], json!(roots));
+    assert_eq!(
+        assistant["auto_tasks"],
+        json!({"per_persona": 3, "total": 6, "per_hour": 10})
+    );
+    let parsed = assistant::telegram::config(&home.dirs().config_dir)
+        .unwrap()
+        .unwrap();
+    assert!(parsed.notify.enabled);
+    assert_eq!(parsed.notify.max_per_hour, 12);
+    assert_eq!(parsed.web_url.as_deref(), Some("https://assistant.example"));
+    let configured = home.dirs().configured().unwrap();
+    assert_eq!(configured.persona_roots, roots);
+    assert_eq!(
+        configured.auto_tasks,
+        assistant::dirs::AutoTaskSettings {
+            per_persona: 3,
+            total: 6,
+            per_hour: 10,
+        }
+    );
+}
+
+// Given an owner's paired browser and a home with telegram.json
+// When a settings write names a bad HH:MM time, equal quiet bounds, a bad bound, web address or
+//   automatic-task value, or sends the wrong telegram shape
+// Then each is refused 400 naming its field and nothing is written
+#[tokio::test]
+async fn settings_refuse_an_invalid_value_naming_its_field() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    std::fs::write(
+        home.dirs().config_dir.join("telegram.json"),
+        serde_json::to_vec_pretty(&json!({"owner_user_id": 7, "chat_id": 7})).unwrap(),
+    )
+    .unwrap();
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let telegram = |patch: Value| {
+        let mut telegram = first["telegram"].clone();
+        for (key, value) in patch.as_object().unwrap() {
+            telegram[key] = value.clone();
+        }
+        telegram
+    };
+    let auto = json!({"per_persona": 1, "total": 4, "per_hour": 6});
+    for (telegram, auto, path, field) in [
+        (
+            telegram(json!({"quiet_start": "25:00"})),
+            auto.clone(),
+            "/telegram/quiet_start",
+            "quiet_start",
+        ),
+        (
+            telegram(json!({"quiet_start": "21:30", "quiet_end": "21:30"})),
+            auto.clone(),
+            "/telegram/quiet_end",
+            "quiet_end",
+        ),
+        (
+            telegram(json!({"quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "8:00"})),
+            auto.clone(),
+            "/telegram/digest_at",
+            "digest_at",
+        ),
+        (
+            telegram(json!({"max_per_hour": 0})),
+            auto.clone(),
+            "/telegram/max_per_hour",
+            "max_per_hour",
+        ),
+        (
+            telegram(json!({"web_url": "ftp://elsewhere"})),
+            auto.clone(),
+            "/telegram/web_url",
+            "web_url",
+        ),
+        (
+            first["telegram"].clone(),
+            json!({"per_persona": 0, "total": 4, "per_hour": 6}),
+            "/auto_tasks/per_persona",
+            "per_persona",
+        ),
+        (json!(null), auto.clone(), "/telegram", "telegram"),
+    ] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                "/api/v1/admin/settings",
+                Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let problem = body(response).await;
+        assert_eq!(problem["code"], json!("invalid"), "{problem}");
+        let finding = problem["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == json!(path))
+            .unwrap_or_else(|| panic!("no diagnostic at {path}: {problem}"));
+        assert!(
+            finding["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(field)),
+            "{path}: {finding}"
+        );
+    }
+    assert!(!home.dirs().config_dir.join("assistant.json").exists());
+    let telegram: Value = serde_json::from_slice(
+        &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(telegram, json!({"owner_user_id": 7, "chat_id": 7}));
+}
+
+// Given an owner's paired browser and a home without telegram.json
+// When a settings write names a Telegram object, the bearer reads or writes settings, or a second
+//   write names the revision the first one replaced
+// Then the object is refused 400, the bearer gets 403 owner_only, and the stale write gets 409
+//   settings_changed with the files unchanged
+#[tokio::test]
+async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_stale_revision() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let auto = json!({"per_persona": 1, "total": 4, "per_hour": 6});
+    let telegram = json!({
+        "quiet_start": "22:00",
+        "quiet_end": "08:00",
+        "notify_enabled": false,
+        "max_per_hour": 6,
+        "web_url": null,
+        "digest_at": "08:00"
+    });
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({"revision": revision, "telegram": telegram, "auto_tasks": auto})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let problem = body(refused).await;
+    assert_eq!(problem["errors"][0]["path"], json!("/telegram"));
+
+    for (method, payload) in [
+        ("GET", None),
+        (
+            "PUT",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}
+            })),
+        ),
+    ] {
+        let response = home.bearer(method, "/api/v1/admin/settings", payload).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
+        assert_eq!(body(response).await["code"], json!("owner_only"));
+    }
+
+    let written = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(written.status(), StatusCode::OK);
+    let before = std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap();
+    let stale = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": revision,
+                "telegram": null,
+                "auto_tasks": {"per_persona": 9, "total": 9, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(body(stale).await["code"], json!("settings_changed"));
+    assert_eq!(
+        std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+        before
+    );
+}
+
+// A write that names no revision is malformed rather than a silent zero, so a client cannot wipe
+// a document by forgetting a field.
+#[tokio::test]
+async fn a_write_without_a_revision_is_malformed() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"catalogue": catalogue("http://127.0.0.1:9/v1")})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let write = home.engine.admin_state().unwrap();
+    assert!(
+        !write.models.is_empty(),
+        "the imported catalogue holds the file's models"
+    );
+}
+
+// Given an owner's home with a stored named secret, invalid secret writes, bearer calls, and a
+//   Telegram file whose settings are read then written at the revision read
+// When the owner tries each route
+// Then invalid names and values change nothing and echo no value, the bearer gets 403, the
+//   settings write at the old revision gets 409 leaving the file as saved, and the other fields
+//   of telegram.json survive
+#[tokio::test]
+async fn secret_and_settings_writes_hold_their_files_and_revisions() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let config = home.dirs().config_dir.clone();
+    let store = config.join(assistant::vault::FILE);
+    let secrets = "/api/v1/admin/secrets";
+    let name = format!("{secrets}/{}", "a".repeat(40));
+    let secret = "é".repeat(2048);
+    let stored = home
+        .owner(&cookie, "PUT", &name, Some(json!({"value": secret})))
+        .await;
+    assert_eq!(stored.status(), StatusCode::NO_CONTENT);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let before = std::fs::read(&store).unwrap();
+    for (path, invalid) in [
+        ("..", "a".to_owned()),
+        ("x%2Fy", "a".to_owned()),
+        ("%EF%BC%8F", "a".to_owned()),
+        ("a", String::new()),
+        ("a", format!("{secret}x")),
+    ] {
+        let response = home
+            .owner(
+                &cookie,
+                "PUT",
+                &format!("{secrets}/{path}"),
+                Some(json!({"value": invalid})),
+            )
+            .await;
+        assert!(response.status().is_client_error(), "{path}");
+        let answer = body(response).await;
+        assert!(!answer.to_string().contains(&secret), "{answer}");
+        assert_eq!(std::fs::read(&store).unwrap(), before, "{path}");
+    }
+    assert_eq!(
+        home.bearer("GET", secrets, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.bearer("DELETE", &name, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+
+    let settings = "/api/v1/admin/settings";
+    let telegram = config.join("telegram.json");
+    std::fs::write(&telegram, r#"{"owner_user_id":7,"chat_id":7}"#).unwrap();
+    let mut document = body(home.read(&cookie, settings).await).await;
+    assert!(!document.to_string().contains(&secret));
+    document.as_object_mut().unwrap().remove("applies");
+    document["telegram"]["quiet_start"] = json!("00:01");
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document.clone()))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let saved = std::fs::read(&telegram).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["chat_id"],
+        json!(7)
+    );
+    assert_eq!(
+        home.owner(&cookie, "PUT", settings, Some(document))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read(&telegram).unwrap(), saved);
+}
+
+// Given a home and a settings document read from the route
+// When the read document is written back as is, then written with an invalid bound
+// Then the read document is accepted and the invalid write is refused as 400
+#[tokio::test]
+async fn settings_accept_the_document_read_and_refuse_invalid_fields_as_bad_request() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let settings = "/api/v1/admin/settings";
+    let mut document = body(home.read(&cookie, settings).await).await;
+    let same = home
+        .owner(&cookie, "PUT", settings, Some(document.clone()))
+        .await;
+    assert_eq!(same.status(), StatusCode::OK);
+    document.as_object_mut().unwrap().remove("applies");
+    document["auto_tasks"]["per_hour"] = json!(0);
+    let bad = home.owner(&cookie, "PUT", settings, Some(document)).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+// Given a home with a stored secret, then its vault key replaced by another and removed
+// When the owner lists, stores and deletes secrets over the admin routes
+// Then the list reports the locked state and still shows the name (never a value), while
+//   storing and deleting answer 409 vault_locked and change nothing
+#[tokio::test]
+async fn a_locked_vault_refuses_secret_writes_with_409_and_reports_its_state() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let config = home.dirs().config_dir.clone();
+    let put = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/gateway_token",
+            Some(json!({"value": "first-secret-value"})),
+        )
+        .await;
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+
+    vault_support::write_key(&home.key_path(), 0x32);
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(listed["state"], json!("locked:key_wrong"));
+    assert_eq!(listed["items"][0]["name"], json!("gateway_token"));
+    assert!(!listed.to_string().contains("first-secret-value"));
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/other",
+            Some(json!({"value": "second-secret-value"})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let problem = body(refused).await;
+    assert_eq!(problem["code"], json!("vault_locked"), "{problem}");
+    assert!(!problem.to_string().contains("second-secret-value"));
+    let refused = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+
+    std::fs::remove_file(home.key_path()).unwrap();
+    let listed = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
+    assert_eq!(listed["state"], json!("locked:key_missing"));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    let refused = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/secrets/other",
+            Some(json!({"value": "third-secret-value"})),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+    let refused = home
+        .owner(
+            &cookie,
+            "DELETE",
+            "/api/v1/admin/secrets/gateway_token",
+            None,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], json!("vault_locked"));
+    assert!(assistant::secrets::get(&config, "gateway_token").is_err());
+}

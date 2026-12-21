@@ -1,0 +1,31 @@
+---
+name: persona-authoring
+description: Draft a new persona or a change to one with persona_draft; only the owner saves it, from this conversation.
+---
+
+# Persona authoring
+
+Help the owner create a persona or change one (its description, role, model, access, native tools or MCP grants). You draft; the owner reviews and saves the draft from this conversation. A draft changes nothing.
+
+## Before drafting
+
+1. Read what exists with `personas_list`, `models_list` and `mcp_servers`. Draft only from what they return: a model from `models_list`, MCP tools by the exact names `mcp_servers` lists. A server that is not declared or not reachable cannot be granted: say so instead of leaving it out silently.
+2. Ask what is unclear, in one short grouped question. Do not invent a role, a model or rights the owner did not ask for.
+
+## Drafting
+
+Call `persona_draft` with only what the owner asked to change. Everything else (memory, working folder, other grants, model) stays as it is.
+
+- A change to an existing persona: `{"persona": "budget", "description": "...", "add_tools": ["tasks_read"]}`. For a small change to the role, use `role_replace` with one exact passage of the current role; give `role` only to rewrite it whole.
+- A new persona: `{"persona": "bibliothecaire", "create": true, "description": "...", "role": "...", "model": "...", "add_tools": ["read", "grep", "glob"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}`.
+  An id is lowercase letters, digits, `-` and `_`. Some names are taken by WithNav itself: `librarian`, `explore`, `review`, `oracle`, `explorer`, `vigie`, `lux`, `mousse`, `build`, `plan`, `assistant`. For a librarian, use `bibliothecaire`.
+- Web pages: `fetch` reads one address at a time (`add_tools: ["fetch"]`); web search is an MCP server's tool.
+- A shell: `bash` runs any command, Python included, with the owner's account; it is not a sandbox. Grant it only when the owner asks for it by name. A persona holding `bash` gets the `python` skill, which it can load only if it also holds `skill` (grant both: `add_tools: ["bash", "skill"]`).
+- `fetch` and `bash` run only in the owner's conversations, through the same permission flow as the other tools.
+- The workflow tools and the introspection tools stay the Coordinator's.
+
+A refused draft names the field and why: fix it and draft again.
+
+## After drafting
+
+Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves the draft shown in this conversation. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save of the draft applies it. A new persona is available only after the assistant's next start.

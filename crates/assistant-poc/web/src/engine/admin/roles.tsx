@@ -1,0 +1,225 @@
+import { useMemo, useState, type ReactNode } from "react"
+import { PlusIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Callout, Pill, plural } from "../../ui"
+import type { AdminAssignment, AdminState } from "../admin-api"
+import { FieldError, Group, PageHead, SELECT } from "./parts"
+import { LAYER_APIS, modelProblem, roleLabel } from "./shared"
+
+export type RolesProps = {
+  state: AdminState
+  agents: AdminAssignment[]
+  layers: AdminAssignment[]
+  defaultAgent: string
+  workflowDecision: string
+  replaceAgents: (next: AdminAssignment[]) => void
+  replaceLayers: (next: AdminAssignment[]) => void
+  replaceDefault: (next: string) => void
+  replaceWorkflowDecision: (next: string) => void
+}
+
+/** One line of a group: what the choice is for, the choice, and what the page has to say about it. */
+function Row({ what, sub, pick, note, bad, ...rest }: { what: ReactNode; sub?: ReactNode; pick?: ReactNode; note?: ReactNode; bad?: boolean } & Record<string, unknown>) {
+  return (
+    <div {...rest} data-tone={bad ? "bad" : undefined}
+      className={cn("grid grid-cols-[minmax(0,1fr)] gap-x-4 gap-y-2 px-4 py-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,.9fr)] @3xl:items-center", bad && "bg-destructive/6 shadow-[inset_3px_0_0_var(--destructive)]")}>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <p className="m-0 font-medium">{what}</p>
+        {sub && <p className="m-0 text-meta text-muted-foreground">{sub}</p>}
+      </div>
+      <div className="flex min-w-0 flex-col gap-2 @lg:flex-row">{pick}</div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-meta text-muted-foreground">{note}</div>
+    </div>
+  )
+}
+
+export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision }: RolesProps) {
+  const available = (model: { enabled: boolean; provider_enabled: boolean }) => model.enabled && model.provider_enabled
+  const aliases = state.models.filter(available).map((model) => model.alias)
+  // Each layer speaks one wire API; offering only the models that speak it avoids a refused save.
+  const layerAliases: Record<string, string[]> = Object.fromEntries(
+    Object.entries(LAYER_APIS).map(([layer, api]) => [layer, state.models.filter((model) => available(model) && model.api === api).map((model) => model.alias)]),
+  )
+  const decisionAliases = layerAliases.instinct
+  const variantsOf = (alias: string) => Object.keys(state.models.find((model) => model.alias === alias)?.variants ?? {})
+  // A model its provider no longer announces fails at its next call even though the catalogue still declares it.
+  const goneProblem = (alias: string) => {
+    const gone = state.gone_models.find((entry) => entry.alias === alias)
+    return gone ? `Disparu de ${state.providers.find((provider) => provider.id === gone.provider)?.label?.trim() || gone.provider}` : null
+  }
+  const problemOf = (alias: string) => modelProblem(state.models, alias) ?? goneProblem(alias)
+  const used = useMemo(() => new Set([...agents, ...layers].map((assignment) => assignment.model)), [agents, layers])
+  const [newRole, setNewRole] = useState("")
+  const [newModel, setNewModel] = useState("")
+  const [newVariant, setNewVariant] = useState("")
+  const [roleError, setRoleError] = useState<string | null>(null)
+
+  const addRole = () => {
+    const role = newRole.trim()
+    const model = newModel || aliases[0] || ""
+    if (!role) {
+      setRoleError("Nommez le rôle avant de l’ajouter.")
+      return
+    }
+    if (agents.some((agent) => agent.role === role)) {
+      setRoleError(`Le rôle ${role} existe déjà : modifiez son modèle dans la liste.`)
+      return
+    }
+    if (!model) {
+      setRoleError("Aucun modèle activé à affecter : déclarez-en un d’abord.")
+      return
+    }
+    replaceAgents([...agents, { role, model, variant: newVariant.trim() || undefined }])
+    setNewRole("")
+    setNewVariant("")
+    setRoleError(null)
+  }
+
+  /** A model select and its variant select: changing the model drops a variant the new model does not declare. */
+  const pick = (kind: "rôle" | "couche", assignment: AdminAssignment, options: string[], id: string, set: (next: AdminAssignment) => void) => {
+    const label = roleLabel(assignment.role)
+    const variants = variantsOf(assignment.model)
+    return (
+      <>
+        <select id={`${id}-model`} aria-label={`Modèle ${kind === "rôle" ? "du rôle" : "de la couche"} ${label}`} className={cn(SELECT, "@lg:flex-1")} value={assignment.model}
+          onChange={(event) => {
+            const model = event.target.value
+            const keep = assignment.variant && variantsOf(model).includes(assignment.variant) ? assignment.variant : undefined
+            set({ ...assignment, model, variant: keep })
+          }}>
+          {!options.includes(assignment.model) && <option value={assignment.model}>{assignment.model} (indisponible)</option>}
+          {options.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+        </select>
+        <select id={`${id}-variant`} aria-label={`Variante ${kind === "rôle" ? "du rôle" : "de la couche"} ${label}`} className={cn(SELECT, "@lg:w-28 @lg:shrink-0")}
+          value={assignment.variant ?? ""} disabled={variants.length === 0 && !assignment.variant}
+          onChange={(event) => set({ ...assignment, variant: event.target.value || undefined })}>
+          <option value="">—</option>
+          {assignment.variant && !variants.includes(assignment.variant) && <option value={assignment.variant}>{assignment.variant}</option>}
+          {variants.map((variant) => <option key={variant} value={variant}>{variant}</option>)}
+        </select>
+      </>
+    )
+  }
+
+  const unavailable = (alias: string) => {
+    const reason = problemOf(alias)
+    return reason ? <Pill tone="bad" icon={<WarningIcon aria-hidden className="size-3" />}>{reason}</Pill> : null
+  }
+
+  const layerRow = (role: string, what: string, sub: ReactNode) => {
+    const index = layers.findIndex((layer) => layer.role === role)
+    const layer = layers[index]
+    const options = layerAliases[role] ?? aliases
+    if (!layer) {
+      return (
+        <Row key={role} data-layer-absent={role} what={what} sub={sub}
+          pick={<p className="m-0 self-center text-meta text-muted-foreground">Non configurée : le rôle par défaut s’applique.</p>}
+          note={
+            <Button size="sm" variant="outline" disabled={!options.length}
+              title={options.length ? undefined : `Aucun modèle activé dont l’API est ${LAYER_APIS[role]}`}
+              onClick={() => replaceLayers([...layers, { role, model: options[0] }])}>
+              <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
+            </Button>
+          } />
+      )
+    }
+    return (
+      <Row key={role} data-layer={role} what={what} sub={sub} bad={problemOf(layer.model) !== null}
+        pick={pick("couche", layer, options, `layer-${role}`, (next) => replaceLayers(layers.map((entry, at) => (at === index ? next : entry))))}
+        note={<>
+          {unavailable(layer.model)}
+          <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer la couche ${roleLabel(role)}`} data-action="remove-layer"
+            onClick={() => replaceLayers(layers.filter((_, at) => at !== index))}>
+            <TrashIcon aria-hidden />
+          </Button>
+        </>} />
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-4" data-screen-panel="roles">
+      <PageHead title="Rôles" sub="Quel modèle fait quoi. Choisissez parmi les modèles activés de Modèles ; un rôle retiré revient à l’héritage décrit en bas de page." />
+
+      <Group title="Conversation" help="Le modèle avec lequel chaque rôle parle et agit." data-section="admin-agents">
+        <Row what={<label htmlFor="admin-default-agent">Rôle par défaut</label>} sub="Le rôle dont le modèle sert quand aucun autre n’est nommé."
+          pick={<Input id="admin-default-agent" value={defaultAgent} onChange={(event: { target: { value: string } }) => replaceDefault(event.target.value)} />} />
+        {agents.map((agent, index) => (
+          <Row key={agent.role} data-agent={agent.role} what={roleLabel(agent.role)} sub={agent.role === defaultAgent ? "Rôle par défaut" : "Rôle"} bad={problemOf(agent.model) !== null}
+            pick={pick("rôle", agent, aliases, `agent-${index}`, (next) => replaceAgents(agents.map((entry, at) => (at === index ? next : entry))))}
+            note={<>
+              {unavailable(agent.model)}
+              <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer le rôle ${roleLabel(agent.role)}`} data-action="remove-agent"
+                disabled={agent.role === defaultAgent} title={agent.role === defaultAgent ? "Le rôle par défaut ne peut pas être retiré." : undefined}
+                onClick={() => replaceAgents(agents.filter((_, at) => at !== index))}>
+                <TrashIcon aria-hidden />
+              </Button>
+            </>} />
+        ))}
+        <div className="flex flex-wrap items-end gap-2 px-4 py-3" data-section="admin-add-agent">
+          <Field className="min-w-40">
+            <FieldLabel htmlFor="admin-new-role">Nom du nouveau rôle</FieldLabel>
+            <Input id="admin-new-role" value={newRole} placeholder="researcher" aria-invalid={roleError ? true : undefined} aria-describedby={roleError ? "admin-new-role-error" : undefined}
+              onChange={(event: { target: { value: string } }) => { setNewRole(event.target.value); setRoleError(null) }} />
+          </Field>
+          <Field className="min-w-56 flex-1">
+            <FieldLabel htmlFor="admin-new-role-model">Modèle du nouveau rôle</FieldLabel>
+            <select id="admin-new-role-model" className={SELECT} value={newModel || aliases[0] || ""} onChange={(event) => setNewModel(event.target.value)}>
+              {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+            </select>
+          </Field>
+          <Field className="min-w-32">
+            <FieldLabel htmlFor="admin-new-role-variant">Variante du nouveau rôle (facultatif)</FieldLabel>
+            <Input id="admin-new-role-variant" value={newVariant} placeholder="high"
+              onChange={(event: { target: { value: string } }) => setNewVariant(event.target.value)} />
+          </Field>
+          <Button size="sm" variant="outline" data-action="add-agent" onClick={addRole}>
+            <PlusIcon aria-hidden />Ajouter le rôle
+          </Button>
+          {roleError && <div className="basis-full"><FieldError id="admin-new-role-error">{roleError}</FieldError></div>}
+        </div>
+      </Group>
+
+      <Group title="Décision" help="Les choix rapides des flows de décision (moins d’une seconde). Facultatif." data-section="admin-layers">
+        {layerRow("instinct", "Couche Décision (SystemOne)", "Le modèle typé de la décision des permissions ; elle n’est jamais un modèle de conversation.")}
+        <Row data-section="admin-workflow-decision" what={<label htmlFor="admin-workflow-decision">Modèle de décision des workflows</label>}
+          sub={<>Pour les étapes <code className="font-mono">decide</code> des workflows. Indépendant de la couche Décision (<code className="font-mono">instinct</code>), qui règle les permissions.</>}
+          pick={
+            <select id="admin-workflow-decision" className={SELECT} value={workflowDecision} onChange={(event) => replaceWorkflowDecision(event.target.value)}>
+              <option value="">Par défaut ({state.workflow_decision_default})</option>
+              {workflowDecision && !decisionAliases.includes(workflowDecision) && <option value={workflowDecision}>{workflowDecision} (indisponible)</option>}
+              {decisionAliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+            </select>
+          }
+          bad={workflowDecision !== "" && problemOf(workflowDecision) !== null}
+          note={workflowDecision === ""
+            ? <span data-workflow-decision-default>Défaut intégré : {state.workflow_decision_default}</span>
+            : <>{unavailable(workflowDecision)}</>} />
+        <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground">
+          S’applique aux nouvelles versions de workflow dont l’étape <code className="font-mono">decide</code> ne nomme aucun modèle ; les
+          versions approuvées gardent le leur.
+        </p>
+      </Group>
+
+      <Group title="Code" help="Pour les personas qui écrivent du code." data-section="admin-layer-code">
+        {layerRow("reflex", "Complétion de code (FIM)", "Suggestions en ligne, remplissage au milieu.")}
+      </Group>
+
+      <Group title="Arrière-plan" help="Facultatif." data-section="admin-layer-background">
+        {layerRow("metacognition", "Réflexion d’arrière-plan", "Facultatif : sans cette couche, le rôle par défaut s’applique.")}
+      </Group>
+
+      <p className="m-0 text-meta text-muted-foreground">
+        {plural(used.size, "modèle utilisé par les affectations", "modèles utilisés par les affectations")}. Les personas
+        choisissent le leur dans leur définition ; leurs conversations gardent celui qu’elles ont déjà.
+      </p>
+      <Callout tone="muted" title="Héritage">
+        Une conversation garde le modèle qu’elle a choisi ; sinon la priorité est l’affectation du rôle, puis le modèle
+        que nomme la définition du persona, puis le rôle par défaut. Un workflow garde le modèle de décision de sa version
+        approuvée : changer le modèle de décision des workflows ne modifie que les nouvelles versions.
+      </Callout>
+    </div>
+  )
+}

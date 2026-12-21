@@ -13,6 +13,9 @@ vi.mock("../api/queries", () => ({
   keys: { session: (id: string) => ["session", id], sessions: (ws: string) => ["sessions", ws] },
   useSessionSummary: () => ({ data: summary }), useAgents: () => ({}), useModels: () => ({}), useContextSnapshot: () => ({}),
 }));
+vi.mock("./chatQueries", () => ({
+  useSummaryQuery: () => ({ data: summary }), useAgentsQuery: () => ({}), useModelsQuery: () => ({}), useContextQuery: () => ({}),
+}));
 vi.mock("./useSessionStream", () => ({ useSessionStream: () => ({ view: emptyView() }) }));
 const event = (seq: number, enabled: boolean): Envelope => ({ seq, kind: "session.bypass", payload: { enabled, by: "user:http" } } as Envelope);
 afterEach(() => { vi.restoreAllMocks(); summary.read_only = false; });

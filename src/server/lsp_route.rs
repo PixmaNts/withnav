@@ -92,9 +92,9 @@ async fn lsp_handler(
             .into_response();
     }
 
-    let config_dir = &state.config.config_dir;
-    let models_path = state.config.models_path.as_deref();
-    let rules_roots = &state.config.rules_roots;
+    let config_dir = &state.config().config_dir;
+    let models_path = state.config().models_path.as_deref();
+    let rules_roots = &state.config().rules_roots;
     let clients = navigator.clients.clone();
 
     let preflight = match crate::session::preflight::Preflight::capture(

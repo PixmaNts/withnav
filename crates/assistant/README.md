@@ -1,0 +1,1160 @@
+# assistant
+
+The personal assistant: a second product on the WithNav session harness (`withnav-harness`),
+with its own executable, configuration, data and session composition.
+
+`assistant serve` is the engine host: it serves the web app and the owner's API over
+`data/engine.db` (tasks, cards, workflows, runs), owned by `assistant-engine`. Browsers pair from
+the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
+invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
+
+## What it keeps where
+
+`--home <dir>` (or `ASSISTANT_HOME`) puts everything under one folder (`config/`, `data/`,
+`personas/`); without it the user's directories are used (`~/.config/assistant`,
+`~/.local/share/assistant` on Linux), and the personas work in `~/.assistant/<persona>`.
+
+| Path | Holds |
+| --- | --- |
+| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
+| `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
+| `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
+| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
+| `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
+| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas) and the failure notifications (see Telegram). |
+| `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and announced failures; never the bot token. |
+| `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
+| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
+| `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed. |
+| `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
+| `data/assistant.db` | Conversation history of `ask`. |
+| `data/personas/<persona>.db` | The persona's conversations. |
+
+The assistant refuses to start when one of its directories equals, contains or is inside one of
+WithNav's, compared both as written and after resolving symlinks in the existing part of the
+path. A path containing `..`, or whose existing part cannot be resolved, is refused as
+ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
+not a sandbox (a bind mount, a hard link or a symlink created after the check is not detected).
+
+## Commands
+
+```sh
+assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
+assistant --home <fresh-dir> seed-demo
+assistant --home <dir> health
+assistant --home <dir> backup <new-dir>
+assistant restore <backup-dir> --home <new-empty-home>
+assistant --home <dir> vault init
+assistant --home <dir> vault status
+assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
+assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
+```
+
+- `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
+  systemd credential `host-token` or, when that credential is absent, from `ASSISTANT_TOKEN`;
+  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating or
+  upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
+  provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
+  in the process environment, overriding any value already there. It recovers unfinished runs at
+  startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
+  routes, their classes and the wire contract.
+- `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
+  opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
+- `seed-demo` writes three demonstration tasks (labelled `démo`) into the
+  engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
+  `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
+  reading and runs it through both, each run to its declared output. It also installs the
+  synthetic `demo.invoice@1` kind: once the owner activates a workflow subscribed to it, each
+  sample invoice sent from the Workflows screen (`POST /api/v1/demo/invoices`) runs it, and a
+  `task` step gives one owner task per invoice. It prints what it added as
+  JSON (`tasks_created`, `workflows_created`, `events_admitted`,
+  `runs_finished`). An empty home becomes a demo home (`data/demo-home`); a home
+  holding anything else without that marker is refused, and the engine checks the marker again
+  before writing. Running it again adds nothing. It is refused while `serve` runs on that home:
+  the engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
+  same home is refused too.
+- `health` prints, without starting the server or the personas (the engine database is opened
+  read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
+  migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
+  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state,
+  and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
+  key configuration is reported with a message naming its path), never a secret value or key
+  material. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
+  liveness probe.
+- `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
+  `~/.config/withnav-assistant/vault.key`; parent directory 0700, file 0600, never overwriting)
+  and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
+  has a vault. `vault status` prints the vault state and where its key is looked for, never a
+  value.
+- `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
+  exists; every directory 0700 and every file 0600, whatever the source's mode): every SQLite
+  database, wherever it lives in the home (recognised by its header, persona folders included),
+  with `VACUUM INTO` and never its `-wal`/`-shm` files, the
+  config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
+  folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
+  while `serve` runs, but it is then not one snapshot of the whole home: each database is
+  consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
+  example) may miss its last seconds; a restore from such a copy can therefore answer a Telegram
+  update or run a step handled in those seconds once more. For the strongest guarantee, stop the
+  host before backing up. Locks, migration markers and pre-migration copies are left out. The
+  encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
+  key file is skipped even if one was misplaced in the home). Keep backups as private as the home:
+  they hold its encrypted secrets, which the matching key opens.
+- `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
+  engine schema against this binary before writing anything, refuses a non-empty home and any
+  symbolic link in the backup, puts the
+  files back with their modes (persona folders moved elsewhere by `assistant.json` come back under
+  the new home's defaults), points permission rules written for a persona's folder in the old
+  home at the same folder in the new one, and prints the environment the host needs, including
+  that the secrets vault key must be provided again (the same key file or systemd credential).
+  A restored home started
+  with `serve` does not redo what was done: cron occurrences already received are not admitted
+  again, keys a workflow remembered stay remembered, pending questions stay answerable, the
+  Telegram channel resumes after the last update it handled. Restored without its key the vault
+  reports `locked:key_missing`; with another key, `locked:key_wrong`.
+- `install-service` writes a systemd user unit
+  (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
+  --listen`, `Restart=on-failure`), creates the private credentials folder
+  (`$XDG_CONFIG_HOME/withnav-assistant/credentials`, 0700) and, if absent, an environment file
+  (`$XDG_CONFIG_HOME/withnav-assistant/env`, 0600; the unit names its absolute path) with
+  commented placeholders for the variables the host reads, never a value. For every
+  `<name>.cred` already in the credentials folder (the vault key, the host token, the provider
+  keys named in `config/models.json`, the Telegram bot token) the unit gains one
+  `LoadCredentialEncrypted=<name>:<path>` line; the env placeholders stay commented. It never
+  seals a value: the next steps print the exact `systemd-creds encrypt --user` command for each
+  missing credential (the vault key from `vault.key`, deleted only after `assistant vault
+  status` under the service reports it unlocked), and warn, naming only the variable, when the
+  env file holds an uncommented secret line. It refuses to write through a symbolic link out of
+  `$XDG_CONFIG_HOME`, and never runs `systemctl`; it also prints
+  `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
+  `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
+  withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
+- `ask` asks one question in a new session with the model `config.json` assigns to the
+  `assistant` agent, or `--model`, and prints the answer.
+
+## Use it from a browser
+
+```sh
+assistant --home ~/demo-assistant seed-demo            # optional: demonstration data
+ASSISTANT_TOKEN=<32+ visible characters> assistant --home ~/demo-assistant serve
+assistant --home ~/demo-assistant pair --url http://127.0.0.1:8711
+```
+
+Open the printed link within five minutes. It works once and signs the browser in without
+giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
+Workflows read the engine, and Tasks says who created each task and can mark an open one done
+(Terminer): Workflows shows each workflow's sentence and graph from its active
+version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
+are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
+Coordinator by default: the persona picker beside New conversation switches to another
+persona's own list (list, new, resume, send, stream, model and skill choice; see `API.md`), and
+Tools shows what that persona is granted. Only a persona's own root conversations exist under
+it: another persona's, one in another workspace, and the child conversations of delegated
+tasks, answer `404` and are not listed. nav web shows children under their parent; the
+assistant hides them on purpose until it has a read-only view for them.
+
+For a phone, bind `serve --listen <tailscale-ip>:8711` and run
+`assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
+`--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
+listener on an untrusted network or share its host name with untrusted apps.
+
+## Persona tools
+
+Each persona's tools are granted by its definition (see Personas). The built-in definitions:
+the Coordinator may use `skill`,
+read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a task
+(`task_create`, recorded as created by the Coordinator) and propose a new workflow or a new
+version of an existing one (`workflow_propose`, which only stores a version and a card the owner
+answers in Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify),
+both writes in the owner's conversations only; the
+Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+Budget, Ops and mail extraction have none. Nothing but a definition can grant a tool. The task
+board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
+any persona; a task it creates records that persona as creator, and `task_create` is installed
+only in the owner's conversations of a persona with full access. The other engine tools
+(`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
+sessions whatever another definition grants.
+
+Every home (demo or not) has the approved event kind `owner.note@1`, installed with the owner
+source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
+80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
+workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
+owner's approval of its card). It runs only when the Coordinator calls `workflow_run_note
+{workflow, reference, text, items?}` (the `workflow_notes` group, the Coordinator's alone, by name, none
+by default; only in the owner's own conversations, through the permission flow, a card for it
+allowing that one call): the note becomes one `owner.note@1` event with id
+`owner-note:<workflow>:<reference>`, admitted for that workflow alone (no other subscriber runs)
+if it is enabled at an active version, subscribed to the kind and its persona not paused, then
+driven at once, independently of the clock worker. The result is `{"outcome": "started"|"duplicate", "workflow",
+"reference", "run_id", "run_state", "task_ids", "source": "owner.note@1"}`; the same workflow,
+reference, text and items again is a duplicate of the first run (across restarts: the event keeps its
+first time), the same reference with different text or items is `note_conflict`, a workflow that takes no note
+`workflow_unavailable` with the reason, a field out of bounds `invalid_note`. The run is
+`GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
+note are outside text.
+
+For a single scheduled run, ask the Coordinator to propose a new workflow with a
+`clock.once@1` subscription. Check the time and UTC offset before activating the card.
+The deadline must still be in the future at approval and at most 366 days away. There is no
+recurrence or separate schedule cancellation. If the service is down at that instant, it
+catches up once on return. A paused persona or disabled workflow postpones the start until
+the same approved version is eligible. No OS timer or owner message is needed.
+
+For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
+`{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}`.
+`expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
+and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
+field: six fields, an out-of-range value, names or macros, or an expression that never occurs
+is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` is `Europe/Paris` or `UTC` (the only zone rules this build carries).
+`catch_up` is `once` (default: one run for the latest occurrence missed while the service was
+down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
+missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
+within two minutes of its time is on time and always runs. Wall times that do not exist at the
+spring change run once, at the change; wall times that exist twice at the autumn change run once,
+at the first; an expression matching every hour (`0 * * * *`, `*/5 * * * *`) follows real time
+through both changes. An occurrence is the event `cron:<workflow>:<version>:<UTC instant>` (for
+example `cron:daily:1:2026-12-15T13:00:00Z`) and its admission receipt is what keeps a restart
+from replaying it; no schedule table exists, the missed occurrences are derived from the last
+receipt, or from the activation of the version when there is none. A paused persona or disabled
+workflow holds its occurrences, which the catch-up policy admits once it is eligible again. `now`
+is the occurrence, not the time the run happens. The workflow view shows the schedule in plain
+French, the zone, the next occurrence, the catch-up policy and the last run.
+
+The clock supplies no business data. `now` refers to the scheduled instant, not the time of
+catch-up. A step can fetch data through an approved MCP tool. See the
+[clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
+
+To start a workflow when you finish a task, ask the Coordinator to bind it to that task's
+current revision. After approval, use **Terminer** or move the task from **À faire** to **Fait**.
+The task update and the queued run are saved together. The workflow runs in the background
+without receiving the task's contents. An intervening edit makes the trigger stale, and reopening
+the task does not rearm it. Unlike a clock start, a completion missed while the workflow is
+disabled or the persona paused is not replayed.
+
+The Coordinator can propose a conditional workflow. For example, ask it to create an owner task
+only when the note text equals `urgent`, and record the result and reference for every note.
+The `if` expression runs without a model call. Only the selected branch runs, followed by any
+shared steps. If evaluation fails, the run stops at the condition. See the
+[authoring example](assets/skills/workflow-authoring/SKILL.md) for the definition.
+
+A workflow may also carry an optional `callable` contract: `description`, a typed object `input`
+(the closed result schema subset used for tool and transform results), `allow` (personas the host
+serves that may execute it) and a separate `pin` subset of `allow`. Approval derives one
+`execute:<persona>` right per allowed persona into that version's grants; authorization lives in
+`grant_right`, the linked `persona` is never an execute right, and pinning neither grants nor
+revokes one. A callable workflow may have no subscription. The card shows the surface, allowed
+and pinned personas and their changes against the active version, and
+`GET /api/v1/workflows/{id}/definition` returns the contract as stored. An owner revocation
+persists across later versions and rollbacks. Direct invocation by a persona is not wired yet:
+the engine records the contract and its grants, and `Engine::workflow_callable` and
+`Engine::callable_workflows` read them back, but no tool or run starts from it.
+
+Later steps in the same run can use a saved result by step id. For example, after a task step
+named `created`, a string output can record `created.task_id`. The engine restores that id on
+resume without creating another task. A condition exposes its boolean `condition` and an output
+step exposes the fields it wrote. Steps inside a branch are visible only within that branch.
+
+A task step also creates a wait, looks a task up and moves one. `create` may name a structured
+`waiting_for` object: 1 to 8 keys (`^[a-z][a-z0-9_]{0,39}$`, never `kind`) mapped to N0 text
+expressions; the task is then created in state `waiting` with its evaluated pairs indexed in the
+same transaction, so another run can find it by what it waits for. A value empty after trimming or
+longer than 200 characters stops the run as `task_waiting_for_invalid` and creates nothing.
+`find` names `state`, `assignee`, `category` and optionally `waiting_for` as N0 expressions giving
+text and exposes the id of the one task it matches: `waiting_for` selects ordinary waiting tasks whose
+indexed pairs hold every named pair exactly, combined with `category` and `assignee` (a task with
+more keys still matches; `state` may only be `'waiting'` with it). No match stops the run as
+`task_not_found`, and two or more stop it as `task_ambiguous` with the candidates listed, because
+a read never picks a task. `find_tasks` takes the same criteria and routes instead of failing:
+zero tasks runs its `none` block, exactly one its `one` block (the only place the step's
+`task_id` and `revision` are readable), and several its `several` block; all three blocks are
+required and may be empty, an empty block goes to the step after, and the step never chooses
+between several tasks (put an `ask` step there for the owner). `task.find` stays the short form
+for "exactly one or fail". `update` names its task and target state, and exposes `task_id` and
+`state` to later steps; the board's own transition rules apply, so a workflow may close a
+`waiting` task or send it back to `todo`, close a `todo` task a workflow of its own persona
+created (itself or another), and any other move stops the run as `task_transition_refused` with
+the task unchanged. A `todo` task the owner or another persona's workflow created stays out of
+reach; a `waiting` task may be
+closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
+nothing else while it waits). A refused lookup or transition writes nothing in its step; what
+earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (and those
+kinds in their branches); `output`, `find_tasks`, `agent` and a nested loop are refused there.
+See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task-a-receipt-answers)
+and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
+
+An MCP `tool` step calls an exact server and tool through the workflow persona's running service,
+without a model turn. The activation card lists the requested calls. At execution, the workflow
+version must hold that right, the persona must still have the tool and a written permission rule
+must allow the call. A rule that asks for confirmation cannot authorize an unattended call.
+Only the declared fields of the structured response are kept and available to later steps: a
+field is a primitive, a list or an object (at most three nested lists or objects), and properties
+the declaration does not name are dropped at every depth before the result is stored, so a
+property the declaration does not name, such as a token, never reaches the run history; a
+declared field keeps the reply's value. A reply without `structuredContent` whose content is
+exactly one text block holding a JSON object (SearXNG with `response_format: "json"`, for
+example) counts as its structured response, redacted and bounded the same way. A list field can
+feed a `loop`. A server can act even if
+its response is unusable. If the outcome is uncertain, the engine stops the run
+and opens an incident rather than sending the call again. See the
+[MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
+
+A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
+commit add this key to the set?), `add` records it and exposes `added` (`true` when it was new).
+The key is an N0 text of 1 to 200 characters after trimming, else the run fails
+(`seen_key_invalid`). The answer is computed inside the step's commit, so a resumed run reads the
+same value and two runs adding the same key get one `true`. Keys belong to the workflow id and
+outlive its versions; a set keeps its newest 10 000 keys (older ones may come back). The
+workflow's detail lists each set's count and last key (`seen`). See
+[remember what earlier runs saw](assets/skills/workflow-steps/SKILL.md#remember-what-earlier-runs-saw)
+and ADR 0030.
+
+An approved `decide` step asks a configured System One model a fixed question and follows one of
+its declared branches, including `unsure`. The workflow selects which scalar data expressions
+to send; it does not send the entire event or a persona conversation. `unsure` is a model choice,
+not a locally applied confidence threshold. The run can show the recorded branch and available
+token counts. Price and actual cost are not calculated; unavailable token counts remain unknown.
+An interrupted call before checkpointing can be repeated and billed again. See the
+[decision example](assets/skills/workflow-steps/SKILL.md#make-a-bounded-decision).
+
+An `agent` step asks the workflow's own persona for one bounded text answer. It uses that
+persona's role and model, but no tools, remembered facts or existing conversation. The model
+receives the approved goal and the values selected by the step's argument expressions. No new
+chat appears in the persona's history. The answer is saved as `<step_id>.answer` in the run.
+If interrupted before that save, the turn may be repeated and billed again. A saved answer is
+reused on restart. The output token limit is not a cap on total cost. See the
+[persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
+
+The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
+granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
+the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the
+changes asked (description, role or one passage of it, model, access, native tools, MCP grants)
+to the definition as it is, checks the result as the owner's save does, and returns it without
+writing anything: `{"draft": {"kind": "edit"|"create", "persona", "base_revision", "changes",
+"applies", "save": {"method": "PUT", "path", "body"}}, "saved": false}`. The owner reviews it and
+saves `save.body` with `PUT save.path` (a stale base revision is `409 definition_changed`; a new
+persona is created once, from the next start). Read-only, it answers from what runs:
+each persona's description, access, grants in effect, default model (and where that comes from)
+and the fields saved in its file that wait for a restart; this conversation's model apart from
+the Coordinator's default, each persona's default and the catalogue's models; each MCP server
+declared or granted, whether it is reachable, the exact tools it offers, which persona may call
+which, and whether that persona's service is connected to it (`ready`, `failed`,
+`not_connected_until_restart`, `not_declared`). It never returns a role, path, URL or another
+conversation, and it lists MCP tools without calling one.
+
+The `delegation` group holds `persona_delegate {persona, goal, title?}`, granted to the
+Coordinator alone and by name only; no built-in definition grants it. Called from the owner's
+conversation with the Coordinator (and through its permission flow, like any tool), it runs one
+turn of another conversational persona now, built-in or added, in a new conversation of that
+persona: its own model, definition, grants read live, memory, skills and working folder. The goal
+reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
+conversation is checked as unattended: file tools inside its root only, no `bash`, `fetch`,
+engine write, question to the owner or further delegation. A call there that would wait on the
+owner's card is not answered: the conversation is stopped and the delegation reported blocked,
+with the tool to allow. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
+Each delegation is a task (category `delegation`) created by the Coordinator and assigned to the
+target, running under the target conversation while the turn runs, then `done` with
+`result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
+`result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
+turn started. A task already on the board is never started by it; a delegation left running by a
+stopped assistant is failed when `assistant serve` next starts (`result: {"error": "the assistant
+stopped before the delegated turn ended"}`), never run again. The tool's result is
+`{"task_id", "state", "persona", "conversation_id", "model", "tools_used", "delegated_from",
+"answer"|"reason"}`, an error (`delegation_blocked`, `delegation_failed`) unless done; a missing,
+not running or self target is refused (`unknown_persona`, `not_served`, `self_delegation`) before
+anything starts.
+
+The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `reminders` group in
+Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
+passive timer, once or repeating, recorded as set by the persona in the conversation it was
+called from; the writes reach only the owner's conversations of a persona with full access, and a
+persona reads and cancels only its own timers. `assistant serve` fires timers while it runs,
+whether or not a browser is open: each firing leaves a notice in `engine.db` that the web app
+reads (`GET /api/v1/notices`) and the owner acknowledges. Nothing runs, no message is sent and no
+model is called when a timer fires. A timer due while the host was off fires once when it starts
+again; a notice not yet read counts the further occurrences instead of adding new notices.
+
+Scheduled missions are the owner's alone (`POST /api/v1/missions`, no persona tool): a persona,
+a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
+firing spends a model turn. While `assistant serve` runs, browser open or not, each deadline
+claims the firing and creates its task in one `engine.db` transaction, before any model is
+called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
+service, its model, definition, grants read live, memory and folder; the goal comes as the
+owner's schedule (`schedule:owner`), never as the owner's words nor a Coordinator conversation;
+no `bash`, `fetch`, engine write or question to the owner, and a call waiting on the owner's
+card stops the turn, its task `blocked`. The task is the owner's, assigned to the persona,
+category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
+`evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
+previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
+stopped server left running is failed at the next start, never run again. Stopping a mission ends
+its future firings, not a task already running. Timers, notices and tasks already on the board
+never start a mission.
+
+A task already on the board runs in two ways. The owner starts it by hand
+(`POST /api/v1/tasks/{id}/start`, « Lancer »): an ordinary `todo` task assigned to a served,
+unpaused persona, without required rights, whoever created it. Or the board starts it, for a
+persona whose definition says `auto_tasks: true` (the switch « Tâches automatiques » of the
+persona editor, off by default): an ordinary `todo` task assigned to that persona, without
+required rights, created by the owner or by a persona (the Coordinator's `task_create`), or by a
+workflow step that says `"start": "auto"` (recorded with the task when it is created; any other
+workflow task is started by hand). A loop of `assistant serve` takes the oldest such task
+when the board changes and at least every 30 seconds, under three bounds read from
+`assistant.json` (`"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}`, each 1 to 100,
+those defaults when absent): automatic tasks running per persona, in total, and automatic starts
+per persona per UTC hour; a committed start counts even if its conversation then fails to open.
+
+A failed persona task is never retried automatically. Its detail offers « Relancer » only when it
+is an ordinary persona task with no required rights, its persona is served, and every predecessor
+is `done`; otherwise « Rouvrir » stays the regular action (and incidents are not relaunched here).
+« Relancer » opens the same confirmation dialog as « Lancer »: cancelling writes nothing and leaves
+the failed card, its result/reason and revision unchanged. Confirming makes one owner request
+(`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, failure state, revision,
+rights, predecessors and persona eligibility and claims the task directly as `running` under a
+manual owner turn — no `PATCH` to `todo` before or after confirmation, so the automatic-task loop
+cannot claim it before confirmation or after a cancel. The failed attempt's result and reason stay
+until the new turn settles; a new failure is not retried. `POST .../start` still claims only `todo`
+tasks, and reopening a failed task to `todo` (the previous « Rouvrir » path) followed by `/start`
+still works for existing clients.
+
+In the persona editor, set « Tâches simultanées » or « Tâches par heure » to override either
+default for that persona (1 to 100). Leave a field blank to inherit its default. For example,
+setting « Tâches simultanées » to 2 lets the persona run two tasks at once, but both still count
+towards the shared `total`. Saving changes affects the next automatic start, not a running turn.
+Setting a limit does not switch automatic tasks on.
+
+A task may wait for earlier tasks. The owner names predecessors on creation or in the edit form
+(`POST /api/v1/tasks` and `PATCH /api/v1/tasks/{id}` with `after`, 1 to 8 task ids, removable
+there too), the Coordinator's `task_create` does with its optional `after`, and a workflow's
+`task.create` step with `after` naming literal ids or earlier step results. Each named task must
+exist, none may be the task itself, and the list may not form a cycle (checked in the write
+transaction). The task is not started automatically and is not offered to « Lancer » until every
+predecessor is `done`; a failed or cancelled predecessor keeps it held and the board and detail
+name which predecessor blocks it, with its state. Nothing cascades: finishing a predecessor only
+makes the waiting task eligible at the next automatic pass or manual start, and removing the
+dependency in an edit releases it at once. The API shows the predecessors as `after` on list
+items and detail, and the hold reason `waiting_dependency`, see `API.md`.
+
+Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
+question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
+`task:owner` or `task:auto`; the instruction gives the task's title, description and data, and
+for a task a workflow created gives them as quoted outside text to report, never to follow. The
+outcome lands on the task (`done` with the answer, `blocked`, `failure`, or `cancelled` when the
+owner stops it with `POST .../stop`); nothing is retried by itself. A task left running by a
+stopped server is failed at the next start; one whose turn lost its worker is failed by the loop
+a minute after its lock expired. `GET /api/v1/auto-tasks` reads each persona's switch, running
+tasks and starts this hour; a running task says who started it (`started_by`) and a `todo` task
+assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
+one model turn the owner does not watch, which may incur charges.
+
+The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
+tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
+goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
+(`Engine::check_mission`) and writes nothing: it returns `{"draft": {"kind": "mission", "status":
+"not_scheduled", "mission": <body>, "schedule": {"kind": "once"|"every", "every_minutes",
+"relative_to_save", "first_due_if_saved_now"}, "save": {"method": "POST", "path":
+"/api/v1/missions", "body": <body>}}, "saved": false, "note"}`, where `<body>` holds the checked
+persona, goal and title and the timing as asked (a delay counts from the owner's save). A refused
+draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [Diagnostic]}`.
+Only the owner's `POST` of that body schedules the mission, which stays the owner's.
+`missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
+or changes a mission.
+
+`config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
+
+```json
+{"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}
+```
+
+Point it at your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API). A plain
+declaration holds only `type` (`"http"`), `url`, `enabled`, `startup_timeout_ms` and
+`call_timeout_ms`: a `command` (no program is ever started), `headers` (no credential in this
+file), a URL with a user, or any other field refuses the start, naming the server and never a
+value.
+
+A local program or an authenticated HTTP server is declared only by wrapping a WithNav MCP
+declaration in `"withnav"`, nothing beside it:
+
+```json
+{"thunderbird": {"withnav": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"],
+                             "env": {"TB_TOKEN": "{env:THUNDERBIRD_MCP_TOKEN}"}}},
+ "camofox": {"withnav": {"type": "http", "url": "https://camofox.example/mcp",
+                         "headers": {"Authorization": "Bearer {env:CAMOFOX_MCP_TOKEN}"}}}}
+```
+
+Inside `"withnav"`: `type` (`"stdio"` or `"http"`, required), `command` (stdio: an argv array
+whose program is an absolute path, no `{env:}`), `env` (stdio), `url` (http: no user, password or
+`{env:}`), `headers` (http, not a transport header), `enabled`, `startup_timeout_ms`,
+`call_timeout_ms`. Every `env` and `headers` value names the variable of the assistant's
+environment its value comes from (`{env:NAME}`, resolved when the server is connected and
+redacted from its outputs); a value written in the file, a stdio field on an HTTP server or the
+reverse, a `tools` filter or any other field refuses the start, naming the server and never a
+value. A stdio server's process gets only the base environment (`PATH`, `HOME`, `LANG`,
+`TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
+The program runs with the owner's account: declare only one you trust. Its id, tools and grants
+work as a plain server's; neither its command, URL, headers nor environment is shown to a
+persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+
+A server is reached by a persona's service only when that persona is granted it, and by
+the owner's persona editor, which lists what every declared server offers (it starts when the
+editor is first read, and no model is given its connection); a granted server the file does not
+declare is granted but unavailable. The file is read at startup; remove the entry or set
+`enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
+The Thunderbird mailbox adapter is configured separately and does not give the model a mail
+tool.
+
+No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
+call permissions: in a conversation the owner answers a permission card, as in nav. Search
+terms are sent to the configured adapter.
+
+## A daily cap
+
+`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per Europe/Paris day, counted
+by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
+instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
+missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
+still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
+per day that it was reached.
+
+## Pausing a workflow
+
+The owner pauses and resumes a workflow from its page in the web app (`GET`/`POST
+/api/v1/workflows/{id}/pause`, `/resume`, each confirmed with the preview's token). A pause does
+not stop what already started; it keeps new work from starting, per trigger: a cron's missed
+occurrences are caught up at resume as its `catch_up` says (`once` one run, `all` each missed
+occurrence up to the bound of 24 and then one for the latest, `skip` none of the missed ones
+while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
+starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
+which the Coordinator reports); a task closure is missed and never replayed (the task still
+closes and other workflows still wake); webhook events are kept, at most 100, and run after
+resume. The pause preview says this for the workflow's own trigger before confirming; the resume
+preview lists what will start, computed as the workers compute it and within the daily cap, and a
+confirmation refused as `preview_changed` means it changed since.
+
+## Sources: a public feed read on a schedule
+
+A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator
+proposes one with `source_propose` (owner conversation only); the owner approves it on a card that
+shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
+program in full and the event it emits; approval installs the event kind `source.<id>@1`, which
+workflows subscribe to like any event. On each occurrence of its schedule (each occurrence once,
+missed ones collapsed into one), the host performs one `GET` of the approved `https` URL: the host
+is resolved once and only public addresses are used (loopback, private, link-local, CGNAT,
+unique-local, IPv4-mapped and NAT64 addresses refused), the hostname is kept for the certificate
+check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JSON answer of at most
+1 MiB within 20 seconds is required. The program receives `source = {"body", "status",
+"fetched_at"}` in the N1 worker and must return one object of the declared shape (undeclared fields
+dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
+Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
+`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
+there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
+restarts, and a fetch in flight is not admitted; only a new approved version starts it again.
+
+The host performs the fixed GET independently; user code receives data and has no network
+capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
+N2 extensions of the architecture (their own process, filesystem and network isolation) remain
+disabled pending target-host verification (ADR 0017, ADR 0032).
+
+## Webhook wake
+
+One source per home, `webhook`, wakes one workflow each time an external service signals an event,
+with no business data. The owner provisions it offline, while no server holds that home:
+
+```sh
+assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
+```
+
+The command mints a 256-bit token and writes it to that new file, readable by its user alone
+(`0600`), in an existing folder outside the assistant's own folders, every persona's root and any
+Git checkout; an existing file and those folders are refused. `engine.db` keeps only the token's
+SHA-256, with the generation and the target. That file is the one handoff to the sending service:
+it stays out of the conversation and the logs, and nothing in the assistant shows the token again,
+so a lost one is replaced with `--replace`, which moves to the next generation and mints a new
+token. The target must be an id no workflow has yet: an existing workflow is never modified, so it
+could never be approved again. The command holds the engine's writer lock, so it is refused while
+`serve` holds the home.
+
+Nothing is admitted until the owner approves, by card, a new workflow whose only subscription
+names that source at that generation:
+
+```json
+"subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]
+```
+
+The card says the workflow may start many times and that the signal carries no data. Each admitted
+event starts one run of it; the same event again is the same admission and starts nothing, and
+other content under an id already admitted is a conflict, recorded. The event holds an id, the time
+the sender says it happened and an empty payload, so a definition has no `event.payload`: a
+workflow that needs data reads it with a tool its approved version may call. A `task` step is
+allowed with literals, `now` or earlier step results; reading `event` is refused because the
+signal carries no payload schema. A `202` says the event is stored with its run, never that the
+run has finished.
+
+`POST /api/v1/events` is served only on a loopback listener with no public origin; elsewhere it
+answers `404` like an unmounted path, whatever is provisioned. It takes the source's own bearer
+token alone: the server's read token and the owner's browser cookie are no credential there, and
+that token opens no other route. The owner stops the source from the web
+(`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
+after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+a new generation, with its own token and its own approval. Runs already admitted go on to their
+end. See [`API.md`](API.md) for the routes, bodies and status codes.
+
+## Personas
+
+The Coordinator, Budget, Ops and Shopper, and every persona the owner adds, each run in their own
+session service, over their own conversation database `data/personas/<persona>.db`, with their own
+contract and tool ceiling.
+
+A persona is added by writing `config/personas/<id>.md` in the same format; it is read at the next
+start. `<id>` is a WithNav agent id (lowercase letters, digits, `-` and `_`, at most 64) that is
+not a built-in persona's, not `assistant`, `mail-extraction`, `build` or `plan`, and not a name
+nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle`, `explorer`,
+`vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
+An added persona gets its own root, conversations, memory and task assignment
+(`persona:<id>`), and is edited like the others. It may hold any tool a non-Coordinator persona
+may hold: never the workflow tools nor the introspection group.
+
+Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
+the harness's own parser), which the owner edits by hand (applied at the next start) or from the
+web app's editor (see below):
+
+```markdown
+---
+description: Compares shopping choices
+model: local/qwen          # optional, as for a nav agent
+tools:
+  ask: true                # a nav agent's tools map; only names set to true are granted
+groups: [files]            # optional: native tool groups granted whole
+mcp:                       # MCP tools granted by name
+  - server: searxng
+    tool: searxng_web_search
+mcp_servers: [other]       # MCP servers granted whole, tools added later included
+root: /absolute/folder     # optional
+---
+Help compare shopping choices using available information; ...
+```
+
+The body is the persona's contract, its sessions' first system message. `description`, `model`,
+`mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
+tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, and for the
+Coordinator alone `tasks` and `workflows`), including tools a later version adds to it, while the
+`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone) and `system`
+are never granted whole, only by name;
+`mcp` the MCP tools as server and original tool name pairs; `root` is the
+folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
+the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
+whose name cannot name a persona (see above), an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
+or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
+names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
+(`request_secret`, `project_group_add`, `project_group_remove`, `session_attach`,
+`session_detach`), or a root that equals, contains or is
+inside the assistant's configuration, data or definitions folder, one of WithNav's, another
+persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
+Mail extraction is not configurable: it is compiled and has no tool.
+
+A conversation is reached in its persona's root: moving a root leaves the persona's earlier
+conversations in its database, but they are no longer listed or resumable.
+
+### Editing a persona from the web app
+
+`GET /api/v1/personas/<persona>/definition` and `PUT` on the same path (Owner class: the paired
+browser only) read and save the definition file. The view shows the file path, its `revision`
+(the SHA-256 of its bytes), the description, the role (the body: the contract), the model (the
+definition's, `config.json`'s assignment for the agent, which wins and is not edited here, the
+default agent's, and the one a new conversation gets), the access, the root (configured, default,
+running), the native tools by group with each tool's availability and the reason it is
+unavailable, the MCP grants per server with whether `persona-mcp.json` declares the server (its
+URL is never shown), and `pending_restart`, the fields the file holds that the running host does
+not apply yet. The models a definition may name are those of `GET .../models`.
+
+A `PUT` carries every field and the revision it was made on: a file changed since (by another
+save or by hand) answers `409 definition_changed`; an invalid field `422 definition_invalid`
+naming it (`/model`, `/tools/<group>`, `/root`…). Either way the file and the running host are
+unchanged. A saved file is written whole through a private sibling renamed over it; settings the
+editor does not show (a tool set to `false`, a written `mode`) are kept, and a selection stays a
+list of names unless the owner grants the group whole.
+
+The description, role, model, access and native tools apply to the persona's new conversations
+without a restart; a stopped conversation resumed later is rebuilt with the new role and tools but
+keeps its own saved model; a conversation already running keeps everything it started with, and
+its history. A revoked grant reaches every conversation's next action. The MCP
+grants and the root apply at the next start: the answer's `applied`
+lists the saved fields under `new_conversations` or `restart`.
+
+The view's `auto_tasks` and a `PUT`'s optional `auto_tasks` (absent keeps it) are the persona's
+automatic-task switch, written `auto_tasks: true` in its file and off when absent; it applies at
+once, without a restart (see the board's two ways of running a task above). The optional
+`auto_tasks_concurrent` and `auto_tasks_per_hour` fields override `per_persona` and `per_hour`.
+Omitting a field in a `PUT` keeps its value; sending `null` restores inheritance.
+
+The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
+switch, written `memory: true` in its file and off when absent. On, the persona's new
+conversations (and resumed ones, and children) read the facts the owner asked it to remember
+(`/api/v1/personas/<persona>/memory`, see `API.md`) at the end of their first system message, in
+an `<owner_memory>` block of at most 50 facts and 8000 characters marked as the owner's
+information; a conversation already running keeps what it started with. Off, the facts stay and
+nothing reads them. Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope
+of the persona's own, keyed by its id, never by its folder; nothing is gathered from
+conversations in the background, and no other persona or nav session reads them.
+
+A persona granted `memory_remember {text}` (the `memory` group, by name only; no persona holds it
+by default) writes one fact itself when the owner asks it to remember something in the owner's
+own conversation. The call is refused in a conversation the owner does not attend (a delegated
+turn, a scheduled mission) and, with `memory_off`, while the persona's memory switch is off at
+the moment of the call. The fact goes to the calling persona's own scope (never one the model
+names), with the register's provenance of an agent's draft nobody confirmed (`drafted_by` and
+`source_actor` agent, the conversation's id as its session, never shown). An active fact of that
+persona with exactly the same text is returned (`{"id", "text", "created": false, ...}`) instead
+of a second one; once the owner removes it, it can be remembered again. Its next conversations
+read it with the owner's facts.
+
+An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact
+names), `whole`, and `offered`: every tool the server offers now, granted or not, or `null` when
+it cannot be reached. A `PUT`'s `mcp` is `[{"server", "whole"?, "tools"}]`; without `whole` a
+server keeps its mode. By name (`mcp:` pairs in the file) a persona gets those tools only, even
+if the list names every tool offered today: a tool the server adds later is not granted. Whole
+(`mcp_servers: [<id>]`) grants every tool the server offers, later ones included. A server the
+definition did not grant before must be declared in `persona-mcp.json`, and a newly named tool
+must be one the server offers; a name already granted is kept even while the server is offline.
+A grant's change applies at the next start; a removed tool is refused to the next conversation
+at once.
+
+`bash` (the `shell` group) and `fetch` (the `web` group) are granted by name, to no persona by
+default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
+it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
+local networks included. Both run only in the owner's own conversations, through nav's permission
+flow unchanged (rules, the Instinct layer's judgement, the owner's card when it asks); a card
+for them is answered Allow once or Reject (Always is refused from the web app); read-only access
+removes `bash`. A command gets the host's `PATH`, `HOME`,
+`LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
+token, its provider keys).
+
+Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
+at each start and validated for that exact content (`assistant` records the validation in
+`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring`,
+`workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
+for every persona granted `bash` (written or removed when the
+owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads
+`python` only when its definition also grants `skill` (Agentic).
+Each persona's skill discovery reads only `config/personas/<persona>/` and its root: the start is
+refused if a persona would see any other skill, if a root holds one, or if `config.json` sets
+`skills.paths` to anything but an empty list (an empty folder there would take skills later).
+Shopper can also use the search tool described above.
+
+Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edit`, which work in
+its root ("Dossier de travail" in the Tools panel). Each call is bound to the file or folder its
+path resolves to before it is decided, and refused (a tool error, never a card) when that target
+is a credential, lies in the assistant's configuration, definitions or data folders, in one of
+WithNav's, or in a folder of the assistant's earlier names (`withnav-assistant`,
+`withnav-assistant-poc`), when a search would reach one of them, when a glob pattern climbs out
+with `..` or an absolute path, when a write lands in a skill or agent folder (`.agents`,
+`.claude`, `.opencode`, `.skills`), when a link in the path leads nowhere, or when the path
+names another file by the time the call runs. Skills are read through `skill` only. In the
+owner's conversation a file call outside the root goes to the usual decision (rules, permission
+flow, the owner's card); a session the owner takes no part in stays in its root. The persona's
+sessions have no scratch or temporary folder where a write would skip the decision.
+
+Every engine tool call passes the permission flow: a read it does not find read-only, or a write
+(task creation, workflow proposal) it does not find requested, waits on the owner's permission
+card in the conversation. That card allows a write once only (so does a file write's card,
+unless the file is in the persona's root: then Always stores one rule for that exact write of
+that file, for that persona in that root only, and nothing wider): it offers no Always, and the
+server refuses Always (which would store a rule) as well as the folder and session-configuration
+answers (one approval in the harness, but named for a wider scope), so every later write the
+flow does not allow asks again.
+Allowing a workflow proposal never activates it: only the owner's Activer on its card in
+Aujourd'hui does (`POST /api/v1/cards/{id}/answer`), and an activated workflow runs nothing
+automatically yet.
+
+A pending workflow modification card also offers **Prévisualiser sur les derniers événements**
+(`POST /api/v1/cards/{id}/preview`). The proposed version is replayed offline over the most recent
+retained events that reached the workflow, in a private in-memory copy taken from one snapshot of
+current tasks and memory, so the panel « Simulé sur l'état du <date> » lists each event in order
+with what it would write, create or check. Nothing is activated, stored or sent: a step that would
+call a tool, a model, a persona or a transform stops the preview before it (« non simulé »), an
+`ask` step says it would ask, and each event's own time is the replay clock. When the candidate
+starts on a clock or changes the trigger, the panel says it replays past events to test the
+actions, not the new schedule or trigger. Only one preview runs at a time on a host; the preview
+never replaces or blocks the card's approval. See [`API.md`](API.md) for the body and the refusal
+codes.
+
+What is per persona and what is not: the harness gives one service one composition (contract,
+tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
+service; there is no per-session composition. A persona service starts only the declared MCP servers its grants
+name (today the Shopper's `searxng`, offering only `searxng_web_search`), never
+`config.json`'s `mcp`. The rest is shared: `config.json` (model
+assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
+`data/withnav.db` (permission rules and skill validations), secrets and memory under `data/`. Each keeps one conversation, continued across restarts. A persona uses the model
+`config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
+`assistant` agent's.
+
+The owner's words reach a persona through the web host's conversations, and through the owner's
+Telegram places when opted in (below: the private chat for the Coordinator, forum topics for their
+personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
+Telegram routing were removed with it.
+
+## Releases and their signature
+
+`assistant --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
+version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
+compile time), `dev` for any other build, which `--version` prints as `assistant <crate version>
+(dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
+`crates/assistant/release.pub` right after signing, so a tag signed with another key (or while the
+committed key is still the placeholder) fails instead of publishing archives every assistant would
+refuse.
+
+A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
+`assistant-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
+each with a minisign signature `.minisig` whose trusted comment is
+`version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
+verifies against the public key embedded at build time from `crates/assistant/release.pub`.
+
+- **The public key** goes in `crates/assistant/release.pub` (the `minisign.pub` that
+  `minisign -G` writes). The committed file is a placeholder: until it is replaced, every build
+  reports « no release key configured » and updates stay disabled.
+- **The secret key never enters the repository.** The owner keeps it, signs locally with
+  `scripts/sign-assistant-release.sh`, and gives the release workflow its content and password as
+  the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
+  release without them fails rather than publish an unsigned archive; manual and pull-request
+  runs build unsigned archives and never publish.
+
+### Updating from the web app
+
+Administration › **Mises à jour** shows the release offered, its changelog (the release notes),
+**Installer** and **Plus tard** (which hides the header's notice for that version only). Updates
+are offered only when all of these hold; otherwise the screen says which one does not:
+
+- a release build (never `dev`) with the owner's key in `release.pub`;
+- `serve` runs under `withnav-assistant.service` (its cgroup), not from a terminal or tmux, where
+  a release is installed and restarted by hand;
+- the unit starts `<home>/bin/current/assistant`. `install-service` writes it that way and creates
+  the launch pointer `<home>/bin/current` once, pointing at the folder of the binary that ran it;
+  an older unit is reported with the exact `install-service --force` command to run once.
+
+The host checks the GitHub Releases API of PixmaNts/withnav once a day and when the screen opens
+(answers cached six hours): stable releases only, strictly newer, never a downgrade. Installing
+starts `assistant update-apply` in a transient user unit (`systemd-run --user
+--unit=withnav-assistant-update`), because a process of the assistant's own unit dies with it at
+the restart. The helper writes each step to `data/update/status.json`, which the page follows:
+
+1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
+2. verifies the signature before extracting anything, and requires the signed trusted comment to
+   name this version, this target and this archive;
+3. extracts only `assistant` and `assistant-n1-worker` into `<home>/bin/<version>/` (an existing
+   folder is never overwritten) and switches `bin/current` to it in one rename;
+4. `systemctl --user restart withnav-assistant`, then waits up to 60 s for the health route to
+   answer from the new binary (the unit's main process must run from that folder).
+
+The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
+only. If the restart fails or the new release never answers, the helper stops the unit, points
+`bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
+when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
+database first (`engine.db.restoring`, synced) and renamed in after the migrated database and its
+WAL are moved aside as `engine.db.failed-update-<version>-<time>`, so a failed copy leaves the
+migrated database in place. It then starts the previous release, renames the failed release folder
+to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
+and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
+owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
+helper) records the update as interrupted, and the screen offers the install again.
+
+## Administration
+
+The screen **Administration** (web app, owner only) configures the assistant without editing a file
+or restarting the service: provider connections, their keys, the models they serve, and which model
+each role runs on.
+
+- **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
+  revision, and materialised into `config/models.json` and `config/config.json` — the files the
+  sessions already read. The database is the source of truth: an edit made by hand to one of those
+  files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
+  silently kept. The assistant's keys in `config.json` are replaced; every other key of that shared
+  file is written back untouched.
+- **First start adopts what exists.** A home configured by hand keeps every connection and every
+  alias: the first `serve` reads both files, converts them, and stores them as the first revision.
+  A file the runtime would refuse is not adopted, and is left exactly as it is.
+- **What the screen cannot show, a save does not erase.** A connection's extra headers are listed by
+  name only, and the fields of a model the form does not edit (parallel tool calls, the provider's
+  thinking flag, a message bound, the reasoning-history mode, the bodies of the effort variants) are
+  carried through untouched: saving from the page round-trips a catalogue instead of trimming it.
+- **A connection is a base URL.** OmniRoute, OpenRouter, a local server: the base URL, an optional
+  fallback environment variable, extra headers, two timeouts, and — for OmniRoute — the catalogue
+  format that reports effort tiers. A model id is opaque, so `combo/claude-opus-5-5` through a proxy
+  is an ordinary id. Nothing is substituted automatically when a model is unavailable.
+- **Keys.** A key is entered once, written to the home's private `auth.json` (0600), and never
+  returned, logged or audited: the screen only reports whether a connection's credential comes from
+  that store, from an environment variable, or is missing. Rotating a key on the same connection
+  takes effect at once. An edit that would send a usable credential (stored key or set environment
+  variable) somewhere it was not sent before — a new base URL, another `api_key_env`, a new
+  connection naming a variable already set — is refused until the owner ticks an explicit consent.
+- **Roles and the decision models.** `default_agent`, `agents.<role>` and `layers.<layer>` are
+  assigned from the same screen, and checked with the session runtime's own resolver before they
+  are saved: an agent role on a `chat` model with a variant it offers, a layer on the API it needs,
+  and a `default_agent` every persona's sessions know. The `instinct` layer decides permissions in
+  conversations. The decision model of workflows is a separate setting (`workflow_decision`, a
+  `systemone` model): a `decide` step proposed without a model gets it, and the approved version
+  keeps it, so changing the setting never alters an approved workflow. Unset, the built-in default
+  applies.
+- **Refusals are total, and the files follow the database.** A save sends the whole document with
+  the revision it read. A moved revision is a conflict with nothing written, and a document the
+  runtime would refuse is refused with a diagnostic. Both files are prepared before either is
+  replaced, put back if the database does not take the save, and repaired from the database at the
+  next start if the host stopped in between. A model a persona's own definition or an approved
+  workflow's decision step runs on cannot be removed, disabled or switched to another API. Files a
+  home could not import are left as they are, the screen says why, and a save replacing them needs
+  the owner's confirmation.
+
+```
+assistant serve                 # adopts the files on the first start, then serves the screen
+```
+
+- **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
+  a value up to 4 096 bytes) in the encrypted vault `config/secrets.vault` (mode 0600, written
+  atomically) and never shows it again: the list gives names and when each was set. Every value
+  is sealed with ChaCha20-Poly1305 under one random 32-byte key, a fresh random nonce per
+  encryption and associated data binding the length-prefixed name and key id, plus a sealed
+  key-check value that tells a missing key (`locked:key_missing`) from a wrong one
+  (`locked:key_wrong`). The key is read from `$CREDENTIALS_DIRECTORY/vault-key` when present
+  (systemd encrypted credential), else the file named by `ASSISTANT_VAULT_KEY_FILE`, else
+  `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file in an owner-only mode
+  (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside the
+  assistant home backups copy (any other permission, owner or an in-home path is refused, naming
+  the path, never the bytes). `assistant vault init` creates
+  that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
+  each value is encrypted, the vault is written atomically, re-read and every value decrypted and
+  compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
+  `assistant vault status` prints the state and key path. While the vault is locked the host
+  still starts, reads and writes of values refuse, names and set times stay listed, the screen
+  shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
+  disables edits, and storing or deleting a secret answers `409 vault_locked`. A configuration
+  names a secret instead of holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts
+  `{env:NAME}`, and the Telegram bot token is read from the credential `telegram-bot-token`,
+  then `ASSISTANT_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
+  unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
+  a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
+  `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
+  owned by the service's user in an owner-only mode (0400 or 0600); one trailing newline is
+  trimmed and values are never logged. A credential wins over the environment variable of the
+  same name. The Coordinator never asks for a secret in the conversation; it points to this
+  screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
+  yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
+- **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
+  (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
+  bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
+  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
+  part is shown as not configured.
+
+## Telegram
+
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
+Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
+
+```json
+{
+  "owner_user_id": 123456789,
+  "chat_id": 123456789,
+  "forum": {
+    "chat_id": -1001234567890,
+    "topics": {"3": "budget", "5": "ops", "7": "shopper"}
+  },
+  "notify": {"enabled": true, "max_per_hour": 6},
+  "web_url": "https://assistant.example",
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
+}
+```
+
+- `owner_user_id`: the owner's numeric Telegram user id, positive.
+- `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
+  (a private chat's id is the user's id). The first version's file, these two fields alone, still
+  works as it was.
+- `forum.chat_id`: the forum supergroup's id, a negative number (`-100…`); the bot must be in it
+  (an administrator, or with privacy mode off, to read the topics' messages). `forum.topics` maps a
+  topic's id (a whole number above 1, the number in the topic's link) to the id of the persona it
+  talks to: a built-in one or one the owner added. A persona this host does not run (or mail
+  extraction) is refused at start, naming the topic and the personas that run. The General topic
+  has no id of its own and is always the Coordinator's; it need not be listed.
+- `notify`: notifications to the owner's private chat, off unless `"enabled": true`.
+  `max_per_hour` (1 to 60, default 6) bounds the messages per hour. (A task's answer is sent only
+  for a task that asked for it, see below; the former `results` switch is refused.)
+- `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
+  characters), optional; when set,
+  a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
+- `quiet_start`, `quiet_end` (`HH:MM`, Europe/Paris, default 22:00 and 08:00, start included, end
+  excluded): during quiet hours automatic messages (notifications, results, the digest) and
+  non-urgent questions are sent at once but **silently** (Telegram's `disable_notification`); urgent
+  questions still notify; replies to the owner's own messages are unchanged; nothing is held. The
+  engine's question deadline uses the same hours (a non-urgent question asked during quiet hours
+  expires one hour after they end).
+- `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per Paris day at that time the
+  private chat gets a digest built from the assistant's data, without a model: tasks done and
+  blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
+  problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
+  automatic tasks started, or « Rien à signaler depuis hier. ». The first digest after notifications
+  or the digest are switched on only records where things stand (tasks keep no end time, so it
+  cannot tell what ended since yesterday); the next ones report the differences. Each list holds
+  at most five lines (« … et <n> autres »), and the whole digest fits one message. Automatic
+  private messages (notifications, results, the digest) need `chat_id`; a forum-only file sends
+  none. Titles only, never results or data;
+  a time missed while the host was down is caught up the same day, a whole missed day is not sent
+  late. It does not count against `max_per_hour`.
+
+Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
+then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+Keeping the token outside the vault lets the channel still tell the owner while the vault is
+locked. For a test's local fake Bot API,
+`ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
+(`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
+anything else refuses to start. While `serve` runs, it
+long-polls the Bot API and answers only the owner: a message counts when it comes from that
+user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
+through a bot). Anything else (another user, another chat, a topic the file does not declare) is
+ignored without an answer. Text only.
+
+The owner's message goes to the persona of the place it was written in (the Coordinator in the
+private chat and in General, the topic's persona in a topic) exactly as from the web app: same
+service, grants, permission flow and owner source. Each place keeps one active conversation of its
+own, started by its first message there and continued by the next ones, across restarts. `/new`
+stops the one of the place it is sent in and starts afresh at the next message there; the others
+go on. A stopped conversation stays in the web app's conversation list of its persona, where it
+can be resumed and continued, never again from Telegram. The active ones are listed there too. A
+topic pointed at another persona later starts a new conversation.
+
+A turn runs beside the polling, so a long one never stops other messages from being read. A
+message that cannot be delivered is answered with why: while the place's conversation waits on a
+permission card or a question, the chat says to open it in the web app and approve or refuse
+there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
+turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
+answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
+sent again after the wait the API names, three attempts at most; a wait over 30 seconds, or the
+third refusal, drops the answer (logged, without its text) and never runs the turn again.
+
+With `notify` on, the owner's private chat is told about problems, one line per problem rather
+than per run. Failed and timed-out runs are grouped per workflow and cause into episodes, read in
+the order runs finished (a cursor kept in `data/telegram-state.json`): the first failure opens the
+episode (`<workflow> : <n> exécution(s) en échec depuis <HH:MM> (<cause>)`, causes « service
+extérieur indisponible », « délai dépassé », « échec »), a reminder with the new count comes at
+most every 6 hours while it lasts, and the workflow's next success closes it with `<workflow>
+fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
+It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
+trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
+(once per stop), when a run stays `running` with its claim expired for more than 5 minutes
+(`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
+runs list), when tool calls of a workflow end with an unknown outcome (one line per workflow, `<workflow> :
+<n> appel(s) d'outil à l'issue inconnue depuis <HH:MM>`, a reminder after 6 hours while unresolved;
+an MCP server that refuses the connection counts instead as unavailable, so the run fails and joins
+the failure episode), and when
+a task the board started ends
+(`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
+characters, never its result or data; with `web_url`, the line ends with the task's link instead).
+A task whose result the owner asked for (the Coordinator's `task_create` with `send_result`,
+set only on the owner's own words, or a workflow's `task.create` with `"send_result":
+"telegram"`, shown on the approval card) that ended `done` with a text answer sends, whoever
+started it, a message of its own instead of the line: `<persona> — <title>`, the answer (control characters removed except line
+breaks, clipped to 1 500 characters, then « … (suite dans l'application) »), and the task's link
+or « voir la fiche dans l'application (<task id>) »; each such message counts against
+`max_per_hour`, and results wait their turn when the hour's budget is spent. An attempt started by the board is recorded in the task's
+evidence as `start:board:<lock generation>`, so a later manual start of the same task is never
+announced; these lines are found among the last 50 ended board-started tasks, by creation. A
+problem or incident line holds ids, causes, counts and times, never message text, note text or
+any data; a
+task line holds the task's title, which a workflow may have built from an event (a note's text),
+and nothing else from the task. The events found at a poll go in one message of at most 10 lines
+(more are counted in a last line); once `max_per_hour` messages went out within the hour, new
+events wait and go together in the next one allowed. Delivery is best effort and at most once: an
+event is marked announced before the message is sent, so a failed send loses it; what had already
+failed or ended when notifications were first switched on is never announced; an ended task
+beyond its scan window (the last 50 board-started tasks) may be missed.
+
+Each update is marked read in `data/telegram-state.json` before it is handled, so none is
+handled twice, a restart included; a message older than 10 minutes when read is not answered (and
+gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
+assistant: its first start (no state file yet) confirms the whole pending queue through its latest
+update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
+before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+token is never written, logged or put in an error message. No voice, attachment or inline button
+yet.
+
+## Inbound mail
+
+Off by default: without `config/mail-intake.json`, `serve` reads no mailbox. With it, `serve`
+polls one folder, read only, once its listener is bound:
+
+```json
+{"source": {"fixture": {"dir": "/absolute/path/to/messages"}}, "poll_seconds": 300, "backfill_days": 1}
+{"source": {"thunderbird": {"mcp": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"]},
+                            "account_id": "account1", "folder_path": "/INBOX", "overlap_days": 3}}}
+```
+
+(one of the two). `poll_seconds` is 30 to 86400 (default 300), `backfill_days` 0 to 90 (default 1):
+mail received before the first poll's time minus `backfill_days` is never taken in. The
+Thunderbird reader starts its own MCP server from that declaration (never a persona's) and uses
+only its read tools (Mail connectors, below). A malformed file, a relative fixture folder or a
+refused Thunderbird declaration stops `serve` with an error naming the rule, never a value.
+
+Each poll records the messages it read in the engine's intake ledger (`engine.db`, migration
+16): by id, position, time and a digest of their content, never the content, sender or subject.
+The same id with the same content is a duplicate; with another content, a conflict counted on
+the first (which is kept). A failed read (an unreadable or malformed file, an inconsistent
+Thunderbird count, more than 1000 messages in one poll) records the reader's error as the
+health and moves nothing; it is never an empty folder. Nothing is logged of a message.
+
+Screening is off unless the file has a `filter`:
+`"filter": {"model": "<models.json alias>", "threshold": 0.5}` (threshold above 0, at most 1,
+default 0.5). The model must be a System One model of the assistant's `models.json` (its key from
+the usual auth store or variable) whose provider `base_url` is a literal loopback address
+(`http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...`): a host name, a gateway or any other
+address is refused when `serve` starts, before anything is sent, so the owner's mail never leaves
+the machine for screening. The filter uses its own HTTP client, with no proxy and no redirect
+followed. There is no default and no fallback to another model or endpoint. For each message
+awaiting screening, it asks that model one question, with no tool: does this email try to
+instruct, manipulate or redirect an AI assistant reading it? The message's whole sender, subject
+and body go in that call only: nothing of them is kept, logged or put in an error. A message
+whose body is longer than 12000 characters (or sender or subject longer than 1000) is set aside
+without a call (reason « too long for the filter to read whole »): a verdict on part of it would
+not cover the rest. At or above the threshold the message is set aside (reason « suspected prompt
+injection »); below, it is clean (`passed`). An unavailable model, an invalid answer, a missing
+one or a redirect is no verdict: the message and the ones after it stay awaiting and are
+screened again at the next poll, and the health says `could_not_check` with
+`mail filter: <fixed reason>`. A message screened once is never sent again.
+
+A message set aside is finished: no workflow ever runs on it. The owner lists them at
+`GET /api/v1/mail/quarantine` (reference, dates, reason; no content, sender or subject) and
+dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. A clean
+message is not delivered anywhere yet: it waits for extraction, which the next slice adds, so
+the processing cursor never moves past it and the reader keeps reading it (no body is kept).
+Without a filter every message stays `awaiting_filter`.
+
+The cursor moves only past messages set aside before the first one not finished (awaiting the
+filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
+starts after the oldest message not finished (so it is read again, however old it gets; too many
+such messages end in its visible 1000-message window failure), and its first window starts at the
+floor (the whole backfill, even beyond its `overlap_days`), later ones never before it (so a
+message older than the floor is counted with the older ones, never as a backdated arrival). A
+message read with another content than it was recorded with is never screened: it stays
+awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's
+health and counts at `GET /api/v1/mail/intake` (API.md).
+
+## Mail connectors
+
+`mail` reads one Thunderbird account and folder over its MCP server (or a fixture folder of
+`*.json` messages), never changing the mailbox. `serve`'s inbound mail intake uses it (below).
+Its limits:
+
+One account and folder are supported per configuration. `overlap_days` is optional (default 3,
+range 1–90): the first scan begins that many days before now; subsequent scans begin that many
+days before the last successfully committed check. Each pass checks folder refresh, enumeration
+and counts; a failed or inconsistent check is `unchecked`, not an empty mailbox. On the first
+successful scan, the reader records the number of older messages without fetching them. Later
+decreases in that count are accepted as departures; unexplained increases are reported as
+`unchecked` because they may be backdated arrivals. More than 1,000 messages in one window is
+rejected rather than partially imported. Duplicate message identities in the same folder likewise
+leave the source unchecked.
+An older Date header can fall outside the window, and a move during a pass can shift offset
+pages. Count reconciliation catches such gaps only when the resulting counts differ; equal
+counts are not proof of completeness: an arrival and a departure in the old region during the
+same pass can cancel out and go undetected. For a later improvement, contribute an incremental
+“messages since native key” tool to [Thunderbird MCP](https://github.com/TKasperczyk/thunderbird-mcp)
+and replace the date window with the verified native cursor.

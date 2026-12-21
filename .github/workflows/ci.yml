@@ -55,13 +55,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends ripgrep
           sudo install -m 0755 /usr/bin/true /usr/bin/mise
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python scripts/ci/check_assistant_boundaries.py
+      - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
       - run: cargo build --workspace --bins
       - run: cargo test --workspace --features test-support
+      # nav ships built on its own (release.yml builds the nav binary from its package alone), so
+      # its features are not unified with the assistant's: test it that way too. Since the
+      # assistant joined the workspace (2026-12), its dependencies enable extra features of shared
+      # crates (serde_json float_roundtrip, rusqlite wal, rmcp server), so a workspace test run
+      # alone would not exercise nav as shipped.
+      - run: cargo test -p withnav --features test-support
+      - run: cargo test -p assistant-engine --doc
       - run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
       # The test-point registry compiles only under the feature: release builds
       # must compile without it, and the feature must not break a release build.
       - run: cargo check --workspace --release
       - run: cargo check -p withnav --features test-support --release
+      - run: cargo check -p assistant-engine --features test-support --release
       - run: cargo fmt --check
 
   webui:
@@ -98,8 +108,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: x86_64-pc-windows-msvc
+      - run: python scripts/ci/check_assistant_boundaries.py
+      - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
       - run: cargo build --workspace --bins --locked --target x86_64-pc-windows-msvc
-      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc
+      # The assistant ships for Linux only (systemd service, setrlimit sandbox, unix file modes):
+      # on Windows it must build and lint, but its tests run on the Linux job. nav and the
+      # shared crates, which ship on Windows, are tested here.
+      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc --exclude assistant --exclude assistant-api --exclude assistant-core --exclude assistant-engine --exclude assistant-launcher --exclude assistant-n1-worker --exclude assistant-poc --exclude assistant-poc-app --exclude assistant-poc-coordinator --exclude assistant-poc-engine --exclude assistant-poc-mail --exclude assistant-poc-model --exclude assistant-poc-store
       - run: cargo clippy --workspace --all-targets --locked --features test-support --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo fmt --check
 

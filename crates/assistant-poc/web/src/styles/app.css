@@ -1,0 +1,69 @@
+/* The mail table: fixed layout so it always fits its column (no sideways scroll at desktop widths), wrapping cells,
+   sticky headers while it scrolls vertically, and a stacked card per mail when its own width is narrow (container
+   query, so it follows the space it really has, not the device). */
+.mail-table table { inline-size: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: var(--fs-body); }
+.mail-table :is(th, td) { padding: 0.5rem 0.625rem; text-align: start; vertical-align: top; border-block-end: 1px solid var(--border); overflow-wrap: anywhere; min-inline-size: 0; }
+.mail-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--muted); color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: 500; overflow-wrap: normal; hyphens: auto; }
+.mail-table tbody th { font-weight: 400; }
+.mail-table tbody tr[data-open] :is(th, td) { border-block-end-color: transparent; }
+.mail-table tr.sent-row td { padding-block-start: 0; background: color-mix(in oklab, var(--muted) 35%, transparent); }
+.mail-table tbody tr:last-child :is(th, td) { border-block-end: 0; }
+.mail-table tbody tr[data-selected] :is(th, td) { background: color-mix(in oklab, var(--primary) 9%, transparent); }
+.mail-table tbody tr[data-selected] th { box-shadow: inset 3px 0 0 var(--primary); outline: none; }
+
+@container (width < 44rem) {
+  .mail-table :is(table, thead, tbody, tr, th, td) { display: block; }
+  .mail-table colgroup { display: none; }
+  .mail-table thead { display: none; }
+  .mail-table tbody tr { padding: 0.75rem 1rem; border-block-end: 1px solid var(--border); }
+  .mail-table tbody tr[data-open] { border-block-end: 0; padding-block-end: 0.25rem; }
+  .mail-table tbody tr:last-child { border-block-end: 0; }
+  .mail-table tbody th { padding: 0 0 0.5rem; border: 0; font-size: var(--fs-lead); }
+  .mail-table td { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.75rem; padding: 0.25rem 0; border: 0; }
+  .mail-table td::before { content: attr(data-label); color: var(--muted-foreground); font-size: var(--fs-meta); padding-block-start: 0.1rem; }
+  .mail-table tr.sent-row { padding-block-start: 0; }
+  .mail-table tr.sent-row td { display: block; background: none; padding: 0; }
+}
+
+/* "Détails" disclosures: a chevron right before the label, turned when open. */
+.more > summary::before { content: ""; inline-size: 0.9em; block-size: 0.9em; flex-shrink: 0; background: currentColor; rotate: -90deg;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M213.66 101.66l-80 80a8 8 0 0 1-11.32 0l-80-80a8 8 0 0 1 11.32-11.32L128 164.69l74.34-74.35a8 8 0 0 1 11.32 11.32Z'/%3E%3C/svg%3E") no-repeat center / contain; }
+.more[open] > summary::before { rotate: 0deg; }
+@media (prefers-reduced-motion: no-preference) { .more > summary::before { transition: rotate 0.2s; } }
+
+/* A shimmer for "the assistant is writing"; still text when motion is reduced. */
+.shimmer { background: linear-gradient(90deg, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .shimmer { animation: none; color: var(--muted-foreground); background: none; } }
+
+@media (forced-colors: active) {
+  [aria-current="page"] { outline: 2px solid CanvasText; outline-offset: -2px; }
+}
+
+/* An on/off switch drawn on a native checkbox (role="switch"): it keeps the checkbox's keyboard, form and screen
+   reader behaviour. The touch rule above would stretch it to 44 px; the label around it carries the touch target. */
+.switch { appearance: none; flex-shrink: 0; inline-size: 2.25rem; block-size: 1.25rem; min-block-size: 0 !important; margin: 0; border-radius: 999px;
+  background: var(--input, var(--border)); border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent); position: relative; cursor: pointer; }
+.switch::before { content: ""; position: absolute; inset-block-start: 1px; inset-inline-start: 1px; inline-size: calc(1.25rem - 4px); block-size: calc(1.25rem - 4px);
+  border-radius: 999px; background: var(--background); box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
+.switch:checked { background: var(--primary); border-color: var(--primary); }
+.switch:checked::before { translate: 1rem 0; }
+.switch:disabled { opacity: .55; cursor: progress; }
+.switch:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) { .switch::before { transition: translate .16s var(--ease-out-strong, ease); } .switch { transition: background-color .16s; } }
+@media (forced-colors: active) { .switch { border-color: CanvasText; } .switch:checked { background: Highlight; } .switch::before { background: CanvasText; } }
+
+/* Coordinator chat. A block caret at the end of the text being streamed; a still caret when motion is reduced. */
+.coord-md > :first-child { margin-block-start: 0; }
+.coord-md > :last-child { margin-block-end: 0; }
+.coord-streaming > :last-child:not(ul, ol, pre)::after, .coord-streaming > :is(ul, ol):last-child > li:last-child > :last-child::after, .coord-streaming > pre:last-child > code::after { content: ""; display: inline-block; inline-size: 0.5em; block-size: 1.05em; margin-inline-start: 0.15em; vertical-align: -0.15em; border-radius: 1px; background: var(--nav); animation: coord-caret 1s steps(1) infinite; }
+.coord-streaming:empty::after { content: ""; display: inline-block; inline-size: 0.5em; block-size: 1.05em; background: var(--nav); animation: coord-caret 1s steps(1) infinite; }
+@keyframes coord-caret { 50% { opacity: 0; } }
+.coord-pulse { animation: coord-pulse 1.6s ease-in-out infinite; }
+@keyframes coord-pulse { 50% { opacity: 0.25; } }
+.coord-emblem { box-shadow: 0 0 0 6px color-mix(in oklab, var(--nav) 7%, transparent), 0 0 0 14px color-mix(in oklab, var(--nav) 4%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .coord-in { animation: coord-in 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+  @keyframes coord-in { from { opacity: 0; translate: 0 6px; } }
+}
+@media (prefers-reduced-motion: reduce) { .coord-streaming *::after, .coord-streaming:empty::after, .coord-pulse { animation: none; } }

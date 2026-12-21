@@ -139,7 +139,8 @@ pub(super) async fn permissions_command(command: PermissionCommand) -> anyhow::R
                 Some(RuleScope::Agent(a)) => {
                     req = req.query(&[("agent", a.as_str())]);
                 }
-                None => {}
+                // The command line names no agent-in-workspace scope: a gated host saves it.
+                Some(RuleScope::AgentInWorkspace { .. }) | None => {}
             }
             let response = req.send().await?;
             let status = response.status();

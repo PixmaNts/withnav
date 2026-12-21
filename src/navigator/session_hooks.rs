@@ -258,7 +258,7 @@ mod tests {
             .create_session(dir.path(), None, true)
             .await
             .unwrap();
-        let handle = service.handle(id).unwrap();
+        let handle = service.session_handle(id).unwrap();
         let mut live = handle.sequencer.subscribe_live().await.unwrap().receiver;
         feed.observe(&crate::bus::event::EventEnvelope::new(
             id,
@@ -380,7 +380,7 @@ mod tests {
         assert!(feed.digest().contains("captain: terminal work"));
 
         // Verify session was created and registered in workspace feed
-        let handle = service.handle(id).unwrap();
+        let handle = service.session_handle(id).unwrap();
         assert_eq!(handle.workspace, dir.path());
 
         service.close_all().await;
@@ -527,7 +527,7 @@ mod tests {
         let target = ConversationTarget {
             workspace: dir.path().to_path_buf(),
             session_id: id,
-            incarnation: service.handle(id).unwrap().incarnation,
+            incarnation: service.session_handle(id).unwrap().incarnation,
         };
         let tool = RevealTool::for_session(Some(feed), target);
         let cx = crate::tools::ToolContext {

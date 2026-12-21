@@ -251,6 +251,7 @@ fn pipeline(actor: &AgentActor) -> [Duration; 6] {
     lap(4);
     let tools = actor.effective_tool_schemas();
     let total = withnav::agent::context::estimate(
+        &actor.host.contract,
         role_message.as_deref(),
         actor.rules.message(),
         actor.effective_skills_catalog(),
@@ -289,6 +290,7 @@ fn pipeline_allocations(actor: &AgentActor) -> [(u64, u64); 6] {
         let role_message = actor.role_message();
         let tools = actor.effective_tool_schemas();
         withnav::agent::context::estimate(
+            &actor.host.contract,
             role_message.as_deref(),
             actor.rules.message(),
             actor.effective_skills_catalog(),

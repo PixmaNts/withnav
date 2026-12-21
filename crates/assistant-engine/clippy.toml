@@ -1,0 +1,23 @@
+# This catches direct uses of these common SQL types outside the store module.
+# The store may allow these lints internally, but its exports still need review:
+# wrappers, aliases or exports may bypass the lint; it is not a privacy proof.
+disallowed-types = [
+    "rusqlite::Connection",
+    "rusqlite::Transaction",
+    "rusqlite::Savepoint",
+    "rusqlite::Statement",
+    "rusqlite::CachedStatement",
+    "rusqlite::Rows",
+    "rusqlite::Row",
+    "rusqlite::Error",
+    "rusqlite::Result",
+    "rusqlite::ToSql",
+    "rusqlite::OptionalExtension",
+    "rusqlite::OpenFlags",
+    "rusqlite::TransactionBehavior",
+    "rusqlite::types::Value",
+    "rusqlite::types::ValueRef",
+    "rusqlite::types::ToSqlOutput",
+    "rusqlite::ffi::sqlite3",
+]
+disallowed-macros = ["rusqlite::params", "rusqlite::named_params"]

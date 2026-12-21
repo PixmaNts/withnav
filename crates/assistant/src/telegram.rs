@@ -1,0 +1,3679 @@
+//! The owner's Telegram channel to the personas: opt-in, off unless `config/telegram.json` names
+//! the owner and where they write, and `serve` is given the bot token in its environment
+//! ([`TOKEN_ENV`]). Without that file nothing here runs and Telegram is never contacted.
+//!
+//! The channel long-polls the Bot API (`getUpdates`) and answers with `sendMessage`, over the
+//! crate's `reqwest`. Two places count, both the owner's alone:
+//!
+//! - the private chat with the bot (`chat_id`): the Coordinator's;
+//! - one forum supergroup (`forum`): each declared topic talks to its persona, and the General
+//!   topic, which has no id of its own, to the Coordinator. A topic the file does not declare is
+//!   ignored without an answer.
+//!
+//! A message is the owner's only from the configured user, in one of those places, a person (not
+//! a bot) writing it themselves (not forwarded, not through a bot); anything else is ignored
+//! without an answer. The owner's text then goes to the place's persona as [`OwnerText`],
+//! through [`PersonaHost::converse`]: the same service, the same permission flow and the same
+//! owner source as the web app's messages.
+//!
+//! Each place has one conversation of its own, its active thread: a conversation of the persona
+//! that Telegram alone starts (at the first message there), continues, and `/new` closes. A
+//! closed thread is an ordinary conversation of the persona in the web app, which can continue
+//! it; Telegram never resumes it. A turn never blocks the channel: places are served side by
+//! side, and a message for a place whose previous turn still runs, or whose thread waits on a
+//! permission card, is not delivered and is answered with why (no text is ever read as an answer
+//! to a card).
+//!
+//! State (`data/telegram-state.json`): the next update to read, the active thread of each place
+//! and what notifications already said. The offset is saved before an update is handled, so an
+//! update is handled at most once, across restarts too; a message older than [`STALE`] is not
+//! answered, and the first start skips whatever waited before it (the whole pending queue,
+//! through the latest update). The bot token is never written, logged or put in an error: a
+//! request error is reported without its URL.
+//!
+//! A `sendMessage` the Bot API refuses with 429 is retried after the `retry_after` it names, a
+//! few times at most and only for waits up to [`MAX_RETRY_WAIT`]; past that the answer is
+//! dropped and logged, never retried for long.
+//!
+//! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
+//! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
+//! with one reminder after six hours and one line when the workflow works again; unresolved tool
+//! calls whose outcome is unknown are grouped per workflow into one line, keyed by the oldest
+//! incident, with one reminder after six hours and nothing when they are resolved; a workflow
+//! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
+//! source is told once per stop, a running run whose claim expired long ago with no taker is told
+//! once, and terminal task notices are told too: a board-started task's ending line, and the
+//! result of any task whose creation asked for it on Telegram, sent as its own message when the
+//! task ends done with a text answer (its ending line is omitted then). Lines carry no message
+//! text and no data, only ids, counts and causes; events are grouped into one message, and at most
+//! `max_per_hour` messages go out per hour (the rest wait for the next one). What already existed
+//! when notifications were first switched on is never announced.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, SystemTime};
+
+use assistant_api::web::{
+    CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, TaskDetail, TaskItem, TaskQuery,
+    WorkflowItem, WorkflowQuery,
+};
+use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
+use assistant_core::time::zone::{PARIS, to_local};
+use assistant_engine::cards::Surface;
+use assistant_engine::{CardAnswered, Engine};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::task::JoinSet;
+use withnav_harness::session::SessionId;
+
+use crate::host::HostError;
+use crate::persona_host::{HostCore, OwnerText, PersonaHost};
+use crate::personas::Persona;
+
+/// The opt-in file, in the assistant's configuration directory.
+pub const CONFIG_FILE: &str = "telegram.json";
+/// The environment variable `serve` reads the bot token from.
+pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
+
+/// The named secret read when [`TOKEN_ENV`] is not set.
+pub const TOKEN_SECRET: &str = "telegram_bot_token";
+/// The environment variable that overrides the Bot API address, for a test's local fake: only a
+/// loopback `http` address is accepted.
+pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
+/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
+/// keeps the same form the app's own router produces.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// The channel's state, in the assistant's data directory.
+const STATE_FILE: &str = "telegram-state.json";
+/// The Bot API.
+const API: &str = "https://api.telegram.org";
+
+/// The Bot API address: [`API`], or the override from [`API_ENV`] when set. The override exists
+/// for a test's local fake, so it is accepted only as a loopback `http` address without path,
+/// query, fragment or user info; anything else refuses the channel rather than send the token
+/// elsewhere. An explicit default port is normalized away by the URL parser, so the scheme's
+/// known default counts as the port.
+fn bot_api(api: Option<String>) -> Result<String, String> {
+    let Some(api) = api else {
+        return Ok(API.to_owned());
+    };
+    let url = reqwest::Url::parse(&api).map_err(|_| refused_api())?;
+    let ok = url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port_or_known_default().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !ok {
+        return Err(refused_api());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// A refused value for [`API_ENV`]: only a loopback `http` address is accepted.
+fn refused_api() -> String {
+    format!(
+        "{API_ENV} accepts only a loopback http address \
+         (http://127.0.0.1:<port> or http://[::1]:<port>)"
+    )
+}
+
+/// The [`API_ENV`] value as read from the environment: unset is `None`; a value that is not
+/// valid Unicode is refused like a bad address, naming the variable, never treated as absent.
+fn api_override(value: Option<OsString>) -> Result<Option<String>, String> {
+    value
+        .map(|value| value.into_string().map_err(|_| refused_api()))
+        .transpose()
+}
+
+/// How long one `getUpdates` waits for a message.
+const POLL: Duration = Duration::from_secs(25);
+/// How long the owner's message may take to be answered before the reply says so.
+const TURN: Duration = Duration::from_secs(300);
+/// A message older than this when read is not answered: it waited while the host was off.
+const STALE: Duration = Duration::from_secs(600);
+/// The most characters of one Telegram message (the API's limit is 4096).
+const CHUNK: usize = 4000;
+/// How long to wait after a failed poll.
+const RETRY: Duration = Duration::from_secs(5);
+/// How many times one `sendMessage` is tried when the Bot API answers 429.
+const SEND_ATTEMPTS: u32 = 3;
+/// The longest `retry_after` the channel waits for; a longer one drops the answer.
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+/// The id Telegram gives a forum's General topic; a message there may or may not carry it.
+const GENERAL_TOPIC: i64 = 1;
+/// A notification budget is counted over this window, in seconds.
+const NOTIFY_WINDOW: u64 = 3600;
+/// The notification messages per hour when the file names no bound.
+const NOTIFY_PER_HOUR: u32 = 6;
+/// The largest bound the file may name.
+const NOTIFY_MAX_PER_HOUR: u32 = 60;
+/// The most event lines in one notification; the rest is counted in a last line.
+const NOTIFY_LINES: usize = 10;
+/// The most characters of a task's answer in its own result message.
+const RESULT_CHARS: usize = 1500;
+/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
+const RESULT_SUFFIX: &str = "… (suite dans l'application)";
+/// The longest `web_url` the opt-in file may name, in characters.
+const WEB_URL_MAX: usize = 200;
+/// The default quiet hours and morning digest time, on the Europe/Paris wall clock.
+const DEFAULT_QUIET_START: &str = "22:00";
+const DEFAULT_QUIET_END: &str = "08:00";
+const DEFAULT_DIGEST_AT: &str = "08:00";
+/// How many announced events the state remembers, newest last.
+const NOTIFIED_KEPT: usize = 500;
+/// How many finished runs one engine batch reads.
+const FINISHED_BATCH: u32 = 500;
+/// How long an announced episode waits before one reminder with its new count, in seconds.
+const EPISODE_REMINDER: u64 = 6 * 60 * 60;
+/// How long an announced unknown-outcome group waits before one reminder with its new count.
+const UNKNOWN_REMINDER: u64 = 6 * 60 * 60;
+/// How many of each kind of event one scan reads, newest first.
+const ALERT_SCAN: u32 = 50;
+/// The key of the private chat's thread in the state.
+const PRIVATE: &str = "private";
+/// The key of the forum's General topic's thread in the state.
+const GENERAL: &str = "forum:general";
+/// The most ask cards sent in one sweep; a run rarely asks for more than one at a time, and the
+/// cap stops a burst of cards from spamming the owner in one go.
+const ASK_BATCH: usize = 8;
+/// The most characters a card's context takes in its Telegram message, leaving room for the step,
+/// the deadline and the buttons.
+const ASK_CONTEXT_BUDGET: usize = 3500;
+/// The most task, card and problem titles one digest section lists before counting the rest.
+const DIGEST_TITLES: usize = 5;
+/// The most characters of one title in a digest.
+const DIGEST_TITLE_CHARS: usize = 80;
+/// The longest digest, so it always goes out as one Telegram message.
+const DIGEST_MAX_CHARS: usize = 3500;
+
+/// What the opt-in file looks like, in an error.
+const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
+    \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
+    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
+    \"web_url\": \"<http(s) URL>\", \"quiet_start\": \"HH:MM\", \"quiet_end\": \"HH:MM\", \
+    \"digest_at\": \"HH:MM\" | null}; chat_id, forum, notify, web_url, quiet_start, quiet_end and \
+    digest_at are optional";
+
+/// `config/telegram.json` as written, before it is checked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    owner_user_id: i64,
+    #[serde(default)]
+    chat_id: Option<i64>,
+    #[serde(default)]
+    forum: Option<RawForum>,
+    #[serde(default)]
+    notify: Option<RawNotify>,
+    #[serde(default)]
+    web_url: Option<String>,
+    #[serde(default = "default_quiet_start")]
+    quiet_start: String,
+    #[serde(default = "default_quiet_end")]
+    quiet_end: String,
+    #[serde(default = "default_digest_at")]
+    digest_at: Option<String>,
+}
+
+fn default_quiet_start() -> String {
+    DEFAULT_QUIET_START.to_owned()
+}
+
+fn default_quiet_end() -> String {
+    DEFAULT_QUIET_END.to_owned()
+}
+
+fn default_digest_at() -> Option<String> {
+    Some(DEFAULT_DIGEST_AT.to_owned())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawForum {
+    chat_id: i64,
+    #[serde(default)]
+    topics: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNotify {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "default_per_hour")]
+    max_per_hour: u32,
+}
+
+fn default_per_hour() -> u32 {
+    NOTIFY_PER_HOUR
+}
+
+/// `config/telegram.json`: who the owner is and where they talk to the assistant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelegramConfig {
+    /// The owner's numeric Telegram user id.
+    pub owner_user_id: i64,
+    /// The private chat with the bot, the Coordinator's (its id is the owner's user id).
+    pub private_chat: Option<i64>,
+    /// The forum supergroup, when the owner uses one.
+    pub forum: Option<ForumConfig>,
+    pub notify: NotifyConfig,
+    /// The web app's address, for task links in notifications; absent keeps the generic hint.
+    pub web_url: Option<String>,
+    /// Quiet hours on the Europe/Paris wall clock, start included and end excluded.
+    pub quiet_start: String,
+    pub quiet_end: String,
+    /// The morning digest time, or `None` when the digest is off.
+    pub digest_at: Option<String>,
+}
+
+/// The owner's forum supergroup and the persona each of its topics talks to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForumConfig {
+    /// The supergroup's id (a negative number, `-100…`).
+    pub chat_id: i64,
+    /// Topic id to persona id. The General topic is not here: it is the Coordinator's.
+    pub topics: BTreeMap<i64, String>,
+}
+
+/// Whether, and how often, the channel tells the owner's private chat about failures and
+/// requested task results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotifyConfig {
+    pub enabled: bool,
+    /// The most notification messages per hour.
+    pub max_per_hour: u32,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_per_hour: NOTIFY_PER_HOUR,
+        }
+    }
+}
+
+/// Reads the opt-in file: `None` when it is absent.
+///
+/// # Errors
+/// An unreadable or malformed file, a non-positive owner id, a private chat that is not the
+/// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
+/// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a
+/// notification bound outside 1 to 60, or a `web_url` that is not an absolute `http` or `https`
+/// URL with a host, no query or fragment, of at most 200 characters. A topic's persona is
+/// checked against the host's own personas when the channel is built ([`PersonaHost::telegram`]).
+pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
+    let path = config_dir.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let shown = path.display();
+    // A file still carrying the removed notify.results switch is refused by name: a task's
+    // result is requested per task now, never by a global switch.
+    if serde_json::from_str::<Value>(&text)
+        .ok()
+        .is_some_and(|raw| {
+            raw.get("notify")
+                .and_then(|notify| notify.get("results"))
+                .is_some()
+        })
+    {
+        return Err(format!(
+            "{shown}: notify.results has been removed: a task's result is sent to the owner on \
+             Telegram only when the task's creation asked for it (send_result); remove \
+             notify.results"
+        ));
+    }
+    // The parse error names where it stopped, never what it read: a misplaced token must not
+    // come back out in a message.
+    let raw: RawConfig = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "{shown}: {SHAPE} (line {}, column {})",
+            error.line(),
+            error.column()
+        )
+    })?;
+    if raw.owner_user_id <= 0 {
+        return Err(format!(
+            "{shown}: owner_user_id is a positive number, the owner's Telegram user id"
+        ));
+    }
+    if raw.chat_id.is_some_and(|chat| chat != raw.owner_user_id) {
+        return Err(format!(
+            "{shown}: the chat is the owner's private chat with the bot: chat_id equals \
+             owner_user_id, a positive number"
+        ));
+    }
+    if raw.chat_id.is_none() && raw.forum.is_none() {
+        return Err(format!(
+            "{shown}: name the owner's private chat (chat_id), a forum, or both"
+        ));
+    }
+    let forum = raw
+        .forum
+        .map(|forum| {
+            if forum.chat_id >= 0 {
+                return Err(format!(
+                    "{shown}: forum.chat_id is a supergroup's id, a negative number (-100…)"
+                ));
+            }
+            let mut topics = BTreeMap::new();
+            for (key, persona) in forum.topics {
+                let topic = key
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|topic| *topic > GENERAL_TOPIC)
+                    .ok_or_else(|| {
+                        format!(
+                            "{shown}: a forum topic id is a whole number above 1 (the General \
+                             topic is the Coordinator's and is not declared)"
+                        )
+                    })?;
+                let persona = persona.trim();
+                if persona.is_empty() {
+                    return Err(format!("{shown}: forum topic {topic} must name a persona"));
+                }
+                topics.insert(topic, persona.to_owned());
+            }
+            Ok(ForumConfig {
+                chat_id: forum.chat_id,
+                topics,
+            })
+        })
+        .transpose()?;
+    let notify = match raw.notify {
+        None => NotifyConfig::default(),
+        Some(notify) if (1..=NOTIFY_MAX_PER_HOUR).contains(&notify.max_per_hour) => NotifyConfig {
+            enabled: notify.enabled,
+            max_per_hour: notify.max_per_hour,
+        },
+        Some(_) => {
+            return Err(format!(
+                "{shown}: notify.max_per_hour is between 1 and {NOTIFY_MAX_PER_HOUR}"
+            ));
+        }
+    };
+    check_quiet_hours(&raw.quiet_start, &raw.quiet_end)
+        .map_err(|error| format!("{shown}: {error}"))?;
+    check_digest_at(raw.digest_at.as_deref()).map_err(|error| format!("{shown}: {error}"))?;
+    let web_url = raw
+        .web_url
+        .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
+        .transpose()?;
+    Ok(Some(TelegramConfig {
+        owner_user_id: raw.owner_user_id,
+        private_chat: raw.chat_id,
+        forum,
+        notify,
+        web_url,
+        quiet_start: raw.quiet_start,
+        quiet_end: raw.quiet_end,
+        digest_at: raw.digest_at,
+    }))
+}
+
+/// The quiet hours of `config/telegram.json`, or the default 22:00-08:00 when it is absent.
+pub fn configured_quiet_hours(config_dir: &Path) -> Result<QuietHours, String> {
+    match config(config_dir)? {
+        Some(config) => {
+            Ok(QuietHours::parse(&config.quiet_start, &config.quiet_end).unwrap_or(QUIET_DEFAULT))
+        }
+        None => Ok(QUIET_DEFAULT),
+    }
+}
+
+/// Whether `now` falls inside the configured quiet hours on the Europe/Paris wall clock.
+pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime) -> bool {
+    QuietHours::parse(&config.quiet_start, &config.quiet_end)
+        .unwrap_or(QUIET_DEFAULT)
+        .is_quiet(OffsetDateTime::from(now), &PARIS)
+        .unwrap_or(false)
+}
+
+/// One `HH:MM` wall-clock time on the Europe/Paris clock.
+pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
+    let invalid = || format!("{field} is HH:MM (Europe/Paris), from 00:00 to 23:59");
+    let bytes = value.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return Err(invalid());
+    }
+    let digits = [bytes[0], bytes[1], bytes[3], bytes[4]];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return Err(invalid());
+    }
+    let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+    let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+    if hour > 23 || minute > 59 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Quiet hours must be two valid times and start different from end.
+pub(crate) fn check_quiet_hours(start: &str, end: &str) -> Result<(), String> {
+    check_hh_mm("quiet_start", start)?;
+    check_hh_mm("quiet_end", end)?;
+    if start == end {
+        return Err("quiet_end must differ from quiet_start".to_owned());
+    }
+    Ok(())
+}
+
+/// An optional digest time: absent means off, present must be `HH:MM`.
+pub(crate) fn check_digest_at(value: Option<&str>) -> Result<(), String> {
+    value
+        .map(|value| check_hh_mm("digest_at", value))
+        .unwrap_or(Ok(()))
+}
+
+/// The largest notification budget per hour the opt-in file accepts.
+pub(crate) const fn max_per_hour_limit() -> u32 {
+    NOTIFY_MAX_PER_HOUR
+}
+
+/// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
+/// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
+/// appended directly.
+pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
+    let refused = || {
+        format!(
+            "web_url is an absolute http or https URL with a host, without query or fragment, \
+             at most {WEB_URL_MAX} characters"
+        )
+    };
+    if value.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused());
+    }
+    let normalized = url.as_str().trim_end_matches('/');
+    if normalized.chars().count() > WEB_URL_MAX {
+        return Err(refused());
+    }
+    Ok(normalized.to_owned())
+}
+
+/// The conversation Telegram continues in one place: which persona's, and which session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Thread {
+    persona: String,
+    session: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct State {
+    /// The next update id to read; `None` before the first start.
+    offset: Option<i64>,
+    /// The Coordinator's active thread in the private chat, as the first version stored it
+    /// (before places had threads of their own); moved into `threads` when read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
+    /// The active thread of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
+    #[serde(default)]
+    threads: BTreeMap<String, Thread>,
+    /// The events a notification already announced; `None` until notifications are first on,
+    /// when what exists is recorded without being announced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notified: Option<Vec<String>>,
+    /// When (unix seconds) the notification messages of the last hour went out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<u64>,
+    /// The finished run sequence the notification loop has consumed; `None` until notifications
+    /// are first on, when it starts at the latest finished run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finished_cursor: Option<i64>,
+    /// Failed or timed-out run episodes still open, one per (workflow, cause), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    episodes: Vec<Episode>,
+    /// Recovery lines a success closed but no message has carried yet, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recoveries: Vec<Recovery>,
+    /// Workflows with unresolved unknown-outcome tool calls, one group each, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unknown_incidents: Vec<UnknownIncidentGroup>,
+    /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
+    /// answered from the web never sends the same question twice. Kept to the cards that are still
+    /// pending, so it never grows with the card history.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    asks_sent: BTreeSet<String>,
+    /// Paris `YYYY-MM-DD` of the last digest marked, so a day sends at most once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_digest_day: Option<String>,
+    /// When (unix seconds) the last digest was marked, the previous digest's instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_digest_at: Option<u64>,
+    /// Tasks as the last digest saw them: state, revision and board-start generation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    digest_tasks: BTreeMap<String, DigestTaskMark>,
+    /// Workflow states as the last digest saw them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    digest_workflows: BTreeMap<String, String>,
+}
+
+/// One task as the last digest saw it, so the next digest reports state changes and new board
+/// starts since then.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DigestTaskMark {
+    state: String,
+    revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board_start: Option<u64>,
+}
+
+/// A failed or timed-out run group for one (workflow, cause), open until a success of that
+/// workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Episode {
+    workflow: String,
+    cause: String,
+    /// When the first failed run finished, in unix seconds.
+    since: u64,
+    /// How many failed or timed-out runs belong to this episode.
+    count: u64,
+    /// When (unix seconds) the last announcement went out; absent until one did.
+    announced_at: Option<u64>,
+    /// The count the last announcement carried.
+    announced_count: u64,
+}
+
+/// A recovery line waiting for a message slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Recovery {
+    workflow: String,
+    since: u64,
+}
+
+/// The unresolved unknown-outcome tool calls of one workflow, tracked while any incident of
+/// the workflow stays unresolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct UnknownIncidentGroup {
+    workflow: String,
+    oldest_incident: String,
+    /// When the first unresolved incident of the group was observed, in unix seconds.
+    since: u64,
+    /// How many unresolved unknown-outcome incidents the workflow has now.
+    count: u64,
+    /// When (unix seconds) the last announcement went out; absent until one did.
+    announced_at: Option<u64>,
+    /// The count the last announcement carried.
+    announced_count: u64,
+}
+
+/// One scan's unresolved unknown-outcome incidents of a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnknownScan {
+    workflow: String,
+    oldest_incident: String,
+    count: u64,
+}
+
+/// A failure the channel reports, never holding the token.
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelError {
+    #[error("Telegram request failed: {0}")]
+    Request(String),
+    #[error("Telegram answered: {0}")]
+    Api(String),
+    #[error("Telegram asked to wait {0:?}")]
+    RateLimited(Duration),
+    #[error("the channel's state at {0}: {1}")]
+    State(PathBuf, String),
+    #[error("reading the engine's failures: {0}")]
+    Alerts(String),
+    #[error("reading the digest's data: {0}")]
+    Digest(String),
+    #[error("the assistant is stopping")]
+    Stopped,
+}
+
+/// Where a message goes: a chat, and a forum topic in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Target {
+    chat_id: i64,
+    topic: Option<i64>,
+}
+
+/// A place the owner writes in, and who answers there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    /// Its thread's key in the state.
+    key: String,
+    persona: Persona,
+    target: Target,
+}
+
+/// The owner's text in one place, and when it was sent.
+#[derive(Debug)]
+struct Incoming {
+    place: Place,
+    text: String,
+    sent: SystemTime,
+}
+
+/// One thing the owner is told about: a stable key, so it is told once, and its line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Alert {
+    key: String,
+    line: String,
+}
+
+/// One scan's findings: the lines that share one notification message, and the task results
+/// each sent in a message of their own, both oldest first.
+#[derive(Debug, Default)]
+struct Alerts {
+    lines: Vec<Alert>,
+    results: Vec<Alert>,
+    unknown: Vec<UnknownScan>,
+}
+
+/// The other key a task attempt can be announced under: its finished line (`task-end:…`) or
+/// its result (`task-result:…`). Once either is announced the attempt is told once.
+fn sibling_attempt_key(key: &str) -> Option<String> {
+    if let Some(rest) = key.strip_prefix("task-end:") {
+        Some(format!("task-result:{rest}"))
+    } else {
+        key.strip_prefix("task-result:")
+            .map(|rest| format!("task-end:{rest}"))
+    }
+}
+
+/// Whether `key`, or the other key of the same task attempt, is already in `seen`.
+fn attempt_seen(seen: &[String], key: &str) -> bool {
+    seen.iter().any(|known| known == key)
+        || sibling_attempt_key(key).is_some_and(|sibling| seen.contains(&sibling))
+}
+
+/// Records `key` and, for a task attempt, its other key in `seen`.
+fn mark_seen(seen: &mut Vec<String>, key: &str) {
+    let mut keys = vec![key.to_owned()];
+    if let Some(sibling) = sibling_attempt_key(key) {
+        keys.push(sibling);
+    }
+    for key in keys {
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+    }
+}
+
+struct Inner {
+    config: TelegramConfig,
+    /// The forum's topics, each with the persona it talks to.
+    topics: BTreeMap<i64, Persona>,
+    token: String,
+    api: String,
+    poll: Duration,
+    client: reqwest::Client,
+    state: PathBuf,
+    host: Weak<HostCore>,
+    /// Where failures are read for notifications; set by [`TelegramChannel::with_engine`].
+    engine: OnceLock<Engine>,
+    /// Held while the state is read, changed and written, so concurrent turns never lose each
+    /// other's change.
+    io: Mutex<()>,
+    /// The keys of the places whose turn is running.
+    busy: Mutex<HashSet<String>>,
+    /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
+    now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+}
+
+/// The owner's Telegram channel to the personas.
+pub struct TelegramChannel {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for TelegramChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelegramChannel")
+            .field("config", &self.inner.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PersonaHost {
+    /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
+    /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
+    /// from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
+    ///
+    /// # Errors
+    /// A malformed opt-in file, a topic naming a persona this host does not run, a refused or
+    /// non-Unicode `api` override, or the file without a token.
+    pub fn telegram(
+        &self,
+        token: Option<String>,
+        api: Option<OsString>,
+    ) -> Result<Option<TelegramChannel>, String> {
+        let core = self.core();
+        if config(&core.dirs.config_dir)?.is_none() {
+            return Ok(None);
+        }
+        let api = bot_api(api_override(api)?)?;
+        self.telegram_at(token, &api, POLL)
+    }
+
+    /// [`PersonaHost::telegram`] against another Bot API address and poll wait: a test's local
+    /// fake.
+    #[doc(hidden)]
+    pub fn telegram_at(
+        &self,
+        token: Option<String>,
+        api: &str,
+        poll: Duration,
+    ) -> Result<Option<TelegramChannel>, String> {
+        let core = self.core();
+        let Some(config) = config(&core.dirs.config_dir)? else {
+            return Ok(None);
+        };
+        let mut topics = BTreeMap::new();
+        for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
+            let Some(persona) = core.services.keys().find(|p| p.id() == id) else {
+                let known: Vec<&str> = core.services.keys().map(Persona::id).collect();
+                return Err(format!(
+                    "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host \
+                     does not run (it runs: {})",
+                    clip(id, 40),
+                    known.join(", ")
+                ));
+            };
+            topics.insert(*topic, persona.clone());
+        }
+        let token = match token.filter(|t| !t.trim().is_empty()) {
+            Some(token) => Some(token),
+            None => crate::secrets::get(&core.dirs.config_dir, TOKEN_SECRET)
+                .map_err(|error| format!("the secret {TOKEN_SECRET} cannot be read: {error}"))?,
+        };
+        let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
+            return Err(format!(
+                "{CONFIG_FILE} enables Telegram but neither {TOKEN_ENV} nor the secret \
+                 {TOKEN_SECRET} is set"
+            ));
+        };
+        if config.private_chat.is_none() && (config.notify.enabled || config.digest_at.is_some()) {
+            tracing::warn!("notifications need chat_id");
+        }
+        let client = reqwest::Client::builder()
+            .timeout(poll + Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.without_url().to_string())?;
+        Ok(Some(TelegramChannel {
+            inner: Arc::new(Inner {
+                config,
+                topics,
+                token: token.trim().to_owned(),
+                api: api.trim_end_matches('/').to_owned(),
+                poll,
+                client,
+                state: core.dirs.data_dir.join(STATE_FILE),
+                host: Arc::downgrade(core),
+                engine: OnceLock::new(),
+                io: Mutex::new(()),
+                busy: Mutex::default(),
+                now: Arc::new(SystemTime::now),
+            }),
+        }))
+    }
+}
+
+impl TelegramChannel {
+    /// Gives the channel the engine whose failures it announces when `notify` is on. Without
+    /// it, nothing is ever announced.
+    #[must_use]
+    pub fn with_engine(self, engine: Engine) -> Self {
+        // Set once, before the channel runs; a second call changes nothing.
+        let _ = self.inner.engine.set(engine);
+        self
+    }
+
+    /// Fixes the wall clock quiet hours are read on (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_clock(mut self, now: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.now = now;
+        }
+        self
+    }
+
+    /// One line saying what the channel does, for the start-up log; no id, no token.
+    pub fn summary(&self) -> String {
+        let config = &self.inner.config;
+        let mut parts = Vec::new();
+        if config.private_chat.is_some() {
+            parts.push("the owner's private chat".to_owned());
+        }
+        if let Some(forum) = &config.forum {
+            parts.push(format!("a forum with {} topics", forum.topics.len()));
+        }
+        let notify = if config.notify.enabled {
+            format!(
+                "failure notifications on (at most {} an hour)",
+                config.notify.max_per_hour
+            )
+        } else {
+            "failure notifications off".to_owned()
+        };
+        format!("answering {}; {notify}", parts.join(" and "))
+    }
+
+    /// Polls and answers until the host stops. A turn runs beside the polling, so a long one
+    /// never leaves the owner's other messages unread.
+    pub async fn run(self) {
+        let mut jobs = JoinSet::new();
+        loop {
+            while jobs.try_join_next().is_some() {}
+            match self.inner.read_batch(&mut jobs).await {
+                Ok(_) => {}
+                Err(ChannelError::Stopped) => return,
+                Err(ChannelError::RateLimited(wait)) => {
+                    tokio::time::sleep(wait.clamp(RETRY, MAX_RETRY_WAIT)).await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Telegram channel");
+                    tokio::time::sleep(RETRY).await;
+                }
+            }
+            self.inner.notify().await;
+            self.inner.digest().await;
+            self.inner.announce_asks().await;
+        }
+    }
+
+    /// Reads one batch of updates, handles each, waits for their turns and then announces any
+    /// new failure; returns how many were the owner's messages it delivered or answered.
+    ///
+    /// # Errors
+    /// A failed request, an unreadable state, or a stopped host.
+    pub async fn poll_once(&self) -> Result<usize, ChannelError> {
+        let mut jobs = JoinSet::new();
+        let handled = self.inner.read_batch(&mut jobs).await?;
+        while jobs.join_next().await.is_some() {}
+        self.inner.notify().await;
+        self.inner.digest().await;
+        self.inner.announce_asks().await;
+        Ok(handled)
+    }
+
+    /// [`TelegramChannel::poll_once`] without waiting for the turns it starts, which stay in
+    /// `jobs`: what [`TelegramChannel::run`] does, so a test can see the channel read on while
+    /// a turn runs.
+    ///
+    /// # Errors
+    /// As [`TelegramChannel::poll_once`].
+    #[doc(hidden)]
+    pub async fn poll_detached(&self, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
+        self.inner.read_batch(jobs).await
+    }
+}
+
+impl Inner {
+    /// Whether the channel's clock now falls inside the configured quiet hours.
+    fn quiet_now(&self) -> bool {
+        is_quiet_now(&self.config, (self.now)())
+    }
+
+    /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
+    /// many it started a job for.
+    async fn read_batch(self: &Arc<Self>, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
+        if self.host.strong_count() == 0 {
+            return Err(ChannelError::Stopped);
+        }
+        let Some(offset) = self.load()?.offset else {
+            // First start: whatever waited before it is skipped, never answered. Offset -1 asks
+            // for the latest update alone (the Bot API counts a negative offset from the end of
+            // the queue); confirming past it drops every earlier one, however many there are,
+            // where a plain first read would see only the oldest 100 and leave the rest to run.
+            let updates = self.updates(Some(-1), Duration::ZERO).await?;
+            let next = updates
+                .iter()
+                .filter_map(update_id)
+                .max()
+                .map_or(0, |id| id + 1);
+            self.update_state(|state| state.offset = Some(next))?;
+            return Ok(0);
+        };
+        let mut handled = 0;
+        for update in self.updates(Some(offset), self.poll).await? {
+            let Some(id) = update_id(&update) else {
+                continue;
+            };
+            // Saved before the update is handled: it is never handled twice.
+            let fresh = self.update_state(|state| {
+                let fresh = state.offset.is_none_or(|next| id >= next);
+                if fresh {
+                    state.offset = Some(id + 1);
+                }
+                fresh
+            })?;
+            if !fresh {
+                continue;
+            }
+            if let Some(callback) = update.get("callback_query") {
+                // A callback is answered at most once, like a message, and never blocks the poll.
+                self.dispatch_callback(callback.clone(), jobs);
+                handled += 1;
+                continue;
+            }
+            let Some(message) = self.owners(&update) else {
+                continue;
+            };
+            if SystemTime::now()
+                .duration_since(message.sent)
+                .is_ok_and(|age| age > STALE)
+            {
+                continue;
+            }
+            self.dispatch(message, jobs);
+            handled += 1;
+        }
+        Ok(handled)
+    }
+
+    /// The owner's text in `update` and the place it was written in, if the update is the
+    /// owner's own message in the private chat or in one of the forum's declared topics (or its
+    /// General topic).
+    fn owners(&self, update: &Value) -> Option<Incoming> {
+        let message = update.get("message")?;
+        let chat = message.get("chat")?;
+        let from = message.get("from")?;
+        let relayed = [
+            "forward_origin",
+            "forward_from",
+            "forward_from_chat",
+            "forward_date",
+            "is_automatic_forward",
+            "via_bot",
+            "sender_chat",
+        ]
+        .iter()
+        .any(|field| message.get(field).is_some());
+        let person =
+            from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
+        if !person || relayed {
+            return None;
+        }
+        let chat_id = chat["id"].as_i64()?;
+        let place = if chat["type"] == "private" && Some(chat_id) == self.config.private_chat {
+            Place {
+                key: PRIVATE.to_owned(),
+                persona: Persona::Coordinator,
+                target: Target {
+                    chat_id,
+                    topic: None,
+                },
+            }
+        } else if chat["type"] == "supergroup"
+            && self.config.forum.as_ref().map(|forum| forum.chat_id) == Some(chat_id)
+        {
+            // A message carries its topic only when `is_topic_message` says it was written in
+            // one: a reply written in the General topic can carry the id of the message it
+            // answers, which may be any number, a declared topic's among them.
+            let topic = if message["is_topic_message"] == true {
+                Some(message["message_thread_id"].as_i64()?)
+            } else {
+                None
+            };
+            match topic.filter(|topic| *topic != GENERAL_TOPIC) {
+                None => Place {
+                    key: GENERAL.to_owned(),
+                    persona: Persona::Coordinator,
+                    target: Target {
+                        chat_id,
+                        topic: None,
+                    },
+                },
+                Some(topic) => Place {
+                    key: format!("forum:topic:{topic}"),
+                    persona: self.topics.get(&topic)?.clone(),
+                    target: Target {
+                        chat_id,
+                        topic: Some(topic),
+                    },
+                },
+            }
+        } else {
+            return None;
+        };
+        let text = message.get("text")?.as_str()?.trim().to_owned();
+        let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(message.get("date")?.as_u64()?);
+        (!text.is_empty()).then_some(Incoming { place, text, sent })
+    }
+
+    /// Starts the job that answers `message`: its turn when the place is free, else the
+    /// explanation that it is not. The place is claimed here, before the job runs, so two
+    /// messages of one batch never run two turns in one conversation.
+    fn dispatch(self: &Arc<Self>, message: Incoming, jobs: &mut JoinSet<()>) {
+        let Incoming { place, text, .. } = message;
+        let this = Arc::clone(self);
+        let claimed = self
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(place.key.clone());
+        if !claimed {
+            jobs.spawn(async move {
+                let said = "Not delivered: the previous message in this conversation is still \
+                            being worked on. Its answer comes here, or in the web app if it takes \
+                            more than 5 minutes. Write again once it has.";
+                if let Err(error) = this.send(&place.target, said).await {
+                    tracing::warn!(%error, "a Telegram notice was not delivered");
+                }
+            });
+            return;
+        }
+        let claim = Claim {
+            inner: Arc::clone(self),
+            key: place.key.clone(),
+        };
+        jobs.spawn(async move {
+            let _claim = claim;
+            if let Err(error) = this.handle(&place, text).await {
+                tracing::warn!(%error, "a Telegram message was not answered");
+            }
+        });
+    }
+
+    async fn handle(&self, place: &Place, text: String) -> Result<(), ChannelError> {
+        let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
+        let host = PersonaHost::from_core(core);
+        let persona = &place.persona;
+        let Some(service) = host.service(persona) else {
+            return self
+                .send(&place.target, "Not delivered: this persona is not running.")
+                .await;
+        };
+        // A thread belongs to the persona that started it: a topic pointed at another persona
+        // since starts afresh.
+        let thread = self
+            .load()?
+            .threads
+            .get(&place.key)
+            .filter(|thread| thread.persona == persona.id())
+            .and_then(|thread| thread.session.parse::<SessionId>().ok());
+        if is_new(&text) {
+            if let Some(id) = thread {
+                // Stopped, not deleted: it stays in the web app's history, where it can go on.
+                let _ = service.close_session(id).await;
+            }
+            self.update_state(|state| {
+                state.threads.remove(&place.key);
+            })?;
+            return self
+                .send(
+                    &place.target,
+                    "Conversation closed. It stays in the web app, where it can continue. Your \
+                     next message here starts a new one.",
+                )
+                .await;
+        }
+        if let Some(id) = thread
+            && let Ok(summary) = service.session_summary(id).await
+            && matches!(summary.actor_state.as_str(), "waiting" | "running")
+        {
+            let why = if summary.actor_state == "waiting" {
+                format!(
+                    "the {persona} conversation waits for your answer to a permission card or a \
+                     question. Open it in the web app, answer there (approve or refuse), then \
+                     write again here. Nothing written here answers a card"
+                )
+            } else {
+                format!(
+                    "the {persona} conversation is still working on an earlier turn. Its answer \
+                     will be in the web app; write again here once it is done"
+                )
+            };
+            return self
+                .send(&place.target, &format!("Not delivered: {why}."))
+                .await;
+        }
+        let reply = host
+            .converse(persona, thread, &OwnerText::authenticated(text), TURN)
+            .await;
+        let answer = match reply {
+            Ok(reply) => {
+                self.update_state(|state| {
+                    state.threads.insert(
+                        place.key.clone(),
+                        Thread {
+                            persona: persona.id().to_owned(),
+                            session: reply.session_id.to_string(),
+                        },
+                    );
+                })?;
+                let mut answer = reply.text;
+                if let Some(ask) = reply.permission {
+                    answer.push_str(&format!(
+                        "\n\nWaiting for your approval of {} in the web app; nothing runs until \
+                         you answer there.",
+                        ask.tool
+                    ));
+                } else if reply.outcome != "done" {
+                    answer.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
+                }
+                answer
+            }
+            Err(HostError::Timeout(_)) => {
+                "Still working: the answer will be in the web app.".to_owned()
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a Telegram message was not delivered");
+                "Not delivered: the assistant could not start the turn.".to_owned()
+            }
+        };
+        self.send(&place.target, &answer).await
+    }
+
+    /// Announces the failures not announced yet, when `notify` is on and the engine is known.
+    /// A failure here is logged: the channel goes on answering.
+    async fn notify(&self) {
+        if let Err(error) = self.notify_once().await {
+            tracing::warn!(%error, "Telegram notification");
+        }
+    }
+
+    async fn notify_once(&self) -> Result<(), ChannelError> {
+        let Some(private_chat) = self.config.private_chat else {
+            return Ok(());
+        };
+        let notify = self.config.notify;
+        // The digest reads the same open episodes and unknown-outcome groups, so they are kept
+        // current when the digest is configured even if notifications are off; nothing is sent
+        // unless notifications are on.
+        let track = notify.enabled || self.config.digest_at.is_some();
+        let Some(engine) = self.engine.get().filter(|_| track).cloned() else {
+            return Ok(());
+        };
+        let web_url = self.config.web_url.clone();
+        let link_base = web_url.clone();
+        let snapshot = self.snapshot_state()?;
+        let first_time = snapshot.notified.is_none();
+        let cursor = snapshot.finished_cursor;
+        let (found, latest, runs) = tokio::task::spawn_blocking(move || {
+            let found = alerts(&engine, web_url.as_deref())?;
+            let latest = if first_time {
+                engine
+                    .latest_finished_sequence()
+                    .map_err(|error| ChannelError::Alerts(error.to_string()))?
+            } else {
+                None
+            };
+            let runs = if first_time {
+                Vec::new()
+            } else {
+                finished_runs_after(&engine, cursor)?
+            };
+            Ok::<_, ChannelError>((found, latest, runs))
+        })
+        .await
+        .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
+        let now = unix_now();
+        let outgoing = self.update_state(|state| {
+            if state.notified.is_none() {
+                // First time on: what already exists is the owner's to find in the web app, not
+                // a burst of old news. Both keys of a task attempt are seeded so an old attempt's
+                // result is never exported and its ending line is never repeated. Unresolved
+                // unknown-outcome groups already present are recorded as announced so they open
+                // nothing now and only a later reminder can carry a new count.
+                let mut seeded = Vec::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    mark_seen(&mut seeded, &alert.key);
+                }
+                state.unknown_incidents = found
+                    .unknown
+                    .iter()
+                    .map(|scan| UnknownIncidentGroup {
+                        workflow: scan.workflow.clone(),
+                        oldest_incident: scan.oldest_incident.clone(),
+                        since: now,
+                        count: scan.count,
+                        announced_at: Some(now),
+                        announced_count: scan.count,
+                    })
+                    .collect();
+                state.notified = Some(seeded);
+                state.finished_cursor = latest;
+                return Vec::new();
+            }
+            if let Some(last) = runs.last() {
+                state.finished_cursor = Some(last.finished_sequence);
+            }
+            apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
+            // Keep one group per workflow with unresolved incidents, preserving the opening
+            // time and announcement history across polls while any incident stays unresolved.
+            let previous = std::mem::take(&mut state.unknown_incidents);
+            let mut groups = Vec::with_capacity(found.unknown.len());
+            for scan in &found.unknown {
+                let mut group = previous
+                    .iter()
+                    .find(|group| group.workflow == scan.workflow)
+                    .cloned()
+                    .unwrap_or_else(|| UnknownIncidentGroup {
+                        workflow: scan.workflow.clone(),
+                        oldest_incident: scan.oldest_incident.clone(),
+                        since: now,
+                        count: scan.count,
+                        announced_at: None,
+                        announced_count: 0,
+                    });
+                group.oldest_incident = scan.oldest_incident.clone();
+                group.count = scan.count;
+                groups.push(group);
+            }
+            state.unknown_incidents = groups;
+            // Lines the state owes: pending recoveries first, then open episodes due an
+            // opening or a reminder. They come from state, not from `seen`, so a new episode
+            // whose key repeats an earlier one still goes out.
+            let mut owed: Vec<Alert> = Vec::new();
+            let mut recovery_keys: Vec<String> = Vec::new();
+            for recovery in &state.recoveries {
+                let key = recovery_key(recovery);
+                owed.push(Alert {
+                    key: key.clone(),
+                    line: recovery_line(recovery),
+                });
+                recovery_keys.push(key);
+            }
+            let mut due_episodes: Vec<usize> = Vec::new();
+            for (index, episode) in state.episodes.iter().enumerate() {
+                if episode.announced_at.is_none() {
+                    owed.push(Alert {
+                        key: opening_key(episode),
+                        line: episode_line(episode),
+                    });
+                    due_episodes.push(index);
+                } else if episode
+                    .announced_at
+                    .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
+                {
+                    owed.push(Alert {
+                        key: reminder_key(episode),
+                        line: episode_line(episode),
+                    });
+                    due_episodes.push(index);
+                }
+            }
+            let mut due_unknown: Vec<usize> = Vec::new();
+            for (index, group) in state.unknown_incidents.iter().enumerate() {
+                if group.announced_at.is_none() {
+                    owed.push(Alert {
+                        key: unknown_key(group),
+                        line: unknown_line(group, link_base.as_deref()),
+                    });
+                    due_unknown.push(index);
+                } else if group
+                    .announced_at
+                    .is_some_and(|at| now.saturating_sub(at) >= UNKNOWN_REMINDER)
+                {
+                    owed.push(Alert {
+                        key: unknown_reminder_key(group),
+                        line: unknown_line(group, link_base.as_deref()),
+                    });
+                    due_unknown.push(index);
+                }
+            }
+            let State {
+                notified,
+                notices,
+                episodes,
+                recoveries,
+                unknown_incidents,
+                ..
+            } = state;
+            let seen = notified.as_mut().expect("notified checked above");
+            notices.retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
+            let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
+            let mut outgoing = Vec::new();
+            let mut marked = false;
+            // Each result or persona incident is a send of its own, oldest first, one budget slot each; the rest
+            // wait for a later allowed poll.
+            for alert in &found.results {
+                if attempt_seen(seen, &alert.key) {
+                    continue;
+                }
+                if notices.len() >= max {
+                    break;
+                }
+                // Marked before it is sent: an announcement is made at most once.
+                mark_seen(seen, &alert.key);
+                notices.push(now);
+                marked = true;
+                outgoing.push(alert.line.clone());
+            }
+            let fresh: Vec<&Alert> = found
+                .lines
+                .iter()
+                .filter(|alert| !attempt_seen(seen, &alert.key))
+                .collect();
+            let lines_message = if (!owed.is_empty() || !fresh.is_empty()) && notices.len() < max {
+                for alert in &fresh {
+                    mark_seen(seen, &alert.key);
+                }
+                for alert in &owed {
+                    mark_seen(seen, &alert.key);
+                }
+                for index in due_episodes {
+                    let episode = &mut episodes[index];
+                    episode.announced_at = Some(now);
+                    episode.announced_count = episode.count;
+                }
+                for index in due_unknown {
+                    let group = &mut unknown_incidents[index];
+                    group.announced_at = Some(now);
+                    group.announced_count = group.count;
+                }
+                recoveries.retain(|recovery| !recovery_keys.contains(&recovery_key(recovery)));
+                notices.push(now);
+                marked = true;
+                let mut lines: Vec<String> = owed
+                    .iter()
+                    .chain(fresh.iter().copied())
+                    .take(NOTIFY_LINES)
+                    .map(|alert| alert.line.clone())
+                    .collect();
+                let total = owed.len() + fresh.len();
+                if total > NOTIFY_LINES {
+                    lines.push(format!(
+                        "and {} more: see the web app.",
+                        total - NOTIFY_LINES
+                    ));
+                }
+                Some(lines.join("\n"))
+            } else {
+                // Over the hour's budget the events stay unannounced; the next message that may
+                // go out carries them all.
+                None
+            };
+            // Trim the announced keys but keep every one the current scan still shows: dropping
+            // one would let a still-visible event be announced again on the next scan. The scan
+            // holds at most a few hundred keys, so the trimmed list stays bounded.
+            if marked && seen.len() > NOTIFIED_KEPT {
+                let mut visible: HashSet<String> = HashSet::new();
+                for alert in found.lines.iter().chain(found.results.iter()) {
+                    visible.insert(alert.key.clone());
+                    if let Some(sibling) = sibling_attempt_key(&alert.key) {
+                        visible.insert(sibling);
+                    }
+                }
+                let mut excess = seen.len() - NOTIFIED_KEPT;
+                seen.retain(|key| {
+                    if excess > 0 && !visible.contains(key.as_str()) {
+                        excess -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            if let Some(message) = lines_message {
+                outgoing.push(message);
+            }
+            outgoing
+        })?;
+        if notify.enabled {
+            for text in outgoing {
+                let target = Target {
+                    chat_id: private_chat,
+                    topic: None,
+                };
+                self.send_automatic(&target, &text).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends the morning digest when its configured time has passed on the Paris day and the
+    /// day has not been recorded yet. Nothing is sent before the time or twice in one day; a
+    /// failure here is logged and the channel keeps polling.
+    async fn digest(&self) {
+        if let Err(error) = self.digest_once().await {
+            tracing::warn!(%error, "Telegram digest");
+        }
+    }
+
+    async fn digest_once(&self) -> Result<(), ChannelError> {
+        let Some(private_chat) = self.config.private_chat else {
+            return Ok(());
+        };
+        let Some(at) = self.config.digest_at.as_deref() else {
+            return Ok(());
+        };
+        let Some(at_minute) = hh_mm_minutes(at) else {
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let now = (self.now)();
+        let (day, minute) = paris_day_and_minute(now);
+        if minute < at_minute {
+            return Ok(());
+        }
+        let snapshot = self.snapshot_state()?;
+        if snapshot.last_digest_day.as_deref() == Some(day.as_str()) {
+            return Ok(());
+        }
+        let web_url = self.config.web_url.clone();
+        let previous = DigestPrevious {
+            has_snapshot: snapshot.last_digest_day.is_some() || snapshot.last_digest_at.is_some(),
+            tasks: snapshot.digest_tasks.clone(),
+            workflows: snapshot.digest_workflows.clone(),
+            episodes: snapshot.episodes.clone(),
+            unknown: snapshot.unknown_incidents.clone(),
+        };
+        let now_secs = unix_seconds(now);
+        let day_for_build = day.clone();
+        let built = tokio::task::spawn_blocking(move || {
+            build_digest(
+                &engine,
+                &previous,
+                web_url.as_deref(),
+                &day_for_build,
+                now_secs,
+            )
+        })
+        .await
+        .map_err(|_| ChannelError::Digest("the read stopped".into()))??;
+        let DigestBuilt {
+            message,
+            tasks,
+            workflows,
+        } = built;
+        let day_mark = day.clone();
+        let message = self.update_state(move |state| {
+            if state.last_digest_day.as_deref() == Some(day_mark.as_str()) {
+                return None;
+            }
+            state.last_digest_day = Some(day_mark);
+            state.last_digest_at = Some(now_secs);
+            state.digest_tasks = tasks;
+            state.digest_workflows = workflows;
+            Some(message)
+        })?;
+        let Some(message) = message else {
+            return Ok(());
+        };
+        let target = Target {
+            chat_id: private_chat,
+            topic: None,
+        };
+        self.send_automatic(&target, &message).await?;
+        Ok(())
+    }
+
+    /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
+    /// since its message was sent is never sent again, and a failure here is logged: the channel
+    /// goes on answering.
+    async fn announce_asks(&self) {
+        if let Err(error) = self.announce_asks_once().await {
+            tracing::warn!(%error, "Telegram ask card");
+        }
+    }
+
+    /// One ask-card sweep: read the pending step cards, send the ones not sent yet (bounded), and
+    /// drop from the sent set every card that is no longer pending.
+    async fn announce_asks_once(&self) -> Result<(), ChannelError> {
+        let Some(target) = self.ask_target() else {
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let cards = tokio::task::spawn_blocking(move || pending_asks(&engine))
+            .await
+            .map_err(|_| ChannelError::Stopped)??;
+        let pending: BTreeSet<String> = cards.iter().map(|card| card.id.clone()).collect();
+        let to_send = self.update_state(|state| {
+            let fresh: Vec<CardItem> = cards
+                .iter()
+                .filter(|card| !state.asks_sent.contains(&card.id))
+                .take(ASK_BATCH)
+                .cloned()
+                .collect();
+            for card in &fresh {
+                state.asks_sent.insert(card.id.clone());
+            }
+            state.asks_sent.retain(|id| pending.contains(id));
+            fresh
+        })?;
+        for card in to_send {
+            let text = format_ask(&card);
+            let keyboard = ask_keyboard(&card);
+            let silent = !card.urgent && self.quiet_now();
+            if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
+                tracing::warn!(%error, "an ask card was not sent to Telegram");
+                // A failed send must be retried on the next sweep, not remembered as sent.
+                self.update_state(|state| {
+                    state.asks_sent.remove(&card.id);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where an ask card goes: the owner's private chat, or the forum's General topic when no
+    /// private chat is configured.
+    fn ask_target(&self) -> Option<Target> {
+        if let Some(chat) = self.config.private_chat {
+            Some(Target {
+                chat_id: chat,
+                topic: None,
+            })
+        } else {
+            Some(Target {
+                chat_id: self.config.forum.as_ref()?.chat_id,
+                topic: None,
+            })
+        }
+    }
+
+    /// Whether `chat_id` is a place the owner talks to the bot: the private chat or the forum.
+    fn accepts_chat(&self, chat_id: i64) -> bool {
+        self.config.private_chat == Some(chat_id)
+            || self
+                .config
+                .forum
+                .as_ref()
+                .is_some_and(|forum| forum.chat_id == chat_id)
+    }
+
+    /// Whether a `callback_query` comes from the configured owner, a person (never a bot), in a
+    /// chat the owner answers in. Anything else is ignored without touching a card.
+    fn callback_is_owners(&self, callback: &Value) -> bool {
+        let Some(from) = callback.get("from") else {
+            return false;
+        };
+        let owner =
+            from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
+        if !owner {
+            return false;
+        }
+        callback
+            .pointer("/message/chat/id")
+            .and_then(Value::as_i64)
+            .is_some_and(|chat_id| self.accepts_chat(chat_id))
+    }
+
+    /// Sends one ask card's message with its inline keyboard, retried like any `sendMessage`.
+    async fn send_ask(
+        &self,
+        target: &Target,
+        text: &str,
+        keyboard: &[Vec<Value>],
+        silent: bool,
+    ) -> Result<(), ChannelError> {
+        let mut body = json!({
+            "chat_id": target.chat_id,
+            "text": text,
+            "reply_markup": {"inline_keyboard": keyboard},
+        });
+        if let Some(topic) = target.topic {
+            body["message_thread_id"] = json!(topic);
+        }
+        if silent {
+            body["disable_notification"] = json!(true);
+        }
+        let mut attempt = 1;
+        loop {
+            match self.call("sendMessage", &body).await {
+                Err(ChannelError::RateLimited(wait))
+                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                }
+                other => return other.map(|_| ()),
+            }
+        }
+    }
+
+    /// Starts the job that answers a callback, so the poll never waits on the engine.
+    fn dispatch_callback(self: &Arc<Self>, callback: Value, jobs: &mut JoinSet<()>) {
+        let this = Arc::clone(self);
+        jobs.spawn(async move {
+            if let Err(error) = this.handle_callback(&callback).await {
+                tracing::warn!(%error, "a Telegram callback was not answered");
+            }
+        });
+    }
+
+    /// Answers one `callback_query` of a question button, if it is the owner's in an expected
+    /// chat and the card is still pending. Anything else is ignored; an invalid or stale click
+    /// never records an answer and never resumes a run twice.
+    async fn handle_callback(&self, callback: &Value) -> Result<(), ChannelError> {
+        if !self.callback_is_owners(callback) {
+            return Ok(());
+        }
+        let Some(message) = callback.get("message") else {
+            return Ok(());
+        };
+        let query_id = callback["id"].as_str().unwrap_or_default().to_owned();
+        let Some(data) = callback.get("data").and_then(Value::as_str) else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        let Some((card_id, choice)) = parse_ask(data) else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let read = engine.clone();
+        let card_id_owned = card_id.to_owned();
+        let card = tokio::task::spawn_blocking(move || read.card(&card_id_owned))
+            .await
+            .map_err(|_| ChannelError::Stopped)?
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+        let Some(card) = card else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        if card.state != "pending" || !matches!(card.subject, CardSubject::Step { .. }) {
+            self.clear_keyboard(message).await;
+            self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                .await;
+            return Ok(());
+        }
+        let option = match choice {
+            AskChoice::Refuse => assistant_engine::cards::REFUSE.to_owned(),
+            AskChoice::Index(index) => match card.options.get(index) {
+                Some(option) => option.clone(),
+                None => {
+                    self.answer_callback(&query_id, None).await;
+                    return Ok(());
+                }
+            },
+        };
+        let outcome = engine
+            .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
+            .await
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+        match outcome {
+            CardAnswered::Answered(_) => {
+                self.answer_callback(&query_id, None).await;
+                self.clear_keyboard(message).await;
+                // The answer requeued the run; drive it now so it does not wait for the next
+                // periodic tick. Best effort: a later drain would do it all the same.
+                let resume = engine.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = resume.drive_event_runs().await {
+                        tracing::warn!(%error, "resuming a run after its Telegram answer failed");
+                    }
+                });
+            }
+            CardAnswered::NotPending(_) => {
+                self.clear_keyboard(message).await;
+                self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                    .await;
+            }
+            CardAnswered::UnknownOption | CardAnswered::Missing => {
+                self.answer_callback(&query_id, None).await;
+            }
+            _ => {
+                self.clear_keyboard(message).await;
+                self.answer_callback(&query_id, None).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Acknowledges a callback so Telegram stops the spinner; best effort, never a failure.
+    async fn answer_callback(&self, query_id: &str, text: Option<&str>) {
+        let mut body = json!({"callback_query_id": query_id});
+        if let Some(text) = text {
+            body["text"] = json!(text);
+        }
+        if let Err(error) = self.call("answerCallbackQuery", &body).await {
+            tracing::warn!(%error, "a callback acknowledgement was not delivered");
+        }
+    }
+
+    /// Removes a question's keyboard once it is settled; best effort, never a failure.
+    async fn clear_keyboard(&self, message: &Value) {
+        let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else {
+            return;
+        };
+        let Some(message_id) = message.get("message_id").and_then(Value::as_i64) else {
+            return;
+        };
+        let body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": {"inline_keyboard": []},
+        });
+        if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
+            tracing::warn!(%error, "an ask card's keyboard was not cleared");
+        }
+    }
+
+    async fn updates(
+        &self,
+        offset: Option<i64>,
+        wait: Duration,
+    ) -> Result<Vec<Value>, ChannelError> {
+        let mut body =
+            json!({"timeout": wait.as_secs(), "allowed_updates": ["message", "callback_query"]});
+        if let Some(offset) = offset {
+            body["offset"] = json!(offset);
+        }
+        match self.call("getUpdates", &body).await? {
+            Value::Array(updates) => Ok(updates),
+            _ => Err(ChannelError::Api("getUpdates returned no list".into())),
+        }
+    }
+
+    /// Sends `text` to `target`, in parts within Telegram's limit.
+    async fn send(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
+        self.send_silent(target, text, false).await
+    }
+
+    /// Sends an automatic message (notification, task result, digest): during quiet hours it
+    /// goes out at once, without sound, and never waited.
+    async fn send_automatic(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
+        self.send_silent(target, text, self.quiet_now()).await
+    }
+
+    async fn send_silent(
+        &self,
+        target: &Target,
+        text: &str,
+        silent: bool,
+    ) -> Result<(), ChannelError> {
+        let text = if text.trim().is_empty() {
+            "(no text answer)"
+        } else {
+            text
+        };
+        let chars: Vec<char> = text.chars().collect();
+        for part in chars.chunks(CHUNK) {
+            let part: String = part.iter().collect();
+            self.send_part(target, &part, silent).await?;
+        }
+        Ok(())
+    }
+
+    /// One `sendMessage`, tried again after the wait the Bot API names when it answers 429
+    /// (the bot sends too fast): [`SEND_ATTEMPTS`] times at most, and not at all when the wait
+    /// is longer than [`MAX_RETRY_WAIT`], where the answer is dropped instead of held.
+    async fn send_part(
+        &self,
+        target: &Target,
+        part: &str,
+        silent: bool,
+    ) -> Result<(), ChannelError> {
+        let mut body = json!({"chat_id": target.chat_id, "text": part});
+        if let Some(topic) = target.topic {
+            body["message_thread_id"] = json!(topic);
+        }
+        if silent {
+            body["disable_notification"] = json!(true);
+        }
+        let mut attempt = 1;
+        loop {
+            match self.call("sendMessage", &body).await {
+                Err(ChannelError::RateLimited(wait))
+                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                }
+                other => return other.map(|_| ()),
+            }
+        }
+    }
+
+    /// One Bot API call; its errors never hold the URL, which holds the token.
+    async fn call(&self, method: &str, body: &Value) -> Result<Value, ChannelError> {
+        let url = format!("{}/bot{}/{method}", self.api, self.token);
+        let response = self
+            .client
+            .post(url)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
+        let status = response.status();
+        let answer: Value = response
+            .json()
+            .await
+            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
+        if answer["ok"] != true {
+            if status.as_u16() == 429 || answer["error_code"] == 429 {
+                let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
+                return Err(ChannelError::RateLimited(Duration::from_secs(wait)));
+            }
+            let description = answer["description"].as_str().unwrap_or("not ok");
+            return Err(ChannelError::Api(format!(
+                "{method}: {}",
+                description.replace(&self.token, "[token]")
+            )));
+        }
+        Ok(answer["result"].clone())
+    }
+
+    fn load(&self) -> Result<State, ChannelError> {
+        let mut state: State = match std::fs::read_to_string(&self.state) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(error) => return Err(ChannelError::State(self.state.clone(), error.to_string())),
+        };
+        if let Some(session) = state.thread.take() {
+            state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
+                persona: Persona::Coordinator.id().to_owned(),
+                session,
+            });
+        }
+        Ok(state)
+    }
+
+    /// A read-only snapshot of the state, under the same lock as [`Inner::update_state`].
+    fn snapshot_state(&self) -> Result<State, ChannelError> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        self.load()
+    }
+
+    /// Reads the state, applies `change` and writes it back, as one step no other turn can
+    /// interleave with.
+    fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.load()?;
+        let result = change(&mut state);
+        let bytes = serde_json::to_vec(&state).expect("the state serializes");
+        crate::persona_editor::write_atomically(&self.state, &bytes)
+            .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
+        Ok(result)
+    }
+}
+
+/// A place's claim on its running turn, released when the turn's job ends, whatever way.
+struct Claim {
+    inner: Arc<Inner>,
+    key: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.inner
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+/// The workflow id a `workflow_failure` incident carries in its evidence (`workflow=<id> ...`)
+/// or data, if any.
+fn incident_workflow(detail: &TaskDetail) -> Option<String> {
+    detail
+        .evidence
+        .iter()
+        .find_map(|entry| {
+            entry.split_whitespace().find_map(|token| {
+                token
+                    .strip_prefix("workflow=")
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .or_else(|| {
+            detail
+                .data
+                .as_ref()
+                .and_then(|data| {
+                    data.get("workflow")
+                        .or_else(|| data.get("workflow_id"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+/// The workflow an unresolved `effect_recovery` incident belongs to: the run named in its
+/// evidence (`run=<id> ...`) read through the engine. A run id may contain colons, so the effect
+/// id is not parsed. Evidence or data naming `workflow=` directly is read as a fallback.
+fn unknown_incident_workflow(
+    engine: &Engine,
+    detail: &TaskDetail,
+) -> Result<Option<String>, ChannelError> {
+    let run = detail.evidence.iter().find_map(|entry| {
+        entry.split_whitespace().find_map(|token| {
+            token
+                .strip_prefix("run=")
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    if let Some(run) = run {
+        return Ok(engine
+            .run(&run)
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?
+            .map(|detail| detail.item.workflow_id));
+    }
+    Ok(incident_workflow(detail))
+}
+
+/// The line announcing that a workflow was disabled after three failures: its id, or the
+/// incident's title with a note that the id is missing, then where to open the incident.
+fn workflow_failure_line(
+    workflow: Option<&str>,
+    title: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let subject = match workflow {
+        Some(workflow) => clip(workflow, 60),
+        None => format!("{} (workflow inconnu)", clip(title, 60)),
+    };
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la fiche dans l'application ({id})"),
+    };
+    format!("{subject} désactivé après trois échecs ; {reference}")
+}
+
+/// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
+/// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
+/// workflows disabled after three failures, a webhook source the owner stopped, each workflow
+/// whose daily cap stopped something on a Paris day, running runs whose claim expired long ago
+/// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
+/// tasks whose last attempt the board started.
+/// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
+/// a result, a description or a block reason. With `web_url` set, a task's line ends at its page
+/// in the web app. A task whose creation asked for its result and ended done with a text answer
+/// becomes a result message of its own instead of a line, whoever started it; an unmarked task
+/// never becomes a result, and a board-started one keeps its line.
+fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
+    let mut found = Alerts::default();
+    let persona_incidents = engine
+        .tasks(&TaskQuery {
+            category: Some("persona_attempt".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in persona_incidents
+        .items
+        .into_iter()
+        .rev()
+        .filter(|task| task.kind == "incident" && task.creator.kind == "watchdog")
+    {
+        let reference = match web_url {
+            Some(base) => task_link(base, &task.id),
+            None => format!("see incident {} in the web app", task.id),
+        };
+        found.results.push(Alert {
+            key: format!("persona-incident:{}", task.id),
+            line: format!(
+                "{}; check outside before relaunching by hand; {reference}.",
+                clip(&task.title, 140)
+            ),
+        });
+    }
+    let page = engine
+        .tasks(&TaskQuery {
+            category: Some("workflow_failure".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in page
+        .items
+        .into_iter()
+        .rev()
+        .filter(|t| t.kind == "incident")
+    {
+        let detail = engine.task(&task.id).map_err(failed)?;
+        let workflow = detail.as_ref().and_then(incident_workflow);
+        found.lines.push(Alert {
+            key: format!("incident:{}", task.id),
+            line: workflow_failure_line(workflow.as_deref(), &task.title, &task.id, web_url),
+        });
+    }
+    let incidents = engine
+        .tasks(&TaskQuery {
+            category: Some("effect_recovery".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in incidents
+        .items
+        .into_iter()
+        .rev()
+        .filter(|t| t.kind == "incident" && !matches!(t.state.as_str(), "done" | "cancelled"))
+    {
+        let Some(detail) = engine.task(&task.id).map_err(failed)? else {
+            continue;
+        };
+        let Some(workflow) = unknown_incident_workflow(engine, &detail)? else {
+            continue;
+        };
+        if let Some(group) = found
+            .unknown
+            .iter_mut()
+            .find(|group| group.workflow == workflow)
+        {
+            group.count = group.count.saturating_add(1);
+        } else {
+            found.unknown.push(UnknownScan {
+                workflow,
+                oldest_incident: task.id.clone(),
+                count: 1,
+            });
+        }
+    }
+    if let Some(source) = engine.webhook_source().map_err(failed)?
+        && source.state == "stopped"
+    {
+        found.lines.push(Alert {
+            key: format!("webhook-stopped:{}", source.generation),
+            line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
+                .to_owned(),
+        });
+    }
+    for hit in engine.cap_hits().map_err(failed)? {
+        found.lines.push(Alert {
+            key: format!("cap:{}:{}", hit.workflow_id, hit.day),
+            line: format!(
+                "{} : plafond de {} exécutions par jour atteint ; les suivantes sont ignorées jusqu'à minuit",
+                clip(&hit.workflow_id, 60),
+                hit.runs_per_day
+            ),
+        });
+    }
+    for run in engine.stalled_runs().map_err(failed)? {
+        let since = run
+            .claim_expiry
+            .unwrap_or_else(|| i64::try_from(unix_now()).unwrap_or(0) * 1000);
+        found.lines.push(Alert {
+            key: format!("stalled:{}", run.id),
+            line: format!(
+                "{} : une exécution n'avance plus depuis {}",
+                clip(&run.workflow_id, 60),
+                paris_minute_of_ms(since)
+            ),
+        });
+    }
+    let tasks = engine.terminal_notice_tasks(ALERT_SCAN).map_err(failed)?;
+    for (task, generation) in tasks.into_iter().rev() {
+        let persona = task
+            .assignee
+            .id
+            .as_deref()
+            .unwrap_or(task.assignee.kind.as_str());
+        let board_started = task.board_start.is_some();
+        if task.result_request && task.state == "done" {
+            let answer = engine
+                .task(&task.id)
+                .map_err(failed)?
+                .and_then(|detail| detail.result)
+                .and_then(|result| {
+                    result
+                        .get("answer")
+                        .and_then(|answer| answer.as_str().map(str::to_owned))
+                })
+                .filter(|answer| !answer.trim().is_empty());
+            if let Some(answer) = answer {
+                found.results.push(Alert {
+                    key: format!("task-result:{}:{}", task.id, generation),
+                    line: result_message(persona, &task.title, &answer, &task.id, web_url),
+                });
+                continue;
+            }
+        }
+        if board_started {
+            if matches!(task.state.as_str(), "failure" | "cancelled")
+                && engine
+                    .task(&task.id)
+                    .map_err(failed)?
+                    .is_some_and(|detail| {
+                        let marker = format!("attempt:{generation}:outcome_unknown:");
+                        detail
+                            .evidence
+                            .iter()
+                            .any(|entry| entry.starts_with(&marker))
+                    })
+            {
+                continue;
+            }
+            found.lines.push(Alert {
+                key: format!("task-end:{}:{}", task.id, generation),
+                line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
+            });
+        }
+    }
+    Ok(found)
+}
+
+struct DigestBuilt {
+    message: String,
+    tasks: BTreeMap<String, DigestTaskMark>,
+    workflows: BTreeMap<String, String>,
+}
+
+struct DigestPrevious {
+    has_snapshot: bool,
+    tasks: BTreeMap<String, DigestTaskMark>,
+    workflows: BTreeMap<String, String>,
+    episodes: Vec<Episode>,
+    unknown: Vec<UnknownIncidentGroup>,
+}
+
+/// Reads the engine data one digest summarizes and builds its message, plus the task and workflow
+/// snapshots the next digest compares against.
+fn build_digest(
+    engine: &Engine,
+    previous: &DigestPrevious,
+    web_url: Option<&str>,
+    day: &str,
+    now_secs: u64,
+) -> Result<DigestBuilt, ChannelError> {
+    let has_snapshot = previous.has_snapshot;
+    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
+    let mut tasks = all_tasks(engine).map_err(&failed)?;
+    tasks.reverse();
+    let mut task_marks = BTreeMap::new();
+    let mut done = Vec::new();
+    let mut blocked = Vec::new();
+    let mut automatic = 0usize;
+    for task in tasks {
+        let mark = DigestTaskMark {
+            state: task.state.clone(),
+            revision: task.revision,
+            board_start: task.board_start,
+        };
+        let previous_task = previous.tasks.get(&task.id);
+        let changed = previous_task != Some(&mark);
+        if has_snapshot && task.kind == "task" {
+            if changed {
+                match task.state.as_str() {
+                    "done" => done.push(task.title.clone()),
+                    "blocked" => {
+                        let persona = task
+                            .assignee
+                            .id
+                            .clone()
+                            .unwrap_or_else(|| task.assignee.kind.clone());
+                        blocked.push((task.title.clone(), persona));
+                    }
+                    _ => {}
+                }
+            }
+            if task.board_start.is_some()
+                && previous_task.and_then(|mark| mark.board_start) != task.board_start
+            {
+                automatic += 1;
+            }
+        }
+        task_marks.insert(task.id, mark);
+    }
+    let pending: Vec<String> = if has_snapshot {
+        let mut pending_cards = all_pending_cards(engine).map_err(&failed)?;
+        pending_cards.reverse();
+        pending_cards.iter().map(card_digest_title).collect()
+    } else {
+        Vec::new()
+    };
+    let mut workflows = all_workflows(engine).map_err(&failed)?;
+    workflows.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut workflow_marks = BTreeMap::new();
+    let mut disabled = Vec::new();
+    for workflow in workflows {
+        let state = workflow.state;
+        if has_snapshot
+            && matches!(state.as_str(), "disabled" | "invalid")
+            && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
+        {
+            disabled.push(workflow.id.clone());
+        }
+        workflow_marks.insert(workflow.id, state);
+    }
+    let mut problems = Vec::new();
+    if has_snapshot {
+        if previous.episodes.is_empty() {
+            for episode in open_episodes(engine, now_secs)? {
+                problems.push(episode_line(&episode));
+            }
+        } else {
+            for episode in &previous.episodes {
+                problems.push(episode_line(episode));
+            }
+        }
+        for group in &previous.unknown {
+            problems.push(unknown_line(group, None));
+        }
+        for run in engine.stalled_runs().map_err(&failed)? {
+            let since = run
+                .claim_expiry
+                .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
+            problems.push(stalled_run_line(&run.workflow_id, since));
+        }
+        for workflow in &disabled {
+            problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
+        }
+    }
+    let message = render_digest(
+        day, &done, &blocked, &pending, &problems, automatic, web_url,
+    );
+    Ok(DigestBuilt {
+        message,
+        tasks: task_marks,
+        workflows: workflow_marks,
+    })
+}
+
+fn render_digest(
+    day: &str,
+    done: &[String],
+    blocked: &[(String, String)],
+    pending: &[String],
+    problems: &[String],
+    automatic: usize,
+    web_url: Option<&str>,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if !done.is_empty() {
+        let mut section = format!("Terminé : {}", done.len());
+        for title in done.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
+        }
+        if done.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", done.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !blocked.is_empty() {
+        let mut section = format!("Bloqué : {}", blocked.len());
+        for (title, persona) in blocked.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!(
+                "\n- {} ({})",
+                clip(title, DIGEST_TITLE_CHARS),
+                clip(persona, DIGEST_TITLE_CHARS)
+            ));
+        }
+        if blocked.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", blocked.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !pending.is_empty() {
+        let mut section = format!("En attente de votre décision : {}", pending.len());
+        for title in pending.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
+        }
+        if pending.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", pending.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if !problems.is_empty() {
+        let mut section = "Problèmes :".to_owned();
+        for line in problems.iter().take(DIGEST_TITLES) {
+            section.push_str(&format!("\n- {line}"));
+        }
+        if problems.len() > DIGEST_TITLES {
+            section.push_str(&format!("\n… et {} autres", problems.len() - DIGEST_TITLES));
+        }
+        sections.push(section);
+    }
+    if automatic > 0 {
+        sections.push(format!("Tâches automatiques lancées : {automatic}"));
+    }
+    let tail = web_url.map(|url| format!("\n\n{url}")).unwrap_or_default();
+    let tail_chars = tail.chars().count();
+    let mut message = format!("Résumé du {day}");
+    if sections.is_empty() {
+        message.push_str("\n\nRien à signaler depuis hier.");
+    } else {
+        for section in sections {
+            let addition = format!("\n\n{section}");
+            if message.chars().count() + addition.chars().count() + tail_chars <= DIGEST_MAX_CHARS {
+                message.push_str(&addition);
+            } else {
+                let used = message.chars().count() + tail_chars;
+                let available = DIGEST_MAX_CHARS.saturating_sub(used);
+                if available >= 3 {
+                    let content = available - 3;
+                    message.push_str("\n\n");
+                    if content > 0 {
+                        message.extend(section.chars().take(content));
+                    }
+                    message.push('…');
+                }
+                break;
+            }
+        }
+    }
+    message.push_str(&tail);
+    message
+}
+
+fn card_digest_title(card: &CardItem) -> String {
+    match &card.subject {
+        CardSubject::Step {
+            node_id, iteration, ..
+        } if *iteration == 0 => node_id.clone(),
+        CardSubject::Step {
+            node_id, iteration, ..
+        } => format!("{node_id} (itération {iteration})"),
+        CardSubject::Change { change_id } => card
+            .change
+            .as_ref()
+            .map(|change| change.target_id.clone())
+            .unwrap_or_else(|| change_id.clone()),
+    }
+}
+
+fn all_tasks(engine: &Engine) -> Result<Vec<TaskItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.tasks(&TaskQuery {
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+            ..TaskQuery::default()
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+fn all_pending_cards(engine: &Engine) -> Result<Vec<CardItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.cards(&CardQuery {
+            state: Some("pending".into()),
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine::EngineError> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine.workflows(&WorkflowQuery {
+            cursor: cursor.clone(),
+            limit: Some(MAX_LIMIT),
+        })?;
+        items.extend(page.items);
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
+/// The open failure episodes of the engine's finished runs, when the notification state does not
+/// carry them (for example before its first sweep).
+fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
+    let mut episodes = Vec::new();
+    let mut recoveries = Vec::new();
+    let mut after = None;
+    loop {
+        let batch = engine
+            .finished_runs_after(after, FINISHED_BATCH)
+            .map_err(&failed)?;
+        let count = batch.len();
+        if let Some(last) = batch.last() {
+            after = Some(last.finished_sequence);
+        }
+        apply_finished_runs(&batch, &mut episodes, &mut recoveries, now);
+        if count < FINISHED_BATCH as usize {
+            break;
+        }
+    }
+    Ok(episodes)
+}
+
+fn stalled_run_line(workflow: &str, since_ms: i64) -> String {
+    format!(
+        "{} : une exécution n'avance plus depuis {}",
+        clip(workflow, 60),
+        paris_minute_of_ms(since_ms)
+    )
+}
+
+/// The Paris day (`YYYY-MM-DD`) and minute of the day at `now`.
+fn paris_day_and_minute(now: SystemTime) -> (String, u32) {
+    let local =
+        to_local(OffsetDateTime::from(now), &PARIS).unwrap_or_else(|_| OffsetDateTime::from(now));
+    let day = format!(
+        "{:04}-{:02}-{:02}",
+        local.year(),
+        u8::from(local.month()),
+        local.day()
+    );
+    let minute = u32::from(local.hour()) * 60 + u32::from(local.minute());
+    (day, minute)
+}
+
+fn hh_mm_minutes(text: &str) -> Option<u32> {
+    let (hour, minute) = text.split_once(':')?;
+    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The web app's address for task `id`, its id percent-encoded as the app's own links do.
+fn task_link(base: &str, id: &str) -> String {
+    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
+}
+
+/// The line announcing a board-started task that ended: the persona, the title and the state,
+/// then where to open it — its page in the web app when `web_url` is set, the generic hint
+/// otherwise.
+fn task_end_line(
+    persona: &str,
+    title: &str,
+    state: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let head = format!("{persona} finished: {} ({state})", clip(title, 80));
+    match web_url {
+        Some(base) => format!("{head}; {}", task_link(base, id)),
+        None => format!("{head}; see the task in the web app."),
+    }
+}
+
+/// A task's answer as its result message shows it: control characters except line breaks
+/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
+fn result_answer(answer: &str) -> String {
+    let cleaned: String = answer
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}{RESULT_SUFFIX}")
+    } else {
+        head
+    }
+}
+
+/// The message carrying a board-started task's result: who finished what, its answer, then the
+/// reference to its page in the web app.
+fn result_message(
+    persona: &str,
+    title: &str,
+    answer: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la fiche dans l'application ({id})"),
+    };
+    format!(
+        "{persona} — {}\n\n{}\n\n{reference}",
+        clip(title, 80),
+        result_answer(answer)
+    )
+}
+
+/// `text` without control characters, cut to `max` characters.
+fn clip(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Every finished run after `cursor`, oldest finish first, read in engine batches of
+/// [`FINISHED_BATCH`] until a short batch ends the read.
+fn finished_runs_after(
+    engine: &Engine,
+    cursor: Option<i64>,
+) -> Result<Vec<FinishedRun>, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
+    let mut runs = Vec::new();
+    let mut after = cursor;
+    loop {
+        let batch = engine
+            .finished_runs_after(after, FINISHED_BATCH)
+            .map_err(failed)?;
+        let count = batch.len();
+        if let Some(last) = batch.last() {
+            after = Some(last.finished_sequence);
+        }
+        runs.extend(batch);
+        if count < FINISHED_BATCH as usize {
+            return Ok(runs);
+        }
+    }
+}
+
+/// Applies finished `runs`, in finish order, to the open `episodes` and pending `recoveries`: a
+/// failed or timed-out run opens or extends its (workflow, cause) episode, with `timeout` for a
+/// timed-out run; a succeeded run closes every episode of its workflow and adds one recovery
+/// line from the earliest of them; any other terminal state changes nothing. `now` stands in for
+/// a run with no finish time.
+fn apply_finished_runs(
+    runs: &[FinishedRun],
+    episodes: &mut Vec<Episode>,
+    recoveries: &mut Vec<Recovery>,
+    now: u64,
+) {
+    for run in runs {
+        match run.state.as_str() {
+            "failed" | "timed_out" => {
+                let cause = if run.state == "timed_out" {
+                    "timeout".to_owned()
+                } else {
+                    run.failure_cause
+                        .clone()
+                        .unwrap_or_else(|| "failure".to_owned())
+                };
+                let since = run
+                    .finished_at
+                    .as_deref()
+                    .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+                    .and_then(|instant| u64::try_from(instant.unix_timestamp()).ok())
+                    .unwrap_or(now);
+                if let Some(episode) = episodes
+                    .iter_mut()
+                    .find(|episode| episode.workflow == run.workflow_id && episode.cause == cause)
+                {
+                    episode.count = episode.count.saturating_add(1);
+                } else {
+                    episodes.push(Episode {
+                        workflow: run.workflow_id.clone(),
+                        cause,
+                        since,
+                        count: 1,
+                        announced_at: None,
+                        announced_count: 0,
+                    });
+                }
+            }
+            "succeeded" => {
+                let mut earliest: Option<u64> = None;
+                episodes.retain(|episode| {
+                    if episode.workflow == run.workflow_id {
+                        earliest = Some(earliest.map_or(episode.since, |e| e.min(episode.since)));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if let Some(since) = earliest {
+                    recoveries.push(Recovery {
+                        workflow: run.workflow_id.clone(),
+                        since,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `HH:MM` in Europe/Paris at `seconds` since the Unix epoch.
+fn paris_minute(seconds: u64) -> String {
+    let Ok(seconds) = i64::try_from(seconds) else {
+        return "--:--".to_owned();
+    };
+    let Ok(instant) = OffsetDateTime::from_unix_timestamp(seconds) else {
+        return "--:--".to_owned();
+    };
+    let local = to_local(instant, &PARIS).unwrap_or(instant);
+    format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// `HH:MM` in Europe/Paris at `ms` milliseconds since the Unix epoch.
+fn paris_minute_of_ms(ms: i64) -> String {
+    let seconds = u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
+    paris_minute(seconds)
+}
+
+/// The French name of an episode's cause.
+fn cause_french(cause: &str) -> &'static str {
+    match cause {
+        "outside_service_unavailable" => "service extérieur indisponible",
+        "timeout" => "délai dépassé",
+        _ => "échec",
+    }
+}
+
+fn opening_key(episode: &Episode) -> String {
+    format!(
+        "episode:{}:{}:{}",
+        episode.workflow, episode.cause, episode.since
+    )
+}
+
+fn reminder_key(episode: &Episode) -> String {
+    format!(
+        "episode:{}:{}:{}:{}",
+        episode.workflow, episode.cause, episode.since, episode.announced_count
+    )
+}
+
+fn recovery_key(recovery: &Recovery) -> String {
+    format!("recovered:{}:{}", recovery.workflow, recovery.since)
+}
+
+/// The opening or reminder line of an episode: the workflow, its count, the Paris minute of the
+/// first failure and its cause in French.
+fn episode_line(episode: &Episode) -> String {
+    format!(
+        "{} : {} exécution(s) en échec depuis {} ({})",
+        clip(&episode.workflow, 60),
+        episode.count,
+        paris_minute(episode.since),
+        cause_french(&episode.cause)
+    )
+}
+
+/// The line saying a workflow works again.
+fn recovery_line(recovery: &Recovery) -> String {
+    format!("{} fonctionne de nouveau", clip(&recovery.workflow, 60))
+}
+
+fn unknown_key(group: &UnknownIncidentGroup) -> String {
+    format!("unknown:{}:{}", group.workflow, group.oldest_incident)
+}
+
+fn unknown_reminder_key(group: &UnknownIncidentGroup) -> String {
+    format!(
+        "unknown:{}:{}:{}",
+        group.workflow, group.oldest_incident, group.announced_count
+    )
+}
+
+/// The opening or reminder line of a workflow with unresolved unknown-outcome tool calls: the
+/// workflow, the count, the Paris minute the group was first seen, then the oldest incident's
+/// page when `web_url` is set or the hint to check the app.
+fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>) -> String {
+    let head = format!(
+        "{} : {} appel(s) d'outil à l'issue inconnue depuis {}",
+        clip(&group.workflow, 60),
+        group.count,
+        paris_minute(group.since)
+    );
+    match web_url {
+        Some(base) => format!("{head} ; {}", task_link(base, &group.oldest_incident)),
+        None => format!("{head} ; à vérifier dans l'application"),
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn update_id(update: &Value) -> Option<i64> {
+    update.get("update_id")?.as_i64()
+}
+
+/// Whether `text` is the `/new` command, alone or addressed to the bot.
+fn is_new(text: &str) -> bool {
+    let command = text.split_whitespace().next().unwrap_or_default();
+    command == "/new" || command.starts_with("/new@")
+}
+
+/// The pending cards of `ask` steps, oldest deadline first, urgent first.
+fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
+    let page = engine
+        .cards(&CardQuery {
+            state: Some("pending".into()),
+            ..CardQuery::default()
+        })
+        .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+    let mut cards: Vec<CardItem> = page
+        .items
+        .into_iter()
+        .filter(|card| matches!(card.subject, CardSubject::Step { .. }))
+        .collect();
+    cards.sort_by(|a, b| {
+        b.urgent
+            .cmp(&a.urgent)
+            .then_with(|| a.expires_at.cmp(&b.expires_at))
+    });
+    Ok(cards)
+}
+
+/// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
+/// to one Telegram message. The choices live in the buttons, never in the text.
+fn format_ask(card: &CardItem) -> String {
+    let mut parts = Vec::new();
+    match &card.subject {
+        CardSubject::Step {
+            node_id,
+            iteration: 0,
+            ..
+        } => parts.push(format!(
+            "Une exécution attend votre choix (étape {}).",
+            clip(node_id, 60)
+        )),
+        CardSubject::Step {
+            node_id, iteration, ..
+        } => parts.push(format!(
+            "Une exécution attend votre choix (étape {}, itération {}).",
+            clip(node_id, 60),
+            iteration
+        )),
+        CardSubject::Change { .. } => parts.push("Une exécution attend votre choix.".to_owned()),
+    }
+    if card.urgent {
+        parts.push("Urgent.".to_owned());
+    }
+    let context = match card.request.get("context") {
+        Some(value) => format_context(value),
+        None => "(aucun contexte)".to_owned(),
+    };
+    parts.push(context);
+    parts.push(format!(
+        "Répondez avant {}. Choisissez un bouton.",
+        deadline_text(&card.expires_at)
+    ));
+    bound(&parts.join("\n"), CHUNK)
+}
+
+/// The context as readable JSON, bounded to leave room for the rest of the message.
+fn format_context(value: &Value) -> String {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    bound(&pretty, ASK_CONTEXT_BUDGET)
+}
+
+/// `YYYY-MM-DDTHH:MM` from an RFC 3339 instant, shown as UTC.
+fn deadline_text(iso: &str) -> String {
+    let minute = iso.chars().take(16).collect::<String>();
+    let minute = if minute.is_empty() {
+        iso.to_owned()
+    } else {
+        minute
+    };
+    format!("{minute} UTC")
+}
+
+/// One button per option, then the refusal; `callback_data` is short, so it never approaches
+/// Telegram's 64-byte bound even for a card id and an index.
+fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
+    let mut rows: Vec<Vec<Value>> = card
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            vec![json!({
+                "text": button_text(option),
+                "callback_data": format!("ask:{}:{index}", card.id),
+            })]
+        })
+        .collect();
+    rows.push(vec![json!({
+        "text": "Refuser",
+        "callback_data": format!("ask:{}:r", card.id),
+    })]);
+    rows
+}
+
+/// A button's label, short and never blank: an option is one glance, not a sentence.
+fn button_text(text: &str) -> String {
+    let mut text = clip(text, 40);
+    if text.trim().is_empty() {
+        text = "…".to_owned();
+    }
+    text
+}
+
+/// One option's index in the card's options, or the refusal.
+enum AskChoice {
+    Index(usize),
+    Refuse,
+}
+
+/// `ask:<card_id>:<choice>`: the card's id, then the option's index or `r` for the refusal. The
+/// card id is `card-<16 hex>` and holds no `:`, so this parses unambiguously and stays under
+/// 64 bytes.
+fn parse_ask(data: &str) -> Option<(&str, AskChoice)> {
+    let rest = data.strip_prefix("ask:")?;
+    let (card_id, choice) = rest.rsplit_once(':')?;
+    if card_id.is_empty() || choice.is_empty() {
+        return None;
+    }
+    let choice = if choice == "r" {
+        AskChoice::Refuse
+    } else {
+        AskChoice::Index(choice.parse::<usize>().ok()?)
+    };
+    Some((card_id, choice))
+}
+
+/// `text` cut to `max` characters, with a marker when it is cut.
+fn bound(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        text.to_owned()
+    } else {
+        let mut cut: String = chars[..max].iter().collect();
+        cut.push('…');
+        cut
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), text).unwrap();
+        config(dir.path())
+    }
+
+    #[test]
+    fn the_first_versions_file_still_opts_in_with_notifications_off() {
+        let config = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.private_chat, Some(7));
+        assert_eq!(config.forum, None);
+        assert_eq!(config.notify, NotifyConfig::default());
+        assert!(!config.notify.enabled);
+    }
+
+    #[test]
+    fn quiet_hours_and_digest_default_and_are_validated() {
+        let config = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.quiet_start, "22:00");
+        assert_eq!(config.quiet_end, "08:00");
+        assert_eq!(config.digest_at.as_deref(), Some("08:00"));
+        let configured = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30",
+                "quiet_end": "07:15", "digest_at": null}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(configured.quiet_start, "21:30");
+        assert_eq!(configured.quiet_end, "07:15");
+        assert_eq!(configured.digest_at, None);
+        for (bad, field) in [
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "25:00"}"#,
+                "quiet_start",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30", "quiet_end": "21:30"}"#,
+                "quiet_end",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "8:00"}"#,
+                "digest_at",
+            ),
+            (
+                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "24:00"}"#,
+                "digest_at",
+            ),
+        ] {
+            let error = written(bad).unwrap_err();
+            assert!(error.contains(field), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_forum_names_its_topics_and_notifications_are_opt_in() {
+        let config = written(
+            r#"{"owner_user_id": 7, "forum": {"chat_id": -1005, "topics": {"3": "budget"}},
+                "notify": {"max_per_hour": 2}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.private_chat, None);
+        let forum = config.forum.unwrap();
+        assert_eq!(forum.chat_id, -1005);
+        assert_eq!(forum.topics, BTreeMap::from([(3, "budget".to_owned())]));
+        assert_eq!(
+            config.notify,
+            NotifyConfig {
+                enabled: false,
+                max_per_hour: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_with_the_removed_notify_results_switch_is_refused_naming_it() {
+        let error = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": true}}"#,
+        )
+        .unwrap_err();
+        assert!(error.contains("notify.results"), "{error}");
+        assert!(error.contains("send_result"), "{error}");
+        let off = written(
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": false}}"#,
+        )
+        .unwrap_err();
+        assert!(off.contains("notify.results"), "{off}");
+    }
+
+    #[test]
+    fn a_web_url_is_an_http_or_https_address_without_query_or_fragment() {
+        for (given, expected) in [
+            ("https://assistant.example/", "https://assistant.example"),
+            ("https://assistant.example", "https://assistant.example"),
+            (
+                "http://127.0.0.1:8711/assistant/",
+                "http://127.0.0.1:8711/assistant",
+            ),
+        ] {
+            let config = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{given}"}}"#
+            ))
+            .unwrap()
+            .unwrap();
+            assert_eq!(config.web_url.as_deref(), Some(expected), "{given}");
+        }
+        for bad in ["ftp://x", "https://x/?a=1", "https://x/#f", "not a url", ""] {
+            let error = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{bad}"}}"#
+            ))
+            .unwrap_err();
+            assert!(error.contains("web_url"), "{bad}: {error}");
+        }
+        let absent = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(absent.web_url, None);
+    }
+
+    #[test]
+    fn a_finished_task_line_ends_at_the_web_task_page_when_configured() {
+        let id = "tâche/1 a-_.!~*'()";
+        let line = task_end_line(
+            "budget",
+            "Pay the invoice",
+            "done",
+            id,
+            Some("https://assistant.example"),
+        );
+        assert!(
+            line.ends_with("https://assistant.example/#taches/t%C3%A2che%2F1%20a-_.!~*'()"),
+            "{line}"
+        );
+        assert!(
+            line.starts_with("budget finished: Pay the invoice (done); "),
+            "{line}"
+        );
+        let unchanged = task_end_line("budget", "Pay the invoice", "done", "task-1", None);
+        assert_eq!(
+            unchanged,
+            "budget finished: Pay the invoice (done); see the task in the web app."
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_work_is_refused_without_echoing_what_it_held() {
+        for bad in [
+            r#"{"owner_user_id": 7}"#,
+            r#"{"owner_user_id": 7, "chat_id": 8}"#,
+            r#"{"owner_user_id": 7, "forum": {"chat_id": 5}}"#,
+            r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"1": "ops"}}}"#,
+            r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"x": "ops"}}}"#,
+            r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"3": " "}}}"#,
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "max_per_hour": 0}}"#,
+            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"max_per_hour": 61}}"#,
+            r#"{"owner_user_id": 7, "chat_id": 7, "token": "123:secret"}"#,
+            r#"{"owner_user_id": "123:secret", "chat_id": 7}"#,
+        ] {
+            let error = written(bad).unwrap_err();
+            assert!(!error.contains("secret"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_state_of_the_first_version_moves_its_thread_to_the_private_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        std::fs::write(&path, r#"{"offset": 4, "thread": "ses_old"}"#).unwrap();
+        let inner = Inner {
+            config: TelegramConfig {
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+                web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: String::new(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state: path,
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
+        };
+        let state = inner.load().unwrap();
+        assert_eq!(state.offset, Some(4));
+        let thread = &state.threads[PRIVATE];
+        assert_eq!(
+            (thread.persona.as_str(), thread.session.as_str()),
+            ("coordinator", "ses_old")
+        );
+        inner.update_state(|_| ()).unwrap();
+        let after = std::fs::read_to_string(&inner.state).unwrap();
+        assert!(!after.contains("\"thread\":\"ses_old\""), "{after}");
+    }
+
+    #[test]
+    fn an_alert_line_holds_no_control_characters_and_is_bounded() {
+        let long = format!("wf\n{}", "x".repeat(200));
+        let line = clip(&long, 60);
+        assert_eq!(line.chars().count(), 60);
+        assert!(!line.contains('\n'));
+    }
+
+    fn ask_card() -> CardItem {
+        serde_json::from_value(json!({
+            "id": "card-0123456789abcdef",
+            "state": "pending",
+            "subject": {"kind": "step", "run_id": "run-1", "node_id": "which", "iteration": 0},
+            "request": {
+                "context": {"montant": 42, "fournisseur": "EDF"},
+                "options": ["Choisir cette facture", "Ignorer"],
+                "urgent": true
+            },
+            "options": ["Choisir cette facture", "Ignorer"],
+            "urgent": true,
+            "binding": "b".repeat(64),
+            "created_at": "2026-12-16T09:00:00Z",
+            "expires_at": "2026-12-16T10:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
+        let card = ask_card();
+        let text = format_ask(&card);
+        assert!(text.contains("étape which"), "{text}");
+        assert!(text.contains("Urgent."), "{text}");
+        assert!(text.contains("\"montant\": 42"), "{text}");
+        assert!(text.contains("2026-12-16T10:00 UTC"), "{text}");
+        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+
+        let keyboard = ask_keyboard(&card);
+        assert_eq!(keyboard.len(), 3);
+        for button in keyboard.iter().flatten() {
+            let data = button["callback_data"].as_str().unwrap();
+            assert!(data.len() <= 64, "{data}");
+        }
+        assert_eq!(
+            keyboard[0][0]["callback_data"],
+            format!("ask:{}:0", card.id)
+        );
+        assert_eq!(
+            keyboard[1][0]["callback_data"],
+            format!("ask:{}:1", card.id)
+        );
+        assert_eq!(
+            keyboard[2][0]["callback_data"],
+            format!("ask:{}:r", card.id)
+        );
+        assert!(matches!(
+            parse_ask(&format!("ask:{}:1", card.id)),
+            Some((id, AskChoice::Index(1))) if id == card.id
+        ));
+        assert!(matches!(
+            parse_ask(&format!("ask:{}:r", card.id)),
+            Some((id, AskChoice::Refuse)) if id == card.id
+        ));
+        for bad in [
+            "approve",
+            "ask::1",
+            "ask:card-0123456789abcdef:9x",
+            "ask:card-0123456789abcdef",
+            "other:card-0123456789abcdef:0",
+        ] {
+            assert!(parse_ask(bad).is_none(), "{bad}");
+        }
+        assert_eq!(button_text(&"y".repeat(80)).chars().count(), 40);
+    }
+
+    #[test]
+    fn ask_context_is_bounded_in_the_message() {
+        let mut card = ask_card();
+        card.request["context"] = json!("x".repeat(9000));
+        let text = format_ask(&card);
+        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+        assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
+    }
+
+    #[test]
+    fn only_the_owners_callbacks_in_an_expected_chat_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = Inner {
+            config: TelegramConfig {
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+                web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: String::new(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state: dir.path().join(STATE_FILE),
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
+        };
+        let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
+        assert!(inner.callback_is_owners(&callback(7, 7, false)));
+        assert!(!inner.callback_is_owners(&callback(8, 7, false)));
+        assert!(!inner.callback_is_owners(&callback(7, 8, false)));
+        assert!(!inner.callback_is_owners(&callback(7, 7, true)));
+        assert!(!inner.callback_is_owners(&json!({"from": {"id": 7}})));
+    }
+
+    #[test]
+    fn the_bot_api_override_takes_only_a_loopback_http_address() {
+        assert_eq!(bot_api(None).unwrap(), API);
+        for (given, expected) in [
+            ("http://127.0.0.1:9", "http://127.0.0.1:9"),
+            ("http://[::1]:9/", "http://[::1]:9"),
+        ] {
+            assert_eq!(bot_api(Some(given.to_owned())).unwrap(), expected);
+        }
+        for bad in [
+            "https://api.telegram.org",
+            "http://example.com:9",
+            "http://127.0.0.1.example.com:9",
+            "http://user@127.0.0.1:9",
+            "http://127.0.0.1:9/x",
+            "http://127.0.0.1:9?a=b",
+            "ftp://127.0.0.1:9",
+            "",
+        ] {
+            let error = bot_api(Some(bad.to_owned())).unwrap_err();
+            assert!(error.contains(API_ENV), "{bad}: {error}");
+            assert!(error.contains("loopback http address"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn telegram_reference_and_answer_boundaries() {
+        let base = web_app_url("https://example.org/a/b/").unwrap();
+        assert_eq!(
+            task_link(&base, "a /?#é"),
+            "https://example.org/a/b/#taches/a%20%2F%3F%23%C3%A9"
+        );
+        let text = "é".repeat(1500);
+        assert_eq!(result_answer(&format!("\r\t{text}")), text);
+        assert_eq!(
+            result_answer(&format!("{text}x")),
+            format!("{text}… (suite dans l'application)")
+        );
+        assert_eq!(result_answer("a\nb\u{7f}"), "a\nb");
+        for url in ["https://x/?", "http://x/#", "file:///x", ""] {
+            assert!(web_app_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn telegram_override_never_selects_an_external_origin() {
+        for host in [
+            "localhost",
+            "[::ffff:127.0.0.1]",
+            "127.0.0.1@evil.example",
+            "127.0.0.1.example",
+            "%65vil.example",
+        ] {
+            let url = format!("http://{host}:8123");
+            assert!(bot_api(Some(url.clone())).is_err(), "{url}");
+        }
+        for host in ["127.0.0.1", "[::1]"] {
+            let url = format!("http://{host}:80");
+            assert!(bot_api(Some(url.clone())).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_web_url_is_at_most_200_characters() {
+        let prefix = "https://example.org/";
+        let allowed = format!("{prefix}{}", "a".repeat(200 - prefix.len()));
+        assert_eq!(allowed.chars().count(), 200);
+        assert_eq!(web_app_url(&allowed).unwrap(), allowed);
+        let too_long = format!("{allowed}a");
+        let error = web_app_url(&too_long).unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+        let error = written(&format!(
+            r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{too_long}"}}"#
+        ))
+        .unwrap_err();
+        assert!(error.contains("web_url"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bot_api_override_must_be_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_vec(vec![0xff]);
+        let error = api_override(Some(bad)).unwrap_err();
+        assert!(error.contains(API_ENV), "{error}");
+        assert!(error.contains("loopback http address"), "{error}");
+        assert_eq!(api_override(None).unwrap(), None);
+        let value = api_override(Some("http://127.0.0.1:9".into())).unwrap();
+        assert_eq!(value.as_deref(), Some("http://127.0.0.1:9"));
+    }
+
+    fn test_inner(state: PathBuf) -> Inner {
+        Inner {
+            config: TelegramConfig {
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+                web_url: None,
+                quiet_start: "22:00".into(),
+                quiet_end: "08:00".into(),
+                digest_at: Some("08:00".into()),
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: String::new(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state,
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+            now: Arc::new(SystemTime::now),
+        }
+    }
+
+    #[test]
+    fn an_old_state_file_without_episode_fields_loads_with_empty_episodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE);
+        std::fs::write(
+            &path,
+            r#"{"offset": 4, "notified": ["task-end:t:1"], "notices": [7]}"#,
+        )
+        .unwrap();
+        let inner = test_inner(path);
+        let state = inner.load().unwrap();
+        assert_eq!(state.offset, Some(4));
+        assert_eq!(
+            state.notified.as_deref(),
+            Some(&["task-end:t:1".to_owned()][..])
+        );
+        assert_eq!(state.notices, [7]);
+        assert_eq!(state.finished_cursor, None);
+        assert!(state.episodes.is_empty());
+        assert!(state.recoveries.is_empty());
+        inner.update_state(|state| state.offset = Some(5)).unwrap();
+        let after = inner.load().unwrap();
+        assert_eq!(after.offset, Some(5));
+        assert!(after.episodes.is_empty());
+    }
+
+    fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {
+        Episode {
+            workflow: workflow.to_owned(),
+            cause: cause.to_owned(),
+            since,
+            count,
+            announced_at: None,
+            announced_count: 0,
+        }
+    }
+
+    #[test]
+    fn episode_lines_use_paris_time_and_french_causes() {
+        assert_eq!(paris_minute(1_796_806_800), "10:00");
+        let outside =
+            episode_line_fixture("tri", "outside_service_unavailable", 1_796_806_800, 200);
+        assert_eq!(
+            episode_line(&outside),
+            "tri : 200 exécution(s) en échec depuis 10:00 (service extérieur indisponible)"
+        );
+        assert_eq!(
+            episode_line(&episode_line_fixture("tri", "timeout", 1_796_806_800, 1)),
+            "tri : 1 exécution(s) en échec depuis 10:00 (délai dépassé)"
+        );
+        for cause in ["failure", "invalid_response", "revoked", "anything_else"] {
+            let line = episode_line(&episode_line_fixture("tri", cause, 1_796_806_800, 1));
+            assert!(line.ends_with(" (échec)"), "{cause}: {line}");
+        }
+        assert_eq!(
+            opening_key(&outside),
+            "episode:tri:outside_service_unavailable:1796806800"
+        );
+        let mut announced = outside.clone();
+        announced.announced_at = Some(10);
+        announced.announced_count = 200;
+        assert_eq!(
+            reminder_key(&announced),
+            "episode:tri:outside_service_unavailable:1796806800:200"
+        );
+        let recovery = Recovery {
+            workflow: "tri".into(),
+            since: 1_796_806_800,
+        };
+        assert_eq!(recovery_line(&recovery), "tri fonctionne de nouveau");
+        assert_eq!(recovery_key(&recovery), "recovered:tri:1796806800");
+    }
+
+    fn finished_run(
+        id: &str,
+        workflow: &str,
+        state: &str,
+        cause: Option<&str>,
+        at: &str,
+        sequence: i64,
+    ) -> FinishedRun {
+        FinishedRun {
+            id: id.to_owned(),
+            workflow_id: workflow.to_owned(),
+            state: state.to_owned(),
+            failure_cause: cause.map(str::to_owned),
+            finished_at: Some(at.to_owned()),
+            finished_sequence: sequence,
+        }
+    }
+
+    #[test]
+    fn finished_runs_group_by_workflow_and_cause_and_a_success_closes_them() {
+        let mut episodes = Vec::new();
+        let mut recoveries = Vec::new();
+        apply_finished_runs(
+            &[
+                finished_run(
+                    "r1",
+                    "tri",
+                    "failed",
+                    Some("failure"),
+                    "2026-12-09T09:00:00Z",
+                    1,
+                ),
+                finished_run(
+                    "r2",
+                    "tri",
+                    "failed",
+                    Some("failure"),
+                    "2026-12-09T09:01:00Z",
+                    2,
+                ),
+                finished_run("r3", "tri", "timed_out", None, "2026-12-09T09:02:00Z", 3),
+                finished_run(
+                    "r4",
+                    "autre",
+                    "failed",
+                    Some("outside_service_unavailable"),
+                    "2026-12-09T09:03:00Z",
+                    4,
+                ),
+                finished_run("r5", "tri", "cancelled", None, "2026-12-09T09:04:00Z", 5),
+                finished_run("r6", "tri", "stopped", None, "2026-12-09T09:05:00Z", 6),
+            ],
+            &mut episodes,
+            &mut recoveries,
+            1_000,
+        );
+        assert_eq!(
+            episodes,
+            [
+                Episode {
+                    workflow: "tri".into(),
+                    cause: "failure".into(),
+                    since: 1_796_806_800,
+                    count: 2,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+                Episode {
+                    workflow: "tri".into(),
+                    cause: "timeout".into(),
+                    since: 1_796_806_920,
+                    count: 1,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+                Episode {
+                    workflow: "autre".into(),
+                    cause: "outside_service_unavailable".into(),
+                    since: 1_796_806_980,
+                    count: 1,
+                    announced_at: None,
+                    announced_count: 0,
+                },
+            ]
+        );
+        assert!(recoveries.is_empty());
+        apply_finished_runs(
+            &[finished_run(
+                "r7",
+                "tri",
+                "succeeded",
+                None,
+                "2026-12-09T09:06:00Z",
+                7,
+            )],
+            &mut episodes,
+            &mut recoveries,
+            1_000,
+        );
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].workflow, "autre");
+        assert_eq!(
+            recoveries
+                .iter()
+                .map(|recovery| (recovery.workflow.as_str(), recovery.since))
+                .collect::<Vec<_>>(),
+            [("tri", 1_796_806_800)]
+        );
+    }
+
+    // Given a workflow whose failures opened two cause episodes, then a run that succeeds
+    // When the finished runs are applied in order
+    // Then both episodes close and one recovery line is produced for the workflow
+    #[test]
+    fn a_success_closes_every_cause_with_one_recovery_line() {
+        let mut episodes = Vec::new();
+        let mut recoveries = Vec::new();
+        for i in 1..=401 {
+            let state = match i {
+                400 => "timed_out",
+                401 => "succeeded",
+                _ => "failed",
+            };
+            apply_finished_runs(
+                &[finished_run(
+                    &i.to_string(),
+                    "tri",
+                    state,
+                    Some("outside_service_unavailable"),
+                    "2026-12-09T09:00:00Z",
+                    i,
+                )],
+                &mut episodes,
+                &mut recoveries,
+                0,
+            );
+            if i == 399 {
+                assert_eq!(episodes.len(), 1);
+                assert_eq!(episodes[0].count, 399);
+            }
+        }
+        assert_eq!(
+            recoveries.iter().map(recovery_line).collect::<Vec<_>>(),
+            ["tri fonctionne de nouveau"]
+        );
+    }
+
+    // Given a secret store whose file holds a value of the wrong shape
+    // When the store is listed
+    // Then the error names the file's structure and where parsing stopped, never the value
+    #[test]
+    fn a_secret_store_error_never_carries_what_the_file_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let _key = crate::vault::install_test_key(p);
+        crate::secrets::set(p, "a", "FAKE_SENTINEL_930").unwrap();
+        std::fs::write(
+            crate::secrets::path(p),
+            r#"{"version":1,"secrets":{"a":"FAKE_SENTINEL_930"}}"#,
+        )
+        .unwrap();
+        let error = crate::secrets::list(p).err().unwrap().to_string();
+        assert!(!error.contains("FAKE_SENTINEL_930"), "{error}");
+        assert!(error.contains("line 1"), "{error}");
+        assert!(error.contains("column"), "{error}");
+    }
+
+    // Given telegram.json still naming notify.results, an MCP declaration naming a stored secret
+    //   and a missing one, and a secret store readable by a group
+    // When the config, the MCP scope and the store are read
+    // Then each error names the rule, the missing secret and the file mode, never the value
+    #[cfg(unix)]
+    #[test]
+    fn config_mcp_and_store_permission_errors_never_echo_a_stored_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let _key = crate::vault::install_test_key(p);
+        let file = p.join(CONFIG_FILE);
+        for value in ["null", "false", "true", "1"] {
+            std::fs::write(
+                &file,
+                format!(r#"{{"owner_user_id":7,"chat_id":7,"notify":{{"results":{value}}}}}"#),
+            )
+            .unwrap();
+            let error = config(p).unwrap_err();
+            assert!(error.contains("send_result"), "{value}: {error}");
+        }
+        crate::secrets::set(p, "fake_only", "FAKE_SENTINEL_930").unwrap();
+        std::fs::write(
+            p.join("persona-mcp.json"),
+            r#"{"test":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"{secret:fake_only} {secret:missing}"}}}}"#,
+        )
+        .unwrap();
+        let error = crate::persona_mcp::scope(p, &[], &[])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("missing") && !error.contains("FAKE_SENTINEL_930"),
+            "{error}"
+        );
+        std::fs::set_permissions(
+            crate::secrets::path(p),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        let error = crate::persona_mcp::scope(p, &[], &[])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("640") && !error.contains("FAKE_SENTINEL_930"),
+            "{error}"
+        );
+    }
+
+    // Given sixty problem lines longer than a screenful
+    // When the digest is rendered
+    // Then it fits in one Telegram message
+    #[test]
+    fn a_digest_with_many_problems_fits_in_one_message() {
+        let rows = (0..60)
+            .map(|i| format!("workflow-{i:02}-{} désactivé", "a".repeat(50)))
+            .collect::<Vec<_>>();
+        let message = render_digest("2026-12-20", &[], &[], &[], &rows, 0, None);
+        assert!(
+            message.chars().count() <= CHUNK,
+            "{} chars",
+            message.chars().count()
+        );
+    }
+
+    // Given five problem lines long enough that the section passes the whole-message bound
+    // When the digest is rendered with a web link
+    // Then the message is clipped with an ellipsis inside the bound and still ends with the link
+    #[test]
+    fn a_digest_over_the_whole_message_bound_clips_its_last_section() {
+        let rows: Vec<String> = (0..5).map(|i| format!("{i}-{}", "x".repeat(900))).collect();
+        let message = render_digest(
+            "2026-12-20",
+            &[],
+            &[],
+            &[],
+            &rows,
+            0,
+            Some("https://assistant.example"),
+        );
+        assert_eq!(message.chars().count(), DIGEST_MAX_CHARS);
+        assert!(
+            message.ends_with("\n\nhttps://assistant.example"),
+            "{message}"
+        );
+        assert!(
+            message.contains("…\n\nhttps://assistant.example"),
+            "{message}"
+        );
+    }
+}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { keys, useLedger, useSessionMemory } from "../api/queries";
 import type { ClaimStatus, CriterionStatus, SessionLedger } from "../api/types";
 import type { Chat } from "../session/useChat";
+import { ago } from "../lib/format";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -18,14 +19,7 @@ export function ulidTime(id: string): number | null {
   return ms;
 }
 
-/** `just now`, `2 min ago`, `3 h ago`, `4 d ago`. */
-export function ago(then: number, now = Date.now()): string {
-  const seconds = Math.max(0, Math.round((now - then) / 1000));
-  if (seconds < 60) return "just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h ago`;
-  return `${Math.floor(seconds / 86_400)} d ago`;
-}
+export { ago };
 
 const CRITERION_LABEL: Record<CriterionStatus, string> = { supported: "supported", contradicted: "contradicted", not_checked: "not checked" };
 const CLAIM_LABEL: Record<ClaimStatus, string> = { supported: "supported", contradicted: "contradicted", unverified: "unverified" };

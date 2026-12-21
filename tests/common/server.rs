@@ -534,9 +534,9 @@ pub async fn post_message_ok(base: &str, id: &str, text: &str) {
 /// The command `POST /messages` builds for a plain-text message to the main
 /// agent in session `id`.
 pub fn text_command(id: ulid::Ulid, text: &str) -> Command {
-    withnav::server::routes::build_command(
+    withnav_session_http::request::build_command(
         id,
-        withnav::server::routes::PostMessageRequest {
+        withnav_session_http::request::PostMessageRequest {
             answer: None,
             target_actor_id: "agent:main".to_string(),
             mode: Some("next-turn".to_string()),

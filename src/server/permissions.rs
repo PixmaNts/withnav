@@ -43,7 +43,7 @@ async fn check_validation(
     let location = query.location;
     let hash = query.hash;
     let kind = query.kind;
-    let validation_db = state.config.data_dir.join("withnav.db");
+    let validation_db = state.config().data_dir.join("withnav.db");
     let result = tokio::task::spawn_blocking(move || {
         if !validation_db.exists() {
             return Ok(false);
@@ -96,7 +96,7 @@ async fn list_rules(
         )
             .into_response();
     }
-    let data_dir = state.config.data_dir.clone();
+    let data_dir = state.config().data_dir.clone();
     let filter = RuleFilter {
         include_revoked: query.all,
         scope: if query.global {
@@ -146,7 +146,7 @@ async fn add_rule(State(state): State<AppState>, Json(body): Json<AddRuleBody>) 
         )
             .into_response();
     }
-    let data_dir = state.config.data_dir.clone();
+    let data_dir = state.config().data_dir.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let store = PermissionStore::open(&data_dir).map_err(|e| e.to_string())?;
         store
@@ -173,7 +173,7 @@ async fn add_rule(State(state): State<AppState>, Json(body): Json<AddRuleBody>) 
 }
 
 async fn revoke_rule(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
-    let data_dir = state.config.data_dir.clone();
+    let data_dir = state.config().data_dir.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let store = PermissionStore::open(&data_dir).map_err(|e| e.to_string())?;
         store.revoke(id).map_err(|e| e.to_string())
@@ -205,7 +205,7 @@ async fn list_history(
     State(state): State<AppState>,
     Query(query): Query<HistoryQuery>,
 ) -> Response {
-    let data_dir = state.config.data_dir.clone();
+    let data_dir = state.config().data_dir.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let store = PermissionStore::open(&data_dir).map_err(|e| e.to_string())?;
         store
@@ -233,7 +233,7 @@ async fn list_history(
 /// neither create the database nor migrate its schema. No database, or no validations table
 /// yet, means no validations.
 async fn list_validations(State(state): State<AppState>) -> Response {
-    let database = state.config.data_dir.join("withnav.db");
+    let database = state.config().data_dir.join("withnav.db");
     let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
         if !database.exists() {
             return Ok(Vec::new());
@@ -293,7 +293,7 @@ async fn revoke_validation(
         )
             .into_response();
     }
-    let data_dir = state.config.data_dir.clone();
+    let data_dir = state.config().data_dir.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let store = PermissionStore::open(&data_dir).map_err(|e| e.to_string())?;
         store.revoke_validation(id).map_err(|e| e.to_string())
@@ -307,7 +307,7 @@ async fn revoke_validation(
             if let Some(workspace) = query.workspace {
                 let _ = state.flows.store(workspace);
             }
-            let flows = state.flows.clone();
+            let flows = state.flows().clone();
             let failed = tokio::task::spawn_blocking(move || flows.reload_all())
                 .await
                 .unwrap_or_default();

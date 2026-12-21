@@ -6,6 +6,128 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+First release of **WithNav Assistant**, a self-hosted personal assistant built on nav's harness,
+shipped next to nav as `assistant-0.10.0-<target>.tar.gz` (Linux x86_64 and aarch64, signed with
+minisign). The entries below describe it; nav itself changes only through the shared crates.
+
+### Added
+
+- **WithNav Assistant**: one service (`assistant serve`) with a paired web app, Telegram
+  notifications and personas (Coordinator, Budget, Ops, Shopper) built on nav's harness, each with
+  its own files, tools, MCP servers, memory and conversations.
+- Workflows the owner approves on a card and a durable engine runs: events, clocks and cron,
+  decisions, Kanban tasks, owner questions, sandboxed transforms, calls between workflows,
+  workflows as persona tools, bounded agent steps with granted tools, scheduled waits, and test
+  cases run against a proposal before approval.
+- Safety: rights per approved version, pause and daily caps, journaled effects never re-sent when
+  their outcome is unknown, interrupted persona tasks classified with one incident, an encrypted
+  vault for named secrets, systemd encrypted credentials.
+- Administration: provider presets, model discovery by prefix with new and vanished models,
+  capability sources, model replacement with a preview and undo, a guided first run.
+- Signed self-updates from GitHub releases, installed by a detached helper with rollback.
+
+### Changed
+
+- nav's session harness now lives in its own crate, `crates/withnav-harness`, behind a host
+  composition; nav behaves as before.
+
+Detailed entries, as they landed in `develop`:
+
+### Added
+
+- Administration from the web app: a provider connection can be added, edited, disabled or removed
+  with its own base URL (OmniRoute, OpenRouter, a local server), an optional fallback environment
+  variable, extra headers and timeouts; its key is stored once in the home's private `auth.json` and
+  never returned; a model id is opaque, so a proxy's slashed ids are ordinary; and every role —
+  `default_agent`, `agents.<role>`, `layers.<layer>` including the typed decision model — is
+  assigned only from the models the catalogue enables. The catalogue and the assignments are stored
+  in `engine.db`, materialised into `config/models.json` and `config/config.json` after the
+  runtime's own parser accepts them, and adopted from those files on a home's first start, so a
+  hand-configured home keeps every customisation. A save names the revision it read: a moved
+  revision writes nothing, a document that would break a role or a layer is refused with its
+  diagnostic at the field, and a hand edit to either file is reported rather than silently kept.
+  See ADR 0027.
+
+- A workflow's versions can be read and an earlier one restored: `GET /api/v1/workflows/{id}/versions`
+  lists every stored version (hash, base, active flag, sentence, state of the card that proposed
+  it), and `POST /api/v1/workflows/{id}/rollback` proposes a stored version's content again as the
+  next version. It goes through the same validation, diff card and approval as any modification,
+  so nothing activates before the owner answers; the active version, or one with its exact
+  content, is refused as already active. The workflow screen has a Versions tab with a "Revenir à
+  cette version" button. See ADR 0026.
+
+- An `ask` step pauses a run for one owner decision, answered once on a card: the step evaluates an
+  N0 `context`, offers 1–4 options, and resumes into the chosen option's branch or `on_refused`
+  (an explicit refusal and an expiry both take `on_refused`). A card is created per run, step and
+  loop iteration and is the single source of its outcome, so of two answers only one applies; the
+  run waits without a worker or allowance and is resumed when its card is answered or expires,
+  including across a restart, without a second card. The card is answerable from the web app and,
+  when Telegram is configured, from an inline keyboard (options + Refuser) in the owner's
+  private chat or the forum's General topic; callbacks are owner-only, acknowledged, share the
+  same binding/CAS across surfaces, trigger the run drain, and a stale click changes nothing.
+  See ADR 0025.
+
+- Existing workflows can be modified: proposing a definition with an existing id creates the
+  next version based on its active version, the card shows a line diff from the active version
+  and the MCP rights added or removed, and approval replaces the active version, persona, mode
+  and subscriptions atomically while runs pinned to the old version finish on it. A moved base
+  withdraws the card as stale, and the Coordinator's single-workflow read includes the active
+  definition to edit. See ADR 0024.
+
+- Task steps run on every trigger, not only event kinds with a payload schema: a literal task or a
+  task built from earlier results can be created on a clock, schedule, webhook or owner-done
+  trigger, while reading `event` without a schema stays refused. `find` and `create` expose the
+  task's `revision`, `update` requires the revision it read (a task that moved since fails as
+  `task_revision_changed`), and `create.assignee` accepts `owner` or a served `persona:<id>`
+  literally. See ADR 0023.
+
+- `assistant-n1-worker` runs one N1 transform in its own process against Monty 1.7.0: one JSON
+  task on stdin, one JSON reply on stdout, with the clock and unseeded entropy configured away and
+  each refusal proven by a test. Computation, memory and reply ceilings are enforced by
+  `setrlimit`, Monty's allocator ceiling and a parent wall deadline that kills and reaps the child,
+  so a loop, a crash or a flooded pipe never reaches the caller. The language is Monty's subset,
+  not Python, and there is no OS namespace isolation; the crate's README and ADR 0021 state both
+  limits plainly.
+
+- The `transform` step runs a bounded N1 program in the supervised worker, one process per run:
+  a `program` whose final expression is the result, `arguments` projecting selected data into the
+  worker's `source` (dates and datetimes as ISO-8601 text), a closed `result` of primitive typed
+  fields later steps read, and optional `limits`. The host reaches the worker through a
+  `TransformRunner` port (`assistant` implements it with the worker's supervisor), a missing
+  worker is refused at proposal, the result is checked strictly before any checkpoint, and every
+  failure — a raised program, a breached limit, a crashed worker, an out-of-shape result — ends
+  the run with a stable code visible on the run's path, never by an in-process fallback. See ADR
+  0022.
+
+### Changed
+
+- The workspace's minimum Rust version is 1.98, up from 1.89: the N1 transform worker links
+  Monty 1.7.0, whose parser declares that floor. Everything else keeps building on the stable
+  channel the CI already uses.
+
+- The assistant's Telegram channel serves a forum supergroup: each topic declared in
+  `config/telegram.json` talks to its persona in a conversation of its own, the General topic to
+  the Coordinator, and `/new` closes the conversation of the topic it is sent in. A topic naming a
+  persona the host does not run is refused at start.
+- Optional `notify` setting: the owner's private chat is told, one line per event and within an
+  hourly bound, when a workflow run failed or timed out or an effect's outcome is unknown. Off by
+  default; no message text or data in the lines.
+
+### Changed
+
+- The Telegram channel no longer waits for a turn to end before reading the next messages: a
+  message whose conversation still runs or waits on a permission card is answered with why and
+  what to do in the web app, and a `sendMessage` refused with 429 is retried after the wait the
+  Bot API names, three attempts at most.
+- Workflows can start on a recurring schedule: a `clock.cron@1` subscription with a five-field
+  expression, a zone (`Europe/Paris` or `UTC`) and a catch-up policy (`once`, `all` up to 24
+  occurrences, or `skip`). An occurrence is the event `cron:<workflow>:<version>:<UTC instant>`,
+  so a restart does not replay it, and nothing new is stored: missed occurrences come from the
+  last receipt. Changes of time never skip or repeat an occurrence. The workflow view shows the
+  schedule in plain French, the zone, the next occurrence and the catch-up state.
+
 ## [0.9.0] - 2026-12-08
 
 ### Changed

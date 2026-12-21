@@ -7,8 +7,8 @@ import { Input } from "@/components/ui/input"
 import { Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminGoneModel, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
-import { Banner, ConsumerLinks, EmptyState, type Notify } from "./parts"
-import { MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
+import { Banner, ConsumerLinks, EmptyState, SELECT, type Notify } from "./parts"
+import { API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
 
 /** A group shows this many ids, then the rest on request: a catalogue of hundreds stays readable. */
 export const GROUP_LIMIT = 20
@@ -159,6 +159,16 @@ export function Discover(props: DiscoverProps) {
     if (next !== models) replace(next)
   }
 
+  /** The listing carries no API type, so the owner states it here: a layer only offers the models declared with its own. */
+  const setApi = (at: number, api: ModelDraft["api"]) => {
+    const users = usersOf(models[at].model.trim())
+    if (users.length > 0) {
+      notify({ tone: "bad", text: `Utilisé comme ${API_LABEL[models[at].api]} par ${users.join(", ")} : changez d’abord ces rôles.` })
+      return
+    }
+    replace(models.map((model, index) => (index === at ? { ...model, api } : model)))
+  }
+
   const selectable = (row: Row) => !row.gone && row.announced !== undefined
 
   if (choices.length === 0) {
@@ -286,6 +296,15 @@ export function Discover(props: DiscoverProps) {
                                 {row.gone && <Pill tone={goneUsed ? "bad" : "warn"}>Disparu</Pill>}
                               </label>
                               {row.announced && <span className="pl-6.5 text-meta text-muted-foreground">{announcedLine(row.announced)}</span>}
+                              {at >= 0 && !row.gone && (
+                                <label className="flex flex-wrap items-center gap-2 pl-6.5 text-meta text-muted-foreground">
+                                  Type d’API
+                                  <select aria-label={`Type d’API de ${row.id}`} className={cn(SELECT, "w-auto")} value={models[at].api} disabled={busy}
+                                    onChange={(event) => setApi(at, event.target.value as ModelDraft["api"])}>
+                                    {(Object.keys(API_LABEL) as ModelDraft["api"][]).map((api) => <option key={api} value={api}>{API_LABEL[api]}</option>)}
+                                  </select>
+                                </label>
+                              )}
                               {goneUsed && (
                                 <span className="pl-6.5 text-meta text-destructive">
                                   Disparu — encore utilisé par : <ConsumerLinks entries={gone.used_by} goRoles={goRoles} />.

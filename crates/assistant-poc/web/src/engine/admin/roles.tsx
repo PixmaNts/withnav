@@ -19,6 +19,7 @@ export type RolesProps = {
   replaceLayers: (next: AdminAssignment[]) => void
   replaceDefault: (next: string) => void
   replaceWorkflowDecision: (next: string) => void
+  goModels: () => void
 }
 
 /** One line of a group: what the choice is for, the choice, and what the page has to say about it. */
@@ -36,7 +37,7 @@ function Row({ what, sub, pick, note, bad, ...rest }: { what: ReactNode; sub?: R
   )
 }
 
-export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision }: RolesProps) {
+export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision, goModels }: RolesProps) {
   const available = (model: { enabled: boolean; provider_enabled: boolean }) => model.enabled && model.provider_enabled
   const aliases = state.models.filter(available).map((model) => model.alias)
   // Each layer speaks one wire API; offering only the models that speak it avoids a refused save.
@@ -197,6 +198,10 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
           note={workflowDecision === ""
             ? <span data-workflow-decision-default>Défaut intégré : {state.workflow_decision_default}</span>
             : <>{unavailable(workflowDecision)}</>} />
+        <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground" data-section="admin-decision-help">
+          Seuls les modèles activés dont le type d’API est « Décision » sont proposés ici.{" "}
+          <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline" onClick={goModels}>Choisir le type d’un modèle</button>
+        </p>
         <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground">
           S’applique aux nouvelles versions de workflow dont l’étape <code className="font-mono">decide</code> ne nomme aucun modèle ; les
           versions approuvées gardent le leur.

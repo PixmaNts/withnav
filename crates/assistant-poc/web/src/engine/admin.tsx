@@ -477,6 +477,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             <RolesScreen
               state={state} agents={agents} layers={layers} defaultAgent={defaultAgent} workflowDecision={workflowDecision}
               replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent} replaceWorkflowDecision={editWorkflowDecision}
+              goModels={() => go("models")}
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}

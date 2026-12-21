@@ -727,6 +727,14 @@ describe("Rôles", () => {
     expect([...layer.options].map((option) => option.value)).toEqual([JEV_ALIAS])
   })
 
+  it("says why a model is missing from the decision choices and leads to where its type is set", async () => {
+    await open()
+    const help = document.querySelector("[data-section=admin-decision-help]") as HTMLElement
+    expect(help.textContent).toContain("Seuls les modèles activés dont le type d’API est « Décision » sont proposés ici.")
+    fireEvent.click(within(help).getByRole("button", { name: "Choisir le type d’un modèle" }))
+    expect(screen.getByRole("heading", { level: 1, name: "Modèles" })).toBeTruthy()
+  })
+
   it("saves the roles with the revision read and says the next conversations use them", async () => {
     await open()
     expect(screen.queryByRole("button", { name: "Enregistrer les rôles" })).toBeNull()

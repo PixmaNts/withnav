@@ -6,6 +6,12 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Assistant, Administration: a discovered model's API type can be set where it is selected. Every
+  discovered model was declared as a chat model, so a SystemOne model never appeared among the
+  choices of the decision layer, and the Roles screen did not say why. It now does, with a link.
+
 ## [0.10.1] - 2026-12-21
 
 Dependency updates only: nav, the assistant and the extension behave as before.

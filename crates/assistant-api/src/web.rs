@@ -431,6 +431,7 @@ pub enum CardPreviewOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardPreviewPartialReason {
+    WouldWait,
     Tool,
     Model,
     Persona,

@@ -131,6 +131,8 @@ fn blocked_steps(definition: &Value) -> BTreeMap<String, BlockedStep> {
             BlockedStep::Partial(ReplayPartialReason::Model)
         } else if step.get("transform").is_some() {
             BlockedStep::Partial(ReplayPartialReason::Transform)
+        } else if step.get("schedule").is_some() {
+            BlockedStep::Partial(ReplayPartialReason::WouldWait)
         } else if is_deterministic(step) {
             continue;
         } else {

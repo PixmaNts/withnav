@@ -167,6 +167,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 30,
         sql: include_str!("admin_discovery.sql"),
     },
+    Migration {
+        version: 31,
+        sql: include_str!("run_schedule.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.

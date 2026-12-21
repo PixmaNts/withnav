@@ -201,6 +201,7 @@ fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
                     ReplayPartialReason::Model => CardPreviewPartialReason::Model,
                     ReplayPartialReason::Persona => CardPreviewPartialReason::Persona,
                     ReplayPartialReason::Transform => CardPreviewPartialReason::Transform,
+                    ReplayPartialReason::WouldWait => CardPreviewPartialReason::WouldWait,
                     ReplayPartialReason::Unsupported => CardPreviewPartialReason::Unsupported,
                 },
             },

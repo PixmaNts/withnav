@@ -93,7 +93,9 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool`, `transform` and `seen` (memory across runs) steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (see **Repeat steps for each item** in `workflow-steps`). Other steps — schedule from a step, a general LLM call — are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool`, `transform` and `seen` (memory across runs) steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (see **Repeat steps for each item** in `workflow-steps`). A general LLM call is refused: say so plainly, never approximate it with another action.
+
+Use `{"id":"delay","schedule":{"in_minutes":15}}` to continue the same run in 15 minutes. To start a new run at a time instead, use a clock trigger.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 

@@ -18,6 +18,40 @@ fn document(steps: &str, outputs: &str, subscriptions: &str) -> Vec<u8> {
     format!(r#"{{"lang":1,"kind":"workflow","id":"w","persona":"p","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":{subscriptions},"limits":{{"allowance_s":1}},"outputs":{outputs},"steps":{steps}}}"#).into_bytes()
 }
 #[test]
+fn schedule_accepts_one_bounded_deadline() {
+    let mut ctx = context();
+    ctx.supported_kinds = &["schedule"];
+    let check = |schedule| {
+        validate(
+            &document(
+                &format!(r#"[{{"id":"delay","schedule":{schedule}}}]"#),
+                "{}",
+                "[]",
+            ),
+            &ctx,
+        )
+    };
+    for schedule in [
+        r#"{"in_minutes":1}"#,
+        r#"{"in_minutes":43200}"#,
+        r#"{"at":"'2026-12-22T00:00:00Z'"}"#,
+    ] {
+        let errors = check(schedule);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+    for schedule in [
+        r#"{}"#,
+        r#"{"in_minutes":0}"#,
+        r#"{"in_minutes":43201}"#,
+        r#"{"in_minutes":1.5}"#,
+        r#"{"in_minutes":1,"at":"'2026-12-22T00:00:00Z'"}"#,
+        r#"{"at":"42"}"#,
+    ] {
+        assert!(!check(schedule).is_empty(), "{schedule}");
+    }
+}
+
+#[test]
 fn workflow_call_requires_literal_target_and_expression_arguments() {
     // Given a validator that supports workflow calls.
     let mut ctx = context();

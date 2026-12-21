@@ -81,10 +81,11 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     EXISTS(SELECT 1 FROM run waiting WHERE waiting.workflow_id=r.workflow_id AND waiting.state='waiting'),
     e.source_id
     FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
-    WHERE w.state='enabled' AND r.state='queued' AND r.claim_owner IS NULL
+    WHERE r.state='queued' AND r.claim_owner IS NULL
+    AND ((r.wait_reason='schedule' AND r.cancel_requested<>0) OR (w.state='enabled'
     AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
       WHERE c.workflow_id=r.workflow_id AND (c.paused=1 OR (w.persona_id IS NOT NULL AND
-        NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))
+         NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))))
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
@@ -223,7 +224,7 @@ impl Store {
                 drop(statement);
                 // A run admitted without a position starts at its pinned definition's first step, bound
                 // here under the claim so no worker ever reads a run without one.
-                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3,
+                 let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3, wait_reason=CASE WHEN wait_reason='schedule' THEN NULL ELSE wait_reason END,
                     next_node=COALESCE(next_node,(SELECT json_extract(v.definition,'$.steps[0].id') FROM definition_version v
                       WHERE v.target_kind='workflow' AND v.target_id=run.workflow_id AND v.version=run.definition_version))
                     WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;

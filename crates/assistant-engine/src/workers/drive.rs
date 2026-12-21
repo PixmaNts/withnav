@@ -238,6 +238,12 @@ async fn drain_ids(
     let work = Arc::new(DemoWork(sources));
     loop {
         store
+            .wake_schedules(
+                crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
+                Some(&work.0),
+            )
+            .await?;
+        store
             .wake_workflow_call_parents(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
             .await?;
         let Some(claimed) = store
@@ -1235,7 +1241,65 @@ async fn drive(
                 }
             }
         } else {
-            done = if let Some(call) = located.step.get("call") {
+            done = if let Some(schedule) = located.step.get("schedule") {
+                use crate::store::drive::{ScheduleDeadline, Scheduled};
+                let schedule = schedule.clone();
+                let env = reading.env();
+                let result = store
+                    .schedule_step(
+                        token.clone(),
+                        (at.next_node.clone(), at.iteration),
+                        clock.clone(),
+                        move || {
+                            if let Some(minutes) = schedule["in_minutes"]
+                                .as_i64()
+                                .filter(|n| (1..=43_200).contains(n))
+                            {
+                                return ScheduleDeadline::Relative(minutes * 60_000);
+                            }
+                            let value = evaluate(&schedule["at"], &env);
+                            value
+                                .as_ref()
+                                .and_then(Value::as_str)
+                                .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
+                                .and_then(|instant| {
+                                    i64::try_from(
+                                        -(-instant.unix_timestamp_nanos()).div_euclid(1_000_000),
+                                    )
+                                    .ok()
+                                })
+                                .map_or(ScheduleDeadline::Invalid, ScheduleDeadline::Absolute)
+                        },
+                    )
+                    .await
+                    .map_err(run_error)?;
+                match result {
+                    Scheduled::Ready => Some(StepDone::result(json!({}))),
+                    Scheduled::Parked => return Ok(Driven::Waited),
+                    Scheduled::Lost => return Ok(Driven::Lost),
+                    Scheduled::Cancelled => {
+                        return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
+                            .await;
+                    }
+                    Scheduled::TooFar | Scheduled::Invalid => {
+                        let code = if matches!(result, Scheduled::TooFar) {
+                            "schedule_too_far"
+                        } else {
+                            "schedule_at_invalid"
+                        };
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            code,
+                            json!({}),
+                        )
+                        .await;
+                    }
+                }
+            } else if let Some(call) = located.step.get("call") {
                 use crate::store::calls::CallOutcome;
                 let workflow = call["workflow"].as_str().unwrap_or_default();
                 let env = reading.env();
@@ -2047,7 +2111,12 @@ async fn finish_with_code(
         detail["run_id"]
             .as_str()
             .map(|run| format!("{code}: child workflow run {run}"))
-    } else if detail.get("reason").is_some() || code == "workflow_call_output_mismatch" {
+    } else if detail.get("reason").is_some()
+        || matches!(
+            code,
+            "workflow_call_output_mismatch" | "schedule_too_far" | "schedule_at_invalid"
+        )
+    {
         Some(code.to_owned())
     } else {
         None

@@ -149,11 +149,21 @@ impl Engine {
                 Ok(_) => {}
                 Err(error) => tracing::error!(%error, "driving the runs of persona calls failed"),
             }
-            let wake = self.clock.now() + MAX_EVENT_SLEEP;
+            let now = self.clock.now();
+            let wake = self
+                .store
+                .next_schedule()
+                .ok()
+                .flatten()
+                .and_then(|ms| u64::try_from(ms).ok())
+                .map_or(now + MAX_EVENT_SLEEP, |ms| {
+                    (std::time::UNIX_EPOCH + Duration::from_millis(ms)).min(now + MAX_EVENT_SLEEP)
+                });
             tokio::select! {
                 () = self.clock.wait_until(wake) => {}
                 () = answered => {}
                 () = called => {}
+                () = self.store.schedule_changed.notified() => {}
             }
         }
     }

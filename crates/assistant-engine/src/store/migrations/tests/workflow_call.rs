@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn version_31_preserves_existing_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..30]).unwrap();
+    db.execute_batch("INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled'); INSERT INTO run (id, workflow_id, state, admission_sequence) VALUES ('run','w','stopped',1);").unwrap();
+    let before = rows(&db, "SELECT * FROM run");
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 31);
+    assert_eq!(rows(&db, "SELECT * FROM run"), before);
+    assert!(rows(&db, "SELECT * FROM run_schedule").is_empty());
+}
+
+#[test]
 fn version_29_preserves_existing_runs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");

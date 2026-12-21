@@ -23,6 +23,8 @@ pub enum ReplayInputUnavailable {
 /// Why a replayed run stopped before reaching the end of the proposed definition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayPartialReason {
+    /// The run would wait at a schedule step.
+    WouldWait,
     Tool,
     Model,
     Persona,

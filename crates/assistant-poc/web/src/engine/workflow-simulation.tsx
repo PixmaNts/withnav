@@ -50,6 +50,7 @@ const PARTIAL_REASON_FR: Record<string, string> = {
   model: "modèle",
   persona: "persona",
   transform: "transformation",
+  would_wait: "attente programmée",
 }
 
 function outcomeFr(outcome: PreviewEvent["outcome"]): string {

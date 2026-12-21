@@ -40,10 +40,11 @@ pub struct Tool<'a> {
 /// `find_tasks` result is route-scoped, an `agent` turn can outlive the run's claim, and a run's
 /// position carries a single iteration number so a loop inside a loop has no place to record its
 /// own. A kind is admitted by removing its entry here.
-const REFUSED_IN_LOOP_BODY: [&str; 5] = ["output", "find_tasks", "agent", "loop", "call"];
+const REFUSED_IN_LOOP_BODY: [&str; 6] =
+    ["output", "find_tasks", "agent", "loop", "call", "schedule"];
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 12] = [
+const CHECKED_EXECUTORS: [&str; 13] = [
     "output",
     "task",
     "if",
@@ -56,6 +57,7 @@ const CHECKED_EXECUTORS: [&str; 12] = [
     "find_tasks",
     "seen",
     "call",
+    "schedule",
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
@@ -673,6 +675,25 @@ fn walk(
                         "output is already written on this route",
                     ));
                 }
+            }
+        }
+        if let Some(text) = step.pointer("/schedule/at").and_then(Value::as_str) {
+            let path = ptr(&ptr(&location, "schedule"), "at");
+            let expression = scope::Expression {
+                text,
+                path: &path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            };
+            match checked(walker, &expression) {
+                Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => {}
+                Ok(_) => errors.push(diag(
+                    "schedule_at_type",
+                    &path,
+                    Some(id),
+                    "schedule.at must produce text",
+                )),
+                Err(error) => errors.push(error),
             }
         }
         if let Some(tool) = step.get("tool").and_then(Value::as_object) {

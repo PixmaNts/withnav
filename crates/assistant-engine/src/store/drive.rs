@@ -5,6 +5,106 @@
 use rusqlite::OptionalExtension;
 
 use super::{Store, StoreError};
+use crate::{
+    ports::clock::Clock,
+    run::{ClaimToken, RunError, clock_ms},
+};
+use rusqlite::params;
+use std::sync::Arc;
+
+pub(crate) enum ScheduleDeadline {
+    Relative(i64),
+    Absolute(i64),
+    Invalid,
+}
+pub(crate) enum Scheduled {
+    Ready,
+    Parked,
+    Lost,
+    Cancelled,
+    TooFar,
+    Invalid,
+}
+
+// Match the parked position, not just the run: loop iterations have separate deadlines.
+const SCHEDULE_DUE: &str = "SELECT s.due_ms FROM run_schedule s
+    WHERE s.run_id=r.id AND s.node_id=r.next_node AND s.iteration=r.iteration";
+const SCHEDULE_ENABLED: &str = "EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id
+    AND w.state='enabled' AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
+    WHERE c.workflow_id=w.id AND c.paused=1) AND NOT EXISTS(SELECT 1 FROM persona p
+    WHERE p.id=w.persona_id AND p.state='paused'))";
+
+impl Store {
+    pub(crate) async fn schedule_step(
+        &self,
+        token: ClaimToken,
+        position: (String, i64),
+        clock: Arc<dyn Clock>,
+        deadline: impl FnOnce() -> ScheduleDeadline + Send + 'static,
+    ) -> Result<Scheduled, RunError> {
+        let generation = token.stored_generation()?;
+        let result = self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(e) => return Ok(Err(e)) };
+            let (node, iteration) = position;
+            let cancel: Option<bool> = tx.query_row(
+                "SELECT cancel_requested<>0 FROM run WHERE id=?1 AND next_node=?2 AND iteration=?3
+                 AND state='running' AND claim_owner=?4 AND claim_generation=?5 AND claim_expiry>?6",
+                params![token.run_id(), node, iteration, token.owner(), generation, now], |r| r.get(0),
+            ).optional()?;
+            match cancel {
+                None => return Ok(Ok(Scheduled::Lost)),
+                Some(true) => return Ok(Ok(Scheduled::Cancelled)),
+                Some(false) => {}
+            }
+            let due: Option<i64> = tx.query_row(
+                "SELECT due_ms FROM run_schedule WHERE run_id=?1 AND node_id=?2 AND iteration=?3",
+                params![token.run_id(), node, iteration], |r| r.get(0),
+            ).optional()?;
+            let due = if let Some(due) = due { due } else {
+                let due = match deadline() {
+                    ScheduleDeadline::Relative(ms) => now.saturating_add(ms),
+                    ScheduleDeadline::Absolute(ms) => ms,
+                    ScheduleDeadline::Invalid => return Ok(Ok(Scheduled::Invalid)),
+                };
+                if due > now.saturating_add(30 * 24 * 60 * 60 * 1000) {
+                    return Ok(Ok(Scheduled::TooFar));
+                }
+                tx.execute("INSERT INTO run_schedule VALUES (?1,?2,?3,?4)", params![token.run_id(), node, iteration, due])?;
+                due
+            };
+            if due <= now { return Ok(Ok(Scheduled::Ready)); }
+            if !super::cards::park_run(tx, token.run_id(), token.owner(), generation, now, "schedule")? {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            Ok(Ok(Scheduled::Parked))
+        }).await.map_err(super::claim::map_store_error)?;
+        if matches!(result, Ok(Scheduled::Parked)) {
+            self.schedule_changed.notify_one();
+        }
+        result
+    }
+
+    pub(crate) async fn wake_schedules(
+        &self,
+        now: i64,
+        sources: Option<&[String]>,
+    ) -> Result<usize, StoreError> {
+        let sources = sources.map(|sources| serde_json::json!(sources).to_string());
+        self.write(move |tx| tx.execute(&format!(
+            "UPDATE run AS r SET state='queued', wait_reason=CASE WHEN cancel_requested<>0 THEN 'schedule' END WHERE state='waiting'
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM event e JOIN json_each(?2) s ON s.value=e.source_id WHERE e.admission_id=r.event_admission_id))
+             AND wait_reason='schedule' AND (cancel_requested<>0 OR
+             (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED}))"), params![now,sources])).await
+    }
+
+    pub(crate) fn next_schedule(&self) -> Result<Option<i64>, StoreError> {
+        self.read(move |tx| tx.query_row(&format!(
+            "SELECT MIN(({SCHEDULE_DUE})) FROM run r WHERE state='waiting' AND wait_reason='schedule'
+             AND {SCHEDULE_ENABLED}
+             AND EXISTS (SELECT 1 FROM event e WHERE e.admission_id=r.event_admission_id AND e.source_id IN (?1,?2,?3))"),
+             params![crate::notes::SOURCE, crate::store::calls::SOURCE, super::demo::DEMO_SOURCE], |r| r.get(0)))
+    }
+}
 
 /// A claimed run's pinned definition and its event. `kind` is the approved event kind's stored
 /// definition (its payload schema and label), when that version is installed.

@@ -101,6 +101,7 @@ struct Metrics {
 
 #[derive(Clone)]
 pub(crate) struct Store {
+    pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
     path: Arc<PathBuf>,
     #[cfg(unix)]
     disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
@@ -130,6 +131,7 @@ impl Store {
         let (sender, receiver) = mpsc::channel::<Job>(1);
         drop(receiver);
         Ok(Self {
+            schedule_changed: Arc::default(),
             path: Arc::new(PathBuf::from(":memory:")),
             #[cfg(unix)]
             disk_identity: Err("in-memory database has no file identity".into()),
@@ -194,6 +196,7 @@ impl Store {
             })
             .map_err(StoreError::Thread)?;
         Ok(Self {
+            schedule_changed: Arc::default(),
             path: Arc::new(path),
             #[cfg(unix)]
             disk_identity,

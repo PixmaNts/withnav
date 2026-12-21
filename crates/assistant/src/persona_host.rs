@@ -191,7 +191,7 @@ pub(crate) struct HostCore {
     pub(crate) withnav: Vec<PathBuf>,
     pub(crate) boundary: Option<PathBuf>,
     /// Held across an edit's check, write and installation, so two edits never interleave.
-    pub(crate) edits: tokio::sync::Mutex<()>,
+    pub(crate) edits: Arc<tokio::sync::Mutex<()>>,
     /// What the declared MCP servers offer, for the owner's editor; started at its first read.
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
     /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
@@ -385,7 +385,7 @@ impl PersonaHost {
             files,
             withnav,
             boundary: boundary.map(std::path::Path::to_path_buf),
-            edits: tokio::sync::Mutex::new(()),
+            edits: Default::default(),
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),

@@ -21,11 +21,15 @@ use assistant_core::admin::{ASSIGNMENTS_KEY, Assignments, CATALOGUE_KEY, Catalog
 use serde_json::Value;
 
 use super::{Engine, EngineError};
-use crate::ports::admin::AdminEnvironment;
+use crate::ports::admin::{AdminEnvironment, PersonaEditBatch, PersonaEdits};
 use crate::store::settings::WriteResult;
 
 /// A read-only replacement plan, including consumers that must stay pinned.
 use assistant_api::admin::{ReplacementExclusion, ReplacementPreview};
+
+mod replacement;
+pub(super) use replacement::ReplacementUndo;
+pub use replacement::ReplacementWrite;
 
 /// What an administration write came to.
 #[derive(Clone, Debug, PartialEq)]
@@ -305,6 +309,7 @@ impl Engine {
             assignments,
             environment.as_ref(),
             false,
+            None,
         )
         .await
     }
@@ -355,6 +360,7 @@ impl Engine {
             assignments,
             environment.as_ref(),
             false,
+            None,
         )
         .await
     }
@@ -383,6 +389,7 @@ impl Engine {
                 assignments,
                 environment.as_ref(),
                 true,
+                None,
             )
             .await?
         {
@@ -704,6 +711,7 @@ impl Engine {
         assignments: Assignments,
         environment: &dyn AdminEnvironment,
         seed: bool,
+        personas: Option<Box<dyn PersonaEditBatch + '_>>,
     ) -> Result<AdminWrite, EngineError> {
         let _save = self.admin_saves.lock().await;
         let catalogue_document = serde_json::to_value(&catalogue)
@@ -740,7 +748,19 @@ impl Engine {
         }
         // The files are only rewritten when they say something else: adopting a home that is
         // already exactly as the document describes it must not touch them.
-        let previous = if environment.documents_match(&materialised.0, &materialised.1) {
+        let previous = if let Some(batch) =
+            personas.as_ref().filter(|batch| !batch.files().is_empty())
+        {
+            match environment.install_replacement(
+                &materialised.0,
+                &materialised.1,
+                expected,
+                batch.files(),
+            ) {
+                Ok(previous) => Some(previous),
+                Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
+            }
+        } else if environment.documents_match(&materialised.0, &materialised.1) {
             None
         } else {
             match environment.install_documents(&materialised.0, &materialised.1) {
@@ -758,7 +778,9 @@ impl Engine {
             .await;
         if !matches!(outcome, Ok(WriteResult::Applied(_)))
             && let Some(previous) = &previous
-            && let Err(error) = environment.restore_documents(previous)
+            && let Err(error) = environment
+                .repair_persona_edits(false)
+                .and_then(|()| environment.restore_documents(previous))
         {
             // The journal stays: the next start puts the files back to what the database holds.
             tracing::error!(%error, "an administrative save was not stored and its files could not be put back");
@@ -766,6 +788,11 @@ impl Engine {
         }
         if previous.is_some() {
             environment.settle_documents();
+        }
+        if matches!(outcome, Ok(WriteResult::Applied(_)))
+            && let Some(batch) = personas
+        {
+            batch.publish();
         }
         match outcome? {
             WriteResult::Applied(_) => Ok(AdminWrite::Applied(Box::new(self.admin_state()?))),
@@ -788,10 +815,37 @@ impl Engine {
     /// Only from documents that read back whole: writing a stand-in for a stored document that no
     /// longer parses would replace the owner's configuration with nothing. In that case the files
     /// are put back to their previous bytes instead, and the screen reports what it cannot read.
+    /// Repair a journal before the host starts reading the saved runtime and persona files.
+    pub fn recover_admin_files(
+        &self,
+        environment: &dyn AdminEnvironment,
+    ) -> Result<(), EngineError> {
+        self.recover_interrupted_save(environment)
+    }
+
     fn recover_interrupted_save(
         &self,
         environment: &dyn AdminEnvironment,
     ) -> Result<(), EngineError> {
+        if let Some(expected) = environment
+            .replacement_journal_revision()
+            .map_err(EngineError::Store)?
+        {
+            let committed = self
+                .store
+                .last_admin_change()?
+                .is_some_and(|change| change.revision > expected);
+            environment
+                .repair_persona_edits(committed)
+                .map_err(EngineError::Store)?;
+            if !committed && let Some(previous) = environment.interrupted_save() {
+                environment
+                    .restore_documents(&previous)
+                    .map_err(EngineError::Store)?;
+                environment.settle_documents();
+                return Ok(());
+            }
+        }
         let Some(previous) = environment.interrupted_save() else {
             return Ok(());
         };

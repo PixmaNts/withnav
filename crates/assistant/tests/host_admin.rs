@@ -53,6 +53,7 @@ impl Home {
                 "local/probe": {"provider": "local", "model": "probe", "api": "chat",
                                 "supports_tools": true, "context_window": 32000,
                                 "max_output_tokens": 4000},
+                "local/replacement": {"provider": "local", "model": "replacement", "api": "chat"},
                 "local/openrouter/typesafe/jev-1.14": {
                     "provider": "local", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"
                 }
@@ -322,7 +323,11 @@ async fn the_imported_home_reads_back_through_the_route() {
             .iter()
             .map(|model| model["alias"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["local/openrouter/typesafe/jev-1.14", "local/probe"],
+        [
+            "local/openrouter/typesafe/jev-1.14",
+            "local/probe",
+            "local/replacement"
+        ],
         "the catalogue lists its aliases in key order"
     );
     assert_eq!(state["files_in_sync"], json!(true));
@@ -703,6 +708,95 @@ async fn replacement_preview_rejects_a_different_api_kind() {
         before
     );
     assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), models);
+}
+
+// Given an imported home
+// When the owner applies a replacement from a stale revision
+// Then the server refuses it without advancing the revision or rewriting the runtime files
+#[tokio::test]
+async fn replacement_apply_refuses_a_stale_revision() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let files = [
+        home.dirs().models_path(),
+        home.dirs().config_dir.join("config.json"),
+    ];
+    let bytes = files.each_ref().map(|file| std::fs::read(file).unwrap());
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fprobe/replace",
+            Some(json!({"to": "local/probe", "revision": 0})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "settings_changed");
+    assert_eq!(
+        body(home.read(&cookie, "/api/v1/admin").await).await,
+        before
+    );
+    assert_eq!(
+        files.each_ref().map(|file| std::fs::read(file).unwrap()),
+        bytes
+    );
+}
+
+// Given an assigned chat model and a second chat model
+// When the owner replaces it and uses the returned token
+// Then the runtime assignment changes once and is restored, and the token cannot be reused
+#[tokio::test]
+async fn replacement_round_trip_and_owner_boundary() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = home.engine.admin_state().unwrap();
+    let path = "/api/v1/admin/models/local%2Fprobe/replace";
+    let request = json!({"to": "local/replacement", "revision": before.revision});
+    assert_eq!(
+        home.bearer("POST", path, Some(request.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let wrong = home
+        .owner(
+            &cookie,
+            "POST",
+            path,
+            Some(json!({"to": "local/openrouter/typesafe/jev-1.14", "revision": before.revision})),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(wrong).await["errors"][0]["code"], "wrong_api");
+    assert_eq!(home.engine.admin_state().unwrap(), before);
+    let result = home.owner(&cookie, "POST", path, Some(request)).await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let result = body(result).await;
+    assert_eq!(result["revision"], before.revision + 1);
+    assert_eq!(result["card_ids"], json!([]));
+    let config = home.dirs().config_dir.join("config.json");
+    let assignment = || {
+        serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["assistant"]["model"].clone()
+    };
+    assert_eq!(assignment(), "local/replacement");
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        result["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        home.bearer("POST", &undo, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(assignment(), "local/probe");
+    assert_eq!(
+        home.owner(&cookie, "POST", &undo, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 // Given an imported home

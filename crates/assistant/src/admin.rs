@@ -307,6 +307,7 @@ fn capabilities_of(model: &Value) -> Value {
 }
 
 pub struct HostAdmin {
+    core: Option<std::sync::Weak<crate::persona_host::HostCore>>,
     config_dir: PathBuf,
     models_path: PathBuf,
     settings_path: PathBuf,
@@ -326,6 +327,7 @@ impl HostAdmin {
         conversations: BTreeMap<String, PathBuf>,
     ) -> Self {
         Self {
+            core: None,
             settings_path: config_dir.join("config.json"),
             config_dir,
             models_path,
@@ -466,7 +468,127 @@ impl HostAdmin {
     }
 }
 
+impl HostAdmin {
+    fn read_journal(&self) -> Result<Option<Journal>, String> {
+        match std::fs::read(self.journal_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn write_persona_files(
+        &self,
+        edits: &assistant_engine::ports::admin::PersonaEdits,
+        committed: bool,
+    ) -> Result<(), String> {
+        for (id, (before, after)) in edits {
+            if id.is_empty()
+                || !id.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+            {
+                return Err("invalid persona id in the administration journal".into());
+            }
+            write_if_changed(
+                &self.personas_dir.join(format!("{id}.md")),
+                if committed { after } else { before },
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl AdminEnvironment for HostAdmin {
+    fn prepare_persona_edits<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+        restore: Option<&'a assistant_engine::ports::admin::PersonaEdits>,
+    ) -> assistant_engine::ports::admin::PreparePersonaEdits<'a> {
+        if let Some(core) = self.core.as_ref().and_then(std::sync::Weak::upgrade) {
+            return Box::pin(async move {
+                Ok(Box::new(
+                    crate::persona_editor::PersonaEditor::new(core)
+                        .prepare_model_batch(from, to, restore)
+                        .await?,
+                )
+                    as Box<
+                        dyn assistant_engine::ports::admin::PersonaEditBatch,
+                    >)
+            });
+        }
+        Box::pin(async move {
+            if self
+                .persona_models()
+                .iter()
+                .any(|persona| persona.model == from)
+                || restore.is_some_and(|edits| !edits.is_empty())
+            {
+                return Err("the persona editor is not running".into());
+            }
+            Ok(Box::new(NoPersonaEdits)
+                as Box<
+                    dyn assistant_engine::ports::admin::PersonaEditBatch,
+                >)
+        })
+    }
+
+    fn install_replacement(
+        &self,
+        catalogue: &Value,
+        assignments: &Value,
+        revision: u64,
+        edits: &assistant_engine::ports::admin::PersonaEdits,
+    ) -> Result<StoredDocuments, String> {
+        if self.read_journal()?.is_some() {
+            return Err("an earlier administration save has not settled".into());
+        }
+        let previous = self.read_documents()?;
+        for (id, (before, _)) in edits {
+            if std::fs::read(self.personas_dir.join(format!("{id}.md")))
+                .as_ref()
+                .ok()
+                != Some(before)
+            {
+                return Err(format!("{id}: the persona file changed"));
+            }
+        }
+        write_journal(
+            &self.journal_path(),
+            &previous,
+            Some(revision),
+            edits.clone(),
+        )?;
+        if let Err(error) = self
+            .install_documents(catalogue, assignments)
+            .and_then(|_| self.write_persona_files(edits, true))
+        {
+            self.write_persona_files(edits, false)
+                .and_then(|()| self.restore_documents(&previous))
+                .map_err(|restore| format!("{error}; {restore}"))?;
+            self.settle_documents();
+            return Err(error);
+        }
+        Ok(previous)
+    }
+
+    fn replacement_journal_revision(&self) -> Result<Option<u64>, String> {
+        Ok(self
+            .read_journal()?
+            .and_then(|journal| journal.replacement_revision))
+    }
+
+    fn repair_persona_edits(&self, committed: bool) -> Result<(), String> {
+        if let Some(journal) = self.read_journal()? {
+            self.write_persona_files(&journal.personas, committed)?;
+        }
+        Ok(())
+    }
     fn read_documents(&self) -> Result<StoredDocuments, String> {
         let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
             match std::fs::read(path) {
@@ -523,7 +645,7 @@ impl AdminEnvironment for HostAdmin {
         }
         let journaled_here = self.interrupted_save().is_none();
         if journaled_here {
-            write_journal(&self.journal_path(), &previous)?;
+            write_journal(&self.journal_path(), &previous, None, Default::default())?;
         }
         let settle_if_ours = || {
             if journaled_here {
@@ -828,12 +950,32 @@ fn put_back(path: &Path, previous: Option<&[u8]>) -> Result<(), String> {
 struct Journal {
     models: Option<Vec<u8>>,
     config: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    personas: assistant_engine::ports::admin::PersonaEdits,
 }
 
-fn write_journal(path: &Path, previous: &StoredDocuments) -> Result<(), String> {
+struct NoPersonaEdits;
+impl assistant_engine::ports::admin::PersonaEditBatch for NoPersonaEdits {
+    fn files(&self) -> &assistant_engine::ports::admin::PersonaEdits {
+        static EMPTY: assistant_engine::ports::admin::PersonaEdits = BTreeMap::new();
+        &EMPTY
+    }
+    fn publish(self: Box<Self>) {}
+}
+
+fn write_journal(
+    path: &Path,
+    previous: &StoredDocuments,
+    replacement_revision: Option<u64>,
+    personas: assistant_engine::ports::admin::PersonaEdits,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(&Journal {
         models: previous.catalogue.clone(),
         config: previous.assignments.clone(),
+        replacement_revision,
+        personas,
     })
     .map_err(|error| format!("the save journal cannot be serialised: {error}"))?;
     write_if_changed(path, &bytes)
@@ -962,12 +1104,14 @@ impl crate::persona_host::PersonaHost {
                 )
             })
             .collect();
-        std::sync::Arc::new(HostAdmin::new(
+        let mut admin = HostAdmin::new(
             core.dirs.config_dir.clone(),
             core.dirs.models_path(),
             core.dirs.personas_dir.clone(),
             (*core.started).clone(),
             conversations,
-        ))
+        );
+        admin.core = Some(std::sync::Arc::downgrade(core));
+        std::sync::Arc::new(admin)
     }
 }

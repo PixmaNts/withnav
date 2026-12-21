@@ -361,6 +361,72 @@ pub(super) async fn replace_preview(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplacementRequest {
+    to: String,
+    variant: Option<String>,
+    revision: u64,
+}
+
+pub(super) async fn replace(
+    State(state): State<HostState>,
+    alias: Result<Path<String>, PathRejection>,
+    body: Result<Json<ReplacementRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let (Ok(Path(alias)), Ok(Json(request))) = (alias, body) else {
+        return problem::malformed();
+    };
+    // A disconnected browser must not cancel the save after files have been installed.
+    match tokio::spawn(async move {
+        state
+            .engine
+            .replace_model(
+                &alias,
+                &request.to,
+                request.variant.as_deref(),
+                request.revision,
+            )
+            .await
+    })
+    .await
+    {
+        Ok(result) => replacement(result),
+        Err(_) => problem::internal(),
+    }
+}
+
+pub(super) async fn replace_undo(
+    State(state): State<HostState>,
+    token: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(token)) = token else {
+        return problem::not_found();
+    };
+    match tokio::spawn(async move { state.engine.undo_model_replacement(&token).await }).await {
+        Ok(result) => replacement(result),
+        Err(_) => problem::internal(),
+    }
+}
+
+fn replacement(
+    result: Result<assistant_engine::ReplacementWrite, assistant_engine::EngineError>,
+) -> Response {
+    use assistant_engine::{EngineError, ReplacementWrite};
+    match result {
+        Ok(ReplacementWrite::Done(body)) => Json(body).into_response(),
+        Ok(ReplacementWrite::Admin(outcome)) => applied(Ok(outcome)),
+        Ok(ReplacementWrite::Missing) => problem::not_found(),
+        Ok(ReplacementWrite::Moved(errors)) => {
+            problem::problem(StatusCode::CONFLICT, "replacement_changed", errors)
+        }
+        Err(EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Err(error) => applied(Err(error)),
+    }
+}
+
 pub(super) async fn discover(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,

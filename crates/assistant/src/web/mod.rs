@@ -106,6 +106,8 @@ const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
 const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
 const ADMIN_REPLACE_PREVIEW: &str = "/api/v1/admin/models/{alias}/replace-preview";
+const ADMIN_REPLACE: &str = "/api/v1/admin/models/{alias}/replace";
+const ADMIN_REPLACE_UNDO: &str = "/api/v1/admin/models/replace/{token}/undo";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
@@ -170,6 +172,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
+    route("POST", ADMIN_REPLACE, Class::Owner),
+    route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
@@ -400,6 +404,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", ADMIN_PRESETS) => get(admin::presets),
         ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),
         ("POST", ADMIN_REPLACE_PREVIEW) => post(admin::replace_preview),
+        ("POST", ADMIN_REPLACE) => post(admin::replace),
+        ("POST", ADMIN_REPLACE_UNDO) => post(admin::replace_undo),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),

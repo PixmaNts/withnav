@@ -30,6 +30,79 @@ const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
 const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\nmemory: true\n---\nTiens les comptes du foyer.\n";
 
+// Given a role and a persona sharing a model
+// When the owner replaces it, then undoes the replacement
+// Then both models are restored and the persona's original bytes are preserved
+#[tokio::test]
+async fn replacement_round_trip_restores_exact_persona_bytes() {
+    let host = Host::with_definitions(
+        MockServer::start().await,
+        None,
+        &[("budget.md", BUDGET_AUTO)],
+    )
+    .await;
+    host.engine
+        .set_admin_environment(host.personas.admin_environment());
+    host.engine.import_admin_documents().await.unwrap();
+    let revision = host.engine.admin_state().unwrap().revision;
+    let response = host
+        .owner(
+            "POST",
+            "/api/v1/admin/models/mock%2Fmock-model/replace",
+            &json!({"revision": revision, "to":"mock/other-model"}),
+        )
+        .await;
+    let status = response.status();
+    let response: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let file = host.dirs.personas_dir.join("budget.md");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("mock/other-model")
+    );
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        response["undo_token"].as_str().unwrap()
+    );
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), BUDGET_AUTO.as_bytes());
+    let revision = host.engine.admin_state().unwrap().revision;
+    let response = host
+        .owner(
+            "POST",
+            "/api/v1/admin/models/mock%2Fmock-model/replace",
+            &json!({"revision": revision, "to":"mock/other-model"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let undo = format!(
+        "/api/v1/admin/models/replace/{}/undo",
+        response["undo_token"].as_str().unwrap()
+    );
+    let changed = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("Tiens", "Vérifie");
+    std::fs::write(&file, &changed).unwrap();
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
+    assert_eq!(host.engine.admin_state().unwrap().revision, revision + 1);
+    host.clock.advance(Duration::from_secs(600));
+    assert_eq!(
+        host.owner("POST", &undo, &json!(null)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
 struct Host {
     _root: tempfile::TempDir,
     dirs: AssistantDirs,

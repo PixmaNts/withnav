@@ -50,7 +50,7 @@ mod timers;
 mod webhook;
 mod workflows;
 
-pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome};
+pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome, ReplacementWrite};
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
@@ -157,6 +157,8 @@ pub struct Engine {
     /// two saves interleaving there would leave the files holding the loser's documents while the
     /// database holds the winner's.
     admin_saves: Arc<tokio::sync::Mutex<()>>,
+    replacement_undos:
+        Arc<tokio::sync::Mutex<std::collections::BTreeMap<String, admin::ReplacementUndo>>>,
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
@@ -260,6 +262,7 @@ impl Engine {
             models: Arc::new(RwLock::new(None)),
             admin: Arc::new(RwLock::new(None)),
             admin_saves: Arc::new(tokio::sync::Mutex::new(())),
+            replacement_undos: Default::default(),
             transforms: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),

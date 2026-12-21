@@ -354,6 +354,23 @@ struct Prepared {
     roster: crate::personas::Roster,
 }
 
+struct ModelBatch {
+    editor: PersonaEditor,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    roster: crate::personas::Roster,
+    files: assistant_engine::ports::admin::PersonaEdits,
+    changed: Vec<Persona>,
+}
+
+impl assistant_engine::ports::admin::PersonaEditBatch for ModelBatch {
+    fn files(&self) -> &assistant_engine::ports::admin::PersonaEdits {
+        &self.files
+    }
+    fn publish(self: Box<Self>) {
+        self.editor.publish_roster(self.roster, self.changed.iter());
+    }
+}
+
 /// The answer to a created persona: it is served from the next start.
 #[derive(Debug, Serialize)]
 pub struct Created {
@@ -522,11 +539,7 @@ impl PersonaEditor {
             roster,
         } = self.prepare(persona, &edit, &offers)?;
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
-        let roster = Arc::new(roster);
-        self.core.live.set(Arc::clone(&roster));
-        if let Some(service) = self.core.services.get(persona) {
-            service.replace_composition(self.core.composition(&roster, persona));
-        }
+        self.publish_roster(roster, std::iter::once(persona));
         if let Some(root) = self.core.roots.get(persona)
             && let Err(error) =
                 crate::persona_host::resync_skills(&self.core.dirs, persona, &after, root)
@@ -557,6 +570,90 @@ impl PersonaEditor {
             &offers,
             Some(applied),
         ))
+    }
+
+    fn publish_roster<'a>(
+        &self,
+        roster: crate::personas::Roster,
+        personas: impl Iterator<Item = &'a Persona>,
+    ) {
+        let roster = Arc::new(roster);
+        self.core.live.set(Arc::clone(&roster));
+        for persona in personas {
+            if let Some(service) = self.core.services.get(persona) {
+                service.replace_composition(self.core.composition(&roster, persona));
+            }
+        }
+    }
+
+    pub(crate) async fn prepare_model_batch(
+        self,
+        from: &str,
+        to: &str,
+        restore: Option<&assistant_engine::ports::admin::PersonaEdits>,
+    ) -> Result<impl assistant_engine::ports::admin::PersonaEditBatch + use<>, String> {
+        let offers = self.offers().await;
+        let core = self.core.clone();
+        let guard = core.edits.clone().lock_owned().await;
+        let mut roster = (*core.live.current()).clone();
+        let mut files = assistant_engine::ports::admin::PersonaEdits::new();
+        let mut changed = Vec::new();
+        for persona in core.services.keys() {
+            let id = persona.id();
+            let old = restore.and_then(|edits| edits.get(id));
+            if restore.is_some() && old.is_none() || restore.is_none() && from == to {
+                continue;
+            }
+            let result = (|| {
+                let (text, revision) = self.read(persona)?;
+                let file = self.file(persona);
+                let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+                let model = if let Some((previous, expected)) = old {
+                    if text.as_bytes() != expected {
+                        return Err(EditError::Changed);
+                    }
+                    let previous =
+                        std::str::from_utf8(previous).map_err(|e| EditError::Io(e.to_string()))?;
+                    parse_definition(persona, &file, previous)
+                        .map_err(EditError::OnDisk)?
+                        .agent
+                        .model
+                } else {
+                    if before.agent.model.as_deref() != Some(from) {
+                        return Ok(None);
+                    }
+                    Some(to.to_owned())
+                };
+                let mut edit = self
+                    .render_view(persona, file, revision, &before, &offers, None)
+                    .as_edit();
+                edit.model = model;
+                let prepared = self.prepare(persona, &edit, &offers)?;
+                let next = old.map_or_else(
+                    || prepared.rendered.into_bytes(),
+                    |(previous, _)| previous.clone(),
+                );
+                Ok(Some((text.into_bytes(), next, prepared.after)))
+            })()
+            .map_err(|error| format!("{id}: {error}"))?;
+            if let Some((before, after, definition)) = result {
+                files.insert(id.to_owned(), (before, after));
+                roster.replace(persona, definition);
+                changed.push(persona.clone());
+            }
+        }
+        if let Some(restore) = restore
+            && let Some(id) = restore.keys().find(|id| !files.contains_key(*id))
+        {
+            return Err(format!("{id}: the persona is no longer served"));
+        }
+        Ok(ModelBatch {
+            editor: self,
+            _guard: guard,
+            roster,
+            files,
+            changed,
+        })
     }
 
     /// What [`Self::save`] would write for `edit`, checked as it checks it; nothing is written.

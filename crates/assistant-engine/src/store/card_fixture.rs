@@ -189,6 +189,7 @@ pub(crate) fn seed_proposal(path: &Path) {
                     transforms: None,
                     decision_model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
                 },
+                None,
             )
             .await
             .unwrap();

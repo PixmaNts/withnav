@@ -6,6 +6,35 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+First release of **WithNav Assistant**, a self-hosted personal assistant built on nav's harness,
+shipped next to nav as `assistant-0.10.0-<target>.tar.gz` (Linux x86_64 and aarch64, signed with
+minisign). The entries below describe it; nav itself changes only through the shared crates.
+
+### Added
+
+- **WithNav Assistant**: one service (`assistant serve`) with a paired web app, Telegram
+  notifications and personas (Coordinator, Budget, Ops, Shopper) built on nav's harness, each with
+  its own files, tools, MCP servers, memory and conversations.
+- Workflows the owner approves on a card and a durable engine runs: events, clocks and cron,
+  decisions, Kanban tasks, owner questions, sandboxed transforms, calls between workflows,
+  workflows as persona tools, bounded agent steps with granted tools, scheduled waits, and test
+  cases run against a proposal before approval.
+- Safety: rights per approved version, pause and daily caps, journaled effects never re-sent when
+  their outcome is unknown, interrupted persona tasks classified with one incident, an encrypted
+  vault for named secrets, systemd encrypted credentials.
+- Administration: provider presets, model discovery by prefix with new and vanished models,
+  capability sources, model replacement with a preview and undo, a guided first run.
+- Signed self-updates from GitHub releases, installed by a detached helper with rollback.
+
+### Changed
+
+- nav's session harness now lives in its own crate, `crates/withnav-harness`, behind a host
+  composition; nav behaves as before.
+
+Detailed entries, as they landed in `develop`:
+
 ### Added
 
 - Administration from the web app: a provider connection can be added, edited, disabled or removed

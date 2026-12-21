@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowClockwiseIcon, CheckCircleIcon, CheckIcon, InfoIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
+import { CaretRightIcon, ArrowClockwiseIcon, CheckCircleIcon, CheckIcon, InfoIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -88,6 +88,15 @@ export function Banner({ tone, title, children, actions, ...rest }: { tone: "war
 }
 
 /** The screen title with its one-line help and, at the right, the screen's main action. */
+/** The line that folds a section: a caret and the look of a button, so it is never read as a plain title. */
+export function FoldSummary({ children }: { children: ReactNode }) {
+  return (
+    <summary className="inline-flex min-h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border bg-background px-2.5 text-sm font-medium hover:bg-muted pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden [[open]>&_svg]:rotate-90">
+      <CaretRightIcon aria-hidden className="size-3.5 transition-transform motion-reduce:transition-none" />{children}
+    </summary>
+  )
+}
+
 export function PageHead({ title, sub, action }: { title: string; sub: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end gap-3">

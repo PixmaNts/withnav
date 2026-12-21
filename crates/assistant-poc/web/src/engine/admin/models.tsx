@@ -14,7 +14,7 @@ import {
 } from "../admin-api"
 import { Discover } from "./discover"
 import { VariantsEditor } from "./variants"
-import { Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
+import { FoldSummary, Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
 import { API_LABEL, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
 
 export type ModelsProps = {
@@ -413,7 +413,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
         )}
       </div>
       <details className="border-t pt-3" data-section="model-advanced">
-        <summary className="inline-flex min-h-7 items-center gap-1 text-sm font-medium pointer-coarse:min-h-11">Avancé</summary>
+        <FoldSummary>Avancé</FoldSummary>
         <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5 pt-3">
           <Field>
             <FieldLabel htmlFor={`model-thinking-${index}`}>Raisonnement (ancien réglage)</FieldLabel>

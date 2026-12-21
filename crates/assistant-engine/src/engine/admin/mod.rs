@@ -827,10 +827,17 @@ impl Engine {
         &self,
         environment: &dyn AdminEnvironment,
     ) -> Result<(), EngineError> {
-        if let Some(expected) = environment
+        // A journal that cannot be read is not repaired here: it may hold the only copy of the
+        // files from before an interrupted save, so it is kept for the owner and the start goes
+        // on, as it did before replacements were journaled.
+        let replacement = environment
             .replacement_journal_revision()
-            .map_err(EngineError::Store)?
-        {
+            .inspect_err(|error| {
+                tracing::error!(%error, "the administration save journal cannot be read");
+            })
+            .ok()
+            .flatten();
+        if let Some(expected) = replacement {
             let committed = self
                 .store
                 .last_admin_change()?

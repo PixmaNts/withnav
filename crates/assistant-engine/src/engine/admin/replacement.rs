@@ -152,10 +152,19 @@ impl Engine {
                 self.admin_state()?,
             ))));
         }
+        if from == to {
+            // Nothing would change, yet a revision, an undo token and a round of proposals would
+            // still be made: the owner picked the wrong destination.
+            return Err(EngineError::Invalid(vec![diagnostic(
+                "same_model",
+                "/to",
+                "the replacement must be another model",
+            )]));
+        }
         let Some(environment) = self.admin() else {
             return Ok(ReplacementWrite::Admin(AdminWrite::Unavailable));
         };
-        let preview = self.preview_model_replacement(from, to, variant)?;
+        let mut preview = self.preview_model_replacement(from, to, variant)?;
         let catalogue = checked(Catalogue::check(stored.catalogue.unwrap_or(Value::Null)))?;
         let before = stored
             .assignments
@@ -164,16 +173,14 @@ impl Engine {
             .unwrap_or_default();
         let after = replaced(before.clone(), from, to, variant);
         let mut proposals = Vec::new();
-        if from != to {
-            for id in &preview.usage.workflows {
-                if let Some(mut workflow) = self.workflow_definition(id)? {
-                    replace_steps(&mut workflow.definition["steps"], from, to);
-                    proposals.push((
-                        id,
-                        workflow.version,
-                        workflow.definition.to_string().into_bytes(),
-                    ));
-                }
+        for id in &preview.usage.workflows {
+            if let Some(mut workflow) = self.workflow_definition(id)? {
+                replace_steps(&mut workflow.definition["steps"], from, to);
+                proposals.push((
+                    id.clone(),
+                    workflow.version,
+                    workflow.definition.to_string().into_bytes(),
+                ));
             }
         }
         let batch = environment
@@ -216,8 +223,10 @@ impl Engine {
                         failed = other.is_err(),
                         "replacement proposal was not created"
                     );
+                    // Listed once, as not changed: the owner reads `changed` as what was proposed.
+                    preview.usage.workflows.retain(|workflow| workflow != &id);
                     not_changed.push(ReplacementExclusion {
-                        workflow: id.clone(),
+                        workflow: id,
                         reason: "proposal_refused",
                     });
                 }
@@ -292,15 +301,33 @@ impl Engine {
         let AdminWrite::Applied(state) = outcome else {
             return Ok(ReplacementWrite::Admin(outcome));
         };
+        // Spent as soon as the restore is committed: a second restore would find the assignments
+        // already put back and answer a conflict while the cards were still pending.
+        let spent = undos.remove(token);
         let mut withdrawn = Vec::new();
-        for id in &undo.cards {
-            if self.store.withdraw_card(id.clone()).await? {
-                withdrawn.push(id.clone());
+        let mut failed = Vec::new();
+        for id in spent.map(|undo| undo.cards).unwrap_or_default() {
+            // `invalidated`: the replacement that proposed the card was undone, so its proposal no
+            // longer stands. The withdrawal table has no reason of its own for this, and adding one
+            // would rebuild a table the migrations cannot alter.
+            match self
+                .store
+                .withdraw_card_because(id.clone(), "invalidated")
+                .await
+            {
+                Ok(true) => withdrawn.push(id),
+                // Already answered or withdrawn since: left as it is.
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, card = id, "a replacement's card was not withdrawn by its undo");
+                    failed.push(id);
+                }
             }
         }
-        undos.remove(token);
-        Ok(ReplacementWrite::Done(
-            serde_json::json!({"revision": state.revision, "withdrawn_card_ids": withdrawn}),
-        ))
+        Ok(ReplacementWrite::Done(serde_json::json!({
+            "revision": state.revision,
+            "withdrawn_card_ids": withdrawn,
+            "failed_card_ids": failed,
+        })))
     }
 }

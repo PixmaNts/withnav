@@ -321,3 +321,34 @@ async fn an_unreadable_journal_blocks_saves_and_is_kept() {
         models_before
     );
 }
+
+// Given a save journal that exists but cannot be read, and files that agree with the database
+// When the host starts (the journal is repaired before the personas read their files)
+// Then the start goes on and the journal keeps its bytes for the owner, as it always did; neither
+//   runtime file is touched
+#[tokio::test]
+async fn an_unreadable_journal_never_stops_the_start_and_is_kept() {
+    let home = home(runtime_models(), runtime_config());
+    home.engine.import_admin_documents().await.unwrap();
+    let journal = home.dirs.config_dir.join(".admin-save.json");
+    std::fs::write(&journal, b"{").unwrap();
+    let files = [
+        home.dirs.models_path(),
+        home.dirs.config_dir.join("config.json"),
+    ];
+    let bytes = files.each_ref().map(|file| std::fs::read(file).unwrap());
+
+    home.engine
+        .recover_admin_files(&*home.admin)
+        .expect("an unreadable journal stopped the start");
+    home.engine
+        .import_admin_documents()
+        .await
+        .expect("an unreadable journal stopped the import");
+
+    assert_eq!(std::fs::read(&journal).unwrap(), b"{");
+    assert_eq!(
+        files.each_ref().map(|file| std::fs::read(file).unwrap()),
+        bytes
+    );
+}

@@ -598,7 +598,11 @@ impl PersonaEditor {
         let mut roster = (*core.live.current()).clone();
         let mut files = assistant_engine::ports::admin::PersonaEdits::new();
         let mut changed = Vec::new();
-        for persona in core.services.keys() {
+        // The whole roster, as the model's usage reads it: a persona the host opened no service
+        // for still runs on the old model at its next start, so skipping it would report it
+        // changed and leave it behind.
+        let served: Vec<Persona> = roster.personas().cloned().collect();
+        for persona in &served {
             let id = persona.id();
             let old = restore.and_then(|edits| edits.get(id));
             if restore.is_some() && old.is_none() || restore.is_none() && from == to {
@@ -645,7 +649,7 @@ impl PersonaEditor {
         if let Some(restore) = restore
             && let Some(id) = restore.keys().find(|id| !files.contains_key(*id))
         {
-            return Err(format!("{id}: the persona is no longer served"));
+            return Err(format!("{id}: the persona is no longer in the roster"));
         }
         Ok(ModelBatch {
             editor: self,

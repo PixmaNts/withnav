@@ -19,7 +19,9 @@ pub mod runtime_file;
 use assistant_api::web::Diagnostic;
 
 pub use assignments::Assignments;
-pub use catalogue::{Api, CatalogFormat, Catalogue, Model, Provider, ReasoningHistory};
+pub use catalogue::{
+    Api, Capability, CapabilitySource, CatalogFormat, Catalogue, Model, Provider, ReasoningHistory,
+};
 
 /// What one document write came to: the accepted document, or every reason it was refused.
 pub enum Checked<T> {

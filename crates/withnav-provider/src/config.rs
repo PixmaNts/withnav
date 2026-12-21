@@ -891,3 +891,147 @@ mod tests {
         assert!(cfg.deprecations().is_empty(), "{:?}", cfg.deprecations());
     }
 }
+/// A suggested provider setup. These are metadata, not defaults applied to runtime configuration.
+#[derive(serde::Serialize)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub protocol: &'static str,
+    pub api: &'static str,
+    pub base_url: &'static str,
+    pub api_key_env: Option<&'static str>,
+    pub catalog_format: &'static str,
+    pub proxy: bool,
+}
+
+const fn preset(
+    id: &'static str,
+    label: &'static str,
+    protocol: &'static str,
+    base_url: &'static str,
+    api_key_env: Option<&'static str>,
+    catalog_format: &'static str,
+    proxy: bool,
+) -> ProviderPreset {
+    ProviderPreset {
+        id,
+        label,
+        protocol,
+        api: "chat",
+        base_url,
+        api_key_env,
+        catalog_format,
+        proxy,
+    }
+}
+
+pub static PROVIDER_PRESETS: &[ProviderPreset] = &[
+    preset(
+        "openai",
+        "OpenAI",
+        "openai",
+        "https://api.openai.com/v1",
+        Some("OPENAI_API_KEY"),
+        "openai",
+        false,
+    ),
+    preset(
+        "anthropic",
+        "Anthropic",
+        "anthropic",
+        "https://api.anthropic.com/v1",
+        Some("ANTHROPIC_API_KEY"),
+        "anthropic",
+        false,
+    ),
+    preset(
+        "gemini",
+        "Google Gemini",
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta",
+        Some("GEMINI_API_KEY"),
+        "gemini",
+        false,
+    ),
+    preset(
+        "mistral",
+        "Mistral",
+        "openai",
+        "https://api.mistral.ai/v1",
+        Some("MISTRAL_API_KEY"),
+        "openai",
+        false,
+    ),
+    preset(
+        "openrouter",
+        "OpenRouter",
+        "openai",
+        "https://openrouter.ai/api/v1",
+        Some("OPENROUTER_API_KEY"),
+        "openrouter",
+        true,
+    ),
+    preset(
+        "deepseek",
+        "DeepSeek",
+        "openai",
+        "https://api.deepseek.com/v1",
+        Some("DEEPSEEK_API_KEY"),
+        "openai",
+        false,
+    ),
+    preset(
+        "groq",
+        "Groq",
+        "openai",
+        "https://api.groq.com/openai/v1",
+        Some("GROQ_API_KEY"),
+        "openai",
+        false,
+    ),
+    preset(
+        "omniroute",
+        "OmniRoute",
+        "openai",
+        "",
+        Some("OMNIROUTE_API_KEY"),
+        "omniroute",
+        true,
+    ),
+    preset(
+        "litellm",
+        "LiteLLM",
+        "openai",
+        "",
+        Some("LITELLM_API_KEY"),
+        "litellm",
+        true,
+    ),
+    preset(
+        "ollama",
+        "Ollama",
+        "openai",
+        "http://localhost:11434/v1",
+        None,
+        "ollama",
+        false,
+    ),
+    preset(
+        "llamacpp",
+        "llama.cpp / LM Studio",
+        "openai",
+        "",
+        None,
+        "openai",
+        false,
+    ),
+    preset(
+        "custom",
+        "Compatible OpenAI (personnalisé)",
+        "openai",
+        "",
+        Some("CUSTOM_API_KEY"),
+        "openai",
+        false,
+    ),
+];

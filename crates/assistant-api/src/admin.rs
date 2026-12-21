@@ -56,6 +56,8 @@ pub struct AdminProvider {
 /// One model alias as the administration screen shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminModel {
+    #[serde(default)]
+    pub capability_sources: std::collections::BTreeMap<String, String>,
     /// The alias the runtime resolves (`gateway/upstream-id`).
     pub alias: String,
     pub provider: String,
@@ -112,6 +114,8 @@ pub struct AdminState {
     pub revision: u64,
     pub providers: Vec<AdminProvider>,
     pub models: Vec<AdminModel>,
+    #[serde(default)]
+    pub gone_models: Vec<GoneModel>,
     /// `agents.<role>` assignments.
     pub agents: Vec<AdminAssignment>,
     /// `layers.<layer>` assignments, the decision model among them.
@@ -136,6 +140,15 @@ pub struct AdminState {
     pub import_problem: Option<String>,
 }
 
+/// A declared model missing from the last successful discovery, with its consumers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GoneModel {
+    pub alias: String,
+    pub provider: String,
+    pub model: String,
+    pub used_by: Vec<String>,
+}
+
 /// The last accepted administrative write.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdminChange {
@@ -155,12 +168,20 @@ pub struct AdminDiscovery {
     pub error: Option<String>,
     /// The model ids the connection announces, sorted, each with what it says about them.
     pub models: Vec<AdminDiscoveredModel>,
+    #[serde(default)]
+    pub new: Vec<String>,
+    #[serde(default)]
+    pub gone: Vec<String>,
+    #[serde(default)]
+    pub fetched_at: Option<String>,
 }
 
 /// One model a connection announces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminDiscoveredModel {
     pub id: String,
+    #[serde(default)]
+    pub prefix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

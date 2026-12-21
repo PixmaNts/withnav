@@ -154,10 +154,27 @@ impl Engine {
             at: crate::store::views::instant_text(change.at_ms),
             actor: change.actor,
         });
+        let models = models_of(&catalogue, &used, &models, environment.as_deref());
+        let snapshots = self.store.discovery_snapshots()?;
+        let gone_models = models
+            .iter()
+            .filter(|model| {
+                snapshots
+                    .get(&model.provider)
+                    .is_some_and(|snapshot| !snapshot.ids.contains(&model.model))
+            })
+            .map(|model| assistant_api::admin::GoneModel {
+                alias: model.alias.clone(),
+                provider: model.provider.clone(),
+                model: model.model.clone(),
+                used_by: model.used_by.clone(),
+            })
+            .collect();
         Ok(AdminState {
             revision: stored.revision,
             providers: providers(&catalogue, environment.clone()),
-            models: models_of(&catalogue, &used, &models, environment.as_deref()),
+            models,
+            gone_models,
             agents: assignments
                 .agents
                 .iter()
@@ -432,7 +449,7 @@ impl Engine {
         }
     }
 
-    /// What one connection announces, without changing anything.
+    /// What one connection announces, recording only successful refreshes.
     pub async fn discover_models(&self, provider: &str) -> Result<AdminDiscovery, EngineError> {
         let Some(environment) = self.admin() else {
             return Err(EngineError::Invalid(vec![unavailable()]));
@@ -460,15 +477,30 @@ impl Engine {
             .discover(provider, &entry)
             .await
             .map_err(host_error)?;
+        let proxy = entry.catalog_format.is_some()
+            || matches!(provider, "omniroute" | "litellm" | "openrouter");
+        let snapshot = self
+            .store
+            .save_discovery(
+                provider.to_owned(),
+                announced.iter().map(|model| model.id.clone()).collect(),
+                self.clock_now_ms()?,
+            )
+            .await?;
         let models = announced
             .into_iter()
             .map(|model| AdminDiscoveredModel {
                 declared: declared.contains(&format!("{provider}/{}", model.id)),
+                prefix: model
+                    .id
+                    .split_once('/')
+                    .or_else(|| model.id.split_once('-'))
+                    .map_or_else(|| model.id.clone(), |(prefix, _)| prefix.to_owned()),
                 id: model.id,
-                context_window: model.context_window,
-                max_output_tokens: model.max_output_tokens,
-                supports_tools: model.supports_tools,
-                effort_tiers: model.effort_tiers,
+                context_window: if proxy { None } else { model.context_window },
+                max_output_tokens: if proxy { None } else { model.max_output_tokens },
+                supports_tools: !proxy && model.supports_tools,
+                effort_tiers: if proxy { vec![] } else { model.effort_tiers },
             })
             .collect();
         Ok(AdminDiscovery {
@@ -477,6 +509,9 @@ impl Engine {
             status: None,
             error: None,
             models,
+            new: snapshot.new,
+            gone: snapshot.gone,
+            fetched_at: Some(crate::store::views::instant_text(snapshot.fetched_at_ms)),
         })
     }
 
@@ -953,6 +988,10 @@ fn models_of(
                     .map(|workflow| format!("workflow {workflow}")),
             );
             AdminModel {
+                capability_sources: serde_json::from_value(serde_json::json!(
+                    model.capability_sources()
+                ))
+                .unwrap_or_default(),
                 alias: alias.clone(),
                 provider: model.provider.clone(),
                 model: model.model.clone(),
@@ -962,7 +1001,7 @@ fn models_of(
                 max_input_tokens: model.max_input_tokens,
                 max_message_tokens: model.max_message_tokens,
                 max_output_tokens: model.max_output_tokens,
-                supports_tools: model.supports_tools,
+                supports_tools: model.supports_tools.unwrap_or_default(),
                 supports_parallel_tool_calls: model.supports_parallel_tool_calls,
                 images: model.images,
                 thinking: model.thinking.clone(),

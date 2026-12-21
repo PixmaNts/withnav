@@ -34,6 +34,137 @@ use crate::personas::{Persona, Roster};
 /// client and is written back untouched.
 const OWNED_KEYS: [&str; 3] = ["default_agent", "agents", "layers"];
 
+#[cfg(test)]
+mod suggestion_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_public_catalogue_fixture_suggests_capabilities_for_a_prefixed_id() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(request[..n].starts_with(b"GET /api.json HTTP/1.1"));
+            let body =
+                r#"{"test":{"models":{"model-1":{"limit":{"context":32000},"tool_call":false}}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let catalogue = fetch_models_dev(&endpoint).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            find_suggestion(&catalogue, "proxy/model-1"),
+            Some(serde_json::json!({
+                "context_window": 32000, "supports_tools": false,
+                "capability_sources": {"context_window": "models_dev", "supports_tools": "models_dev"}
+            }))
+        );
+    }
+}
+
+pub(crate) async fn suggest_capabilities(id: &str) -> Result<Option<Value>, &'static str> {
+    static CATALOGUE: tokio::sync::OnceCell<Value> = tokio::sync::OnceCell::const_new();
+    let catalogue = CATALOGUE
+        .get_or_try_init(|| fetch_models_dev("https://models.dev/api.json"))
+        .await?;
+    Ok(find_suggestion(catalogue, id))
+}
+
+async fn fetch_models_dev(url: &str) -> Result<Value, &'static str> {
+    const FAILED: &str = "the models.dev catalogue could not be fetched";
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    let mut response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| FAILED)?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| FAILED)?;
+    if !response.status().is_success() {
+        return Err(FAILED);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
+        if chunk.len() > MAX_BYTES - body.len() {
+            return Err("the models.dev catalogue exceeds the size limit");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let catalogue: Value =
+        serde_json::from_slice(&body).map_err(|_| "the models.dev catalogue is not valid JSON")?;
+    if !catalogue.is_object() {
+        return Err("the models.dev catalogue has an invalid shape");
+    }
+    Ok(catalogue)
+}
+
+fn find_suggestion(catalogue: &Value, id: &str) -> Option<Value> {
+    let providers = catalogue.as_object()?;
+    let lookup = |id: &str| {
+        providers
+            .get(id.split_once('/').map_or("", |(provider, _)| provider))
+            .and_then(|provider| {
+                id.split_once('/')
+                    .and_then(|(_, model)| provider["models"].get(model))
+            })
+            .or_else(|| {
+                providers
+                    .values()
+                    .find_map(|provider| provider["models"].get(id))
+            })
+    };
+    let model = lookup(id).or_else(|| id.split_once('/').and_then(|(_, suffix)| lookup(suffix)))?;
+    let mut fields = Map::new();
+    for (name, value) in [
+        (
+            "context_window",
+            model["limit"]["context"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(Value::from),
+        ),
+        (
+            "max_output_tokens",
+            model["limit"]["output"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(Value::from),
+        ),
+        (
+            "supports_tools",
+            model["tool_call"].as_bool().map(Value::from),
+        ),
+        (
+            "images",
+            model["modalities"]["input"].as_array().map(|modalities| {
+                Value::Bool(
+                    modalities
+                        .iter()
+                        .any(|entry| entry.as_str() == Some("image")),
+                )
+            }),
+        ),
+    ] {
+        if let Some(value) = value {
+            fields.insert(name.into(), value);
+        }
+    }
+    let sources: Map<String, Value> = fields
+        .keys()
+        .map(|key| (key.clone(), Value::from("models_dev")))
+        .collect();
+    fields.insert("capability_sources".into(), Value::Object(sources));
+    Some(Value::Object(fields))
+}
+
 pub struct HostAdmin {
     config_dir: PathBuf,
     models_path: PathBuf,
@@ -149,6 +280,20 @@ impl HostAdmin {
             .map_err(|error| format!("the model list could not be read: {error}"))?;
         let announced: Value = serde_json::from_slice(&announced)
             .map_err(|_| "the model list is not JSON".to_owned())?;
+        if !announced
+            .get("data")
+            .and_then(Value::as_array)
+            .is_some_and(|models| {
+                models.iter().all(|model| {
+                    model
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                })
+            })
+        {
+            return Err("the response is not a valid model list".to_owned());
+        }
         Ok(announced_models(&announced))
     }
 

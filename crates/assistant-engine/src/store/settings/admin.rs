@@ -8,6 +8,29 @@ use super::{Store, StoreError};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+pub(crate) struct DiscoverySnapshot {
+    pub ids: BTreeSet<String>,
+    pub new: Vec<String>,
+    pub gone: Vec<String>,
+    pub fetched_at_ms: i64,
+}
+
+fn decode_snapshot(value: String) -> rusqlite::Result<DiscoverySnapshot> {
+    let decode = || -> serde_json::Result<DiscoverySnapshot> {
+        let mut value: Value = serde_json::from_str(&value)?;
+        Ok(DiscoverySnapshot {
+            ids: serde_json::from_value(value["ids"].take())?,
+            new: serde_json::from_value(value["new"].take())?,
+            gone: serde_json::from_value(value["gone"].take())?,
+            fetched_at_ms: serde_json::from_value(value["fetched_at_ms"].take())?,
+        })
+    };
+    decode().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
 
 /// The stored documents and the revision they were written at.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +42,50 @@ pub struct StoredAdmin {
 }
 
 impl Store {
+    pub(crate) async fn save_discovery(
+        &self,
+        provider: String,
+        ids: BTreeSet<String>,
+        fetched_at_ms: i64,
+    ) -> Result<DiscoverySnapshot, StoreError> {
+        self.write(move |tx| {
+            let previous = tx
+                .query_row(
+                    "SELECT snapshot FROM admin_discovery WHERE provider=?1",
+                    [&provider],
+                    |row| decode_snapshot(row.get::<_, String>(0)?),
+                )
+                .optional()?;
+            let old = previous.map(|snapshot| snapshot.ids).unwrap_or_default();
+            let snapshot = DiscoverySnapshot {
+                new: ids.difference(&old).cloned().collect(),
+                gone: old.difference(&ids).cloned().collect(),
+                ids,
+                fetched_at_ms,
+            };
+            let encoded = serde_json::json!({"ids": snapshot.ids, "new": snapshot.new,
+                "gone": snapshot.gone, "fetched_at_ms": snapshot.fetched_at_ms})
+            .to_string();
+            tx.execute(
+                "INSERT INTO admin_discovery(provider,snapshot) VALUES(?1,?2)
+                 ON CONFLICT(provider) DO UPDATE SET snapshot=excluded.snapshot",
+                params![provider, encoded],
+            )?;
+            Ok(snapshot)
+        })
+        .await
+    }
+
+    pub(crate) fn discovery_snapshots(
+        &self,
+    ) -> Result<BTreeMap<String, DiscoverySnapshot>, StoreError> {
+        self.read(|tx| {
+            let mut statement = tx.prepare("SELECT provider,snapshot FROM admin_discovery")?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, decode_snapshot(row.get(1)?)?)))?
+                .collect()
+        })
+    }
     /// Read the administration rows. Never writes, so a home without them reads as empty.
     pub(crate) fn read_admin(&self) -> Result<StoredAdmin, StoreError> {
         self.read(|tx| {

@@ -169,8 +169,10 @@ pub struct Model {
     pub max_message_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
-    #[serde(default)]
-    pub supports_tools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capability_sources: BTreeMap<Capability, CapabilitySource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_parallel_tool_calls: Option<bool>,
     /// Whether the model accepts image input; an explicit `false` wins over discovery.
@@ -199,7 +201,8 @@ impl Default for Model {
             max_input_tokens: None,
             max_message_tokens: None,
             max_output_tokens: None,
-            supports_tools: false,
+            supports_tools: None,
+            capability_sources: BTreeMap::new(),
             supports_parallel_tool_calls: None,
             images: None,
             thinking: None,
@@ -212,10 +215,56 @@ impl Default for Model {
 }
 
 impl Model {
+    pub fn capability_sources(&self) -> BTreeMap<Capability, CapabilitySource> {
+        [
+            (Capability::ContextWindow, self.context_window.is_some()),
+            (
+                Capability::MaxOutputTokens,
+                self.max_output_tokens.is_some(),
+            ),
+            (Capability::SupportsTools, self.supports_tools.is_some()),
+            (Capability::Images, self.images.is_some()),
+            (Capability::Thinking, self.thinking.is_some()),
+        ]
+        .into_iter()
+        .map(|(key, present)| {
+            (
+                key,
+                if present {
+                    self.capability_sources
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(CapabilitySource::Owner)
+                } else {
+                    CapabilitySource::Unknown
+                },
+            )
+        })
+        .collect()
+    }
     /// The alias the runtime resolves: `gateway/upstream-id`.
     pub fn alias(&self) -> String {
         format!("{}/{}", self.provider, self.model)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    ContextWindow,
+    MaxOutputTokens,
+    SupportsTools,
+    Images,
+    Thinking,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilitySource {
+    Provider,
+    ModelsDev,
+    Owner,
+    Unknown,
 }
 
 /// The whole catalogue document.
@@ -659,7 +708,7 @@ impl Catalogue {
                 if let Some(tokens) = model.max_output_tokens {
                     entry.insert("max_output_tokens".into(), Value::from(tokens));
                 }
-                if model.supports_tools {
+                if model.supports_tools == Some(true) {
                     entry.insert("supports_tools".into(), Value::Bool(true));
                 }
                 if let Some(parallel) = model.supports_parallel_tool_calls {

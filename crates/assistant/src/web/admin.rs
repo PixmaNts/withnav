@@ -284,6 +284,35 @@ fn invalid_secret_field(field: &str, message: &str) -> Response {
 }
 
 /// `GET /api/v1/admin/providers/{id}/models`: what the connection announces.
+pub(super) async fn presets() -> Response {
+    Json(withnav_harness::provider::config::PROVIDER_PRESETS).into_response()
+}
+
+pub(super) async fn capability_suggestion(
+    State(state): State<HostState>,
+    alias: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(alias)) = alias else {
+        return problem::not_found();
+    };
+    let admin = match state.engine.admin_state() {
+        Ok(admin) => admin,
+        Err(_) => return problem::internal(),
+    };
+    let Some(model) = admin.models.iter().find(|model| model.alias == alias) else {
+        return problem::not_found();
+    };
+    match crate::admin::suggest_capabilities(&model.model).await {
+        Ok(Some(suggestion)) => Json(suggestion).into_response(),
+        Ok(None) => problem::not_found(),
+        Err(message) => problem::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "models_dev",
+            vec![diagnostic("", message)],
+        ),
+    }
+}
+
 pub(super) async fn discover(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,

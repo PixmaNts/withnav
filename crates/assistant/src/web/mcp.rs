@@ -494,6 +494,7 @@ fn declare(previous: Option<&Value>, kind: &str, edit: Edit) -> Result<Value, Di
     } else {
         &mut declaration
     };
+    let changes_run = edit.command.is_some() || edit.env.is_some() || edit.remove_env.is_some();
     if let Some(url) = edit.url {
         inner["url"] = json!(url);
     }
@@ -519,7 +520,7 @@ fn declare(previous: Option<&Value>, kind: &str, edit: Edit) -> Result<Value, Di
         }
     }
     change_references(inner, "headers", edit.headers, edit.remove_headers, true)?;
-    // One the owner wrote by hand stays and can be removed; none is added or replaced from here.
+    // One the owner wrote by hand can only be removed; none is added or replaced from here.
     if edit
         .env
         .iter()
@@ -533,6 +534,19 @@ fn declare(previous: Option<&Value>, kind: &str, edit: Edit) -> Result<Value, Di
         ));
     }
     change_references(inner, "env", edit.env, edit.remove_env, false)?;
+    // Beside such a variable a confirmation covers nothing: what it references can change later
+    // and make the command just confirmed load something else.
+    if changes_run
+        && inner["env"]
+            .as_object()
+            .is_some_and(|held| held.keys().any(|name| changes_loading(name)))
+    {
+        return Err(diagnostic(
+            "loader_name_kept",
+            "this server keeps a variable that changes how its program is loaded; remove that \
+             variable to change the command (name omitted)",
+        ));
+    }
     Ok(declaration)
 }
 

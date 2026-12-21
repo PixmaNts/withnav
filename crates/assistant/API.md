@@ -129,14 +129,14 @@ are `{env:NAME}` or `{secret:NAME}` references; one written here is a single ref
 after `Bearer`, `Basic` or `Token` and one space, while a hand-written value that mixes text and a
 reference is kept. A variable that changes how a program is found or loaded (`PATH`, `LD_*`, `DYLD_*`,
 `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV` and the like) is refused; one written by hand is listed and can
-be removed. A new value replaces the header of that name whatever
+be removed, and while it stays the command and its variables cannot be edited. A new value replaces the header of that name whatever
 its case; a name both set and removed, or stated twice, and an unknown name to remove are refused.
 
 - `400 malformed`: not this body, over 64 KiB, or a field that does not apply to the transport or method.
 - `400 mcp_invalid`, `409 mcp_unreadable` (the file on disk, never rewritten): `errors[0].code` is the
   reason: `not_json`, `server_id`, `url`, `command`, `literal_value`, `reference`, `secret_missing`,
   `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name`,
-  `value_form`, `loader_name`, `secret_invalid` or
+  `value_form`, `loader_name`, `loader_name_kept`, `secret_invalid` or
   `declaration`; for a file that cannot be read at all, `mcp_unreadable`. No value is repeated.
 - `409 mcp_changed` (stale revision), `409 mcp_exists` (duplicate id), `404` (no such server),
   `409 mcp_linked` (the file is a symbolic link, which is never replaced).

@@ -23,6 +23,7 @@ const REASONS: Record<string, string> = {
   literal_value: "Chaque valeur est une référence, {env:NOM} ou {secret:nom} : n’y écrivez pas le secret lui-même.",
   reference: "Une référence est mal écrite. Utilisez {env:NOM} ou {secret:nom} ; un nom de secret est en minuscules.",
   value_form: "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace. Aucun autre texte n’est accepté : il serait enregistré en clair.",
+  loader_name_kept: "Ce serveur garde une variable qui change la façon dont son programme est chargé (PATH, LD_PRELOAD…). Retirez cette variable pour pouvoir modifier la commande ou ses autres variables.",
   loader_name: "Une variable qui change la façon dont un programme est trouvé ou chargé (PATH, LD_PRELOAD, NODE_OPTIONS, PYTHONPATH…) n’est pas acceptée. Indiquez plutôt le chemin complet du programme.",
   secret_missing: "Un secret nommé dans une référence n’est pas enregistré. Ajoutez-le dans l’écran Secrets.",
   secret_unreadable: "Le coffre des secrets ne peut pas être lu. Consultez l’écran Secrets.",

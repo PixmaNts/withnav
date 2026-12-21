@@ -782,7 +782,8 @@ async fn mcp_a_typed_value_is_one_reference_alone_or_after_a_scheme() {
 // Given a program, and one the owner wrote by hand with LD_PRELOAD
 // When a variable that changes how a program is found or loaded is added or replaced
 // Then it is refused by name whatever its case, confirmed or not; the hand-written one is listed,
-//   disabled, enabled once confirmed, edited elsewhere and removed
+//   disabled, enabled once confirmed and removed, and until then its command and its other
+//   variables stay as they are, since a confirmation would not cover what it loads later
 #[tokio::test]
 async fn mcp_variables_that_change_how_a_program_loads_are_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -840,6 +841,16 @@ async fn mcp_variables_that_change_how_a_program_loads_are_refused() {
         body["confirm_command"] = json!(true);
         body
     };
+    for body in [
+        json!({"command": ["/bin/true"]}),
+        json!({"env": {"PYTHONUNBUFFERED": "{env:X}"}}),
+    ] {
+        let body = confirmed(body);
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_eq!(answer["errors"][0]["code"], "loader_name_kept", "{body}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+    }
     for (method, body, env) in [
         ("PATCH", json!({"enabled": false}), json!(["LD_PRELOAD"])),
         (
@@ -849,12 +860,15 @@ async fn mcp_variables_that_change_how_a_program_loads_are_refused() {
         ),
         (
             "PUT",
-            confirmed(json!({"env": {"PYTHONUNBUFFERED": "{env:X}"}})),
-            json!(["LD_PRELOAD", "PYTHONUNBUFFERED"]),
+            json!({"call_timeout_ms": 5000}),
+            json!(["LD_PRELOAD"]),
         ),
         (
             "PUT",
-            confirmed(json!({"remove_env": ["LD_PRELOAD"]})),
+            confirmed(
+                json!({"command": ["/bin/true"], "remove_env": ["LD_PRELOAD"],
+                "env": {"PYTHONUNBUFFERED": "{env:X}"}}),
+            ),
             json!(["PYTHONUNBUFFERED"]),
         ),
     ] {

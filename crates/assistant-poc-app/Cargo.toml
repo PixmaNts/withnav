@@ -23,7 +23,7 @@ time = { workspace = true, features = ["formatting", "parsing"] }
 assistant-poc-engine = { path = "../assistant-poc-engine", features = ["test-support"] }
 assistant-poc-model = { path = "../assistant-poc-model", features = ["test-support"] }
 # Writes a version 2 state file by hand, to check the upgrade path end to end.
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 time = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

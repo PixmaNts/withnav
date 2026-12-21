@@ -32,7 +32,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 # The same SQLite build as the harness's conversation history.
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 time = { workspace = true, features = ["formatting", "parsing"] }
 ulid.workspace = true
 clap.workspace = true

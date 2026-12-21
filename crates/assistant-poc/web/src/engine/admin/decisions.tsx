@@ -5,7 +5,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { EngineError } from "../api"
 import { testDecisionModel, type AdminState, type DecisionTestReason } from "../admin-api"
-import { ConsumerLinks, FieldError, SELECT } from "./parts"
+import { FoldSummary, ConsumerLinks, FieldError, SELECT } from "./parts"
 import { aliasFor, describe, roleLabel } from "./shared"
 
 /** The assignment a decision model is declared for. */
@@ -135,7 +135,7 @@ export function DeclareDecision({ state, busy, blocked, onDeclare, goModels }: {
 
   return (
     <details className="px-4 py-3" data-section="admin-declare-decision" open={initiallyOpen}>
-      <summary className="cursor-pointer font-medium pointer-coarse:py-2">Déclarer un autre modèle de décision</summary>
+      <FoldSummary>Déclarer un autre modèle de décision</FoldSummary>
       <div className="mt-2 flex flex-wrap items-end gap-2">
         <Field className="min-w-0 flex-[1_1_14rem]">
           <FieldLabel htmlFor="admin-declare-model">Modèle à déclarer</FieldLabel>

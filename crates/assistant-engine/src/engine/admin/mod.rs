@@ -168,7 +168,7 @@ impl Engine {
             .filter(|model| {
                 snapshots
                     .get(&model.provider)
-                    .is_some_and(|snapshot| !snapshot.ids.contains(&model.model))
+                    .is_some_and(|snapshot| snapshot.lost.contains(&model.model))
             })
             .map(|model| assistant_api::admin::GoneModel {
                 alias: model.alias.clone(),

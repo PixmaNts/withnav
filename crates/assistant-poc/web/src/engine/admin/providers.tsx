@@ -12,7 +12,7 @@ import {
   type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminProvider, type AdminState, type ModelDraft, type ProviderDraft,
 } from "../admin-api"
 import { HeadersEditor } from "./headers"
-import { EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
+import { FoldSummary, EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
 import { CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
@@ -419,7 +419,7 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
         </p>
       </div>
       <details className="border-t pt-3" data-section="provider-advanced" open={envError ? true : undefined}>
-        <summary className="inline-flex min-h-7 items-center gap-1 text-sm font-medium pointer-coarse:min-h-11">Avancé</summary>
+        <FoldSummary>Avancé</FoldSummary>
         <div className="flex flex-wrap items-start gap-2.5 pt-3">
           <Field className="min-w-40 flex-1">
             <FieldLabel htmlFor={`provider-env-${index}`}>Variable de repli</FieldLabel>

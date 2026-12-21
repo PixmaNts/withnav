@@ -38,6 +38,8 @@ requests land in `develop`.
 - Assistant, Administration: a discovered model's API type can be set where it is selected. Every
   discovered model was declared as a chat model, so a SystemOne model never appeared among the
   choices of the decision layer, and the Roles screen did not say why. It now does, with a link.
+- Assistant, Administration: a declared model its provider answers for but never lists is no longer
+  shown as gone. Folded sections now look like something to open.
 - Assistant: moving a connection to another address now asks for confirmation when a stored header
   would follow it, not only when a key would.
 - Assistant: a connection removed and added again under the same identifier no longer gets its old

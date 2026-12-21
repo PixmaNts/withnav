@@ -1,0 +1,40 @@
+[package]
+name = "assistant-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+test-support = ["tokio/rt"]
+
+[dependencies]
+assistant-api = { path = "../assistant-api" }
+assistant-core = { path = "../assistant-core" }
+serde_json = "1"
+rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tracing.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting", "parsing"] }
+# Workflow pause previews are signed with HMAC-SHA256 under a key drawn per open engine.
+hmac = "0.13"
+sha2.workspace = true
+getrandom = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = "0.3"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31", features = ["fs", "process"] }
+
+[[bin]]
+name = "assistant-crash-fixture"
+path = "src/test_support/crash_fixture_main.rs"
+required-features = ["test-support"]

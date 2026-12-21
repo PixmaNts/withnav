@@ -11,8 +11,15 @@
 //! ([`crate::agent::actor::AgentActor::tool_allowed_for_role`]), so a tool that reaches the
 //! registry later (an MCP refresh, a hook, the skills snapshot) is still neither offered to the
 //! model nor run.
+//!
+//! A host may also pass a [`ToolGate`]: a policy consulted immediately before each action an
+//! outside observer could notice (a dispatch, a skill read, a yield to a human, a question, a
+//! saved rule), whatever decided the call, yolo included. It only narrows: a refusal becomes the
+//! call's tool error and nothing runs. WithNav passes none, and its sessions behave exactly as
+//! they do without the seam.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use super::compaction::SUMMARY_PROMPT;
@@ -27,6 +34,13 @@ pub enum ToolCeiling {
     Unbounded,
     /// Only these names; any other tool is absent from requests and refused at dispatch.
     Only(BTreeSet<String>),
+    /// [`Self::Only`]'s names, plus every tool of these MCP server ids (wire names
+    /// `mcp__<id>__…`): for servers the host starts without knowing their tools in advance.
+    /// Server ids never contain `__`, so one id's prefix never covers another id's tools.
+    OnlyWithServers {
+        names: BTreeSet<String>,
+        mcp_servers: BTreeSet<String>,
+    },
 }
 
 impl ToolCeiling {
@@ -42,9 +56,96 @@ impl ToolCeiling {
         match self {
             Self::Unbounded => true,
             Self::Only(names) => names.contains(name),
+            Self::OnlyWithServers { names, mcp_servers } => {
+                names.contains(name)
+                    || name
+                        .strip_prefix("mcp__")
+                        .and_then(|rest| rest.split_once("__"))
+                        .is_some_and(|(server, tool)| {
+                            !tool.is_empty() && mcp_servers.contains(server)
+                        })
+            }
         }
     }
 }
+
+/// Where a [`ToolGate`] is consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatePoint {
+    /// Before a tool is offered to the model, in a request or the live offer list: a refusal
+    /// hides it from both. The call-time points still judge every action.
+    Offer,
+    /// Before the permission decision runs: no question is asked, no decision recorded, no
+    /// skill validated or loaded for a call refused here.
+    Admission,
+    /// Immediately before the registry runs the call, on every path into it.
+    Dispatch,
+    /// Before a skill's content is read, for the model's `skill` call and the Captain's
+    /// selection alike.
+    SkillLookup,
+    /// Before the turn yields to a human for an `ask` or a `request_secret`.
+    Yield,
+    /// Before the rules of an "Always" answer are saved.
+    SaveRule,
+}
+
+/// What a [`ToolGate`] is asked about. The session and agent come from the harness, never from
+/// the model's arguments.
+#[derive(Debug, Clone, Copy)]
+pub struct GateQuery<'a> {
+    pub session: &'a str,
+    pub agent: Option<&'a str>,
+    pub point: GatePoint,
+    /// The provider's call id; `None` for a Captain's skill selection, which has no call yet.
+    pub call_id: Option<&'a str>,
+    pub tool: &'a str,
+    pub args: &'a serde_json::Value,
+    /// The canonical target a file tool (`read`, `write`, `edit`) or a search (`grep`, `glob`)
+    /// is bound to before its decision: the same at [`GatePoint::Admission`],
+    /// [`GatePoint::SaveRule`] and [`GatePoint::Dispatch`], and the one its question names and
+    /// its approval runs on; a call whose path resolves to another file by then is refused.
+    /// `None` for any other tool, at the other points, and for a path with no single identity
+    /// (unresolvable, a directory for `read`/`write`/`edit`, or through a dangling link).
+    pub target: Option<&'a Path>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateVerdict {
+    Run,
+    /// Refused; the reason is what the model reads.
+    Refuse(String),
+}
+
+/// A host's policy on the actions of its sessions. Children share their root's composition, so
+/// one gate instance answers for a whole conversation tree. An implementation fails closed: an
+/// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
+pub trait ToolGate: Send + Sync + std::fmt::Debug {
+    fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
+
+    /// Observes a tool result before the runtime publishes it. A result can
+    /// represent a refusal or cancellation, not necessarily a dispatched call.
+    fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}
+
+    /// Whether `tool` may be offered in this session, before a call exists. The default asks
+    /// [`Self::check`] at the offer point; a host may narrow it to the session rule its
+    /// call-time check shares, without the argument or grant checks.
+    fn offers(&self, query: &GateQuery<'_>) -> bool {
+        self.check(query) == GateVerdict::Run
+    }
+}
+
+/// A sessionless caller's record of admitted work, awaited on both sides of dispatch.
+pub trait BoundedCallObserver: Send + Sync {
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    fn settled<'a>(
+        &'a self,
+        id: &'a str,
+        tool: &'a str,
+        status: crate::tools::ToolStatus,
+    ) -> CallRecord<'a>;
+}
+
+pub type CallRecord<'a> = std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// A host's session composition. Cheap to share behind an `Arc`.
 #[derive(Debug, Clone)]
@@ -61,6 +162,8 @@ pub struct HostComposition {
     pub flows: Arc<FlowProfile>,
     /// What the model writing a compaction summary is told it is doing.
     pub summary_prompt: Arc<str>,
+    /// The host's policy on every action; `None` is WithNav's: no check at all.
+    pub gate: Option<Arc<dyn ToolGate>>,
 }
 
 static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
@@ -71,6 +174,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         local_instructions: true,
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        gate: None,
     })
 });
 
@@ -82,6 +186,23 @@ impl HostComposition {
 
     pub fn permits(&self, tool: &str) -> bool {
         self.tools.permits(tool)
+    }
+
+    /// Whether the host's gate offers `query.tool` in `query.session`; true with no gate.
+    pub fn offers(&self, query: &GateQuery<'_>) -> bool {
+        self.gate.as_ref().is_none_or(|gate| gate.offers(query))
+    }
+
+    /// The gate's refusal of `query`, worded for the model; `None` when it may run or when the
+    /// host has no gate.
+    pub fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
+        match self.gate.as_ref()?.check(query) {
+            GateVerdict::Run => None,
+            GateVerdict::Refuse(reason) => Some(format!(
+                "tool '{}' is refused by this session's host policy: {reason}",
+                query.tool
+            )),
+        }
     }
 }
 
@@ -98,6 +219,7 @@ mod tests {
         assert!(host.local_instructions);
         assert!(Arc::ptr_eq(&host.flows, &FlowProfile::withnav()));
         assert_eq!(&*host.summary_prompt, SUMMARY_PROMPT);
+        assert!(host.gate.is_none());
         for tool in ["read", "write", "edit", "bash", "mcp__x__y", "anything"] {
             assert!(host.permits(tool));
         }
@@ -109,6 +231,33 @@ mod tests {
         assert!(ceiling.permits("ask"));
         for tool in [
             "read", "write", "edit", "bash", "grep", "glob", "fetch", "skill", "task",
+        ] {
+            assert!(!ceiling.permits(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_server_ceiling_permits_its_names_and_only_the_named_servers_tools() {
+        let ceiling = ToolCeiling::OnlyWithServers {
+            names: ["ask".to_owned(), "mcp__poc__state".to_owned()].into(),
+            mcp_servers: ["files".to_owned()].into(),
+        };
+        for tool in [
+            "ask",
+            "mcp__poc__state",
+            "mcp__files__read",
+            "mcp__files__a__b",
+        ] {
+            assert!(ceiling.permits(tool), "{tool}");
+        }
+        for tool in [
+            "read",
+            "mcp__poc__mail_read",
+            "mcp__files__",
+            "mcp__files_x__read",
+            "mcp__file__read",
+            "files__read",
+            "mcp__other__read",
         ] {
             assert!(!ceiling.permits(tool), "{tool}");
         }

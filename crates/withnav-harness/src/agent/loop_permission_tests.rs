@@ -2848,3 +2848,108 @@ async fn a_rule_written_during_the_review_sends_the_call_back_to_the_decision() 
     assert_ne!(again.id, request.id);
     assert!(!marker.exists(), "the call never ran on the review's word");
 }
+
+/// A write spelled `notes.txt` bound to the workspace's `notes.txt`, which has since become a
+/// link to a file outside the workspace: the spelling now resolves outside, the binding inside.
+#[cfg(unix)]
+fn bound_through_a_moved_link(
+    actor: &AgentActor,
+) -> (
+    crate::provider::ToolCall,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let ws = actor.tool_context.workspace.clone();
+    let outside = tempfile::tempdir()
+        .unwrap()
+        .keep()
+        .canonicalize()
+        .unwrap()
+        .join("x.txt");
+    let bound = ws.join("notes.txt");
+    std::os::unix::fs::symlink(&outside, &bound).unwrap();
+    let call = crate::provider::ToolCall {
+        id: "w1".into(),
+        name: "write".into(),
+        args: json!({"path": "notes.txt", "content": "x"}),
+        args_valid: true,
+    };
+    (call, bound, outside)
+}
+
+// Given a call bound to a workspace file that has since become a link out of the workspace
+// When it is decided against its bound target, with no rule
+// Then the flows read the bound file and its place in the project, not where the link leads
+#[cfg(unix)]
+#[tokio::test]
+async fn the_flows_read_a_bound_call_s_bound_file() {
+    let flows = Arc::new(RecordingFlows::default());
+    let mut actor = actor_with(None);
+    actor.tool_flows = Some(flows.clone());
+    let (call, bound, _) = bound_through_a_moved_link(&actor);
+    let authorized =
+        crate::agent::authorize::authorize_bound(&actor, &call, 1, None, false, Some(&bound)).await;
+    assert!(matches!(
+        authorized,
+        crate::agent::authorize::Authorized::Run(_)
+    ));
+    let asked = flows.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].location, Some("project"));
+    assert_eq!(asked[0].inside_project, Some(true));
+    assert_eq!(asked[0].call.args["path"], json!(bound));
+}
+
+// Given an allow rule on a bound workspace file and a deny rule on the file outside its link
+//   now leads to
+// When the call is decided against its bound target, and without one as WithNav decides it
+// Then the bound file's rule wins for the bound call, and WithNav still follows the spelling
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bound_call_takes_its_bound_file_s_rule() {
+    let actor = actor_with(None);
+    let (call, bound, outside) = bound_through_a_moved_link(&actor);
+    add_rule(&actor, "write", &bound.display().to_string(), Effect::Allow);
+    add_rule(
+        &actor,
+        "write",
+        &outside.display().to_string(),
+        Effect::Deny,
+    );
+    add_rule(
+        &actor,
+        "external_directory",
+        &format!("{}*", outside.parent().unwrap().display()),
+        Effect::Deny,
+    );
+    let bound_verdict =
+        crate::agent::authorize::authorize_bound(&actor, &call, 1, None, false, Some(&bound)).await;
+    assert!(matches!(
+        bound_verdict,
+        crate::agent::authorize::Authorized::Run(_)
+    ));
+    let spelled = crate::agent::authorize::authorize(&actor, &call, 1, None, false).await;
+    assert!(matches!(
+        spelled,
+        crate::agent::authorize::Authorized::Denied { .. }
+    ));
+}
+
+// Given a bound call whose decision asks the Captain
+// When its card is built
+// Then the card's scope is the bound file's folder
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bound_call_s_card_names_its_bound_folder() {
+    let actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
+    let (call, bound, _) = bound_through_a_moved_link(&actor);
+    let crate::agent::authorize::Authorized::Ask(request) =
+        crate::agent::authorize::authorize_bound(&actor, &call, 1, None, false, Some(&bound)).await
+    else {
+        panic!("the flow asks");
+    };
+    assert_eq!(
+        request.scope,
+        crate::agent::permissions::Scope::Folder(actor.tool_context.workspace.clone())
+    );
+}

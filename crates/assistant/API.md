@@ -1,0 +1,451 @@
+# Assistant HTTP API
+
+`assistant serve` runs the engine host: it owns `data/engine.db` (tasks, cards, workflows, runs)
+and serves the web app and the owner's API under `/api/v1/`. Browser credentials live apart in
+`data/browser.db`. The proof-of-concept `/v1/` API and its `work.db` are gone: the engine
+replaces them.
+
+## Engine host (`/api/v1/`)
+
+Every route has one class; any other method or path answers `404 not_found`, never the page.
+`HEAD` is not declared on any route, so it gets that `404` too (with no body, as HEAD requires).
+
+| Method and path | Class | Answer |
+| --- | --- | --- |
+| `GET /`, `GET /assets/*` | Public | the web app; strict Content-Security-Policy (inline scripts allowed by SHA-256 only), `Referrer-Policy: no-referrer` |
+| `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
+| `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, last_cron_admission?, telegram: {configured, chat_id_set, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
+| `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
+| `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>"}` or `{"via": "bearer"}` |
+| `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |
+| `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
+| `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?, "after"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of coordinator, budget, ops or shopper; `due_at` a date `YYYY-MM-DD` (due by its end, Paris) or an RFC 3339 instant, not in the past. `after` names 1 to 8 distinct predecessor task ids: each must exist, none may be the task itself, and together they may not form a cycle (checked in the write transaction, else `422 invalid` at `after`). `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
+| `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran. A running task also carries `started_by` read from its delegation lock (`board`, `owner`, `mission` or `coordinator`); an ordinary `todo` task assigned to a persona carries `auto_hold` with the first applicable wait code (below). A task with predecessors carries `after: [{"id", "title", "state"}]` on list items and detail (at most eight, in id order); it is not started and cannot be launched until each predecessor is `done`. When a persona's latest attempt ended before its turn did, the detail carries `interruption: {"attempt", "outcome", "uncertain_calls"?, "incident_id"?}`: `outcome` is `stopped` (every outside call settled or only read) or `outcome_unknown` (a call able to act outside never settled), `uncertain_calls` lists `{"tool", "call_id"}` for that second case in start order, and `incident_id` is the Coordinator's incident task for it. It is absent for an attempt that completed, and once a relaunch is running. Nothing is relaunched by this read |
+| `GET /api/v1/auto-tasks` | Read | `{"per_persona", "total", "per_hour", "total_running", "personas": [{"persona", "served", "on", "paused", "running", "started_this_hour", "concurrent", "per_hour"}]}`: the shared defaults from `assistant.json`, automatic tasks running across personas now, and one entry per persona the host knows in roster order. Each persona's `concurrent` and `per_hour` are its resolved limits: its own definition overrides where set, otherwise the shared `per_persona` and `per_hour` defaults. `served` is whether its service runs now, `on` its live automatic-tasks switch, `paused` the engine's persona state, `running` automatic tasks running for it now, `started_this_hour` automatic starts recorded for the current UTC hour |
+| `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`), `after` (the predecessor ids to set, `[]` removes every dependency, omitted leaves them unchanged; rules as at creation). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running task, a suggestion, an incident, an unsupported move, or any edit of a workflow's wait other than `state` alone to `done`, `cancelled` or `todo`, `422 invalid` (a field, `after` with a missing predecessor, itself or a cycle, `running`, an empty edit), `428 precondition_required`, `404 not_found`. `PATCH` never sets `running`: the owner starts a `todo` task through `POST /api/v1/tasks/{id}/start`, relaunches a failed task through `POST /api/v1/tasks/{id}/relaunch`, and the automatic-task loop starts eligible `todo` tasks. Reopening with `state: "todo"` remains the ordinary move (the page's « Rouvrir »), including from `failure`. |
+| `POST /api/v1/tasks/{id}/start` | Owner | Empty body and `If-Match: "<revision>"`. Claims one existing ordinary `todo` task, whoever created it, already assigned to a served, unpaused conversational persona, with no declared required rights and with every predecessor in `after` done. `202` with the same task's `running` snapshot and new `ETag`. `409 waiting_dependency` with a diagnostic naming a predecessor that is not done (including one failed or cancelled); `409 transition_refused` for another ineligible state or rights. Assignment alone never starts a task. It never claims a `failure` task: relaunching uses `/relaunch`, so existing clients that reopen first through `PATCH` then call `/start` keep their previous behavior. |
+| `POST /api/v1/tasks/{id}/relaunch` | Owner | Empty body and `If-Match: "<revision>"`. One explicit owner request that atomically verifies the task identity, `failure` state and revision, the same persona/rights/predecessor/pause eligibility checks as `/start`, and claims the task directly from `failure` to `running` under a manual `owner` turn (no intermediate `todo` write). `202` with the task's `running` snapshot, `started_by: "owner"` and new `ETag`; the failed attempt's `result` and reason stay until the new turn settles. `412 task_changed` for a stale revision (including a double confirmation), `409 waiting_dependency` with a diagnostic naming a predecessor that is not done, `409 transition_refused` for another state, kind, rights or paused persona, `409 persona_unavailable` for an unserved assignee, `503 conversations_unavailable`, `428 precondition_required`, `400 malformed`, `404 not_found`. The automatic dispatcher never claims or retries a failed task; cancelling the confirmation sends nothing and leaves the failed card, reason and revision unchanged. |
+| `POST /api/v1/tasks/{id}/stop` | Owner | Empty body and `If-Match: "<running revision>"`. Requests a stop of this host's live `/start` or `/relaunch` attempt only. `202` with the task snapshot and its `ETag`; not confirmation of cancellation. `412 task_changed` for a stale revision, `409 transition_refused` when no matching live attempt is stoppable (including finished tasks and other kinds of work), `404 not_found`, `428 precondition_required`, `400 malformed`. |
+| `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked`, manually waiting or a workflow's structured wait, `404 not_found` |
+| `GET /api/v1/timers?state=active\|all` | Read | `{"timers": [TimerItem]}`, newest first, at most 200; `active` by default. TimerItem: `id`, `label`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once ended), `state` (`active`/`done`/`cancelled`), `created_by` (`{"kind":"owner"}` or `{"kind":"persona","id"}`), `conversation`? (the persona's conversation it was set in), `created_at` |
+| `POST /api/v1/timers` | Owner | `{"label", "in_minutes"?, "at"?, "every_minutes"?}`: once in `in_minutes` or at `at` (RFC 3339, within a year), repeating every `every_minutes` when given (alone: first one interval from now); minutes 1 to 527040, label 1 to 200 characters, at most 100 active timers. Created by the owner (set by the server; any other field is `400 malformed`). `201` with the TimerItem; `422 invalid` |
+| (Telegram) | — | no route: the owner's Telegram places (the private chat with the Coordinator, the topics of a forum supergroup with their personas) are a channel of `serve` itself, opted in by `config/telegram.json` (its fields, `forum.topics` and `notify` included, are described in the README, Telegram) and `ASSISTANT_TELEGRAM_BOT_TOKEN`. Each place's active conversation and the ones `/new` closed are ordinary conversations of its persona under `/api/v1/personas/<id>/conversations` |
+| `GET /api/v1/mail/intake` | Owner | the inbound mail intake (README, Inbound mail): `{"configured": false}` without `config/mail-intake.json`; else `{"configured": true, "source": "mail_fixture"\|"mail_thunderbird", "health": "not_polled_yet"\|"checked"\|"could_not_check", "last_poll_at"?, "last_success_at"?, "last_error"? (the reader's error text, or `mail filter: <fixed reason>`, never mail content), "consecutive_failures", "cursor_set", "filter": "configured"\|"not_configured", "counts": {"awaiting_filter", "passed" (clean, awaiting extraction), "set_aside", "dismissed", "conflicts"}}`. No message id, sender, subject, body, path or account. The bearer gets `403 owner_only` |
+| `GET /api/v1/mail/quarantine?state=open\|all` | Owner | the messages the mail filter set aside, newest first, at most 200, `open` (not dismissed) by default: `{"items": [{"ref", "received_at", "quarantined_at", "reason", "dismissed_at"?}]}`. `ref` is opaque; no message id, sender, subject, body or attachment; `{"items": []}` without an intake. The bearer gets `403 owner_only` |
+| `POST /api/v1/mail/quarantine/{ref}/dismiss` | Owner | empty body: the owner dismissed it; it leaves the open list and nothing else happens (it is never released to a workflow). `200` with the item, the same `dismissed_at` again; `404` |
+| `GET /api/v1/missions?state=active\|all` | Read | `{"missions": [MissionItem]}`, newest first, at most 200; `active` by default. MissionItem: `id`, `persona`, `title`, `goal`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once done or stopped), `state` (`active`/`done`/`stopped`), `created_at`, `last_fired_at`?, `last_task`? (`{"id", "state"}`: the task of its last firing; outcome and evidence in `GET /api/v1/tasks/{id}`) |
+| `POST /api/v1/missions` | Owner | `{"persona", "goal", "title"?, "in_minutes"?, "at"?, "every_minutes"?}`: one turn of `persona` (a persona the host runs) on `goal` (1 to 4000 characters) at each deadline; timing as `POST /api/v1/timers`; `title` 1 to 200 characters, the goal's first line by default; at most 20 active missions. Scheduled by the owner (any other field is `400 malformed`). `201` with the MissionItem; `422 invalid` (diagnostic code `invalid_mission`, path the field) |
+| `POST /api/v1/missions/{id}/stop` | Owner | empty body: no further firing; a task already running goes on. `200` with the MissionItem; `409 mission_not_active` once done or stopped; `404` |
+| `POST /api/v1/timers/{id}/cancel` | Owner | empty body: stops any active timer, the owner's or a persona's; its unread notice stays. `200` with the TimerItem; `409 timer_not_active` once fired or cancelled; `404` |
+| `GET /api/v1/notices?state=unread\|all` | Read | `{"notices": [NoticeItem]}`, newest first, at most 200; `unread` by default. NoticeItem: `id` (digits), `timer_id`, `label`, `due_at` (latest occurrence), `fired_at`, `occurrences` (more than 1 when intervals were missed while it was unread or the host was off), `created_by`, `conversation`?, `acknowledged_at`? |
+| `POST /api/v1/notices/{id}/ack` | Owner | empty body: the owner read it; `200` with the NoticeItem, again the same when already read; `404` |
+| `GET /api/v1/cards?state=&cursor=&limit=` | Read | a page of cards |
+| `GET /api/v1/cards/{id}` | Read | one card |
+| `POST /api/v1/cards/{id}/answer` | Owner | `{"option", "binding"}` exactly: for a change card `approve` or `refuse`, for a step (`ask`) card one of its options or `refuse`, and the 64 lowercase hex digits of the binding shown; the surface is always `web` for this route; when the owner answers the same step card from a Telegram inline button, the engine records `surface: "telegram"` and sends `callback_query` to the bot in the owner's private chat or the forum's General topic (options + Refuser; `telegram-state.json` remembers sent cards; stale/expired clicks change nothing). `200` with the answered card: an approval of a change card activates the exact proposed version in the same transaction; a step card's answer is recorded and its run is requeued in the same transaction (it resumes on its next drain and takes the chosen option's branch, or `on_refused` for `refuse`). `409` with the card as it is now in `card`: `card_changed` (another binding), `card_withdrawn` (`replaced_by`), `card_not_pending` (answered first, with `answer` and `surface`, or expired when processed), `stale_base` (the workflow appeared since the proposal; the card is now withdrawn), `change_invalid` (the stored version no longer validates or matches; withdrawn). `422 invalid` for an option the card does not offer, `400 malformed` for any other body (unknown or duplicate field, short binding, over 1 KiB), `404 not_found` |
+| `POST /api/v1/cards/{id}/preview` | Owner | body exactly `{"binding", "limit"?}`: offline preview of the pending workflow modification card (`limit` 1 to 50 most recent retained events routed to that workflow and matching the candidate's triggers, default 10). Replays the candidate on one read snapshot of current state in a private in-memory copy, in admission order with each event's own time as the clock; no activation, persistence, live effect, model, tool, persona or transform call. `200` with `{card_id, binding, workflow, base_version, base_hash, proposed_version, proposed_hash, snapshot_at, history_truncated, partial, truncated, events: [{admission_sequence, occurred, kind, outcome, outputs: [{name, value?}], tasks: [{id, action: "created"|"updated", state}], seen: [{set, mode: "check"|"add", result}], truncated}]}`; `outcome` is `{"state": "completed"}`, `{"state": "failed", "step"?, "code"?}`, `{"state": "would_ask", "step", "options"}` or `{"state": "partial", "step", "reason": "tool"|"model"|"persona"|"transform"|"unsupported"}`; an output's `value` is absent when cut by the bound, and the answer never carries an event payload, task title or data, or internal error text. With no matching retained event, `200` with `events: []` and the same binding metadata. `409 card_changed` (another binding), `card_not_pending` (answered first), `card_expired` (past its deadline; the card is not expired by the read), `stale_base`, `change_invalid`, `preview_in_progress` (another preview runs on this host: at most one at a time); `422 not_modification` (creation, source or step card), `input_unavailable` (a selected retained event cannot be replayed as admitted; the diagnostic `code` is `missing_payload`, `changed_content` or `invalid_event_time`), `state_too_large` (relevant live state over 20,000 rows), `invalid` (limit outside 1 to 50, `path: "limit"`); `404 not_found`; `400 malformed` for any other body (unknown or duplicate field, positional array, short or non-lowercase-hex binding, over 1 KiB). Needs the cookie, `X-Assistant-Request: 1` and an allowed `Origin`; the bearer gets `403 owner_only`. Answering the card still goes through `/answer` as before. |
+| `POST /api/v1/cards/{id}/test-cases` | Owner | body exactly `{"cases"}` or `{"rerun": true}`; 1 to 20 cases, each `{name? (at most 120 characters), event: {kind?, payload, occurred? (not before 1970)}, fixtures?, expect?}`; `{"rerun": true}` runs again exactly the cases last run on this proposal (kept in memory with the report): runs each case against the workflow proposal the pending change card stands for, new or modified, in a private in-memory copy with the production driver and answers `200` with `{card_id, workflow, proposed_hash, ran_at, passed, failed, partial, cases}`. `event.kind` (`kind@version`) may be omitted when the workflow subscribes to one kind or is call-only; the payload is checked against the kind's (or the callable's) schema. `fixtures` are canned results by step id: a `decide` step's answer name or `unsure`, an `agent` step's answer text (an object when it declares a `result`), a `tool` step's structured content, an `ask` step's chosen option (`null` for a refusal), a `call` step's outputs object, a `transform` step's result. `expect` is `{state?` (a run state, default `succeeded`)`, outputs?` (name to value, numbers compared by value)`, tasks?` (exactly the tasks created, in order, `{title, assignee?, category?}`, the assignee being `owner` or `persona:<id>`)`}`. Every external port (model, persona, tool, transform, owner answer, called workflow) is replaced by its fixture: a step without one fails the case as `fixture_missing`, a fixture the step cannot accept (wrong shape, an `ask` option it does not offer, a `decide` answer it does not list) as `fixture_invalid`, and nothing is dispatched, sent or written to the live store. Each case reports `verdict` (`pass`, `fail`, or `partial` when the run reached a step the simulation cannot run), the final `state`, the `steps` path (bounded), `warnings` (`unused_fixture`: a fixture keyed by a step id the workflow does not have; never a failure) and `mismatches` (`code` `state`, `output`, `task`, `event`, `fixture_missing` or `fixture_invalid`, with bounded `expected` and `got`). The canned results check the wiring, not the quality of any model or tool answer. The last report is kept in memory and shown as `change.test_report` on the card while the proposal stands; a restart forgets it. `404 not_found`, `409` (`card_not_pending`, `card_expired`, `stale_base`, `change_invalid`, `no_kept_cases` for a re-run with nothing kept, `preview_in_progress` while another test run holds the engine's slot, the `workflow_test` tool included), `422` (`not_workflow_change`, `invalid` for a case count out of bounds, a name over 120 characters or an unknown `expect.state`), `400 malformed`. A bearer gets `403 owner_only`. |
+| (owner notes) | — | no route: `owner.note@1` events come only from the Coordinator's `workflow_run_note` (README, Persona tools). An optional `items` argument carries 0–20 strings of 1–200 characters each; omission remains distinct from an empty list. Their runs and tasks appear in `GET /api/v1/runs` (`event_kind: "owner.note@1"`, run id `event:<admission>:<workflow>`) and `GET /api/v1/tasks` (`source_label: "note du propriétaire"`, task id `run:<run_id>:<step>:<iteration>`) |
+| `POST /api/v1/demo/invoices` | Owner | demo home only: `{"reference", "supplier", "amount_cents", "issued_on"}` exactly (reference 1-40 characters, supplier 1-80, amount 1 to 100000000 cents, date `YYYY-MM-DD`). The server admits it as a `demo.invoice@1` event from the demonstration source (id `demo-invoice:<reference>`, marked synthetic, with a server-built one-line `subject` a task title can use since N0 cannot join text; a demonstration device, not a field real kinds carry) and runs the workflows subscribed to it. `201 {"outcome": "admitted", "admission_id", "runs_finished"}`; `200 {"outcome": "duplicate", "admission_id", "runs_finished"}` for the same invoice again (no new event; a run a stopped server left queued is driven). A drain error after admission is logged and still answers 201 with `runs_finished: 0`: the event is stored and its run stays queued for the next drain; `409 event_conflict` for its reference with other fields; `422 invalid` with one error per field out of bounds; `400 malformed` for any other body (unknown or duplicate field, over 1 KiB); `404 not_found` outside a demo home |
+| `GET /api/v1/workflows?cursor=&limit=` | Read | a page of workflows, each with the sentence of its active version and `persona` (the persona it runs as; absent when none is recorded) |
+| `GET /api/v1/workflows/{id}` | Read | one workflow (same fields, `persona` included) with its active version's hash, graph and declared outputs; never the definition itself. An `if` node labels its outgoing edges `then` and `else`, and a `find_tasks` node labels its outgoing edges `none`, `one` and `several`. An empty branch goes directly to the next step, if any. `seen` lists the workflow's memory sets across runs: `[{"set", "count", "last_key"}]`, empty when none. |
+| `GET /api/v1/workflows/{id}/definition` | Owner | the active version as stored: `{"definition": <the stored canonical JSON object>, "persona": "<persona>", "version": <n ≥ 1>}`. `404 not_found` for an unknown workflow, one without an active version, or a stored record that does not read back as the canonical JSON object its hash names (no partial definition). Read-only; the bearer gets `403 owner_only` |
+| `GET /api/v1/workflows/{id}/versions` | Read | the workflow's stored versions, newest first: `{"items": [{"version", "hash", "base_version"?, "active", "sentence"?, "state"?, "card_id"?, "created_at"?}], "active_version"?}`. `hash` is the SHA-256 of the version's canonical definition; `base_version` the active version it was proposed on (absent for a first version); `state` and `card_id` those of the change card that proposed it (`pending`, `approved`, `refused`, `expired` or `withdrawn`; a pending card past its deadline reads `expired`), `created_at` the card's creation; `sentence` the version in one sentence (absent when the stored record does not read as a definition). Refused and expired proposals are listed: every proposal takes the next number. Metadata only, never a definition, so Read like `GET /api/v1/workflows/{id}` (the cards, also Read, already carry each proposed definition). `404 not_found` for an unknown workflow, including one only proposed and not yet approved |
+| `POST /api/v1/workflows/{id}/rollback` | Owner | body exactly `{"version": <integer ≥ 1>}`: proposes the stored content of that version again as the next version, based on the active one, through the same validation, rights delta and change card as any modification. `200` with the pending change card (its `change.definition` is the old content, `change.base_definition` the active version, `change.version` the new number); nothing is active until the owner answers the card, and the card is withdrawn as `stale_base` if another version activates first. The same rollback asked again while its card is pending returns that card. `404 not_found` (workflow) or `404 unknown_version`; `409 already_active` when the version is the active one or has exactly its content; `422 invalid` with the diagnostics when the stored definition no longer validates (a persona, tool or model the host dropped since); `400 malformed` for any other body (unknown or duplicate field, version 0, negative, fractional or non-integer). Nothing is stored for a refusal. Needs the cookie, `X-Assistant-Request: 1` and an allowed `Origin`; the bearer gets `403 owner_only` |
+| `GET /api/v1/admin` | Read | the administration state: `{"revision", "providers", "models", "agents", "layers", "default_agent", "last_change"?, "files_in_sync"}`. A provider is `{"id", "label"?, "base_url", "api_key_env"?, "header_names", "connect_timeout_ms", "request_timeout_ms", "catalog_format"?, "proxy", "enabled", "credential": "stored"\|"environment"\|"missing", "models"}`: never a key, never a header value, which is why a catalogue write states `headers` as a choice — omitted keeps the stored ones, `{}` clears them, a populated object replaces them — and never by accident. A model is `{"alias", "provider", "model", "label"?, "api": "chat"\|"fim"\|"systemone", "context_window"?, "max_input_tokens"?, "max_message_tokens"?, "max_output_tokens"?, "supports_tools", "supports_parallel_tool_calls"?, "images"?, "thinking"?, "reasoning_history"?, "variants", "default_variant"?, "enabled", "provider_enabled", "used_by"}`. The fields the screen does not edit (`supports_parallel_tool_calls`, `thinking`, `max_message_tokens`, `reasoning_history`, and the bodies of the effort `variants`) travel back verbatim, so a save round-trips a model completely. `files_in_sync: false` means `models.json` or `config.json` no longer hold what the stored document materialises to (a hand edit); the document stays authoritative and the next accepted write replaces that edit |
+| `POST /api/v1/admin/catalogue` | Owner | body exactly `{"revision": <n>, "catalogue": {...}, "confirm_redirect"?, "confirm_import"?}`: replaces the whole catalogue document at the revision read. A connection with a usable credential (stored key or set environment variable) cannot move to another `base_url`, name another `api_key_env`, or be added naming a set variable without `confirm_redirect: true`: it answers `409 redirect_unconfirmed` at `/providers/{id}/base_url` or `/api_key_env` and nothing is written or materialised. While the state reports an `import_problem`, a save replacing those files needs `confirm_import: true`, else `409 import_unconfirmed`. The document is closed and validated (a base URL is absolute http(s) with a host and no credentials in it, a model id is non-empty without whitespace, a model names a declared connection, no alias twice, a variant never sets a request key, a limit is within its bounds), and the host re-parses the materialised bytes with the runtime's own parser before writing either file, so a catalogue the runtime would refuse is never installed. `200` with the whole fresh state; `409 settings_changed` when the revision moved (nothing written, no file touched); `422 invalid` with one diagnostic per problem at its JSON pointer; `400 malformed` for any other body (unknown or duplicate field, over 512 KiB, not a JSON object); `503 admin_unavailable` on a home served without the files it would write. An alias a role names cannot disappear without that reference being cleared first (`unknown_model` at its pointer), and a model a persona's definition names (an enabled chat model) or an enabled workflow version names as its decision model (an enabled systemone model) cannot be removed, disabled or switched to another API (`model_in_use` at `/models/{alias}`, naming what still runs on it). A document the runtime itself would refuse is `422` with `runtime_refused`. The two files are replaced together: put back when the database does not take the save, repaired from the database at the next start after an interruption. Needs the cookie, `X-Assistant-Request: 1` and an allowed `Origin` |
+| `POST /api/v1/admin/assignments` | Owner | body exactly `{"revision": <n>, "assignments": {...}}`: replaces the role assignments (`default_agent`, `agents.<role>`, `layers.<layer>`, each `{"model", "variant"?}`, and `workflow_decision`?, an alias). Every alias must be enabled in the catalogue, a layer's alias must speak that layer's wire API (`instinct`, the permission decision layer, `systemone`; `reflex` `fim`), and `workflow_decision` must be a `systemone` model: it fills the `decide` steps of new workflow proposals that name no model, and stays in the database (never in `config.json`). The assignments are then checked with the session runtime's resolver: agent roles on a chat model with an offered variant, `default_agent` known to every persona (`422 runtime_refused` otherwise). Same statuses as the catalogue write, plus `wrong_api` when a chat model is assigned where a decision model is expected |
+| `POST /api/v1/admin/providers/{id}/key` | Owner | body exactly `{"api_key"}`: stores one connection's key in the home's private `auth.json` (0600). Replacing the key of the same connection is a rotation and takes effect at once; moving a stored key to another address is a different decision and is consented to when the catalogue is saved (`confirm_redirect`), never here. `200` with `{"provider", "credential": "stored", "replaced"}`; `404 not_found` for an unknown connection; `400 key_refused` for a blank, over-long or control-character key. The key is never returned, logged or audited |
+| `POST /api/v1/admin/providers/{id}/key/clear` | Owner | `204` once the stored key is removed (the environment variable the connection names keeps working); `404 not_found` when none was stored |
+| `GET /api/v1/admin/providers/{id}/models` | Owner | `200 {"provider", "ok", "models": [{"id", "context_window"?, "max_output_tokens"?, "supports_tools", "effort_tiers", "declared"}]}`: what the connection really announces, and whether the catalogue already names it. One request for the model list and nothing else; the key is used and never echoed. `404 not_found` for an unknown connection; `503 admin_host` when the connection cannot be read (the message names the reason, never the key or the upstream body) |
+| `POST /api/v1/admin/providers/{id}/test` | Owner | `200 {"provider", "ok", "status"?, "models"?, "error"?, "elapsed_ms"}`: one connectivity probe. Nothing is stored and no inference is billed |
+| `GET /api/v1/admin/secrets` | Owner | `{"items": [{"name", "set_at"}], "state": "unlocked"\|"locked:key_missing"\|"locked:key_wrong"}`: the named secrets' names and set times (listable even while the vault is locked), never their values, and the vault's state |
+| `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value |
+| `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked |
+| `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
+| `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "restart"` |
+| `GET /api/v1/admin/update` | Owner | `{current, channel, latest, available, checked_at, error}`: `channel` is `{"state": "enabled"}` or `{"state": "disabled", "reason", "detail", "command"?}` with `reason` `dev_build` (a build outside the release workflow), `no_release_key` (`release.pub` is the placeholder), `not_under_service` (not running under `withnav-assistant.service`: install and restart by hand) or `service_outdated` (the unit does not start `<home>/bin/current/assistant`; `command` is the one-time reinstall). Only an enabled channel asks the GitHub Releases API: `latest` is `{version, notes, published_at, size}` of the newest stable release strictly newer than `current` with an archive and its `.minisig` for this target, `available` whether there is one. Answers are kept six hours (a failure five minutes, reported in `error`, never fatal); a `refresh=1` query parameter (among others) asks again. The API and the downloads are HTTPS only |
+| `POST /api/v1/admin/update/install` | Owner | body exactly `{"version"}`, the release offered: `202` with the first status (`{"step": "download", "version", "from"}`) once the detached helper runs in its own transient user unit `withnav-assistant-update`; `409 update_unavailable` when the channel is disabled, `409 update_not_offered` for any other version, `409 update_running` while the helper unit `withnav-assistant-update` is active (installs are serialised, and a refused start never overwrites a running helper's status), `503 update_launch_failed` (with the reason, recorded as `failed`) when the helper cannot start |
+| `GET /api/v1/admin/update/status` | Owner | `{"step": "idle"}`, or `{step, version, from, updated_at, failed_step?, reason?, restored?}` with `step` one of `download`, `signature`, `install`, `restart`, `health`, `done`, `failed`; for `failed`, `restored` is `{pointer, database, previous_running}` (what the rollback put back) and `pointer` where `bin/current` really points; `stale: true` marks an in-progress step whose helper unit is no longer active (the install is offered again). A host that starts on such a status records it as `failed` with `reason` `interrupted: …`. Read from `data/update/status.json` (folder 0700), so the restarted host serves it too |
+| `GET /api/v1/admin/models/usage?alias=gateway/id` | Read | `200 {"alias", "roles", "personas", "workflows", "conversations"}`: everything that names that alias right now, so a removal can be refused with a reason. The alias travels as a query parameter because it holds slashes |
+| `POST /api/v1/admin/models/{alias}/replace-preview` | Owner | With `{"to":"gateway/model","variant":null}`, checks the owner's choice without writing. Returns the source alias's usage and `not_changed`; past one-shot workflows are listed there with reason `one_shot_past`. URL-encode the source alias. Unknown, disabled or incompatible destinations return 422 |
+| `POST /api/v1/admin/models/{alias}/replace` | Owner | Body `{"to":"gateway/model","variant":null,"revision":1}`. Saves assignments and persona models together, then proposes new workflow versions without activating them. Returns `{revision,changed,card_ids,not_changed,undo_token}`. A stale revision returns `409 settings_changed`; an incompatible model returns 422 with diagnostic `wrong_api`; replacing a model by itself returns 422 `same_model` with nothing written; a persona definition the editor refuses (unreadable or invalid with the new model) returns 422 with diagnostic `persona_refused` naming the persona, and nothing is written. A workflow listed under `changed.workflows` has a pending card in `card_ids`; one whose proposal was refused or that cannot be changed is listed only under `not_changed`. |
+| `POST /api/v1/admin/models/replace/{token}/undo` | Owner | Restores the changed assignments and persona files and withdraws pending cards created by this replacement. Returns `{revision,withdrawn_card_ids,failed_card_ids}`: the token is spent once the restore is committed, and a card that could not be withdrawn is named under `failed_card_ids` (the owner can still refuse it). An intervening edit to an affected assignment or persona file returns `409 replacement_changed` with diagnostics; a previous model that has left the catalogue returns 422 `invalid` and nothing is restored (the token stays usable until it expires). Tokens are single-use, held in memory, and expire after ten minutes or on restart; unknown or expired tokens return 404. |
+| `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs; a run still `running` whose claim expired more than 5 minutes ago (nobody is working on it) carries `stalled: true` |
+| `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
+| `POST /api/v1/events` | Source | one data-free `webhook.wake@1` of the home's webhook source (README, Webhook wake): body exactly `{"id", "kind", "occurred", "payload": {}}`, `id` 1 to 128 visible ASCII characters, `kind` `webhook.wake@1`, `occurred` RFC 3339 in at most 64 characters, `payload` the empty object, no `evidence` and no other field; at most 1 KiB, `Content-Type: application/json` (a `charset=utf-8` parameter allowed, no content encoding). `202 {"admission_id", "duplicate"}`: the event is stored with its run (also when the same event is sent again: `duplicate` is then true and the id is the first admission's, nothing new); `409 conflict` for other content under an id already admitted, recorded; `422 invalid_event` for a well-formed envelope that is not a data-free wake, one diagnostic per reason; `400 malformed` for another body, an unknown field, or an id or a time out of bounds; `415 unsupported_media_type`; `413 too_large`; `401 unauthenticated` for no usable credential, which is also a stopped or replaced source and a workflow not approved yet; `404 not_found` when no source is provisioned, or on a listener that is not loopback-only without a public origin; `503 unavailable` with `Retry-After` when the admission boundary refuses for now. The run is driven outside the request, so `202` never says it finished |
+| `GET /api/v1/sources/webhook` | Read | the home's webhook source: `{"status", "configured", "listener_eligible", "accepting", "webhook"?}`. `status` is `unprovisioned` (no source: the event route answers `404`), `stopped`, `awaiting_approval` (no approval at this generation: `401`), `listener_ineligible` (this server listens beyond loopback or behind a public origin: `404`) or `accepting`; `webhook`, absent when none is provisioned, is `{"source": "webhook", "kind": "webhook.wake@1", "generation", "workflow", "state": "active"\|"stopped", "approved", "events"}` (`events`: admitted from every generation). Never the token or its verifier |
+| `POST /api/v1/sources/webhook/stop` | Owner | body `{"generation": n}` exactly, the generation the owner saw: no event is admitted and no duplicate acknowledged from then on, and a restart never undoes it. `200` with the same object as `GET`, also when already stopped at that generation; `409 generation_changed` when the source is at another generation; `404 not_found` when none is provisioned; `400 malformed` for any other body |
+| `GET /api/v1/sources` | Read | the HTTP input sources: `{"sources": [{"id", "active_version", "generation", "state", "health", "last_success"?, "last_error"?, "last_error_at"?}]}` |
+| `POST /api/v1/sources/{id}/stop` | Owner | body `{"generation": n}` exactly: the source stops at that generation, persisted, no further fetch and no admission of a fetch in flight; `409 generation_changed` when another version was approved since; `404` unknown source |
+| `GET /api/v1/workflows/{id}/pause?action=pause\|resume` | Owner | previews the transition: `{revision, paused, preview_token, acknowledge, sentences, runs, clock_once?, cron_occurrences, cron_skipped, warnings, ...}`. `sentences` says, per trigger of the workflow, what a pause does (cron: missed occurrences caught up per `catch_up`; once: run once after resume; note: refused; task closure: missed, never replayed; webhook: kept, at most 100, run after resume). A resume preview lists what will start: queued runs, the overdue one-off instant, the cron occurrences the worker would admit now within the daily cap, and how many the cap skips. `404` unknown workflow; `503 unavailable` (store fault) |
+| `POST /api/v1/workflows/{id}/pause` and `/resume` | Owner | body `{"preview_token", "acknowledge"}` from the preview: `200 {revision, paused}`; `409 already_paused`, `not_paused` or `preview_changed` (something changed since the preview, for example a new cron occurrence became due: read it again) with nothing written; `400 malformed`; `404`; `503 unavailable` (store fault). A pause does not stop runs already started; while paused, no run of the workflow is claimed, a note to it is refused with `workflow_paused`, cron and one-off instants are not admitted until resume |
+| `GET /api/v1/personas` | Read | `{"personas": [{"id"}]}`: the personas served, in roster order (`coordinator`, `budget`, `ops`, `shopper`) |
+| `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: the grants of its definition as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
+| `GET /api/v1/personas/{persona}/workflow-tools` | Owner | `{persona, tools: [{name, kind, workflow?, description}]}`: the workflow tools the persona's model receives in a conversation started now, read from the engine's approved workflows it may call (an unrevoked execute grant). `kind` is `pinned` (one workflow as a direct tool: `name` is `mcp__Workflow__<id>`, `workflow` the real id, `description` the workflow's own, cut at 100 characters), `search` (`workflow_search`) or `call` (`workflow_call`); pinned tools come first. `tools` is `[]` when the persona may call no workflow. These tools are in no persona definition, so `/tools` never lists them. Informational only: pinning and this list grant nothing, and each call is checked again against the execute grant. Reads no conversation and starts no turn. `404 not_found` for a persona the host does not serve; the bearer gets `403 owner_only` |
+| `GET /api/v1/personas/{persona}/definition` | Owner | the definition file as the editor shows it: `{persona, file, revision, description, role, role_note, model, access, root, tools, mcp, pending_restart, memory, auto_tasks, auto_tasks_concurrent, auto_tasks_per_hour, auto_tasks_note, applied?}`. `auto_tasks` is the persona's switch for running by itself the ordinary tasks assigned to it that the owner or the Coordinator created; and a task a workflow created only when its approved step asked for `"start": "auto"`; each task runs one unattended model turn that may incur charges. Off by default. `auto_tasks_concurrent` and `auto_tasks_per_hour` are the persona's own automatic-start limits (1 to 100), or `null` to inherit the shared defaults from `assistant.json`; the global `total` ceiling still applies across personas. The bearer gets `403 owner_only` |
+| `PUT /api/v1/personas/{persona}/definition` | Owner | saves the whole definition on the `revision` it names: `{revision, description, role, model, access, root, tools, mcp, memory?, auto_tasks?, auto_tasks_concurrent?, auto_tasks_per_hour?}`; an absent `memory`, `auto_tasks`, `auto_tasks_concurrent` or `auto_tasks_per_hour` keeps its current setting, and `null` on either limit clears the override to inherit the shared default. `auto_tasks: true` is written `auto_tasks: true` in the file and a set limit as its header line (`auto_tasks_concurrent: n`, `auto_tasks_per_hour: n`); both apply at once to the live definitions (`applied.new_conversations` includes the changed field, never `pending_restart`) and `false` or `null` omits its line. A limit outside 1 to 100 is `422 definition_invalid` naming its field, and an unrelated edit preserves the limits. `200` with the view and `applied`; the bearer gets `403 owner_only` |
+| `PUT /api/v1/personas/{id}/definition` with `"revision": "new"` | Owner | creates persona `{id}` (no persona or file has it) from the same body as an edit, checked as an edit is, written once (never over a file that exists). `201` `{persona, file, revision, created: true, pending_restart: ["persona"]}`: served from the next start. `409 definition_exists` when the id is taken, `422 definition_invalid` (`/persona` for an id that cannot name a persona, e.g. `librarian`, which WithNav reads as its `vigie` agent) |
+| `GET /api/v1/personas/{persona}/memory?q=` | Owner | `{persona, enabled, facts: [{id, text, created_at, source}]}`: the facts the owner asked the persona to remember; `source` is `owner` (added here) or `persona` (written by the persona's `memory_remember` at the owner's request in a conversation, its wording unconfirmed), active ones only, newest first; with `q`, those containing it (any case). `enabled` is the definition's memory switch. The bearer gets `403 owner_only` |
+| `POST /api/v1/personas/{persona}/memory` | Owner | `{"text"}`, 1 to 1000 characters: one fact, kept in WithNav's memory register under the persona's own scope. `201` with the fact; `422 invalid`; `503 memory_unavailable` |
+| `DELETE /api/v1/personas/{persona}/memory/{id}` | Owner | removes the fact from what the persona's next conversations read (invalidated in the register, its versions kept; earlier conversations keep what they saw). `200` with the fact and `"removed": true`; `404` for another persona's fact or one already removed |
+| `GET /api/v1/personas/{persona}/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
+| `GET /api/v1/personas/{persona}/conversations` | Read | the persona's root conversations, newest activity first, as `nav`'s list rows |
+| `POST /api/v1/personas/{persona}/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |
+| `GET /api/v1/personas/{persona}/conversations/{id}` | Read | its state and selection, as `nav`'s `GET /v1/sessions/{id}` |
+| `DELETE /api/v1/personas/{persona}/conversations/{id}` | Owner | `204`; stops and deletes it with its child sessions |
+| `POST /api/v1/personas/{persona}/conversations/{id}/messages` | Owner | `{"content": [text blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
+| `POST /api/v1/personas/{persona}/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
+| `POST /api/v1/personas/{persona}/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
+| `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}`. On an engine write (`task_create`, `workflow_propose`) only `allow_once`, `reject` and `hold`: `allow_always` would store an allow rule that skips the permission flow for every later call; `allow_folder` and `allow_config_session`, which the harness applies as one approval, promise a wider scope than the one call the card allows. All three answer `409 permission_once_only` with the card still waiting |
+| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing |
+| `GET /api/v1/personas/{persona}/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
+| `GET /api/v1/personas/{persona}/conversations/{id}/context` | Read | the estimate of the next request's context |
+
+- **Public**: no credential; at most 120 requests per minute per client address
+  (`429 rate_limited` with `Retry-After`).
+- **Read**: the paired browser cookie or `Authorization: Bearer $ASSISTANT_TOKEN`; `GET` only.
+- **Owner**: the paired browser cookie only; a bearer gets `403 owner_only`. Every non-`GET`
+  also needs `X-Assistant-Request: 1` (else `403 csrf`) and exactly one `Origin` equal to the
+  allowed origin (else `403 origin`, a missing `Origin` included).
+- **Source**: `POST /api/v1/events` alone, with the provisioned source's own bearer token, the
+  64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
+  cookie are no credential there, and that token opens no other route. Its own budget of 120
+  requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
+
+The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
+`http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is
+refused too; a script without `Origin` may exchange a code. The cookie is
+`assistant_session=<secret>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`, plus `Secure`
+when the public origin is `https://` (behind a trusted HTTPS proxy).
+
+**Pairing.** Only the local command line mints a code: `assistant --home <dir> pair --url
+<base url>` prints `<base url>/#pair=<code>` (single use, five minutes). The page reads the
+fragment, removes it from the address bar and exchanges it. No route mints a code.
+
+**Starting a task.** A start is a dispatch, not a `PATCH` to `running`. The owner session and
+normal mutation protections apply. Errors: `400 malformed` for a bad tag or nonempty body,
+`428 precondition_required` without the tag, `404 not_found` for an unknown task, `412 task_changed`
+for a stale tag (including a double click), `409 transition_refused` for an ineligible task or paused
+persona, `409 persona_unavailable` for an unserved assignee, and `503 conversations_unavailable`
+if conversations are not configured. No turn starts on those refusals. On `202`, refresh task detail
+or watch task changes: one unattended turn uses the persona's own model and existing grant checks,
+with no delegation, engine writes or questions to the owner. A permission prompt stops the turn
+and records `blocked` with `block_reason`; a completed turn records `result.answer` and a
+`conversation:<persona>/<id>` evidence entry. A turn error or interruption records `failure`, not an
+automatic retry. Existing task data and evidence are kept; a failed or blocked retry preserves the
+last result, and a successful retry replaces it with the new answer.
+
+**Relaunching a failed task.** The owner relaunches a failed persona task with one explicit
+`POST /api/v1/tasks/{id}/relaunch` request after confirmation; nothing is written before it and
+cancelling writes nothing, so the failed card, its result/reason and revision stay unchanged. The
+request checks the same eligibility as `/start` plus the `failure` state and claims it directly to
+`running` in one store transaction under an `owner` manual turn (one revision bump, no intermediate
+`todo` write). That keeps an automatic dispatcher from starting the task before confirmation or
+after a cancel, and the automatic-task loop never retries a failure. The page offers « Relancer »
+only when the task is eligible; « Rouvrir » remains available and reopens to `todo` as before, after
+which `/start` still claims it for existing clients. `PATCH` never writes `running`.
+
+**Stopping a task.** Task detail and the start response include `stoppable: true` only when
+the host has a live stop handle for that running revision and stop has not been requested.
+Omission means no Stop action; refresh detail if the board only has the list projection.
+After `202`, refresh until the task leaves `running`. A repeat while the same attempt is still
+registered is harmless; an older revision never stops a newer attempt. A turn that finished first
+retains its outcome. A stopped turn records `cancelled` and keeps its available evidence. Stop
+does not undo tool effects, stop other conversations or missions, or relaunch the task. No stop
+handle survives a host restart; the existing interruption recovery still applies.
+
+**Automatic tasks.** While a task is `running` under a delegation lock, its list item and detail
+carry `started_by`: `board` for an automatic start, `owner` for a manual start, `mission` for a
+mission firing, or `coordinator` for a Coordinator delegation; absent otherwise, including after
+the task closes. The detail of an ordinary `todo` task assigned to a persona carries `auto_hold`
+with the first wait code that applies:
+- `workflow_task` — created by a workflow whose step did not ask for `"start": "auto"`; only a
+  manual start runs it.
+- `required_rights` — the task declares required rights.
+- `waiting_dependency` — a predecessor in `after` is not `done` (a failed or cancelled one keeps
+  it held; the `after` entries say which).
+- `not_served` — the host does not serve its persona now.
+- `switched_off` — automatic tasks are off for its persona.
+- `paused` — its persona is paused.
+- `total_bound` — automatic tasks running across personas reached the global `total` ceiling.
+- `persona_busy` — its persona already runs its bound of automatic tasks (its `auto_tasks_concurrent` override, otherwise the global `per_persona` default).
+- `hourly_bound` — its persona reached its automatic-start bound for this UTC hour (its `auto_tasks_per_hour` override, otherwise the global `per_hour` default).
+- `queued` — eligible; the automatic-task loop starts it at its next pass.
+
+**Failed persona turns.** Task starts, mission firings and delegated turns use fixed messages
+for turn failures, not provider response text. The task's `result.error` (or `block_reason`
+when retaining a previous result) distinguishes `The model provider's quota is exhausted.`,
+`The model provider is temporarily unavailable.`, `The model provider refused authentication.`,
+`The model provider is rate limiting requests.`, and `The persona's turn failed.`. Missing or
+unrecognized failure details are generic. This does not change conversation traces or retry a turn.
+
+**Manual task waits.** To put an ordinary `todo` task on hold or edit its manual wait, PATCH
+`{"state":"waiting","waiting_for":"Delivery confirmation"}`. The reason is trimmed and must be
+1–200 characters on one line, with no control characters. Supply it only with `state: "waiting"`.
+List items and details expose `wait_reason` (string) only for a manual wait; details also show
+`waiting_for: {"kind":"owner","reason":"Delivery confirmation"}`. Automated waits retain their
+existing detail and have no `wait_reason`; a workflow wait in state `waiting` also exposes its
+structured pairs as `waiting_pairs` (an object of text values), absent for a manual wait and once
+the task leaves `waiting`. The owner ends a workflow wait with PATCH `state` alone (`"done"`,
+`"cancelled"` or `"todo"`); its other fields are not editable while it waits. PATCH
+`state: "todo"`, `"done"` or `"cancelled"` (or POST `/done`) clears the manual wait or closes a workflow wait. This is a task edit, not a scheduled wake or dispatch.
+
+**Lists.** Newest first on the creation order, `limit` 1 to 200 (default 50); pass the page's
+`next_cursor` as `cursor` for the next, older page (absent on the last page). Every page carries
+`watermark`, the highest change-log sequence of the snapshot it was read from. Filters are
+equality: task `state` (`todo`, `running`, `waiting`, `blocked`, `done`, `failure`, `cancelled`),
+`assignee` (`owner`, `unassigned`, `persona:<id>`), `category`; card `state` (`pending`,
+`approved`, `refused`, `expired`, `withdrawn`); run `workflow` (an id) and `state` (`held`,
+`queued`, `running`, `waiting`, `succeeded`, `failed`, `timed_out`, `stopped`, `cancelled`). Times are RFC 3339 in UTC; ids are opaque.
+
+```json
+{"items": [{"id": "demo-task-edf", "title": "Payer la facture EDF de décembre (82,00 €)",
+  "description": "...", "kind": "task", "category": "factures", "state": "todo",
+  "assignee": {"kind": "owner"}, "creator": {"kind": "workflow", "id": "budget"},
+  "due_at": "2026-12-12T09:00:00Z", "source_label": "démo", "provenance": "workflow",
+  "revision": 0}], "next_cursor": "1", "watermark": 0}
+```
+
+Each item also carries `started_by` (`board`, `owner`, `mission` or `coordinator`) only while a
+running task holds a delegation lock. So `GET /api/v1/tasks` exposes `started_by` when a task runs automatically; `GET /api/v1/tasks/{id}` also exposes `auto_hold` for a held `todo` task assigned to a persona.
+
+A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"kind": "step",
+"run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`, `urgent`,
+`binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `surface`. A
+withdrawn card names `replaced_by` when a newer proposal replaced it, and `withdrawal`: `replaced`,
+`stale_base`, `invalidated` or `run_cancelled`, absent for a card withdrawn before the engine
+recorded why.
+
+A change card's `request` is the change it binds, hashed once into `binding` (SHA-256 of its RFC
+8785 canonical JSON): `{"target": {"kind", "id"}, "base_hash" (null for a new workflow),
+"proposed_hash", "rights_delta": {"added": [], "removed": []}}`. The card also carries `change`,
+rendered from the stored version an approval activates: `target_kind`, `target_id`, `version`,
+`base_version` (absent for a new workflow), `proposed_hash`, `rights_delta`, `affected_readers`,
+`sentence`, `definition` (the whole definition, indented) and, for a modification,
+`base_definition` (the active version it would replace, indented). `change` is absent when the
+stored bytes no longer hash to `proposed_hash`.
+
+ A step card is an `ask` step of a run (`{"kind": "step", "run_id", "node_id", "iteration"}`),
+ with no `change`. Its `request` is exactly what the owner is shown: `{"context": <the evaluated N0
+ value as JSON>, "options": ["...", ...], "urgent": true}` (`urgent` only when set), and its
+ `options` are the literal option strings, with `refuse` reserved and never among them. The card is
+ the single source of its outcome: an answer is one compare-and-swap, so of two responses (from the
+ web and Telegram, or across a restart) only one applies, against the `binding` the owner saw (SHA-256
+ of the subject, request and options). A pending card past its deadline is expired in the same
+ transaction that requeues its run, so expiry counts as a refusal and the run resumes into
+ `on_refused` without the owner.
+
+`rights_delta.added` lists each distinct MCP call the proposed version gains as
+`mcp:<server>/<original tool name>` in sorted order, including calls inside branches; `removed`
+lists those the base had and the proposal drops. Split at the first slash. It also lists each
+persona a workflow's optional `callable` contract allows to execute it as `execute:<persona>` in
+the same sorted list: approval derives that version's execute grants (`grant_right` rows held by
+the persona, action `execute`), while the contract's `pin` subset is a context choice and never a
+right, so a pin-only change carries an empty delta and removing a persona from `allow` lists its
+`execute:<persona>` under `removed`. The bound `definition` carries `callable` with
+`description`, a typed object `input` (the closed result schema subset), `allow` and `pin`. For
+example, a step calling `lookup` on `catalog` requests
+`{"added":["mcp:catalog/lookup"],"removed":[]}`; a modification dropping it asks
+`{"added":[],"removed":["mcp:catalog/lookup"]}`. Approval binds this exact set to the version; a
+workflow's MCP calls do not change the persona's permissions. A workflow without tool steps and
+without a callable contract asks for no rights.
+
+A definition whose `id` names an existing workflow proposes a new version based on its active
+version (`base_version` on the card). The card is bound to that base hash. If the active version
+moves before the answer, the card is withdrawn as `stale_base` and nothing is applied;
+approving replaces the active version, persona, mode and subscriptions for new events, while
+runs already pinned to the old version keep it and finish. A disabled workflow stays disabled
+and the new version resets the failure streak.
+
+A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `active_version`,
+`subscriptions` (`[{"kind", "version"}]`), `sentence` and `failure_streak`. Its detail adds
+`definition_hash`, `outputs` (`[{"name", "type"}]`) and `graph`, which the server computes from
+the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
+executor, and edges labelled with the branch they follow. For a workflow with a `callable`
+contract and no subscription, the trigger sentence and graph label read `Appelable par …`
+(`épinglé pour …` when a pin subset is declared). The execute grants and the pinned/searchable
+readback per persona remain engine reads (`Engine::workflow_callable`,
+`Engine::callable_workflows`); the owner reads what a persona's model receives from them at
+`GET /api/v1/personas/{persona}/workflow-tools`. No HTTP route calls a workflow: a persona calls
+it as a tool.
+
+A `task` step carries exactly one of `create`, `find` or `update`, and works on every trigger: a
+payload-less trigger simply cannot read `event`. `create` names a literal `assignee` (`owner`, or
+`persona:<id>` for a persona the host serves), an N0 title, a literal category, projected data and
+optionally `waiting_for` (1 to 8 named N0 text expressions; keys follow `^[a-z][a-z0-9_]{0,39}$`
+and may not be `kind`); with `waiting_for` the task is created in state `waiting` with the
+evaluated pairs indexed in the same transaction, and a value empty after trimming or longer than
+200 characters fails the run as `task_waiting_for_invalid` without creating anything. Without it
+the task is `todo`. Its creator is the workflow's own persona, and the step exposes `task_id` and
+`revision` (0) under the step's id. `find` names `state`, `assignee`, `category` and optionally
+`waiting_for` as N0 expressions giving text and matches ordinary tasks exactly; `waiting_for` selects waiting
+tasks whose indexed pairs hold every named pair exactly, combined with `category` and `assignee`
+(a task waiting on more keys still matches; `state` with `waiting_for` may only be `'waiting'`).
+One match exposes `task_id` and the current `revision`, no match fails the run as
+`task_not_found`, and several fail it as `task_ambiguous` with the candidate ids in the run's last
+node result. `find_tasks` takes the same criteria and three required blocks `none`, `one` and
+`several` (each may be empty and rejoins the next sibling step when it ends): zero tasks run
+`none`, exactly one runs `one`, more run `several`; the step never fails on the count and never
+chooses between several tasks. Its node result is `{"outcome": "none"|"one"|"several"}`, with
+`task_id` and `revision` on `one`, and `<id>.task_id`/`<id>.revision` are exposed inside `one`
+only. A `seen` step (`{"set", "key", "mode": "check" | "add"}`) exposes `seen` or `added`;
+an empty or longer than 200 characters key fails the run as `seen_key_invalid`; a bad set name is
+refused as `seen_set_invalid`, a key that is not text as `seen_key_type`. A loop body accepts `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps, and
+those kinds in their branches; `output`, `find_tasks`, `agent` and a nested loop are refused
+there (`loop_body_step`). `update` names its task, target state and the
+`revision` it read (required), plus optionally a `result` to record; the stored revision is read
+and the transition written in the node's own checkpoint, so a task that moved is refused as
+`task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
+task and the run's position unchanged. A workflow may close any `waiting` task it
+finds, and a `todo` task only when a workflow of its own persona created it (itself or another: the
+recorded creator is the persona, not the workflow). A definition that closes the
+task a later event answers:
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "cloture-facture", "persona": "budget",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "demo.invoice@1"}],
+  "limits": {"allowance_s": 60},
+  "outputs": {"closed": {"type": "boolean"}},
+  "steps": [
+    {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.subject"}},
+    {"id": "mark_closed", "output": {"closed": "True"}}
+  ]
+}
+```
+
+`limits.runs_per_day` (optional, 1 to 1000, else `runs_per_day_bounds`) caps the runs admitted per
+Europe/Paris day; at the cap a note is refused with `runs_per_day_reached`, cron and one-off
+occurrences are skipped, a task closure is missed, a webhook is refused as unavailable.
+
+A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
+`arguments` (named N0 expressions projected as the worker's `source`), `result` (fields later steps
+read under the step's id: primitives, lists `{"type":"array","items":...}` or objects
+`{"type":"object","properties":...,"required":[...]}`, at most three nested containers
+(`result_container_depth`); an MCP `tool` step's `result` takes the same fields, and only the
+declared shape of a reply or a result is stored) and optional `limits` (`cpu_ms`, `memory_bytes`,
+`output_bytes`). The result is validated strictly before checkpointing; a failure ends the run at
+that step with a stable code in `path[].failure` (`transform_error`, `transform_time_limit`,
+`transform_memory_limit`, `transform_output_limit`, `transform_invalid_task`,
+`transform_worker_crashed`, `transform_unavailable`, `transform_result_invalid`). A `path` item's
+`failure` is only a stable code, never a worker message or input data.
+
+For a committed `decide` node, a run path item may include `decision`, the selected branch name
+validated against that run's pinned definition, and `usage` with known `input_tokens` and
+`output_tokens`. Unknown counts are omitted or null; they must not be read as zero. A failed
+decision has no `decision`; its usage is available only when the model client returned it. The
+run path never includes the projected inputs or free-form model response. These counts are not
+a calculated monetary cost.
+
+For `clock.once@1`, both list and detail include `clock` with `at` (the approved RFC 3339
+timestamp, including its original offset) and `state`. `scheduled` means the instant is ahead;
+`due` means it has passed without a run yet, including during catch-up or while the workflow
+is disabled or the persona paused. `started` adds `run_id` and `run_state`; it does not imply
+success. The run's `occurred_at` is the scheduled instant in UTC. A clock event carries no
+business payload and is admitted at most once per workflow version. There is no route to
+trigger it manually. The approval card expires no later than the scheduled millisecond.
+
+For `clock.cron@1`, list and detail include `cron` with `expression` (normalized, five
+fields), `timezone`, `catch_up` (`once`, `all` or `skip`), `schedule` (the plain-French
+reading, for example "chaque jour à 14:00"), `next` (the next occurrence, UTC), `state` and
+`last`. `scheduled` means nothing waits; `due` means `waiting` occurrences (at most 25
+counted) are held because the workflow is disabled or its persona paused, and the catch-up
+policy admits them once it is eligible. `last` is the last occurrence admitted for the active
+version, with `last_run_id` and `last_run_state` when its run exists. An occurrence's event id
+is `cron:<workflow>:<version>:<YYYY-MM-DDTHH:MM:SSZ>`; the run's `occurred_at` is that instant.
+There is no route to trigger an occurrence manually.
+
+For `kanban.owner_done@1`, list and detail include `owner_done` with `task_id`, `revision`
+(before completion) and `state`. `pending` means the ordinary task is still `todo` at that
+revision. `started` adds `run_id` and `run_state`. `stale` means the task changed without
+starting this workflow. It will not catch up or rearm. Only an owner `POST .../done` or
+`PATCH` from `todo` to `done` can trigger the run. Each eligible workflow gets one queued
+run in the task transaction. If admission fails, the task update is rolled back too.
+The event carries no task contents. Reading the task still requires its own authorization.
+
+**Webhook source.** One source per home, `webhook`, provisioned offline by the owner for one new
+workflow: `assistant webhook provision --workflow <id> --token-file <new file> [--replace]` writes
+a 256-bit token to that new `0600` file, never to the terminal or a log, and keeps only its SHA-256
+in `engine.db` with the generation and the target (README, Webhook wake). Nothing is admitted until
+the owner approves, by card, a new workflow whose only subscription is
+`{"event": "webhook.wake@1", "source": "webhook", "generation": <n>}`: a proposal for another
+workflow id, another generation or a second subscription is refused (`source_target_mismatch`,
+`source_generation_changed`, `source_binding_not_alone`), and a source stopped or replaced since the
+card was read withdraws it (`invalidated`). Each admitted event starts one run of that workflow, and
+the event carries no business data: a definition reads `now` and any data through a tool its
+approved version may call, never an `event.payload`. A `task` step is allowed with literals, `now`
+or earlier step results; reading `event` is refused because the signal carries no payload schema.
+Sending the same event again is the same admission and starts nothing; other
+content under an id already admitted is a conflict, recorded. A `202` means the event is stored with
+its run, not that the run finished: `serve` drives it outside the request, after each admission and
+at start. The stop ends every acknowledgement, duplicates included, and survives a restart; runs
+already admitted go on. A replacement moves to the next generation and admits nothing until a new
+approval names it: the old token and the old approval stay dead.
+
+```json
+{"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
+  "subscriptions": [{"kind": "demo.reading", "version": 1}],
+  "sentence": "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.",
+  "failure_streak": 0, "definition_hash": "…", "outputs": [{"name": "morning", "type": "boolean"}],
+  "graph": {"nodes": [{"id": "event", "kind": "trigger", "label": "demo.reading@1"},
+    {"id": "morning_check", "kind": "output", "label": "morning = dates.hour(now) < 12"}],
+    "edges": [{"from": "event", "to": "morning_check"}]}}
+```
+
+A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `state`,
+`event_kind`, `occurred_at`, `finished_at`, `failure_cause`. Its detail adds `path` (finished nodes
+in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
+`truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
+`effects` (`node_id`, `iteration`, `attempt`, `class`, `state`, `incident_task_id` when an incident
+was recorded). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
+`unknown` effect does not establish whether an external action happened; inspect the incident and
+never re-emit the action automatically. An empty `effects` list means no effect was recorded.
+
+**Conversations** are the owner's conversations with a persona, each persona served by its
+own session service (`data/personas/<persona>.db`) in its own workspace, the persona's root
+(`~/.assistant/<persona>` by default; see the README's Personas). They behave as `nav web`'s
+sessions and use the same code (`withnav-session-http`); only security differs:
+
+- `{persona}` picks one of the personas the host serves; mail extraction, the `assistant`
+  alias or any other name is `404 not_found`. The workspace and the agent (the persona's) are
+  fixed by the server; no body names them, and a conversation keeps its persona (nav switches
+  agents inside one session; here each persona's tools are its service's). A conversation of
+  another persona, a session outside the workspace, or one with a parent answers
+  `404 not_found` on every route, as if it did not exist, and is not listed.
+- The sender of a message is the server's (`user:http`); its `content` is text blocks and at
+  most one skill the conversation lists (an unknown skill is refused before anything is sent),
+  plus an optional `answer` to an `ask`; `mode` is `next-turn` (default), `steer` or
+  `interrupt`. Images, tool blocks, a `target_actor_id` and unknown fields, inside a block or an
+  `answer` too, are `400 malformed`. Stop and delete take no body: nothing or `{}`; any other body
+  is `400 malformed` and nothing is stopped or deleted.
+- The model is chosen by the typed `/model` operation, which runs the same session operation as
+  `nav`'s `/model` and `/variant` commands. There is no generic command, bypass, MCP call or
+  attachment route.
+- The event stream is `nav`'s: `id:` is the event `seq`, `Last-Event-ID: <seq>` resumes after
+  it (absent or unreadable replays everything, never read as `0`), a cursor past the head gets
+  one `event: resync` frame, and a stopped conversation's stream replays then ends. Partial
+  reply text (`llm.delta`) is live only; after a reconnect, the committed messages come from the
+  replay.
+- A stopped conversation answers a message with `409 resume_required`. Other session codes:
+  `409 session_stopping`, `409 permission_stale`, `409 permission_already_started`,
+  `503 inbox_full`, `503 shutting_down`, `422 no_context_window`, `422 unknown_variant`.
+
+**Errors** are RFC 9457 problems, `Content-Type: application/problem+json`:
+`{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
+(bad JSON, an unknown body field or query parameter, a body over 2 MiB), `401 unauthenticated`, `403 owner_only`,
+`403 csrf`, `403 origin`, `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
+message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
+`413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with
+`Retry-After`). Every `/api/` answer is `Cache-Control: no-store`.
+
+### Provider discovery and capability provenance
+
+- `GET /api/v1/admin/presets` (owner) returns provider presets with `id`, `label`, `protocol`, `api`, `base_url`, `api_key_env`, `catalog_format`, and `proxy`. `catalog_format` is present only when the runtime can read it (`omniroute`, for the OmniRoute preset alone), so every other preset's `base_url` and `api_key_env` copy into a provider as they are; `proxy` is `true` for OmniRoute and LiteLLM and `false` for OpenRouter, whose listing carries authoritative metadata. The Gemini preset points at Google's OpenAI-compatible endpoint (`…/v1beta/openai`). An empty base URL requires an owner-supplied endpoint. Presets describe setup options; they do not enable new wire protocols.
+- Successful `GET /api/v1/admin/providers/{id}/models` saves the latest announced IDs and returns `fetched_at`, `new`, and `gone`. The first success reports all IDs as new. Failures do not change the snapshot. Each model's `prefix` is the part before the first `/`, otherwise before the first `-`, otherwise the entire ID. Discovery does not change model declarations. On a proxy connection the announced context window, output limit, tool support and effort tiers are not reported. A stored snapshot that cannot be decoded is skipped (logged), never a `500`, and the next successful discovery replaces it.
+- A provider in the catalogue document accepts an optional boolean `proxy` (default `false`, omitted when `false`, never written to `models.json`). A connection is a proxy when `proxy` is `true` or its `catalog_format` is `omniroute`; the connection's id plays no part. The admin state's provider carries the resulting `proxy`. The screen sets `proxy: true` when the owner adds a provider from a preset whose `proxy` is `true`.
+- Admin state includes `gone_models` (`alias`, `provider`, `model`, `used_by`) for declared IDs absent from their provider's last successful snapshot. Providers without a snapshot do not contribute missing models.
+- Model declarations accept optional `capability_sources` for `context_window`, `max_output_tokens`, `supports_tools`, `images`, and `thinking`: `provider`, `models_dev`, `owner`, or `unknown`. A present value defaults to `owner`; an absent value is `unknown`. Provenance is not emitted to runtime files.
+- `POST /api/v1/admin/models/{alias}/capability-suggestion` (owner, normal write CSRF guard) accepts a URL-encoded alias and returns available capability values and their `capability_sources`. It does not write anything; apply a suggestion via the catalogue save. An unknown alias returns `404 not_found`; an alias on a proxy connection returns `422 proxy_alias` without any lookup (capabilities are not guessed for proxy aliases); an ID models.dev does not list, or lists under several vendors with different capabilities, returns `404 no_match`; catalogue fetch failures return `503 models_dev`. The public models.dev catalogue is cached for 6 hours after a successful fetch; a failed fetch is not cached.
+Workflow modification previews return `{"state":"partial","step":"delay","reason":"would_wait"}` when replay reaches a `schedule` step. Preview stops without parking a live run or advancing time.

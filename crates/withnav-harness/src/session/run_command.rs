@@ -1080,6 +1080,114 @@ mod tests {
         (summary.model, summary.variant)
     }
 
+    // Given an /agent switch to an agent without a shell, parked right after its events are
+    //       stored and published, before the actor is moved
+    // When the live offer is read at that point
+    // Then it is already the new agent's: a reader of the event never sees the previous tools
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_offer_is_the_new_agents_once_its_switch_is_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service(tmp.path());
+        std::fs::create_dir_all(tmp.path().join("cfg/agents")).unwrap();
+        std::fs::write(
+            tmp.path().join("cfg/agents/no-bash.md"),
+            "---\ndescription: No shell\nmode: primary\nmodel: mock/m\ntools:\n  bash: false\n---\nNo shell.",
+        )
+        .unwrap();
+        let id = service
+            .create_session(tmp.path(), None, false)
+            .await
+            .unwrap();
+        let before = service.advertised_tools(id).unwrap();
+        assert!(before.iter().any(|t| t == "bash"), "{before:?}");
+        let parked = service.handle(id).unwrap().status.arm_switch_barrier();
+        let switch = tokio::spawn({
+            let service = service.clone();
+            async move { service.run_command(id, "agent", "no-bash").await }
+        });
+        parked.reached.notified().await;
+        let changed = service
+            .history
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .envelopes
+            .iter()
+            .any(|e| e.kind == "session.agent_changed");
+        assert!(changed, "the switch is published");
+        let mut expected = before.clone();
+        expected.retain(|t| t != "bash");
+        assert_eq!(service.advertised_tools(id).unwrap(), expected);
+        parked.release.notify_one();
+        assert!(switch.await.unwrap().unwrap().ok);
+        assert_eq!(service.advertised_tools(id).unwrap(), expected);
+        service.close_session(id).await.unwrap();
+    }
+
+    // Given a root session of the default agent, unrestricted
+    // When its live offer is read
+    // Then it is the harness's whole native tool list, `skill` aside (offered only when a skill
+    //      exists): the public list cannot drift from what sessions are really given
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_native_tool_names_are_what_an_unrestricted_session_is_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service(tmp.path());
+        let id = service
+            .create_session(tmp.path(), None, false)
+            .await
+            .unwrap();
+        let mut offered = service.advertised_tools(id).unwrap();
+        offered.push("skill".into());
+        offered.sort();
+        assert_eq!(super::super::native_tool_names(), offered);
+        service.close_session(id).await.unwrap();
+    }
+
+    // Given an /agent switch to an agent without a shell, parked after its store write and
+    //       before its selection is installed
+    // When the live offer is read there, and again when the role change reaches a subscriber
+    // Then it is still the previous agent's while the switch may yet fail to install, and the
+    //      new agent's as soon as the change is published
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_offer_changes_only_once_the_switch_is_committed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service(tmp.path());
+        std::fs::create_dir_all(tmp.path().join("cfg/agents")).unwrap();
+        std::fs::write(
+            tmp.path().join("cfg/agents/no-bash.md"),
+            "---\ndescription: No shell\nmode: primary\nmodel: mock/m\ntools:\n  bash: false\n---\nNo shell.",
+        )
+        .unwrap();
+        let id = service
+            .create_session(tmp.path(), None, false)
+            .await
+            .unwrap();
+        let before = service.advertised_tools(id).unwrap();
+        assert!(before.iter().any(|t| t == "bash"), "{before:?}");
+        let mut live = service.subscribe(id, None).await.unwrap().live.unwrap();
+        let stored = Arc::new(Barrier::default());
+        *service.install_barrier.lock().unwrap() = Some(stored.clone());
+        let switch = tokio::spawn({
+            let service = service.clone();
+            async move { service.run_command(id, "agent", "no-bash").await }
+        });
+        stored.reached.notified().await;
+        assert_eq!(service.advertised_tools(id).unwrap(), before);
+        stored.release.notify_one();
+        let mut expected = before.clone();
+        expected.retain(|t| t != "bash");
+        loop {
+            let event = live.recv().await.expect("the switch is published");
+            if event.kind == "session.agent_changed" {
+                assert_eq!(service.advertised_tools(id).unwrap(), expected);
+                break;
+            }
+        }
+        assert!(switch.await.unwrap().unwrap().ok);
+        service.close_session(id).await.unwrap();
+    }
+
     // Given a /model switch parked right after its store write, and then right
     //       after its selection is installed
     // When /new and the session summary read the session at each point

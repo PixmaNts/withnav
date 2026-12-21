@@ -60,25 +60,79 @@ impl Tool for BashTool {
         cancel: CancellationToken,
         cx: &'a ToolContext,
     ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
-        Box::pin(async move {
-            let command = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ToolError::Denied {
-                    code: "invalid_args".into(),
-                    message: "missing string argument: command".into(),
-                })?
-                .to_string();
-            let timeout_ms = args
-                .get("timeout")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(DEFAULT_BASH_TIMEOUT_MS);
-            run_bash(&command, cx, cancel, timeout_ms, bash_grace_ms()).await
-        })
+        Box::pin(call_bash(None, args, cancel, cx))
     }
 }
 
+/// [`BashTool`] whose commands get exactly `env` as their environment instead of the host's
+/// (the Captain's secrets are still added): for a host that keeps its own credentials in its
+/// environment. Same name, schema and execution as [`BashTool`].
+pub struct BashWithEnv {
+    env: std::sync::Arc<std::collections::BTreeMap<String, String>>,
+}
+
+impl BashWithEnv {
+    pub fn new(env: std::collections::BTreeMap<String, String>) -> Self {
+        Self {
+            env: std::sync::Arc::new(env),
+        }
+    }
+}
+
+impl Tool for BashWithEnv {
+    fn name(&self) -> &str {
+        BashTool.name()
+    }
+    fn schema(&self) -> Value {
+        BashTool.schema()
+    }
+    fn call<'a>(
+        &'a self,
+        args: Value,
+        cancel: CancellationToken,
+        cx: &'a ToolContext,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
+        Box::pin(call_bash(Some(&self.env), args, cancel, cx))
+    }
+}
+
+/// One `bash` call: its arguments read, then the command run, with `env` when given.
+async fn call_bash(
+    env: Option<&std::collections::BTreeMap<String, String>>,
+    args: Value,
+    cancel: CancellationToken,
+    cx: &ToolContext,
+) -> Result<ToolResult, ToolError> {
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ToolError::Denied {
+            code: "invalid_args".into(),
+            message: "missing string argument: command".into(),
+        })?
+        .to_string();
+    let timeout_ms = args
+        .get("timeout")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_BASH_TIMEOUT_MS);
+    run_bash_in(env, &command, cx, cancel, timeout_ms, bash_grace_ms()).await
+}
+
+/// [`run_bash_in`] with the host's environment, as [`BashTool`] runs it.
+#[cfg(test)]
 async fn run_bash(
+    command: &str,
+    cx: &ToolContext,
+    cancel: CancellationToken,
+    timeout_ms: u64,
+    grace_ms: u64,
+) -> Result<ToolResult, ToolError> {
+    run_bash_in(None, command, cx, cancel, timeout_ms, grace_ms).await
+}
+
+/// Runs `command`; with `env`, the child's environment is exactly it (plus the secrets).
+async fn run_bash_in(
+    env: Option<&std::collections::BTreeMap<String, String>>,
     command: &str,
     cx: &ToolContext,
     cancel: CancellationToken,
@@ -95,6 +149,9 @@ async fn run_bash(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(env) = env {
+        launcher.env_clear().envs(env);
+    }
     // The Captain's secrets, as environment variables: the command line itself never names
     // a value, so neither the decision table nor the events see one.
     if let Some(secrets) = &cx.secrets {
@@ -392,6 +449,50 @@ mod tests {
         assert_eq!(
             join_reader(&mut reader).await.len(),
             DEFAULT_MAX_OUTPUT_BYTES * 2
+        );
+    }
+
+    // Given the test process's environment, which holds CARGO_MANIFEST_DIR
+    // When a command runs with the host's environment, then through BashWithEnv
+    // Then the first sees the variable and the second only what it was given
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_explicit_environment_replaces_the_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let command = "printf '%s|%s' \"${CARGO_MANIFEST_DIR:-absent}\" \"${ONLY:-none}\"";
+        let inherited = run_bash(
+            command,
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            5000,
+            200,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !inherited.output.contains("absent|"),
+            "{}",
+            inherited.output
+        );
+        let mut env = crate::mcp::config::base_env();
+        env.insert("ONLY".into(), "given".into());
+        let tool = BashWithEnv::new(env);
+        assert_eq!(
+            (tool.name(), tool.schema()),
+            (BashTool.name(), BashTool.schema())
+        );
+        let explicit = tool
+            .call(
+                json!({"command": command}),
+                CancellationToken::new(),
+                &ctx(tmp.path()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            explicit.output.contains("absent|given"),
+            "{}",
+            explicit.output
         );
     }
 

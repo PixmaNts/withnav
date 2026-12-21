@@ -1,0 +1,165 @@
+//! Definition envelope normalization, not workflow or expression validation.
+
+pub mod blocks;
+pub mod declarations;
+pub mod expressions;
+pub mod outputs;
+pub mod references;
+pub mod rights;
+pub mod schema_validation;
+pub mod scope;
+pub mod shape;
+pub mod source;
+pub mod validator;
+
+use crate::canonical::{self, Canonical};
+use serde_json::Value;
+
+pub const DEFAULT_DECISION_MODEL: &str = "omniroute/openrouter/typesafe/jev-1.14";
+
+#[derive(Debug)]
+pub enum Error {
+    Json(serde_json::Error),
+    Invalid(&'static str),
+}
+
+/// Parse the envelope and fill the known workflow mode default before hashing.
+/// The returned value is the input to future schema, lexical-scope and N0 validation.
+/// Other language defaults must be added when their schemas are defined; this function
+/// does not establish that a definition is valid or safe to execute.
+pub fn parse(bytes: &[u8]) -> Result<(Value, Canonical), Error> {
+    parse_deciding_on(bytes, DEFAULT_DECISION_MODEL)
+}
+
+/// [`parse`], with `decision_model` filled into every `decide` step that names no model. A
+/// proposal is parsed this way with the owner's configured decision model, so the model becomes
+/// part of the canonical version the owner approves; a stored version already names its models
+/// and parses the same with any default.
+pub fn parse_deciding_on(bytes: &[u8], decision_model: &str) -> Result<(Value, Canonical), Error> {
+    let mut value = canonical::parse(bytes).map_err(Error::Json)?;
+    fn integers_only(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number.is_i64() || number.is_u64(),
+            Value::Array(items) => items.iter().all(integers_only),
+            Value::Object(items) => items.values().all(integers_only),
+            _ => true,
+        }
+    }
+    if !integers_only(&value) {
+        return Err(Error::Invalid("definition numbers must be integers"));
+    }
+    let object = value
+        .as_object_mut()
+        .ok_or(Error::Invalid("definition must be an object"))?;
+    if object.get("lang").and_then(Value::as_u64) != Some(1) {
+        return Err(Error::Invalid("unsupported definition language"));
+    }
+    let kind = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::Invalid("missing definition kind"))?;
+    let is_workflow = kind == "workflow";
+    if object
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(Error::Invalid("missing definition id"));
+    }
+    if is_workflow {
+        object
+            .entry("mode")
+            .or_insert_with(|| Value::String("parallel".into()));
+        fn fill_models(block: &mut Value, decision_model: &str) {
+            for step in block.as_array_mut().into_iter().flatten() {
+                if let Some(step) = step.as_object_mut() {
+                    if step.contains_key("decide") {
+                        step.entry("model")
+                            .or_insert_with(|| Value::String(decision_model.into()));
+                        if let Some(answers) = step
+                            .get_mut("decide")
+                            .and_then(|d| d.get_mut("answers"))
+                            .and_then(Value::as_object_mut)
+                        {
+                            for branch in answers.values_mut() {
+                                fill_models(branch, decision_model);
+                            }
+                        }
+                    }
+                    for key in ["then", "else"] {
+                        if let Some(branch) = step.get_mut(key) {
+                            fill_models(branch, decision_model);
+                        }
+                    }
+                    if let Some(body) = step.get_mut("loop").and_then(|v| v.get_mut("do")) {
+                        fill_models(body, decision_model);
+                    }
+                }
+            }
+        }
+        if let Some(steps) = object.get_mut("steps") {
+            fill_models(steps, decision_model);
+        }
+    }
+    let canonical = canonical::encode(&value).map_err(Error::Json)?;
+    Ok((value, canonical))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definition_canonical_hash_equivalence() {
+        let a = br#"{"lang":1,"kind":"workflow","id":"a","steps":[{"id":"s","prompt":"a"}]}"#;
+        let b = br#"{"steps":[{"prompt":"a","id":"s"}],"id":"a","mode":"parallel","kind":"workflow","lang":1}"#;
+        assert_eq!(parse(a).unwrap().1, parse(b).unwrap().1);
+        let changed = br#"{"lang":1,"kind":"workflow","id":"a","steps":[{"id":"s","prompt":"b"}]}"#;
+        assert_ne!(parse(a).unwrap().1.sha256, parse(changed).unwrap().1.sha256);
+        let queued = br#"{"lang":1,"kind":"workflow","id":"a","mode":"queued","steps":[{"id":"s","prompt":"a"}]}"#;
+        assert_ne!(parse(a).unwrap().1.sha256, parse(queued).unwrap().1.sha256);
+        let reordered = br#"{"lang":1,"kind":"workflow","id":"a","steps":[{"id":"s"},{"id":"t"}]}"#;
+        let reverse = br#"{"lang":1,"kind":"workflow","id":"a","steps":[{"id":"t"},{"id":"s"}]}"#;
+        assert_ne!(
+            parse(reordered).unwrap().1.sha256,
+            parse(reverse).unwrap().1.sha256
+        );
+    }
+
+    #[test]
+    fn an_event_only_definition_without_callable_keeps_its_canonical_bytes_and_hash() {
+        let input = br#"{"lang":1,"kind":"workflow","id":"matin","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"demo.reading@1"}],"limits":{"allowance_s":60},"outputs":{"morning":{"type":"boolean"}},"steps":[{"id":"morning_check","output":{"morning":"dates.hour(now) < 12"}}]}"#;
+        let (value, canonical) = parse(input).unwrap();
+        assert!(
+            value.get("callable").is_none(),
+            "parsing must add no callable contract"
+        );
+        assert_eq!(
+            String::from_utf8(canonical.bytes).unwrap(),
+            r#"{"id":"matin","inputs":[],"kind":"workflow","lang":1,"limits":{"allowance_s":60},"mode":"parallel","outputs":{"morning":{"type":"boolean"}},"persona":"budget","sensitivity":"private","steps":[{"id":"morning_check","output":{"morning":"dates.hour(now) < 12"}}],"subscribe":[{"event":"demo.reading@1"}]}"#
+        );
+        let hex: String = canonical
+            .sha256
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "b07dc267d8dad58caedd526744506d84a24c3172342f9c9b5fb1b75708d53f52"
+        );
+    }
+
+    #[test]
+    fn definition_duplicate_keys_and_fractional_numbers_rejected() {
+        for input in [
+            br#"{"lang":1,"kind":"workflow","id":"a","id":"b"}"#.as_slice(),
+            br#"{"lang":1,"kind":"workflow","id":"a","steps":[{"x":1,"x":2}]}"#,
+            br#"{"lang":1,"kind":"workflow","id":"a","limit":1.5}"#,
+            br#"{"lang":2,"kind":"workflow","id":"a"}"#,
+            br#"{"lang":1,"kind":"workflow"}"#,
+        ] {
+            assert!(parse(input).is_err(), "{}", String::from_utf8_lossy(input));
+        }
+    }
+}

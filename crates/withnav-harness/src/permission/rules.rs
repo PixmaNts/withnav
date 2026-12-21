@@ -21,6 +21,63 @@ pub enum Effect {
 mod tests {
     use super::*;
 
+    // Given a rule saved for one agent in one workspace, as a gated host's Always saves it
+    // When a session whose agent id is spelled like that saved scope looks the rule up without a
+    //   gate, and the agent itself does
+    // Then neither matches: only a lookup bound to that agent in that workspace does
+    #[test]
+    fn a_bound_rule_never_matches_an_agent_id_without_a_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let store = PermissionStore::in_memory().unwrap();
+        let bound = agent_in_workspace("budget", &workspace).unwrap();
+        store
+            .add(
+                "write",
+                "f",
+                Effect::Allow,
+                bound.clone(),
+                RuleOrigin::Always,
+            )
+            .unwrap();
+        let spelled = serde_json::to_value(&bound).unwrap().to_string();
+        let stored = bound.storage().unwrap().1;
+        let separated = format!("budget\u{1f}{}", workspace.display());
+        for agent in [
+            spelled.as_str(),
+            stored.as_str(),
+            separated.as_str(),
+            "budget",
+        ] {
+            assert!(
+                store
+                    .matching("write", "f", &workspace, agent)
+                    .unwrap()
+                    .is_none(),
+                "{agent}"
+            );
+        }
+        assert!(
+            store
+                .matching_bound("write", "f", &workspace, "budget", Some(&bound))
+                .unwrap()
+                .is_some()
+        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(
+            store
+                .matching_bound(
+                    "write",
+                    "f",
+                    elsewhere.path(),
+                    "budget",
+                    Some(&agent_in_workspace("budget", elsewhere.path()).unwrap())
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn accented_project_deny_matches_without_leaking_other_projects() {
@@ -327,6 +384,15 @@ pub enum RuleScope {
     Global,
     Project(PathBuf),
     Agent(String),
+    /// One agent in one workspace, as a gated host's "Always" saves a file rule
+    /// ([`agent_in_workspace`]). Stored apart from [`RuleScope::Agent`] and matched only by a
+    /// lookup bound to both ([`PermissionStore::matching_bound`]): no agent id, whatever its
+    /// spelling, reaches it.
+    AgentInWorkspace {
+        agent: String,
+        /// The workspace's canonical path key ([`crate::tools::path_key`]).
+        workspace: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,8 +451,27 @@ impl RuleScope {
             }),
             Self::Agent(name) if !name.is_empty() => ("agent", name.clone()),
             Self::Agent(_) => return Err(Error::Invalid("agent name must not be empty".into())),
+            Self::AgentInWorkspace { agent, workspace } if !agent.is_empty() => (
+                "agent_workspace",
+                serde_json::to_string(&(agent, path_text(workspace)?))
+                    .map_err(|e| Error::Invalid(e.to_string()))?,
+            ),
+            Self::AgentInWorkspace { .. } => {
+                return Err(Error::Invalid("agent name must not be empty".into()));
+            }
         })
     }
+}
+
+/// The scope of a rule bound to both `agent` and `workspace`, as a gated host's "Always" saves
+/// it: matched only for that agent in that workspace, never by an agent rule lookup.
+pub fn agent_in_workspace(agent: &str, workspace: &Path) -> Result<RuleScope, Error> {
+    let workspace = crate::tools::path_key(&crate::tools::canonical_path(workspace)?);
+    path_text(&workspace)?;
+    Ok(RuleScope::AgentInWorkspace {
+        agent: agent.to_owned(),
+        workspace,
+    })
 }
 
 /// Escape a concrete value for the permission pattern language. Only `*` is
@@ -469,6 +554,11 @@ fn read_rule(row: &Row<'_>) -> rusqlite::Result<Rule> {
             "global" => RuleScope::Global,
             "project" => RuleScope::Project(value.into()),
             "agent" => RuleScope::Agent(value),
+            "agent_workspace" => {
+                let (agent, workspace): (String, PathBuf) =
+                    serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                RuleScope::AgentInWorkspace { agent, workspace }
+            }
             _ => return Err(rusqlite::Error::InvalidQuery),
         },
         origin: match origin.as_str() {
@@ -609,6 +699,25 @@ impl PermissionStore {
         workspace: &Path,
         agent: &str,
     ) -> Result<Option<Rule>, Error> {
+        self.matching_bound(action, resource, workspace, agent, None)
+    }
+
+    /// [`Self::matching`] that also matches the rules saved for `bound`, an
+    /// [`RuleScope::AgentInWorkspace`] scope: the rules a gated host's "Always" saves for one
+    /// agent in one workspace. `None` matches exactly what [`Self::matching`] matches.
+    pub fn matching_bound(
+        &self,
+        action: &str,
+        resource: &str,
+        workspace: &Path,
+        agent: &str,
+        bound: Option<&RuleScope>,
+    ) -> Result<Option<Rule>, Error> {
+        let bound = match bound {
+            Some(scope @ RuleScope::AgentInWorkspace { .. }) => Some(scope.storage()?.1),
+            Some(_) => return Err(Error::Invalid("not an agent-in-workspace scope".into())),
+            None => None,
+        };
         if action.contains('\0') || resource.contains('\0') {
             return Err(Error::Invalid(
                 "permission values cannot contain NUL".into(),
@@ -642,9 +751,11 @@ impl PermissionStore {
              AND (?1 GLOB action_glob OR ?1 GLOB action_bare_glob)
              AND (?2 GLOB resource_glob OR ?2 GLOB resource_bare_glob)
               AND (scope='global' OR (scope='project' AND {project_scope})
-                  OR (scope='agent' AND scope_value=?4))
+                  OR (scope='agent' AND scope_value=?4)
+                  OR (scope='agent_workspace' AND scope_value=?5))
              ORDER BY precision DESC,
-                CASE scope WHEN 'agent' THEN 2 WHEN 'project' THEN 1 ELSE 0 END DESC,
+                CASE scope WHEN 'agent_workspace' THEN 3 WHEN 'agent' THEN 2
+                    WHEN 'project' THEN 1 ELSE 0 END DESC,
                 CASE effect WHEN 'deny' THEN 2 WHEN 'ask' THEN 1 ELSE 0 END DESC,
                  created_at DESC, id DESC {limit}"
         );
@@ -654,7 +765,7 @@ impl PermissionStore {
             Ok(db
                 .query_row(
                     sql,
-                    params![action, resource, path_text(&workspace)?, agent],
+                    params![action, resource, path_text(&workspace)?, agent, bound],
                     read_rule,
                 )
                 .optional()?)
@@ -663,7 +774,7 @@ impl PermissionStore {
         {
             let mut statement = db.prepare(sql)?;
             let rows = statement.query_map(
-                params![action, resource, path_text(&workspace)?, agent],
+                params![action, resource, path_text(&workspace)?, agent, bound],
                 read_rule,
             )?;
             for row in rows {

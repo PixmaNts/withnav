@@ -1,0 +1,274 @@
+//! `assistant serve`: the engine host and the personas' conversations on one listener, until
+//! SIGINT or SIGTERM.
+
+use std::net::SocketAddr;
+
+use assistant_engine::Engine;
+
+use super::{Conversations, HostConfig, HostState, router};
+use crate::AssistantDirs;
+use crate::grants::Presence;
+use crate::persona_host::PersonaHost;
+
+/// Open engine.db (creating or upgrading it), start one session service per conversational
+/// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
+/// systemd credential `host-token` or, when it is absent, `ASSISTANT_TOKEN`. On a signal, the
+/// personas' sessions are closed first (each ends its event stream), then the listener drains.
+/// `home` is the explicit `--home` (or `ASSISTANT_HOME`) the host runs on: only such a host, under
+/// the systemd unit `install-service` wrote for it, may update itself.
+pub async fn serve(
+    dirs: AssistantDirs,
+    home: Option<std::path::PathBuf>,
+    listen: SocketAddr,
+    public_origin: Option<String>,
+) -> anyhow::Result<()> {
+    let token = crate::credentials::credential_or_env(
+        crate::credentials::HOST_TOKEN_CREDENTIAL,
+        "ASSISTANT_TOKEN",
+    )?
+    .ok_or_else(|| {
+        anyhow::anyhow!("the host-token credential or ASSISTANT_TOKEN must be set before serving")
+    })?;
+    crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
+    dirs.check_apart_from_withnav()?;
+    dirs.create()?;
+    // Again once the directories exist: creating them follows whatever the missing part of a
+    // path had become in between.
+    dirs.check_apart_from_withnav()?;
+    // The encrypted secrets vault: validate the key configuration, migrate a legacy plaintext
+    // store when a key is available, and report a locked vault without stopping the host.
+    let vault_start = crate::vault::startup(&dirs.config_dir)?;
+    if vault_start.migrated > 0 {
+        eprintln!(
+            "secrets vault: migrated {} secret(s) from {}",
+            vault_start.migrated,
+            crate::vault::LEGACY_FILE
+        );
+    }
+    if vault_start.status.state.is_locked() {
+        eprintln!("secrets vault: {}", vault_start.status.state.as_str());
+        if vault_start.status.state == crate::vault::VaultState::LockedKeyMissing
+            && vault_start.status.legacy_present
+        {
+            eprintln!("secrets.json present; run assistant vault init");
+        }
+    }
+    // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
+    // without the file), parsed before the engine opens so every card it creates follows them.
+    let quiet =
+        crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
+    // engine.db is this process's alone, and a delegation lives only inside the tool call of
+    // the host that ran it: one still running now was cut off when a previous server stopped.
+    // It is failed with that reason, never run again. Before the personas start, so no
+    // delegation of this server is running yet.
+    match engine.fail_interrupted_delegations().await {
+        Ok(0) => {}
+        Ok(failed) => eprintln!("failed {failed} delegations a previous server left running"),
+        Err(error) => {
+            tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
+        }
+    }
+    // Each persona with its own conversation database, composition and granted MCP servers;
+    // the model `config.json` assigns to its agent unless a conversation picks one. This host
+    // serves the owner's own conversations.
+    engine.recover_admin_files(&crate::admin::HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        crate::personas::Roster::builtin(),
+        Default::default(),
+    ))?;
+    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
+    // Administration: the host materialises the owner's catalogue and assignments into the two
+    // files the personas' sessions already read, keeps their keys in the home's private store, and
+    // reports the personas' own model choices. A home whose documents exist only as files adopts
+    // them as the first revision, so nothing the owner customised is lost by opening the screen.
+    engine.set_admin_environment(personas.admin_environment());
+    match engine.import_admin_documents().await {
+        Ok(assistant_engine::ImportOutcome::Imported(revision)) => {
+            eprintln!(
+                "administration: imported the existing model catalogue (revision {revision})"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(%error, "importing the administration documents failed");
+        }
+    }
+    // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
+    // from the environment and is never printed. Checked now, polled only once the listener is
+    // bound, so a host that fails to start never reads or answers a Telegram message.
+    // The engine is given to it only to read failures from, when the file turns notifications on.
+    // A channel that names a secret refuses only its own start (for example a locked vault);
+    // the host keeps serving so the owner can diagnose it from the screen and health.
+    let telegram_token = crate::credentials::credential_or_env(
+        crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL,
+        crate::telegram::TOKEN_ENV,
+    );
+    let telegram = match telegram_token {
+        Ok(token) => match personas.telegram(token, std::env::var_os(crate::telegram::API_ENV)) {
+            Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
+            Err(error) => {
+                eprintln!("Telegram: not started: {error}");
+                None
+            }
+        },
+        Err(error) => {
+            eprintln!("Telegram: not started: {error}");
+            None
+        }
+    };
+    // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
+    // now, its first poll once the listener is bound.
+    let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)
+        .map_err(anyhow::Error::msg)?;
+    let conversations = Conversations::from_host(&personas);
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
+    let config = HostConfig {
+        listen: listener.local_addr()?,
+        public_origin,
+    };
+    let updates = std::sync::Arc::new(crate::update::check::Updater::for_host(
+        home.as_deref(),
+        &dirs.data_dir,
+        config.listen,
+    ));
+    // An update this process finds in progress with no helper running was interrupted (the
+    // machine rebooted, the helper was killed): recorded as failed so the screen offers it again.
+    if updates.channel() == &crate::update::check::Channel::Enabled {
+        updates.recover_interrupted();
+    }
+    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+        .map_err(anyhow::Error::msg)?
+        .with_conversations(conversations)
+        .with_assistant_dirs(&dirs)
+        .with_updates(updates.clone());
+    if let Some(intake) = &intake {
+        state = state.with_mail_intake(intake.info());
+    }
+    // A failed startup must not consume an update or start a billable persona turn.
+    let timers = tokio::spawn(engine.clone().run_timers());
+    // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
+    // run in the background once the listener is bound, so the web app is served meanwhile; a
+    // tool step waits there, within its own time, for its persona's MCP server to be ready.
+    // The same pass runs again once the claims a stopped server left have expired. Only the
+    // runs of demonstration events and owner's notes are driven; a run is claimed by one drain
+    // at a time, whichever starts it.
+    let startup_drain = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            match engine.drain_at_startup().await {
+                Ok(0) => {}
+                Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
+                Err(error) => {
+                    tracing::error!(%error, "draining queued runs at start failed");
+                    eprintln!("queued workflow runs could not be drained ({error})");
+                }
+            }
+        }
+    });
+    // The clock's workflows, each woken once at its approved instant, caught up from engine.db
+    // after a stop; its own task, so a slow run never delays a reminder or a mission.
+    let clock = tokio::spawn(engine.clone().run_clock());
+    // The recurring workflows, woken at each occurrence of their schedule and caught up from
+    // engine.db after a stop; its own task, so a slow run never delays an occurrence.
+    let cron = tokio::spawn(engine.clone().run_cron());
+    // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
+    // bounded so one slow fetch never blocks the others.
+    let source_schedule = tokio::spawn(crate::source_schedule::run_source_schedule(engine.clone()));
+    // The runs the owner's completion of a task started, stored by the task write itself:
+    // driven after each such write commits and at start, in a task of their own, so a task write
+    // never waits on a step.
+    let owner_done = tokio::spawn(engine.clone().run_owner_done());
+    // The runs the webhook source's events started, stored by their admission: driven after each
+    // admission commits and at start, never inside the request that sent the event.
+    let webhook = tokio::spawn(engine.clone().run_webhook());
+    // The runs of notes and demonstration events, resumed as soon as an ask card is answered and
+    // expiring overdue cards on the same tick: no other worker drives these runs.
+    let events = tokio::spawn(engine.clone().run_event_runs());
+    let missions = tokio::spawn(personas.run_missions(engine));
+    // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
+    // under the host's bounds, after failing any task lock that expired past its margin.
+    let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
+    // Once a day, only when this host may update itself; a failed check is logged, never fatal.
+    let update_check = tokio::spawn(updates.run_daily());
+    let intake = intake.map(|intake| {
+        eprintln!("mail intake: polling the configured folder (read only)");
+        tokio::spawn(intake.run())
+    });
+    let telegram = telegram.map(|channel| {
+        eprintln!("Telegram: {}", channel.summary());
+        tokio::spawn(channel.run())
+    });
+    let stop_drain = startup_drain.abort_handle();
+    let stop_clock = clock.abort_handle();
+    let stop_cron = cron.abort_handle();
+    let stop_source_schedule = source_schedule.abort_handle();
+    let stop_owner_done = owner_done.abort_handle();
+    let stop_webhook = webhook.abort_handle();
+    let stop_events = events.abort_handle();
+    let stop_auto_tasks = auto_tasks.abort_handle();
+    let shutdown_state = state.clone();
+    let url = config
+        .public_origin
+        .clone()
+        .unwrap_or_else(|| format!("http://{}", config.listen));
+    eprintln!("assistant listening on http://{}", config.listen);
+    eprintln!("pair a browser: assistant pair --url {url}");
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        // Before the personas close: a drain still running would otherwise find their tools
+        // gone. A call it leaves recorded as dispatching is recovered at the next start.
+        stop_drain.abort();
+        stop_clock.abort();
+        stop_cron.abort();
+        stop_source_schedule.abort();
+        stop_owner_done.abort();
+        stop_webhook.abort();
+        stop_events.abort();
+        stop_auto_tasks.abort();
+        shutdown_state.stop_auto_tasks().await;
+        // An open event stream ends only with its session: closing them first lets the
+        // listener drain instead of waiting on the browsers.
+        personas.close().await;
+    })
+    .await?;
+    timers.abort();
+    missions.abort();
+    update_check.abort();
+    if let Some(telegram) = telegram {
+        telegram.abort();
+    }
+    if let Some(intake) = intake {
+        intake.abort();
+    }
+    Ok(())
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}

@@ -52,10 +52,17 @@ impl AppState {
     ) -> Result<Self, ServerError> {
         let (session, http) = config.split();
         let service = Service::with_hooks(session, hooks, client_cache)?;
+        Ok(Self::from_service(service, http))
+    }
+
+    /// A state over a service the host built itself (its own composition, directories and
+    /// hooks), served with `http`. The routes, the authentication and the pairing are the same
+    /// as for [`AppState::with_hooks`]; only the session service comes from the caller.
+    pub fn from_service(service: Service, http: HttpConfig) -> Self {
         let flows = service.flows().clone();
         let instance = crate::server::owner::generate_instance()
             .unwrap_or_else(|_| ulid::Ulid::generate().to_string());
-        Ok(Self {
+        Self {
             service,
             http: Arc::new(http),
             settings_write: Arc::default(),
@@ -66,7 +73,7 @@ impl AppState {
             instance: Arc::new(instance),
             shutdown_notify: Arc::default(),
             admission: Arc::default(),
-        })
+        }
     }
 
     /// Sets a specific instance identifier on the state.

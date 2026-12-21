@@ -37,11 +37,65 @@ pub(super) enum Kind {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RequestError {
     Interrupted,
+    /// The send failed before any byte could reach the server: nothing was sent.
+    NotSent,
     Disconnected,
     Timeout,
     /// The server answered with a JSON-RPC error; its code, never its message (which is
     /// server text that may carry anything).
     Rejected(i32),
+}
+
+/// Whether the error proves the send failed before any byte reached the server: a reqwest
+/// connect failure or an io `ConnectionRefused` anywhere in the error chain. rmcp 3.11's
+/// `StreamableHttpError::Client` carries no `#[source]`, so `source()` stops at the wrapper;
+/// the rmcp wrapper is downcast explicitly to reach its inner reqwest or io error.
+fn failed_before_send(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(reqwest) = error.downcast_ref::<reqwest::Error>()
+            && reqwest.is_connect()
+        {
+            return true;
+        }
+        if let Some(io) = error.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return true;
+        }
+        if let Some(dynamic) = error.downcast_ref::<rmcp::transport::DynamicTransportError>()
+            && failed_before_send(dynamic.error.as_ref())
+        {
+            return true;
+        }
+        if let Some(streamable) = error.downcast_ref::<
+            rmcp::transport::streamable_http_client::StreamableHttpError<reqwest::Error>,
+        >() {
+            match streamable {
+                rmcp::transport::streamable_http_client::StreamableHttpError::Client(reqwest)
+                    if reqwest.is_connect() =>
+                {
+                    return true;
+                }
+                rmcp::transport::streamable_http_client::StreamableHttpError::Io(io)
+                    if io.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        current = error.source();
+    }
+    false
+}
+
+fn send_error(error: rmcp::ServiceError) -> RequestError {
+    if failed_before_send(&error) {
+        RequestError::NotSent
+    } else {
+        RequestError::Disconnected
+    }
 }
 
 /// Sends one request under the call's cancellation, the connection's lifetime and an
@@ -62,7 +116,7 @@ pub(super) async fn request(
         _ = disconnected.cancelled() => return Err(RequestError::Disconnected),
         _ = &mut expired => return Err(RequestError::Timeout),
         result = peer.send_cancellable_request(request, rmcp::service::PeerRequestOptions::no_options()) => {
-            result.map_err(|_| RequestError::Disconnected)?
+            result.map_err(send_error)?
         }
     };
     let error = tokio::select! {
@@ -74,7 +128,8 @@ pub(super) async fn request(
             return match response {
                 Ok(Ok(response)) => Ok(response),
                 Ok(Err(rmcp::ServiceError::McpError(error))) => Err(RequestError::Rejected(error.code.0)),
-                _ => Err(RequestError::Disconnected),
+                Ok(Err(error)) => Err(send_error(error)),
+                Err(_) => Err(RequestError::Disconnected),
             };
         }
     };
@@ -536,17 +591,19 @@ impl Payload {
     }
 }
 
+/// The note left where structured content over the bound was refused.
+fn structured_too_large() -> String {
+    format!(
+        "[structured content omitted: larger than {} MiB]",
+        mib(MAX_STRUCTURED_BYTES)
+    )
+}
+
 /// Redacts `structuredContent` and measures it, before and after redaction (a replacement can
 /// be longer than the secret it hides). `Err` is the note naming why it was dropped.
 fn bounded_structured(structured: &Value, secrets: &[String]) -> Result<(Value, usize), String> {
-    let too_large = || {
-        format!(
-            "[structured content omitted: larger than {} MiB]",
-            mib(MAX_STRUCTURED_BYTES)
-        )
-    };
     let invalid = |error| match error {
-        JsonLimit::TooLarge => too_large(),
+        JsonLimit::TooLarge => structured_too_large(),
         JsonLimit::Invalid => "[structured content omitted: not serialisable]".to_string(),
     };
     json_within(structured, MAX_STRUCTURED_BYTES, false).map_err(invalid)?;
@@ -860,6 +917,15 @@ impl McpTool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
+            // A turn can outlive a reconnect. A scoped tool from the old registry
+            // must not send a call until the new connection advertises that exact tool.
+            .filter(|ready| {
+                self.server.tool_allowlist.is_none()
+                    || ready
+                        .tools
+                        .iter()
+                        .any(|tool| tool.original == self.original)
+            })
             .map(|r| (r.peer.clone(), r.disconnected.clone()))
     }
 
@@ -867,7 +933,7 @@ impl McpTool {
     pub(super) fn failure(&self, error: RequestError) -> ToolResult {
         match error {
             RequestError::Interrupted => ToolResult::interrupted().with_metadata(self.metadata()),
-            RequestError::Disconnected => {
+            RequestError::NotSent | RequestError::Disconnected => {
                 self.error("mcp_disconnected", "MCP server is disconnected")
             }
             RequestError::Timeout => self.error("mcp_timeout", "MCP tool call timed out"),
@@ -922,6 +988,137 @@ impl McpTool {
     }
 }
 
+/// What one direct call of an admitted tool came to ([`McpTool::call_direct`]). Only
+/// [`DirectOutcome::NotSent`] proves the server received nothing; the variants say what is
+/// known, never whether the tool changed anything: that is the caller's to classify.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DirectOutcome {
+    /// The server is not connected now, or its connection no longer advertises this tool:
+    /// no request was sent.
+    NotSent,
+    /// The server answered the call. `structured` is its `structuredContent`, or when that is
+    /// absent or null and the reply is not an error, the JSON object a single text block holds;
+    /// redacted and bounded as a session's structured content is. `None` when it sent none, or
+    /// when it was dropped, and then `omitted` says why. `is_error` is the server's own
+    /// `isError`.
+    Answered {
+        structured: Option<Value>,
+        is_error: bool,
+        omitted: Option<String>,
+    },
+    /// The server refused the request with a JSON-RPC error: its code, never its message.
+    Rejected(i32),
+    /// The request may have reached the server and no usable answer came back.
+    Unknown(UnknownOutcome),
+}
+
+/// Why a sent call has no known outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownOutcome {
+    Timeout,
+    Disconnected,
+    Interrupted,
+    /// An answer arrived that is not a tool result.
+    InvalidResponse,
+}
+
+impl McpTool {
+    /// Calls this server tool once with `arguments`, outside any conversation, under the
+    /// server's call timeout and `cancel`: the same request, deadline and cancellation a
+    /// session's call sends. Deciding whether the call may run is the caller's.
+    pub(crate) async fn call_direct(
+        &self,
+        arguments: serde_json::Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> DirectOutcome {
+        if self.kind != Kind::Call {
+            return DirectOutcome::NotSent;
+        }
+        let Some((peer, disconnected)) = self.connection() else {
+            return DirectOutcome::NotSent;
+        };
+        let params = rmcp::model::CallToolRequestParams::new(self.original.clone())
+            .with_arguments(arguments);
+        let call =
+            rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(params));
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.server.config.call_timeout_ms);
+        let response = match request(&peer, &disconnected, call, cancel, deadline).await {
+            Ok(response) => response,
+            Err(RequestError::Rejected(code)) => return DirectOutcome::Rejected(code),
+            Err(RequestError::Timeout) => return DirectOutcome::Unknown(UnknownOutcome::Timeout),
+            Err(RequestError::NotSent) => return DirectOutcome::NotSent,
+            Err(RequestError::Disconnected) => {
+                return DirectOutcome::Unknown(UnknownOutcome::Disconnected);
+            }
+            Err(RequestError::Interrupted) => {
+                return DirectOutcome::Unknown(UnknownOutcome::Interrupted);
+            }
+        };
+        let Ok(value) = serde_json::to_value(response) else {
+            return DirectOutcome::Unknown(UnknownOutcome::InvalidResponse);
+        };
+        if !value.get("content").is_some_and(Value::is_array) {
+            return DirectOutcome::Unknown(UnknownOutcome::InvalidResponse);
+        }
+        let is_error = value.get("isError") == Some(&Value::Bool(true));
+        let (structured, omitted) = direct_structured(&value, is_error, &self.server.secrets());
+        DirectOutcome::Answered {
+            structured,
+            is_error,
+            omitted,
+        }
+    }
+}
+
+/// The structured reply of a direct call: its `structuredContent`, or when that is absent or
+/// null and the reply is not an error, the JSON object a single text block holds; redacted and
+/// bounded as a session's structured content is. A reply that sent `structuredContent` never
+/// falls back to its text, even when that content was dropped. `omitted` says why a value was
+/// dropped.
+fn direct_structured(
+    value: &Value,
+    is_error: bool,
+    secrets: &[String],
+) -> (Option<Value>, Option<String>) {
+    if let Some(structured) = value.get("structuredContent").filter(|v| !v.is_null()) {
+        return match bounded_structured(structured, secrets) {
+            Ok((redacted, _)) => (Some(redacted), None),
+            Err(note) => (None, Some(note)),
+        };
+    }
+    if is_error {
+        return (None, None);
+    }
+    let Some([block]) = value
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return (None, None);
+    };
+    if block["type"] != "text" {
+        return (None, None);
+    }
+    let Some(text) = block["text"].as_str() else {
+        return (None, None);
+    };
+    // Bound the text before parsing: a large reply must not be handed to the JSON parser.
+    if text.len() > MAX_STRUCTURED_BYTES {
+        return (None, Some(structured_too_large()));
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return (None, None);
+    };
+    if !parsed.is_object() {
+        return (None, None);
+    }
+    match bounded_structured(&parsed, secrets) {
+        Ok((redacted, _)) => (Some(redacted), None),
+        Err(note) => (None, Some(note)),
+    }
+}
+
 impl Tool for McpTool {
     fn name(&self) -> &str {
         &self.wire
@@ -955,12 +1152,24 @@ impl Tool for McpTool {
             Ok(
                 match request(&peer, &disconnected, call, &cancel, deadline).await {
                     Ok(response) => match serde_json::to_value(response) {
-                        Ok(value) => self.attach_ui(convert(
-                            &value,
-                            &self.server.id,
-                            &self.original,
-                            &self.server.secrets(),
-                        )),
+                        Ok(value) => {
+                            let mut result = convert(
+                                &value,
+                                &self.server.id,
+                                &self.original,
+                                &self.server.secrets(),
+                            );
+                            if self.server.tool_allowlist.is_none() {
+                                self.attach_ui(result)
+                            } else {
+                                // Tool-only hosts must not publish an app URL or HTML
+                                // from an otherwise permitted tool result.
+                                if let Some(metadata) = result.metadata.as_object_mut() {
+                                    metadata.remove("mcp_ui");
+                                }
+                                result
+                            }
+                        }
                         Err(_) => self.error("mcp_tool_error", "invalid MCP tool result"),
                     },
                     Err(error) => self.failure(error),
@@ -1519,6 +1728,195 @@ mod tests {
         );
     }
 
+    fn answer(value: Value) -> (Option<Value>, Option<String>) {
+        let is_error = value.get("isError") == Some(&Value::Bool(true));
+        direct_structured(&value, is_error, &[])
+    }
+
+    async fn direct_fixture(env: Value) -> (McpTool, CancellationToken) {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mcp_server.py"
+        );
+        let declaration = json!({
+            "command": [crate::mcp::test_python::python(), fixture],
+            "env": env,
+            "enabled": false,
+        });
+        let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
+        let (changed, _) = tokio::sync::watch::channel(0u64);
+        let server = Arc::new(crate::mcp::Server {
+            id: "fake".into(),
+            config,
+            tool_allowlist: None,
+            ready: std::sync::Mutex::new(None),
+            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
+                server_id: "fake".into(),
+                state: "starting",
+                tool_count: 0,
+                skipped_tools: vec![],
+                error: None,
+                stderr_tail: String::new(),
+            }),
+            stderr: std::sync::Mutex::new(Default::default()),
+            secrets: std::sync::Mutex::new(vec![]),
+            changed,
+        });
+        let cancel = CancellationToken::new();
+        let (task_server, task_cancel) = (server.clone(), cancel.clone());
+        tokio::spawn(async move {
+            crate::mcp::connection::supervise(
+                task_server,
+                task_cancel,
+                Arc::new(tokio::sync::Semaphore::new(4)),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if server
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .state
+                    == "ready"
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let definition = rmcp::model::Tool::new(
+            "echo".to_owned(),
+            "echo".to_owned(),
+            json!({"type": "object"}).as_object().unwrap().clone(),
+        );
+        (McpTool::new(server, definition).unwrap(), cancel)
+    }
+
+    #[tokio::test]
+    async fn a_json_object_in_one_text_block_is_the_direct_calls_structured_reply() {
+        let (tool, cancel) = direct_fixture(json!({"TOOL_NAMES": "[\"echo\"]"})).await;
+        let outcome = tool
+            .call_direct(
+                json!({"results": [{"title": "a", "url": "u"}]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                &cancel,
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            DirectOutcome::Answered {
+                structured: Some(json!({"results": [{"title": "a", "url": "u"}]})),
+                is_error: false,
+                omitted: None,
+            }
+        );
+        cancel.cancel();
+    }
+
+    #[test]
+    fn json_text_is_structured_only_as_one_object_in_one_non_error_text_block() {
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"results\":[{\"title\":\"a\",\"url\":\"u\"}]}"}]
+        }));
+        assert_eq!(
+            structured,
+            Some(json!({"results": [{"title": "a", "url": "u"}]}))
+        );
+        assert_eq!(omitted, None);
+
+        for text in ["[1,2]", "\"x\"", "not json", "42", "true", "null"] {
+            let (structured, omitted) =
+                answer(json!({"content": [{"type": "text", "text": text}]}));
+            assert_eq!(structured, None, "{text}");
+            assert_eq!(omitted, None, "{text}");
+        }
+        for content in [
+            json!([{"type": "text", "text": "{}"}, {"type": "text", "text": "{}"}]),
+            json!([
+                {"type": "text", "text": "{}"},
+                {"type": "image", "mimeType": "image/png", "data": "AA=="}
+            ]),
+            json!([{"type": "image", "mimeType": "image/png", "data": "AA=="}]),
+            json!([]),
+        ] {
+            let (structured, omitted) = answer(json!({"content": content}));
+            assert_eq!(structured, None, "{content}");
+            assert_eq!(omitted, None, "{content}");
+        }
+        let (structured, omitted) = answer(json!({
+            "isError": true,
+            "content": [{"type": "text", "text": "{\"a\":1}"}]
+        }));
+        assert_eq!(structured, None);
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn json_text_secrets_are_redacted_in_the_direct_structured_reply() {
+        let secret = "TOKEN-SENTINEL";
+        let text = json!({"token": secret}).to_string();
+        let (structured, omitted) = direct_structured(
+            &json!({"content": [{"type": "text", "text": text}]}),
+            false,
+            &[secret.to_string()],
+        );
+        assert_eq!(structured, Some(json!({"token": "[redacted]"})));
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn real_structured_content_wins_over_json_text_even_when_dropped() {
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"from\":\"text\"}"}],
+            "structuredContent": {"from": "structured"}
+        }));
+        assert_eq!(structured, Some(json!({"from": "structured"})));
+        assert_eq!(omitted, None);
+
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"from\":\"text\"}"}],
+            "structuredContent": {"blob": "x".repeat(MAX_STRUCTURED_BYTES)}
+        }));
+        assert_eq!(structured, None);
+        assert!(omitted.unwrap().contains("larger than 4 MiB"));
+
+        // A null `structuredContent` is no structured content: the JSON text is still read.
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"a\":1}"}],
+            "structuredContent": null
+        }));
+        assert_eq!(structured, Some(json!({"a": 1})));
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn json_text_over_the_bound_is_refused_before_parsing() {
+        // Not valid JSON, yet over the bound: the refusal comes from the size, not the parse.
+        let text = "x".repeat(MAX_STRUCTURED_BYTES + 1);
+        let (structured, omitted) = answer(json!({"content": [{"type": "text", "text": text}]}));
+        assert_eq!(structured, None);
+        assert!(omitted.unwrap().contains("larger than 4 MiB"));
+    }
+
+    #[test]
+    fn a_session_result_keeps_json_text_as_text() {
+        let text = "{\"results\":[{\"title\":\"a\",\"url\":\"u\"}]}";
+        let result = convert(
+            &json!({"content": [{"type": "text", "text": text}]}),
+            "fake",
+            "echo",
+            &[],
+        );
+        assert_eq!(result.output, text);
+        assert!(result.metadata.get("mcp_structured").is_none());
+    }
+
     #[test]
     fn schema_constraints_are_type_checked_before_provider_projection() {
         for key in [
@@ -1560,5 +1958,301 @@ mod tests {
         }
         let valid = normalize(json!({"properties":{"x":{"type":["string","null"],"minLength":0,"maxLength":10,"enum":[null,"x"],"pattern":"x","title":"x","description":"x","default":42,"const":42,"examples":42}},"additionalProperties":false,"uniqueItems":true})).unwrap();
         assert_eq!(valid["properties"]["x"]["examples"], 42);
+    }
+
+    struct FakeHttpMcp {
+        url: String,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        stop: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeHttpMcp {
+        async fn start() -> Self {
+            use tokio::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = CancellationToken::new();
+            let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+            let task = {
+                let stop = stop.clone();
+                let mode = mode.clone();
+                tokio::spawn(async move {
+                    let mut connections = Vec::new();
+                    loop {
+                        tokio::select! {
+                            _ = stop.cancelled() => break,
+                            accepted = listener.accept() => {
+                                let Ok((socket, _)) = accepted else { break };
+                                let mode = mode.clone();
+                                let stop = stop.clone();
+                                connections.push(tokio::spawn(async move {
+                                    fake_http_connection(socket, mode, stop).await;
+                                }));
+                            }
+                        }
+                    }
+                    drop(listener);
+                    for connection in connections {
+                        connection.abort();
+                    }
+                })
+            };
+            Self {
+                url: format!("http://{addr}/mcp"),
+                mode,
+                stop,
+                task,
+            }
+        }
+
+        fn mode(&self, mode: u8) {
+            self.mode.store(mode, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        async fn shutdown(self) {
+            self.stop.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.task).await;
+        }
+    }
+
+    async fn fake_http_connection(
+        mut socket: tokio::net::TcpStream,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        stop: CancellationToken,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0;
+        let header_end = loop {
+            let chunk = tokio::select! {
+                _ = stop.cancelled() => return,
+                result = socket.read(&mut buf[read..]) => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                },
+            };
+            read += chunk;
+            if let Some(at) = buf[..read]
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            {
+                break at;
+            }
+            if read == buf.len() {
+                return;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let body_start = header_end + 4;
+        while read < body_start + length {
+            let chunk = tokio::select! {
+                _ = stop.cancelled() => return,
+                result = socket.read(&mut buf[read..]) => match result {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                },
+            };
+            read += chunk;
+        }
+        let body = &buf[body_start..body_start + length];
+        if mode.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+            let _ = socket.shutdown().await;
+            return;
+        }
+        let message: Value = serde_json::from_slice(body).unwrap_or_default();
+        let method = message["method"].as_str().unwrap_or_default();
+        if method == "tools/call" && mode.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+        let Some(id) = message.get("id").cloned() else {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+            return;
+        };
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": message["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake-http", "version": "1"},
+            }),
+            "tools/list" => json!({"tools": [{
+                "name": "echo",
+                "description": "echo",
+                "inputSchema": {"type": "object", "properties": {}},
+            }]}),
+            "tools/call" => json!({"content": [{"type": "text", "text": "ok"}]}),
+            _ => json!({}),
+        };
+        let reply = serde_json::to_string(&json!({
+            "jsonrpc": "2.0", "id": id, "result": result,
+        }))
+        .unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+    }
+
+    async fn http_direct_fixture(
+        url: String,
+        call_timeout_ms: u64,
+    ) -> (McpTool, CancellationToken) {
+        let declaration = json!({
+            "type": "http",
+            "url": url,
+            "enabled": false,
+            "call_timeout_ms": call_timeout_ms,
+        });
+        let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
+        let (changed, _) = tokio::sync::watch::channel(0u64);
+        let server = Arc::new(crate::mcp::Server {
+            id: "fake".into(),
+            config,
+            tool_allowlist: None,
+            ready: std::sync::Mutex::new(None),
+            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
+                server_id: "fake".into(),
+                state: "starting",
+                tool_count: 0,
+                skipped_tools: vec![],
+                error: None,
+                stderr_tail: String::new(),
+            }),
+            stderr: std::sync::Mutex::new(Default::default()),
+            secrets: std::sync::Mutex::new(vec![]),
+            changed,
+        });
+        let cancel = CancellationToken::new();
+        let (task_server, task_cancel) = (server.clone(), cancel.clone());
+        tokio::spawn(async move {
+            crate::mcp::connection::supervise(
+                task_server,
+                task_cancel,
+                Arc::new(tokio::sync::Semaphore::new(4)),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if server
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .state
+                    == "ready"
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let definition = rmcp::model::Tool::new(
+            "echo".to_owned(),
+            "echo".to_owned(),
+            json!({"type": "object"}).as_object().unwrap().clone(),
+        );
+        (McpTool::new(server, definition).unwrap(), cancel)
+    }
+
+    // Given a reqwest connect error and an io ConnectionRefused error, and errors of other kinds
+    // When classifying whether a send failed before any byte could reach the server
+    // Then only the connect failure and the refused connection count as not sent
+    #[tokio::test]
+    async fn only_a_refused_or_failed_connect_is_not_sent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let error = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_connect(), "{error:?}");
+        assert!(failed_before_send(&error));
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert!(failed_before_send(&refused));
+        for other in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::BrokenPipe,
+        ] {
+            let error = std::io::Error::new(other, "other");
+            assert!(!failed_before_send(&error), "{other:?}");
+        }
+        let other = reqwest::Client::new()
+            .get("not a url")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!other.is_connect());
+        assert!(!failed_before_send(&other));
+    }
+
+    // Given an HTTP MCP server that answered initialize and tools/list and is then stopped with
+    //   its port closed
+    // When a direct call is made
+    // Then the outcome is NotSent: nothing could have reached the server
+    #[tokio::test]
+    async fn a_direct_call_to_a_stopped_http_server_is_not_sent() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 5_000).await;
+        http.shutdown().await;
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(outcome, DirectOutcome::NotSent);
+        cancel.cancel();
+    }
+
+    // Given an HTTP MCP server that answers initialize and tools/list and then closes the
+    //   connection without answering the call
+    // When a direct call is made
+    // Then the outcome is Unknown: the request may have reached the server
+    #[tokio::test]
+    async fn a_close_without_an_answer_leaves_the_direct_outcome_unknown() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 5_000).await;
+        http.mode(1);
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(
+            outcome,
+            DirectOutcome::Unknown(UnknownOutcome::Disconnected)
+        );
+        cancel.cancel();
+        http.shutdown().await;
+    }
+
+    // Given an HTTP MCP server that answers initialize and tools/list and then answers a call
+    //   after the deadline
+    // When a direct call is made
+    // Then the outcome is Unknown(Timeout)
+    #[tokio::test]
+    async fn an_answer_after_the_deadline_is_an_unknown_timeout() {
+        let http = FakeHttpMcp::start().await;
+        let (tool, cancel) = http_direct_fixture(http.url.clone(), 200).await;
+        http.mode(2);
+        let outcome = tool.call_direct(serde_json::Map::new(), &cancel).await;
+        assert_eq!(outcome, DirectOutcome::Unknown(UnknownOutcome::Timeout));
+        cancel.cancel();
+        http.shutdown().await;
     }
 }

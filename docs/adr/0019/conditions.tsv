@@ -1,0 +1,30 @@
+C01	fields.amount_cents is not None and fields.amount_cents > 10000
+C02	fields.amount_cents is not None and fields.amount_cents > 10000
+C03	fields.amount_cents is not None and fields.amount_cents > 10000
+C04	fields.supplier is not None
+C05	fields.supplier is not None
+C06	fields.reference is not None and fields.reference.startswith("F-2026")
+C07	fields.reference is not None and fields.reference.startswith("F-2026")
+C08	fields.due_date is not None and dates.day(fields.due_date) == dates.day(now)
+C09	fields.due_date is not None and dates.day(fields.due_date) == dates.day(now)
+C10	fields.due_date is not None and 0 <= dates.days_between(dates.day(now), dates.day(fields.due_date)) and dates.days_between(dates.day(now), dates.day(fields.due_date)) <= 2
+C11	fields.items is not None and all(item.tax == "TVA20" for item in fields.items)
+C12	fields.items is not None and all(item.tax == "TVA20" for item in fields.items)
+C13	fields.items is not None and any(item.tax == "TVA20" for item in fields.items)
+C14	fields.currency is not None and fields.currency in ["EUR", "CHF", "USD"]
+C15	fields.currency is not None and fields.currency in ["EUR", "CHF", "USD"]
+C16	fields.event.start is not None and dates.day(fields.event.start) == dates.day(now) and fields.event.all_day is not None and not fields.event.all_day
+C17	fields.event.start is not None and dates.day(fields.event.start) == dates.day(now) and fields.event.all_day is not None and not fields.event.all_day
+C18	fields.event.start is not None and dates.day(fields.event.start) == dates.day(now) and fields.event.all_day is not None and not fields.event.all_day
+C19	fields.event.organizer is not None and fields.event.attendees is not None and fields.event.organizer in fields.event.attendees
+C20	fields.event.organizer is not None and fields.event.attendees is not None and fields.event.organizer in fields.event.attendees
+C21	fields.event.start is not None and dates.hour(fields.event.start) < 10
+C22	fields.event.weekday_declared is not None and fields.event.weekday_declared == dates.weekday(now)
+C23	fields["from"] is not None and fields["from"] == "digest@news.example" and fields.subject is not None and "AI news" in fields.subject
+C24	fields["from"] is not None and fields["from"] == "digest@news.example" and fields.subject is not None and "AI news" in fields.subject
+C25	fields.subject is not None and fields.subject.endswith("news")
+C26	fields.subject is not None and "AI" in fields.subject
+C27	fields.service.state is not None and fields.service.state == "down" and fields.service.last_seen is not None and dates.day(fields.service.last_seen) == dates.day(now) and dates.hour(fields.service.last_seen) < 18
+C28	fields.service.state is not None and fields.service.state == "down"
+C29	fields.service.state is not None and fields.service.state == "down" and fields.service.last_seen is not None and dates.day(fields.service.last_seen) == dates.day(now) and dates.hour(fields.service.last_seen) < 18
+C30	fields.alerts is not None and any(alert.severity == "crit" for alert in fields.alerts)

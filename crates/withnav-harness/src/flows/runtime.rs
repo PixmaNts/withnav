@@ -871,6 +871,7 @@ mod tests {
                 agent: "build",
                 repeats: 1,
                 validated: false,
+                bound: None,
             };
             let decision = decide(&input, &flows).await;
             match (&decision.verdict, runs, control) {

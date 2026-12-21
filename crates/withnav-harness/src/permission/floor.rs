@@ -295,6 +295,27 @@ pub fn resolve_path(path: &str, cx: &FloorContext) -> Option<PathBuf> {
     resolve(path, cx, true)
 }
 
+/// The directory entry `path` names: every directory resolved like [`resolve_path`], the final
+/// component kept as it is, even when it is a link. A write may replace that entry rather than
+/// what it points at, so a host checking where a call lands checks this entry as well.
+#[cfg(unix)]
+pub fn resolve_entry(path: &str, cx: &FloorContext) -> Option<PathBuf> {
+    resolve(path, cx, false)
+}
+
+/// [`resolve_entry`] on Windows: the folder holding the final component resolved like
+/// [`resolve_path`] (reparse points followed), the final component kept as written, so a
+/// link or junction there is not followed. A path ending in `.` or `..` names no entry: `None`.
+#[cfg(windows)]
+pub fn resolve_entry(path: &str, cx: &FloorContext) -> Option<PathBuf> {
+    let requested =
+        crate::tools::win_path::requested_path(Path::new(path), &cx.workspace, cx.home.as_deref())
+            .ok()?;
+    let name = requested.file_name()?.to_owned();
+    let folder = crate::tools::win_path::path_identity(requested.parent()?).ok()?;
+    Some(folder.join(name))
+}
+
 /// [`resolve_path`], optionally leaving a link in the final component alone.
 #[cfg(windows)]
 fn resolve(path: &str, cx: &FloorContext, _follow_last: bool) -> Option<PathBuf> {
@@ -907,26 +928,76 @@ impl Location {
     }
 }
 
+/// The scratch, project and temporary roots of `cx`, resolved, for [`Location`]s.
+struct Places {
+    scratch: Vec<PathBuf>,
+    project: Vec<PathBuf>,
+    temp: Vec<PathBuf>,
+}
+
+impl Places {
+    fn of(cx: &FloorContext, scratch: &[PathBuf]) -> Self {
+        let roots = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            paths
+                .iter()
+                .filter_map(|root| resolve_path(&root.to_string_lossy(), cx))
+                .collect()
+        };
+        Self {
+            scratch: roots(scratch),
+            project: roots(&cx.project_roots().cloned().collect::<Vec<_>>()),
+            temp: roots(&cx.temp_roots),
+        }
+    }
+
+    fn of_path(&self, path: &Path) -> Location {
+        let under = |roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
+        if under(&self.scratch) {
+            Location::Scratch
+        } else if under(&self.project) {
+            Location::Project
+        } else if under(&self.temp) {
+            Location::Temp
+        } else {
+            Location::Outside
+        }
+    }
+}
+
+/// Where an already resolved `target` lies, without resolving it again: for a call a host
+/// bound to that target before its decision. Compared as path keys ([`within_key`]): the bound
+/// target and a root may be spelled differently (on Windows a long target keeps its verbatim
+/// prefix, a short root loses it).
+pub fn location_of(target: &Path, cx: &FloorContext, scratch: &[PathBuf]) -> Location {
+    let places = Places::of(cx, scratch);
+    let under = |roots: &[PathBuf]| roots.iter().any(|root| within_key(target, root));
+    if under(&places.scratch) {
+        Location::Scratch
+    } else if under(&places.project) {
+        Location::Project
+    } else if under(&places.temp) {
+        Location::Temp
+    } else {
+        Location::Outside
+    }
+}
+
+/// Whether `path` is `root` or lies below it, compared as the harness's path keys
+/// ([`crate::tools::path_key`]: on Windows without the verbatim prefix and case folded).
+pub fn within_key(path: &Path, root: &Path) -> bool {
+    crate::tools::path_key(path).starts_with(crate::tools::path_key(root))
+}
+
 pub fn location(
     call: &ToolCall,
     commands: &[ShellCommand],
     cx: &FloorContext,
     scratch: &[PathBuf],
 ) -> Option<Location> {
-    let roots = |paths: &[PathBuf]| -> Vec<PathBuf> {
-        paths
-            .iter()
-            .filter_map(|root| resolve_path(&root.to_string_lossy(), cx))
-            .collect()
-    };
-    let (scratch, temp) = (roots(scratch), roots(&cx.temp_roots));
-    let project = roots(&cx.project_roots().cloned().collect::<Vec<_>>());
+    let places = Places::of(cx, scratch);
     let place = |word: &str| match resolve_path(word, cx) {
         None => Location::Unknown,
-        Some(path) if scratch.iter().any(|root| path.starts_with(root)) => Location::Scratch,
-        Some(path) if project.iter().any(|root| path.starts_with(root)) => Location::Project,
-        Some(path) if temp.iter().any(|root| path.starts_with(root)) => Location::Temp,
-        Some(_) => Location::Outside,
+        Some(path) => places.of_path(&path),
     };
     match call.name.as_str() {
         "read" | "grep" | "glob" | "write" | "edit" => Some(
@@ -1923,5 +1994,80 @@ mod tests {
             "/x/auth.json"
         )));
         assert!(!crate::permission::floor::SENSITIVE_NAMES.is_empty());
+    }
+
+    // Given a link to a folder holding a link to a file
+    // When the path through both is resolved as an entry and followed
+    // Then the entry keeps the inner link's own name in the real folder, and following reaches
+    //   the file
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_resolves_its_folders_and_keeps_its_last_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (real, file) = (base.join("real"), base.join("file.txt"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        std::os::unix::fs::symlink(&file, real.join("leaf")).unwrap();
+        std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+        let cx = FloorContext {
+            workspace: base.clone(),
+            ..FloorContext::default()
+        };
+        assert_eq!(resolve_entry("alias/leaf", &cx), Some(real.join("leaf")));
+        assert_eq!(resolve_path("alias/leaf", &cx), Some(file));
+    }
+
+    // Given a long target spelled with the verbatim prefix and a short root spelled without it,
+    //   in another case
+    // When the target's place is compared to the root
+    // Then it is inside: the two spellings name the same folder
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_target_is_within_its_plain_root() {
+        let root = Path::new(r"C:\Users\Owner\.assistant\budget");
+        let long = format!(
+            r"\\?\C:\Users\owner\.assistant\budget\{}\x.txt",
+            "d".repeat(300)
+        );
+        assert!(within_key(Path::new(&long), root));
+        assert!(!within_key(
+            Path::new(r"\\?\C:\Users\owner\.assistant\budgets\x.txt"),
+            root
+        ));
+    }
+
+    // Given paths spelled alike on Unix
+    // When one is compared to a folder by key
+    // Then containment is by whole components
+    #[cfg(unix)]
+    #[test]
+    fn a_key_comparison_is_by_whole_components() {
+        let root = Path::new("/home/o/.assistant/budget");
+        assert!(within_key(Path::new("/home/o/.assistant/budget/x"), root));
+        assert!(!within_key(Path::new("/home/o/.assistant/budgets/x"), root));
+    }
+
+    // Given a folder holding a file link (where this account may create one)
+    // When the link's path is resolved as an entry and followed
+    // Then the entry keeps the link's own name, and following reaches the file
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_entry_keeps_its_last_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::tools::win_path::path_identity(dir.path()).unwrap();
+        let file = base.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        if std::os::windows::fs::symlink_file(&file, base.join("leaf")).is_err() {
+            // Creating a link needs developer mode or a privilege this runner may lack.
+            return;
+        }
+        let cx = FloorContext {
+            workspace: base.clone(),
+            ..FloorContext::default()
+        };
+        assert_eq!(resolve_entry("leaf", &cx), Some(base.join("leaf")));
+        assert_ne!(resolve_path("leaf", &cx), Some(base.join("leaf")));
+        assert_eq!(resolve_entry("..", &cx), None);
     }
 }

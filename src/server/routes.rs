@@ -88,7 +88,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
@@ -100,61 +99,16 @@ use serde::Serialize;
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::bus::command::{Command, ContentBlock, DeliveryMode};
-use crate::bus::event::ROOT_ACTOR_ID;
 use crate::error::ServerError;
 use crate::provider::openai::ClientCache;
 use crate::server::session::{AppState, ServerConfig};
 use withnav_client_api::protocol::{
-    AcceptedBody, ApiKind, CommandsBody, CreateSessionResponse, Discrepancy, HealthBody,
-    ModelEntry, ModelsBody, ServerCommand, SessionListBody, SessionListEntry, StopResponse,
+    AcceptedBody, CommandsBody, HealthBody, ServerCommand, StopResponse,
 };
-
-/// Distinguishes an omitted field (`None`, by `serde(default)`) from an
-/// explicit `null` (`Some(None)`).
-fn present_or_null<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(d).map(Some)
-}
-
-/// Frozen create-session request.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateSessionRequest {
-    pub workspace: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub editor: Option<bool>,
-    /// The primary agent a new session runs as (`build` when absent). A
-    /// resumed session keeps the agent it was stored with.
-    #[serde(default)]
-    pub agent: Option<String>,
-    /// The model variant to start on: a string is the exact name of a
-    /// variant the alias offers, `null` means no variant, and an omitted
-    /// field means the alias's default variant.
-    #[serde(default, deserialize_with = "present_or_null")]
-    pub variant: Option<Option<String>>,
-    /// Optional id of a past conversation to resume (same id returned; the
-    /// conversation continues with its stored events and transcript).
-    #[serde(default)]
-    pub resume: Option<String>,
-}
-
-/// `POST /v1/sessions/:id/messages` request. The server — never
-/// the client — assigns `source_actor_id` (`user:http`), so the wire carries
-/// no impersonatable sender field.
-#[derive(Debug, Deserialize)]
-pub struct PostMessageRequest {
-    #[serde(default)]
-    pub answer: Option<crate::tools::control::AskAnswer>,
-    pub target_actor_id: String,
-    #[serde(default)]
-    pub mode: Option<String>,
-    pub content: Vec<ContentBlock>,
-}
+use withnav_session_http::permission::AnswerPermissionRequest;
+use withnav_session_http::request::{
+    CreateSessionRequest, PostMessageRequest, build_command, parse_mode, parse_session_id,
+};
 
 /// The Axum router for this slice's routes. Tests mount it directly via
 /// `tower::ServiceExt::oneshot`.
@@ -390,6 +344,19 @@ pub async fn serve_until(
     listener: tokio::net::TcpListener,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerError> {
+    serve_wrapped_until(state, listener, |router| router, shutdown).await
+}
+
+/// [`serve_until`] with the host's own outer layer around [`app`]: a host that serves the same
+/// routes under a narrower policy (one workspace, no bypass) wraps them here instead of
+/// re-implementing them. A layer `wrap` adds runs before the routes' own host, origin and token
+/// checks, so it may only refuse a request, never admit one those checks would refuse.
+pub async fn serve_wrapped_until(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    wrap: impl FnOnce(Router) -> Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServerError> {
     let shutdown_state = state.clone();
     let shutdown = async move {
         shutdown.await;
@@ -397,7 +364,7 @@ pub async fn serve_until(
     };
     let mut state = state;
     Arc::make_mut(&mut state.http).bind = listener.local_addr()?;
-    let app = app(state);
+    let app = wrap(app(state));
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -623,67 +590,12 @@ async fn create_session(
         Ok(parsed) => parsed,
         Err(err) => return error_response(err),
     };
-    let resume: Option<Ulid> = match request.resume.as_deref().map(str::parse) {
-        None => None,
-        Some(Ok(parsed)) => Some(parsed),
-        Some(Err(_)) => {
-            return error_response(ServerError::SessionNotFound(request.resume.unwrap()));
-        }
+    let start = match request.into_start() {
+        Ok(start) => start,
+        Err(err) => return error_response(err),
     };
-    // A relative workspace would resolve against the owner's working directory, which is
-    // whichever directory the first client happened to start it from.
-    if !std::path::Path::new(&request.workspace).is_absolute() {
-        return error_response(ServerError::MalformedBody(
-            "workspace must be an absolute path".to_string(),
-        ));
-    }
-    if resume.is_some()
-        && (request.editor.is_some()
-            || request.model.is_some()
-            || request.agent.is_some()
-            || request.variant.is_some())
-    {
-        return error_response(ServerError::MalformedBody(
-            "resume accepts only workspace and resume; saved editor and selection are retained"
-                .to_string(),
-        ));
-    }
-    let session_id = match resume {
-        Some(_) => {
-            state
-                .create_or_resume_session(
-                    std::path::Path::new(&request.workspace),
-                    request.model.as_deref(),
-                    false,
-                    resume,
-                )
-                .await
-        }
-        None => state
-            .create_session_with(
-                std::path::Path::new(&request.workspace),
-                request.model.as_deref(),
-                request.editor.unwrap_or(false),
-                match request.variant {
-                    None => crate::session::VariantChoice::Default,
-                    Some(None) => crate::session::VariantChoice::Clear,
-                    Some(Some(name)) => crate::session::VariantChoice::Exact(name),
-                },
-                request.agent.as_deref(),
-            )
-            .await
-            .map(|id| (id, false)),
-    };
-    match session_id {
-        Ok((id, _)) => (
-            StatusCode::OK,
-            Json(CreateSessionResponse {
-                session_id: id.to_string(),
-                root_actor_id: ROOT_ACTOR_ID.into(),
-                actor_state: "idle".into(),
-            }),
-        )
-            .into_response(),
+    match withnav_session_http::create::create_session(&state, start).await {
+        Ok(created) => (StatusCode::OK, Json(created)).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -706,41 +618,8 @@ async fn list_sessions(
         Ok(workspace) => workspace,
         Err(err) => return error_response(err),
     };
-    match state.list(workspace).await {
-        Ok(rows) => {
-            let mut sessions = Vec::with_capacity(rows.len());
-            for row in rows {
-                let summary = row.summary;
-                sessions.push(SessionListEntry {
-                    yolo: summary.yolo,
-                    permissions_unavailable: summary.permissions_unavailable,
-                    bypass: summary.bypass,
-                    bypass_seq: summary.bypass_seq,
-                    incarnation: summary.incarnation,
-                    editor: summary.editor,
-                    read_only: row.read_only,
-                    resume_disabled_reason: row.resume_disabled_reason,
-                    id: row.id.to_string(),
-                    title: row.title,
-                    created_at: row.created_at,
-                    updated_at: row.updated_at,
-                    message_count: row.message_count,
-                    agent: summary.agent,
-                    model: summary.model,
-                    variant: summary.variant,
-                    source: summary.source,
-                    variant_source: summary.variant_source,
-                    gateway: summary.gateway,
-                    upstream_id: summary.upstream_id,
-                    current_seq: summary.current_seq,
-                    live: row.live,
-                    parent_session_id: row.parent_session_id,
-                    child_status: row.child_status,
-                    promptable: row.promptable,
-                });
-            }
-            (StatusCode::OK, Json(SessionListBody { sessions })).into_response()
-        }
+    match withnav_session_http::listing::list_sessions(&state, workspace).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -767,151 +646,9 @@ async fn list_models(
         Ok(workspace) => workspace,
         Err(err) => return error_response(err),
     };
-    let workspace = std::path::Path::new(workspace);
-    let catalog = crate::provider::config::load_models(
-        state.config().models_path.as_deref(),
-        workspace,
-        &state.config().config_dir,
-    );
-    match catalog {
-        Ok((catalog, _)) => {
-            let default_agent = match crate::settings::load(&state.config().config_dir)
-                .map_err(|_| "settings unavailable")
-                .and_then(|s| {
-                    let id = s.default_agent().map_err(|_| "invalid default_agent")?;
-                    crate::agent::definitions::AgentId::parse(id)
-                        .map(|_| id.to_string())
-                        .map_err(|_| "invalid default_agent")
-                }) {
-                Ok(agent) => agent,
-                Err(reason) => return error_response(ServerError::MalformedBody(reason.into())),
-            };
-            for model in catalog.models.values() {
-                let name = format!("{}/{}", model.provider, model.model);
-                let resolved = crate::provider::model_name::ModelName::parse(&name, &catalog)
-                    .map_err(|_| "invalid catalog identity")
-                    .and_then(|name| {
-                        catalog.resolve_name(&name).map_err(|error| match error {
-                            crate::error::ProviderError::AmbiguousModel { .. } => {
-                                "ambiguous catalog identity"
-                            }
-                            _ => "unavailable catalog identity",
-                        })
-                    });
-                if let Err(reason) = resolved {
-                    return error_response(ServerError::MalformedBody(reason.into()));
-                }
-            }
-            let mut models = catalog
-                .models
-                .into_iter()
-                .map(|(key, m)| {
-                    (
-                        key,
-                        ModelEntry {
-                            name: format!("{}/{}", m.provider, m.model),
-                            provider_group: m
-                                .model
-                                .split_once('/')
-                                .map_or_else(|| m.provider.clone(), |(group, _)| group.to_string()),
-                            gateway: m.provider,
-                            upstream_id: m.model,
-                            api: wire_api(m.api),
-                            supports_tools: m.supports_tools,
-                            supports_parallel_tool_calls: m.supports_parallel_tool_calls,
-                            context_window: m.context_window,
-                            enabled: None,
-                            disabled_reason: None,
-                            window_source: None,
-                            stale: None,
-                            stale_age_secs: None,
-                            refresh_error: None,
-                            reported_output: None,
-                            max_input_tokens: m.max_input_tokens,
-                            discrepancy: None,
-                            variants: m.variants.unwrap_or_default().into_keys().collect(),
-                            default_variant: m.default_variant,
-                            default_variant_unavailable: None,
-                            images: m.images,
-                            images_source: m.images.map(|_| "models.json".to_string()),
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            for (key, entry) in &mut models {
-                if entry.api != ApiKind::Chat {
-                    entry.enabled = Some(true);
-                    continue;
-                }
-                match state.resolve_model_metadata(workspace, key).await {
-                    Ok(resolution) => {
-                        match resolution.default_override(key) {
-                            Ok(chosen) => entry.default_variant = chosen.map(|(name, _)| name),
-                            Err(unknown) => {
-                                entry.default_variant = None;
-                                entry.default_variant_unavailable = Some(unknown.variant)
-                            }
-                        }
-                        entry.context_window = Some(resolution.window);
-                        entry.enabled = Some(true);
-                        entry.window_source = Some(resolution.window_source);
-                        entry.stale = Some(resolution.stale);
-                        entry.stale_age_secs = resolution.stale_age_secs;
-                        entry.refresh_error = resolution.refresh_error;
-                        entry.reported_output = resolution.reported_output;
-                        entry.max_input_tokens = resolution.max_input_tokens;
-                        entry.discrepancy = resolution.discrepancy.map(|d| Discrepancy {
-                            configured: d.configured,
-                            discovered: d.discovered,
-                        });
-                        entry.variants = resolution.variants.into_keys().collect();
-                        entry.images = resolution.images;
-                        entry.images_source = Some(resolution.images_source);
-                    }
-                    Err(error) => {
-                        entry.enabled = Some(false);
-                        entry.disabled_reason = Some(model_catalog_error(&error).into());
-                    }
-                }
-            }
-            let mut models: Vec<_> = models.into_iter().map(|(_, entry)| entry).collect();
-            models.sort_by(|a, b| a.name.cmp(&b.name));
-            (
-                StatusCode::OK,
-                Json(ModelsBody {
-                    models,
-                    default_agent: Some(default_agent),
-                }),
-            )
-                .into_response()
-        }
-        Err(_) => error_response(ServerError::MalformedBody(
-            "model catalog configuration unavailable".into(),
-        )),
-    }
-}
-
-/// The catalog's API kind as clients read it; every kind the server knows has a wire name, so a
-/// served model never decodes as `Unknown` (which clients refuse to offer).
-fn wire_api(api: crate::provider::config::ApiKind) -> ApiKind {
-    use crate::provider::config::ApiKind as Catalog;
-    match api {
-        Catalog::Chat => ApiKind::Chat,
-        Catalog::Fim => ApiKind::Fim,
-        Catalog::SystemOne => ApiKind::SystemOne,
-    }
-}
-
-/// Catalog diagnostics never echo supplied configuration, authentication or response bodies.
-fn model_catalog_error(error: &ServerError) -> &'static str {
-    match error {
-        ServerError::Config(_) => "model catalog configuration unavailable",
-        ServerError::Model(
-            crate::error::ProviderError::Auth(_) | crate::error::ProviderError::MissingApiKey,
-        ) => "model authentication unavailable",
-        ServerError::NoContextWindow { .. } => "model context window unavailable",
-        _ => "model metadata unavailable",
-    }
+    json_result(
+        withnav_session_http::catalog::list_models(&state, std::path::Path::new(workspace)).await,
+    )
 }
 
 /// `GET /v1/sessions/:id/context`: the session's context snapshot.
@@ -1018,14 +755,6 @@ async fn post_command(
     )
 }
 
-/// The server-assigned sender for HTTP-submitted messages: clients can never
-/// impersonate another actor by choosing it themselves.
-const HTTP_USER_ACTOR_ID: &str = "user:http";
-
-fn parse_session_id(id: String) -> Result<Ulid, ServerError> {
-    id.parse().map_err(|_| ServerError::SessionNotFound(id))
-}
-
 async fn routable_session_id(state: &AppState, id: String) -> Result<Ulid, ServerError> {
     let id = parse_session_id(id)?;
     state.routable_handle(id).await?;
@@ -1043,35 +772,6 @@ fn json_result<T: Serialize>(result: Result<T, ServerError>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
         Err(err) => error_response(err),
-    }
-}
-
-/// Builds the Command for a posted message with a server-assigned sender.
-/// Public so the WS route and integration tests share the exact POST core.
-pub fn build_command(session_id: Ulid, request: PostMessageRequest, mode: DeliveryMode) -> Command {
-    Command {
-        command_id: Ulid::generate(),
-        session_id,
-        source_actor_id: HTTP_USER_ACTOR_ID.to_string(),
-        target_actor_id: request.target_actor_id,
-        mode,
-        content: {
-            let mut content = request.content;
-            if let Some(answer) = request.answer {
-                content.push(ContentBlock::AskAnswer { answer });
-            }
-            content
-        },
-        created_at: SystemTime::now(),
-    }
-}
-
-pub(crate) fn parse_mode(mode: Option<&str>) -> Result<DeliveryMode, ServerError> {
-    match mode.unwrap_or("next-turn") {
-        "next-turn" => Ok(DeliveryMode::NextTurn),
-        "steer" => Ok(DeliveryMode::Steer),
-        "interrupt" => Ok(DeliveryMode::Interrupt),
-        other => Err(ServerError::MalformedBody(format!("unknown mode: {other}"))),
     }
 }
 
@@ -1100,37 +800,6 @@ async fn post_message(
     };
     let command = build_command(session_id, request, mode);
     json_result(state.send(command).await)
-}
-
-/// `POST /v1/sessions/:id/permissions/:request_id` body.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerPermissionRequest {
-    pub decision: DecisionKind,
-    /// What the model reads back on a denial.
-    #[serde(default)]
-    pub message: Option<String>,
-    /// The `call_digest` of the `permission.requested` the answer was given for: another
-    /// one is `409 permission_stale`.
-    #[serde(default)]
-    pub call_digest: Option<String>,
-    /// The `turn_id` of that `permission.requested`, checked the same way.
-    #[serde(default)]
-    pub turn_id: Option<Ulid>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    AllowOnce,
-    AllowAlways,
-    Reject,
-    AllowFolder,
-    AllowConfigSession,
-    AllowSkillMachine,
-    Deny,
-    /// "Hold for me": stop the parallel review and keep the card.
-    Hold,
 }
 
 async fn list_secrets(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -1179,9 +848,6 @@ async fn revoke_secret(
     }
 }
 
-/// The message a denial carries when the Captain gave none.
-const DEFAULT_DENIAL: &str = "the user denied this tool call";
-
 async fn answer_permission(
     State(state): State<AppState>,
     Path((id, request_id)): Path<(String, String)>,
@@ -1198,36 +864,10 @@ async fn answer_permission(
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    use crate::agent::permissions::PermissionDecision;
-    if matches!(body.decision, DecisionKind::Reject | DecisionKind::Deny)
-        && body.message.as_ref().is_some_and(|message| {
-            message.len() > crate::agent::permissions::REJECT_MESSAGE_MAX_BYTES
-        })
+    let answer = match withnav_session_http::permission::captain_answer(body.decision, body.message)
     {
-        return error_response(ServerError::MalformedBody(
-            crate::agent::permissions::REJECT_MESSAGE_LIMIT_ERROR.into(),
-        ));
-    }
-    let decision = match body.decision {
-        DecisionKind::Hold => None,
-        DecisionKind::AllowOnce => Some(PermissionDecision::AllowOnce),
-        DecisionKind::AllowAlways => Some(PermissionDecision::AllowAlways),
-        DecisionKind::Reject => Some(PermissionDecision::Reject {
-            message: body.message.filter(|m| !m.trim().is_empty()),
-        }),
-        DecisionKind::AllowFolder => Some(PermissionDecision::AllowFolder),
-        DecisionKind::AllowConfigSession => Some(PermissionDecision::AllowConfigSession),
-        DecisionKind::AllowSkillMachine => return error_response(ServerError::PermissionStale),
-        DecisionKind::Deny => Some(PermissionDecision::Deny {
-            message: body
-                .message
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_DENIAL.to_string()),
-        }),
-    };
-    let answer = match decision {
-        Some(decision) => crate::session::CaptainAnswer::Decide(decision),
-        None => crate::session::CaptainAnswer::Hold,
+        Ok(answer) => answer,
+        Err(err) => return error_response(err),
     };
     match state
         .answer_permission_bound(
@@ -1488,6 +1128,7 @@ pub(crate) fn error_response(err: ServerError) -> Response {
         | ServerError::ChildNotParked
         | ServerError::BudgetTopupLimit
         | ServerError::ResumeRequired
+        | ServerError::PermissionSkipRefused { .. }
         | ServerError::PermissionStale
         | ServerError::SecretStale => StatusCode::CONFLICT,
         ServerError::SecretNotSaved | ServerError::AttachmentStore => {
@@ -1527,6 +1168,7 @@ pub(crate) fn error_response(err: ServerError) -> Response {
     }
     let reason = match &err {
         ServerError::ResumeRequired => Some("resume_required"),
+        ServerError::PermissionSkipRefused { .. } => Some("permission_skip_refused"),
         ServerError::ChildReadOnly => Some("child_read_only"),
         ServerError::ShuttingDown => Some("shutting_down"),
         ServerError::BudgetTopupLimit => Some("budget_topup_limit"),
@@ -1768,6 +1410,226 @@ mod tests {
                 "reason": "attachments_failed",
             })
         );
+    }
+
+    /// One value of every [`ServerError`] variant. The `match` has no wildcard, so a new variant
+    /// fails to compile here until its wire bytes are pinned below.
+    fn every_server_error() -> Vec<ServerError> {
+        use crate::mcp::McpUiError as M;
+        let all = vec![
+            ServerError::SessionArchived {
+                session: "s1".into(),
+                reason: "moved".into(),
+            },
+            ServerError::ChildNotParked,
+            ServerError::ChildReadOnly,
+            ServerError::ShuttingDown,
+            ServerError::BudgetTopupLimit,
+            ServerError::SubagentCapacity { capacity: 3 },
+            ServerError::SubagentSettings("bad".into()),
+            ServerError::SessionTreeTooDeep {
+                session: "s1".into(),
+                max: 8,
+            },
+            ServerError::Bind(std::io::Error::other("taken")),
+            ServerError::SessionNotFound("s1".into()),
+            ServerError::InboxFull,
+            ServerError::SessionStopping,
+            ServerError::ResumeRequired,
+            ServerError::PermissionSkipRefused { mode: "yolo" },
+            ServerError::PermissionStale,
+            ServerError::SecretStale,
+            ServerError::SecretNotSaved,
+            ServerError::AttachmentStore,
+            ServerError::NonTextContent,
+            ServerError::NonLoopbackBind("0.0.0.0:1".parse().expect("address")),
+            ServerError::Config(crate::error::ConfigError::Invalid("x".into())),
+            ServerError::Model(crate::error::ProviderError::MissingApiKey),
+            ServerError::MalformedBody("x".into()),
+            ServerError::Mcp(M::InvalidRequest("bad")),
+            ServerError::Mcp(M::InvalidParams {
+                method: "tools/call",
+                detail: "d".into(),
+            }),
+            ServerError::Mcp(M::UnknownServer),
+            ServerError::Mcp(M::UnknownTool),
+            ServerError::Mcp(M::Unavailable),
+            ServerError::Mcp(M::Rejected {
+                method: "tools/call",
+                detail: "d".into(),
+            }),
+            ServerError::Mcp(M::InvalidResponse {
+                method: "tools/call",
+            }),
+            ServerError::Mcp(M::ResponseTooLarge { limit_mib: 4 }),
+            ServerError::Mcp(M::Timeout {
+                method: "tools/call",
+            }),
+            ServerError::NoContextWindow {
+                alias: "a".into(),
+                provider: "p".into(),
+                model: "m".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::ModelIdentityChanged {
+                session: "s1".into(),
+                alias: "a".into(),
+                saved: "p/x".into(),
+                current: "p/y".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::SavedResolutionInvalid {
+                session: "s1".into(),
+                reason: "r".into(),
+            },
+            ServerError::UnknownAgent {
+                agent: "x".into(),
+                available: "build".into(),
+            },
+            ServerError::SavedAgentUnavailable {
+                session: "s1".into(),
+                agent: "x".into(),
+                reason: "r".into(),
+            },
+            ServerError::UnknownVariant {
+                alias: "a".into(),
+                variant: "v".into(),
+                offered: "none".into(),
+            },
+            ServerError::DefaultVariantUnavailable {
+                alias: "a".into(),
+                variant: "v".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::VariantUnavailable {
+                session: "s1".into(),
+                alias: "a".into(),
+                variant: "v".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::VariantOfferUnknown {
+                alias: "a".into(),
+                variant: "v".into(),
+            },
+            ServerError::ImpossibleBudget {
+                alias: "a".into(),
+                reason: "r".into(),
+            },
+            ServerError::History("h".into()),
+        ];
+        for error in &all {
+            match error {
+                ServerError::SessionArchived { .. }
+                | ServerError::ChildNotParked
+                | ServerError::ChildReadOnly
+                | ServerError::ShuttingDown
+                | ServerError::BudgetTopupLimit
+                | ServerError::SubagentCapacity { .. }
+                | ServerError::SubagentSettings(_)
+                | ServerError::SessionTreeTooDeep { .. }
+                | ServerError::Bind(_)
+                | ServerError::SessionNotFound(_)
+                | ServerError::InboxFull
+                | ServerError::SessionStopping
+                | ServerError::ResumeRequired
+                | ServerError::PermissionSkipRefused { .. }
+                | ServerError::PermissionStale
+                | ServerError::SecretStale
+                | ServerError::SecretNotSaved
+                | ServerError::AttachmentStore
+                | ServerError::NonTextContent
+                | ServerError::NonLoopbackBind(_)
+                | ServerError::Config(_)
+                | ServerError::Model(_)
+                | ServerError::MalformedBody(_)
+                | ServerError::Mcp(_)
+                | ServerError::NoContextWindow { .. }
+                | ServerError::ModelIdentityChanged { .. }
+                | ServerError::SavedResolutionInvalid { .. }
+                | ServerError::UnknownAgent { .. }
+                | ServerError::SavedAgentUnavailable { .. }
+                | ServerError::UnknownVariant { .. }
+                | ServerError::DefaultVariantUnavailable { .. }
+                | ServerError::VariantUnavailable { .. }
+                | ServerError::VariantOfferUnknown { .. }
+                | ServerError::ImpossibleBudget { .. }
+                | ServerError::History(_) => {}
+            }
+        }
+        all
+    }
+
+    // Given one value of every server error
+    // When each goes through the single error funnel
+    // Then its status, content type and body bytes are exactly the ones clients were built on
+    #[tokio::test]
+    async fn every_server_error_keeps_its_status_and_body_bytes() {
+        let mut seen = Vec::new();
+        for error in every_server_error() {
+            let response = error_response(error);
+            let status = response.status().as_u16();
+            let content_type = response.headers()["content-type"]
+                .to_str()
+                .expect("ascii")
+                .to_owned();
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes();
+            assert_eq!(content_type, "application/json");
+            seen.push(format!(
+                "{status} {}",
+                String::from_utf8(body.to_vec()).expect("utf-8")
+            ));
+        }
+        let expected: &[&str] = &[
+            "403 {\"error\":\"session s1 is a read-only archive: moved\",\"reason\":\"session_archived\",\"resume_disabled_reason\":\"moved\"}",
+            "409 {\"error\":\"child is not parked on its step budget\"}",
+            "403 {\"error\":\"child sessions are read-only to clients\",\"reason\":\"child_read_only\"}",
+            "503 {\"error\":\"the WithNav server is shutting down; start a new conversation after it restarts\",\"reason\":\"shutting_down\"}",
+            "409 {\"error\":\"top-up limit reached; the Captain can continue it\",\"reason\":\"budget_topup_limit\"}",
+            "429 {\"error\":\"subagent capacity reached: 3 children are running; wait for one to finish\",\"reason\":\"subagent_capacity\"}",
+            "500 {\"error\":\"subagent settings unavailable: bad\"}",
+            "500 {\"error\":\"session s1 has more than 8 ancestors: its conversation tree is corrupt, so its secrets owner is unknown\"}",
+            "500 {\"error\":\"server bind error: taken\"}",
+            "404 {\"error\":\"session not found: s1\"}",
+            "503 {\"accepted\":false,\"reason\":\"inbox_full\"}",
+            "409 {\"error\":\"session is stopping; command rejected\"}",
+            "409 {\"error\":\"conversation is stopped; resume it first\",\"reason\":\"resume_required\"}",
+            "409 {\"error\":\"yolo is refused: this host checks every action of its sessions\",\"reason\":\"permission_skip_refused\"}",
+            "409 {\"error\":\"no such permission request is waiting: it was answered, cancelled or never existed\",\"reason\":\"permission_stale\"}",
+            "409 {\"error\":\"no such secret request is waiting: it was answered, cancelled or never existed\",\"reason\":\"secret_stale\"}",
+            "500 {\"error\":\"the secret could not be saved; see the server log\",\"reason\":\"secret_not_saved\"}",
+            "500 {\"error\":\"the attachment store failed; see the server log\",\"reason\":\"attachments_failed\"}",
+            "400 {\"error\":\"message content must be text\"}",
+            "500 {\"error\":\"non-loopback bind refused: 0.0.0.0:1 (pass --allow-non-loopback to override)\"}",
+            "500 {\"error\":\"invalid models.json: x\"}",
+            "500 {\"error\":\"model resolution error: no API key found for provider\"}",
+            "400 {\"error\":\"malformed request body: x\"}",
+            "400 {\"error\":\"bad\",\"reason\":\"mcp_invalid_request\"}",
+            "400 {\"error\":\"MCP server refused the tools/call arguments: d\",\"reason\":\"mcp_invalid_params\"}",
+            "404 {\"error\":\"unknown MCP server\",\"reason\":\"mcp_unknown_server\"}",
+            "404 {\"error\":\"unknown MCP tool\",\"reason\":\"mcp_unknown_tool\"}",
+            "503 {\"error\":\"MCP server is unavailable\",\"reason\":\"mcp_unavailable\"}",
+            "502 {\"error\":\"MCP server rejected tools/call: d\",\"reason\":\"mcp_rejected\"}",
+            "502 {\"error\":\"invalid MCP tools/call response\",\"reason\":\"mcp_invalid_response\"}",
+            "502 {\"error\":\"MCP tool response is larger than 4 MiB\",\"reason\":\"mcp_response_too_large\"}",
+            "504 {\"error\":\"MCP tools/call timed out\",\"reason\":\"mcp_timeout\"}",
+            "422 {\"error\":\"Chat alias 'a' (provider 'p', model 'm') has no known context window: the provider's model list did not report one. Set \\\"context_window\\\" for it in /m.json, or make the provider reachable and try again.\",\"reason\":\"no_context_window\"}",
+            "409 {\"error\":\"Session s1 was started on p/x and alias 'a' now maps to p/y. A conversation never moves to another model on its own: point 'a' back at the saved model in /m.json, or start a new session.\",\"reason\":\"model_identity_changed\"}",
+            "500 {\"error\":\"Session s1 has an unreadable saved model resolution (r); it cannot be resumed until the sessions.model_resolution column of that row is fixed or cleared.\"}",
+            "400 {\"error\":\"unknown agent 'x': the primary agents are build\"}",
+            "409 {\"error\":\"Session s1 runs as agent 'x', which is not available (r); add the agent back or fix its file to resume it. The conversation is kept as it is.\",\"reason\":\"saved_agent_unavailable\"}",
+            "422 {\"error\":\"model alias 'a' has no variant 'v'; none\",\"reason\":\"unknown_variant\"}",
+            "500 {\"error\":\"alias 'a' has default_variant 'v', which it does not offer now (a generated variant comes from the provider's reported effort tiers). Fix `default_variant` for 'a' in /m.json, or name a variant when creating the session.\"}",
+            "409 {\"error\":\"Session s1 runs with variant 'v', but alias 'a' no longer offers it. A conversation never changes variant on its own: add the variant back to 'a' in /m.json (or make the provider report that effort tier again), or start a new session.\",\"reason\":\"variant_unavailable\"}",
+            "503 {\"error\":\"cannot confirm that alias 'a' offers variant 'v': its list of variants comes from the provider's model list, which is not available and has no earlier copy. Try again when the provider is reachable.\",\"reason\":\"variant_offer_unknown\"}",
+            "422 {\"error\":\"Chat alias 'a' cannot be used: r\",\"reason\":\"impossible_context_budget\"}",
+            "500 {\"error\":\"history store error: h\"}",
+        ];
+        assert_eq!(seen, expected);
     }
 
     #[tokio::test]

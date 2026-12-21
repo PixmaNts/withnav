@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WithNav Assistant — PROTOTYPE</title>
+<style>
+  :root { color-scheme: light dark; --warn: #b3261e; --ok: #146c2e; --line: #767676; }
+  body { font: 1rem/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 75rem; padding: 1rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
+  h3 { font-size: 1rem; margin: .75rem 0 .25rem; }
+  .banner { border: 3px solid var(--warn); padding: .5rem 1rem; margin-block-end: 1rem; }
+  .banner strong { color: var(--warn); }
+  .banner ul { margin: .25rem 0; padding-inline-start: 1.25rem; }
+  .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); }
+  .field { display: flex; flex-direction: column; gap: .25rem; margin-block-end: 1rem; }
+  .hint { font-size: .9rem; opacity: .85; }
+  input, textarea, button { font: inherit; font-size: max(1rem, 1em); }
+  input, textarea { padding: .5rem; border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; width: 100%; }
+  textarea { font-family: ui-monospace, monospace; font-size: .9rem; min-height: 10rem; resize: vertical; }
+  #message { font-family: inherit; min-height: 5rem; }
+  #conversation > li { margin-block-end: .5rem; white-space: pre-wrap; }
+  #proposal { border: 2px solid var(--line); padding: .5rem 1rem; margin-block: 1rem; }
+  #model-status[data-tone="error"] { color: var(--warn); font-weight: 600; }
+  input:focus-visible, textarea:focus-visible, button:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
+  [aria-invalid="true"] { border: 2px solid var(--warn); }
+  button { padding: .5rem 1rem; min-height: 44px; cursor: pointer; }
+  fieldset { border: 1px solid var(--line); padding: .5rem 1rem; margin: 0 0 1rem; }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  .errors { border: 2px solid var(--warn); padding: .5rem 1rem; margin-block-end: 1rem; }
+  .errors h2 { color: var(--warn); margin-top: 0; }
+  .errors pre { white-space: pre-wrap; }
+  #status { font-weight: 600; }
+  #status[data-tone="ok"] { color: var(--ok); }
+  #status[data-tone="error"] { color: var(--warn); }
+  pre { background: color-mix(in srgb, currentColor 7%, transparent); padding: .5rem; overflow-x: auto; margin: .25rem 0; font-size: .85rem; }
+  ol.trace > li { border-inline-start: 3px solid var(--line); padding-inline-start: .75rem; margin-block-end: 1rem; }
+  .empty { font-style: italic; opacity: .8; }
+  .trace-error { color: var(--warn); font-weight: 600; white-space: pre-wrap; }
+  .mail-form .row { align-items: flex-end; }
+  .mail-form .field { margin-block-end: 0; width: 9rem; }
+  #mail-status[data-tone="error"] { color: var(--warn); font-weight: 600; }
+  #mail-status[data-tone="ok"] { color: var(--ok); }
+  .table-scroll { overflow-x: auto; margin-block: .5rem 1rem; }
+  .table-scroll:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  caption { text-align: start; font-weight: 600; padding-block-end: .25rem; }
+  th, td { border: 1px solid var(--line); padding: .35rem .5rem; text-align: start; vertical-align: top; }
+  thead th { background: color-mix(in srgb, currentColor 7%, transparent); white-space: nowrap; }
+  td.num { text-align: end; font-variant-numeric: tabular-nums; }
+  td details pre { white-space: pre-wrap; max-height: 20rem; overflow: auto; min-width: 20rem; }
+  .mail-error { color: var(--warn); font-weight: 600; white-space: pre-wrap; }
+  .kanban { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+  .kanban section { border: 1px solid var(--line); padding: .25rem .75rem; }
+  .kanban h3 { margin-top: .25rem; }
+  .kanban ul { list-style: none; padding: 0; margin: 0; }
+  .card { border: 1px solid var(--line); border-radius: 4px; padding: .4rem .6rem; margin-block-end: .5rem; }
+  .card p { margin: .1rem 0; overflow-wrap: anywhere; }
+  .visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header class="banner" role="note" aria-label="Prototype warning">
+  <h1>WithNav Assistant — <strong>PROTOTYPE</strong></h1>
+  <ul>
+    <li>Loopback only, <strong>no authentication</strong>. Do not expose this port.</li>
+    <li><strong>Fake tools only</strong>: nothing is really sent, paid or filed.</li>
+    <li>All state lives in memory and is <strong>reset on restart</strong>.</li>
+    <li>The JSON format is <strong>temporary</strong> and is <strong>not</strong> the production schema.</li>
+  </ul>
+</header>
+
+<main>
+  <p id="status" role="status" aria-live="polite">Loading state…</p>
+
+  <section id="errors" class="errors" tabindex="-1" aria-labelledby="errors-title" hidden>
+    <h2 id="errors-title">Errors</h2>
+    <ul id="error-list"></ul>
+  </section>
+
+  <section id="chat" lang="fr" aria-labelledby="chat-title">
+    <h2 id="chat-title">Conversation avec l'assistant</h2>
+    <p id="model-status" role="status" aria-live="polite">Modèle : état inconnu.</p>
+    <ol id="conversation" aria-label="Messages"></ol>
+    <form id="chat-form" novalidate>
+      <div class="field">
+        <label for="message">Votre demande <span aria-hidden="true">*</span></label>
+        <textarea id="message" name="message" required aria-describedby="message-hint" data-error="message-error"></textarea>
+        <span id="message-hint" class="hint">Décrivez en français le workflow souhaité. Si une proposition est en attente, votre message la précise (par exemple « seulement au-dessus de 100 € ») au lieu de repartir de zéro.</span>
+        <span id="message-error" class="hint" hidden></span>
+      </div>
+      <button type="submit" id="send">Envoyer</button>
+    </form>
+
+    <section id="proposal" aria-labelledby="proposal-title" tabindex="-1" hidden>
+      <h3 id="proposal-title">Proposition en attente</h3>
+      <div id="proposal-body"></div>
+      <div class="row">
+        <button type="button" id="approve">Approuver</button>
+        <button type="button" id="refuse">Refuser</button>
+      </div>
+    </section>
+    <p id="proposal-status" role="status" aria-live="polite"></p>
+    <div class="row" id="replay-row" hidden>
+      <button type="button" id="replay" aria-describedby="replay-hint" disabled>Rejouer sur les mails déjà lus</button>
+      <span id="replay-hint" class="hint">Applique les workflows actifs aux mails déjà lus, sans agir deux fois sur un même mail. Rien n'est lancé sans votre clic.</span>
+    </div>
+  </section>
+
+  <section id="mail" lang="fr" aria-labelledby="mail-title">
+    <h2 id="mail-title">Mes mails</h2>
+    <p class="hint">Aucun mail n'est lu tant que vous n'appuyez pas sur « Lire mes mails ». Chaque mail lu est envoyé au modèle pour être classé ; le détail de chaque ligne montre exactement ce qui lui a été envoyé.</p>
+    <form id="mail-form" class="mail-form" novalidate>
+      <div class="row">
+        <div class="field">
+          <label for="mail-days">Derniers jours <span aria-hidden="true">*</span></label>
+          <input id="mail-days" name="days" type="number" inputmode="numeric" required min="1" max="90" step="1" value="7" aria-describedby="mail-days-hint" data-error="mail-days-error">
+          <span id="mail-days-hint" class="hint">De 1 à 90.</span>
+        </div>
+        <div class="field">
+          <label for="mail-limit">Nombre maximum <span aria-hidden="true">*</span></label>
+          <input id="mail-limit" name="limit" type="number" inputmode="numeric" required min="1" max="30" step="1" value="30" aria-describedby="mail-limit-hint" data-error="mail-limit-error">
+          <span id="mail-limit-hint" class="hint">De 1 à 30.</span>
+        </div>
+        <button type="submit" id="read-mail">Lire mes mails</button>
+      </div>
+      <span id="mail-days-error" class="hint" hidden></span>
+      <span id="mail-limit-error" class="hint" hidden></span>
+    </form>
+    <p id="mail-status" role="status" aria-live="polite">Aucun mail lu pour l'instant.</p>
+    <div id="mail-table-wrap" class="table-scroll" role="region" tabindex="0" aria-labelledby="mail-caption" hidden>
+      <table>
+        <caption id="mail-caption">Mails lus et leur classement</caption>
+        <thead>
+          <tr>
+            <th scope="col">Expéditeur</th>
+            <th scope="col">Objet</th>
+            <th scope="col">Date</th>
+            <th scope="col">Facture ?</th>
+            <th scope="col">Reçu de paiement ?</th>
+            <th scope="col">Montant</th>
+            <th scope="col">Devise</th>
+            <th scope="col">Fournisseur</th>
+            <th scope="col">Échéance</th>
+            <th scope="col">Erreur</th>
+            <th scope="col">Envoyé au modèle</th>
+          </tr>
+        </thead>
+        <tbody id="mail-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="active-title">
+    <h2 id="active-title">Active workflows (read-only)</h2>
+    <p class="hint">Only approved workflows are active. One per kind; approving a new one replaces the previous one of the same kind.</p>
+    <ol id="active-workflows"></ol>
+  </section>
+
+  <form id="run-form" aria-labelledby="run-title" novalidate>
+    <h2 id="run-title">Try a fake event</h2>
+    <p class="hint">The event runs against the active (approved) workflows only. Inputs are kept between runs and approvals.</p>
+    <fieldset>
+      <legend>Presets (fill kind and payload)</legend>
+      <div class="row" id="preset-buttons"></div>
+      <p class="hint">Presets fill the event only; an approved workflow must handle its kind.</p>
+    </fieldset>
+
+    <div class="field">
+      <label for="kind">Kind <span aria-hidden="true">*</span></label>
+      <input id="kind" name="kind" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="kind-hint" data-error="kind-error">
+      <span id="kind-hint" class="hint">Event kind, for example <code>invoice</code> or <code>receipt</code>.</span>
+      <span id="kind-error" class="hint" hidden></span>
+    </div>
+
+    <div class="field">
+      <label for="payload">Payload (JSON object) <span aria-hidden="true">*</span></label>
+      <textarea id="payload" name="payload" required spellcheck="false" aria-describedby="payload-hint" data-error="payload-error"></textarea>
+      <span id="payload-hint" class="hint">Must be a JSON object: <code>{ … }</code>.</span>
+      <span id="payload-error" class="hint" hidden></span>
+    </div>
+    <div class="row">
+      <button type="submit" id="submit">Run event</button>
+      <button type="button" id="format">Format payload</button>
+    </div>
+  </form>
+
+  <section aria-labelledby="trace-title">
+    <h2 id="trace-title">Trace of the last run</h2>
+    <p class="hint">Every value below is shown exactly as the server reported it.</p>
+    <ol class="trace" id="trace"></ol>
+  </section>
+
+  <div class="grid">
+    <section aria-labelledby="outbox-title">
+      <h2 id="outbox-title">Outbox</h2>
+      <ol id="outbox"></ol>
+    </section>
+    <section aria-labelledby="tasks-title">
+      <h2 id="tasks-title">Tasks</h2>
+      <div class="kanban">
+        <section aria-labelledby="tasks-open-title">
+          <h3 id="tasks-open-title">Open <span id="tasks-open-count"></span></h3>
+          <ul id="tasks-open"></ul>
+        </section>
+        <section aria-labelledby="tasks-done-title">
+          <h3 id="tasks-done-title">Done <span id="tasks-done-count"></span></h3>
+          <ul id="tasks-done"></ul>
+        </section>
+      </div>
+    </section>
+  </div>
+
+  <section aria-labelledby="raw-title">
+    <h2 id="raw-title">Raw last response</h2>
+    <details>
+      <summary>Show full JSON</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+</main>
+
+<script>
+// Example fake events; they only do something if an approved workflow handles their kind.
+const PRESETS = {
+  invoice: { kind: "invoice", payload: { amount: 125, vendor: "Acme" } },
+  receipt: { kind: "receipt", payload: { task_id: "task-1" } }
+};
+
+const $ = (id) => document.getElementById(id);
+const form = $("run-form");
+const fields = { kind: $("kind"), payload: $("payload"), message: $("message") };
+// The pending proposal id as the server returned it; null when none can be approved or refused.
+let pendingId = null;
+let canApprove = false;
+const pretty = (v) => JSON.stringify(v, null, 2);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function setStatus(text, tone) {
+  $("status").textContent = text;
+  $("status").dataset.tone = tone || "";
+}
+
+function setFieldError(el, msg) {
+  const err = $(el.dataset.error);
+  const ids = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter((i) => i && i !== err.id);
+  if (msg) { ids.push(err.id); err.textContent = "Error: " + msg; err.hidden = false; }
+  else { err.textContent = ""; err.hidden = true; }
+  el.setAttribute("aria-invalid", msg ? "true" : "false");
+  el.setAttribute("aria-describedby", ids.join(" "));
+}
+
+// Errors are shown as plain text, never parsed into HTML.
+function showErrors(list) {
+  const box = $("errors"), ul = $("error-list");
+  ul.replaceChildren();
+  if (!list.length) { box.hidden = true; return; }
+  for (const e of list) {
+    const li = document.createElement("li");
+    if (typeof e === "string") li.textContent = e;
+    else { const pre = document.createElement("pre"); pre.textContent = pretty(e); li.append(pre); }
+    ul.append(li);
+  }
+  box.hidden = false;
+}
+
+function parseJson(el, label, check) {
+  let v;
+  try { v = JSON.parse(el.value); }
+  catch (e) { setFieldError(el, label + " is not valid JSON (" + e.message + ")"); return { ok: false }; }
+  const problem = check(v);
+  if (problem) { setFieldError(el, label + " " + problem); return { ok: false }; }
+  setFieldError(el, "");
+  return { ok: true, value: v };
+}
+
+function block(parent, label, value, asJson = true) {
+  const p = document.createElement("p");
+  const b = document.createElement("strong");
+  b.textContent = label;
+  p.append(b);
+  if (asJson) {
+    const pre = document.createElement("pre");
+    pre.textContent = pretty(value);
+    parent.append(p, pre);
+  } else {
+    p.append(": " + value);
+    parent.append(p);
+  }
+}
+
+function renderList(el, items, emptyText) {
+  el.replaceChildren();
+  if (!Array.isArray(items) || !items.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = emptyText;
+    el.append(li);
+    return;
+  }
+  for (const it of items) {
+    const li = document.createElement("li");
+    const pre = document.createElement("pre");
+    pre.textContent = pretty(it);
+    li.append(pre);
+    el.append(li);
+  }
+}
+
+// Server trace entries, rendered as reported (nothing is inferred by the page):
+//   {step, status:"condition", condition, condition_result:true, args:null, output:null}
+//   {step, status:"skipped",   condition, condition_result:false, args:null, output:null}
+//   {step, status:"completed", tool, condition, condition_result, args, output}
+//   {status:"error", stage:"validation"|"evaluation"|"tool", step|null, message}
+//   {status:"error", message, kind?}   (no workflow for kind, empty workflow list)
+//   {status:"final_state", outbox, tasks}
+const STAGE_LABELS = {
+  validation: "Validation error (N0 check: payload, schema or expression)",
+  evaluation: "Evaluation error (N0 expression could not be evaluated)",
+  tool: "Fake tool error"
+};
+const STATUS_TITLES = {
+  condition: "condition checked",
+  skipped: "skipped",
+  completed: "completed",
+  error: "ERROR",
+  final_state: "final state"
+};
+
+function errorText(entry) {
+  const where = entry.step ? "step \"" + entry.step + "\"" : (entry.kind ? "kind \"" + entry.kind + "\"" : "run");
+  const stage = entry.stage ? STAGE_LABELS[entry.stage] || entry.stage + " error" : "Error";
+  return stage + " — " + where + ": " + (entry.message ?? "(no message)");
+}
+
+// Show a field only when the server sent it; null is shown as null, never replaced.
+function field(li, entry, key, label, asJson) {
+  if (key in entry) block(li, label, asJson ? entry[key] : String(entry[key]), asJson);
+}
+
+function renderTrace(state) {
+  const el = $("trace");
+  el.replaceChildren();
+  const trace = Array.isArray(state.trace) ? state.trace : [];
+  if (!trace.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No trace yet. Run a request.";
+    el.append(li);
+    return;
+  }
+  for (const entry of trace) {
+    const li = document.createElement("li");
+    if (!isObject(entry)) { block(li, "Entry", entry); el.append(li); continue; }
+    const status = entry.status ?? "unknown";
+    const h = document.createElement("h3");
+    const who = entry.step ? "Step \"" + entry.step + "\"" : "Run";
+    h.textContent = who + " — " + (STATUS_TITLES[status] ?? status);
+    li.append(h);
+
+    const known = new Set(["step", "status"]);
+    if (status === "error") {
+      const p = document.createElement("p");
+      p.className = "trace-error";
+      p.textContent = errorText(entry);
+      li.append(p);
+      ["stage", "message", "kind"].forEach((k) => known.add(k));
+    } else if (status === "final_state") {
+      field(li, entry, "outbox", "Final outbox", true);
+      field(li, entry, "tasks", "Final tasks", true);
+      ["outbox", "tasks"].forEach((k) => known.add(k));
+    } else {
+      field(li, entry, "tool", "Tool", false);
+      field(li, entry, "condition", "Condition", true);
+      field(li, entry, "condition_result", "Condition result", true);
+      field(li, entry, "args", "Arguments", true);
+      field(li, entry, "output", "Output", true);
+      ["tool", "condition", "condition_result", "args", "output"].forEach((k) => known.add(k));
+    }
+    const other = Object.fromEntries(Object.entries(entry).filter(([k]) => !known.has(k)));
+    if (Object.keys(other).length) block(li, "Other fields", other);
+    el.append(li);
+  }
+}
+
+function traceErrors(state) {
+  return (Array.isArray(state?.trace) ? state.trace : [])
+    .filter((e) => isObject(e) && e.status === "error")
+    .map(errorText);
+}
+
+// French wording of the fake tools the server accepts (notify, create_task, complete_task).
+const TOOL_FR = {
+  notify: "envoyer une notification simulée (rien n'est réellement envoyé)",
+  create_task: "créer une tâche simulée",
+  complete_task: "clôturer une tâche simulée"
+};
+const ARG_FR = {
+  owner: "destinataire", text: "texte", title: "titre",
+  amount: "montant", vendor: "fournisseur", task_id: "identifiant de tâche"
+};
+
+// Reads only "fields.<name> <op> <literal>" in French; anything else is shown verbatim as an
+// expression that must be true, so the page never guesses at N0 semantics.
+const OP_FR = {
+  ">=": "supérieur ou égal à", "<=": "inférieur ou égal à", "==": "égal à",
+  "!=": "différent de", ">": "supérieur à", "<": "inférieur à"
+};
+function conditionFr(expr) {
+  const m = /^\s*fields\.([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?|'[^'\\]*'|true|false)\s*$/.exec(expr);
+  if (!m) return "l'expression N0 suivante doit être vraie : " + expr;
+  const [, name, op, lit] = m;
+  return "« " + (ARG_FR[name] ?? name) + " " + OP_FR[op] + " " + lit + " » — expression N0 exacte : " + expr;
+}
+
+// One line per argument, in server order; an {"n0": "..."} value is an N0 expression read from the event.
+function renderArgs(parent, args) {
+  if (!isObject(args)) { block(parent, "Arguments (format inattendu)", args); return; }
+  const h = document.createElement("strong");
+  h.textContent = "Arguments (" + Object.keys(args).length + ")";
+  const ul = document.createElement("ul");
+  for (const [name, v] of Object.entries(args)) {
+    const li = document.createElement("li");
+    const label = ARG_FR[name] ? name + " (" + ARG_FR[name] + ")" : name;
+    const isExpr = isObject(v) && Object.keys(v).length === 1 && typeof v.n0 === "string";
+    li.textContent = label + " : " + (isExpr
+      ? "expression N0 « " + v.n0 + " » (lue dans l'événement)"
+      : "valeur fixe " + JSON.stringify(v));
+    ul.append(li);
+  }
+  parent.append(h, ul);
+}
+
+// Plain French summary of a workflow: trigger, then each fake tool call with its condition and arguments.
+function renderWorkflow(parent, wf) {
+  if (!isObject(wf)) { block(parent, "JSON", wf); return; }
+  const p = document.createElement("p");
+  p.textContent = "Nom : " + (wf.name ?? "(sans nom)") + " — id : " + (wf.id ?? "(aucun)");
+  parent.append(p);
+  block(parent, "Déclencheur", "un événement de type « " + (wf.kind ?? "?") + " »", false);
+  const steps = Array.isArray(wf.steps) ? wf.steps : [];
+  const h = document.createElement("strong");
+  h.textContent = "Appels d'outils factices (" + steps.length + ")";
+  parent.append(h);
+  const ol = document.createElement("ol");
+  for (const st of steps) {
+    const li = document.createElement("li");
+    if (!isObject(st)) { block(li, "Étape", st); ol.append(li); continue; }
+    block(li, "Étape", String(st.id ?? "?"), false);
+    const tool = String(st.tool ?? "?");
+    block(li, "Action simulée", TOOL_FR[tool] ?? "outil non pris en charge « " + tool + " » (rien de connu à simuler)", false);
+    block(li, "Outil", tool, false);
+    block(li, "Condition", st.when == null ? "aucune (si les étapes précédentes réussissent)" : conditionFr(String(st.when)), false);
+    renderArgs(li, st.args);
+    ol.append(li);
+  }
+  if (!steps.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "Aucune étape.";
+    ol.append(li);
+  }
+  parent.append(ol);
+  const d = document.createElement("details");
+  const s = document.createElement("summary");
+  s.textContent = "JSON complet";
+  const pre = document.createElement("pre");
+  pre.textContent = pretty(wf);
+  d.append(s, pre);
+  parent.append(d);
+}
+
+function renderModel(state) {
+  const el = $("model-status");
+  if (state.model_configured === true) { el.textContent = "Modèle configuré."; el.dataset.tone = "ok"; }
+  else if (state.model_configured === false) {
+    el.textContent = "Aucun modèle configuré : l'assistant ne peut pas générer de vraie proposition.";
+    el.dataset.tone = "error";
+  } else { el.textContent = "Modèle : état inconnu."; el.dataset.tone = ""; }
+}
+
+function renderActive(state) {
+  const el = $("active-workflows");
+  el.replaceChildren();
+  const wfs = Array.isArray(state.workflows) ? state.workflows : [];
+  if (!wfs.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No active workflow. Approve a proposal first; nothing runs before that.";
+    el.append(li);
+    return;
+  }
+  for (const wf of wfs) { const li = document.createElement("li"); renderWorkflow(li, wf); el.append(li); }
+}
+
+function say(who, text) {
+  const li = document.createElement("li");
+  const b = document.createElement("strong");
+  b.textContent = who + " : ";
+  li.append(b, text);
+  $("conversation").append(li);
+}
+
+function clearProposal(note) {
+  pendingId = null;
+  canApprove = false;
+  $("proposal").hidden = true;
+  $("proposal-body").replaceChildren();
+  if (note !== undefined) $("proposal-status").textContent = note;
+}
+
+function showProposal(r) {
+  const body = $("proposal-body");
+  body.replaceChildren();
+  const errors = Array.isArray(r.errors) ? r.errors.map(String) : [];
+  block(body, "Explication", String(r.explanation ?? "(aucune explication)"), false);
+  if (errors.length) {
+    const box = document.createElement("div");
+    box.className = "errors";
+    const t = document.createElement("strong");
+    t.textContent = "Erreurs (approbation impossible)";
+    const ul = document.createElement("ul");
+    for (const e of errors) { const li = document.createElement("li"); li.textContent = e; ul.append(li); }
+    box.append(t, ul);
+    body.append(box);
+  }
+  if (r.workflow != null) renderWorkflow(body, r.workflow);
+  else { const p = document.createElement("p"); p.className = "empty"; p.textContent = "Aucun workflow proposé."; body.append(p); }
+  pendingId = Number.isInteger(r.proposal_id) ? r.proposal_id : null;
+  canApprove = pendingId !== null && r.workflow != null && !errors.length;
+  $("approve").disabled = !canApprove;
+  $("refuse").disabled = pendingId === null;
+  $("proposal").hidden = false;
+  $("proposal-status").textContent = canApprove
+    ? "Proposition prête : vous pouvez l'approuver ou la refuser."
+    : "Proposition non approuvable" + (errors.length ? " (" + errors.length + " erreur(s))." : ".");
+}
+
+// Server values are untrusted: every cell is filled with textContent, never parsed as HTML.
+const shown = (v) => v === undefined ? "—" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v);
+const yesNo = (v) => v === true ? "oui" : v === false ? "non" : shown(v);
+
+function cell(tr, text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  tr.append(td);
+  return td;
+}
+
+// Mail shape from the server: {sender, subject, date, classification: {...}|null, sent_to_model, error|null}.
+function renderMails(mails) {
+  const body = $("mail-rows");
+  body.replaceChildren();
+  $("mail-table-wrap").hidden = !mails.length;
+  let failed = 0;
+  for (const m of mails) {
+    const mail = isObject(m) ? m : {};
+    const c = isObject(mail.classification) ? mail.classification : null;
+    const tr = document.createElement("tr");
+    cell(tr, shown(mail.sender));
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = shown(mail.subject);
+    tr.append(th);
+    cell(tr, shown(mail.date));
+    if (c) {
+      cell(tr, yesNo(c.is_invoice));
+      cell(tr, yesNo(c.is_payment_receipt));
+      cell(tr, shown(c.amount), "num");
+      cell(tr, shown(c.currency));
+      cell(tr, shown(c.vendor));
+      cell(tr, shown(c.due_date));
+    } else {
+      const td = cell(tr, "Pas de classement");
+      td.colSpan = 6;
+      td.className = "empty";
+    }
+    if (mail.error != null && mail.error !== "") {
+      failed++;
+      cell(tr, String(mail.error), "mail-error");
+    } else cell(tr, "aucune");
+    const td = document.createElement("td");
+    const d = document.createElement("details");
+    const s = document.createElement("summary");
+    s.textContent = "Voir le texte exact";
+    const pre = document.createElement("pre");
+    pre.textContent = typeof mail.sent_to_model === "string" ? mail.sent_to_model : shown(mail.sent_to_model);
+    d.append(s, pre);
+    td.append(d);
+    tr.append(td);
+    body.append(tr);
+  }
+  return failed;
+}
+
+// Tasks carry {title, subject, sender, amount, vendor, status}; only status "done" goes to Done.
+function renderKanban(tasks) {
+  const cols = { open: $("tasks-open"), done: $("tasks-done") };
+  const counts = { open: 0, done: 0 };
+  cols.open.replaceChildren();
+  cols.done.replaceChildren();
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    const task = isObject(t) ? t : { title: t };
+    const col = task.status === "done" ? "done" : "open";
+    counts[col]++;
+    const li = document.createElement("li");
+    li.className = "card";
+    const title = document.createElement("strong");
+    title.textContent = shown(task.title);
+    li.append(title);
+    for (const [key, label] of [["subject", "Subject"], ["sender", "Sender"], ["amount", "Amount"], ["vendor", "Vendor"], ["status", "Status"]]) {
+      if (!(key in task)) continue;
+      const p = document.createElement("p");
+      p.textContent = label + ": " + shown(task[key]);
+      li.append(p);
+    }
+    cols[col].append(li);
+  }
+  for (const col of ["open", "done"]) {
+    $("tasks-" + col + "-count").textContent = "(" + counts[col] + ")";
+    if (!counts[col]) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.textContent = col === "open" ? "No open task." : "No done task.";
+      cols[col].append(li);
+    }
+  }
+}
+
+function renderState(state) {
+  $("raw").textContent = pretty(state);
+  renderModel(state);
+  renderActive(state);
+  renderTrace(state);
+  renderList($("outbox"), state.outbox, "Outbox is empty.");
+  renderKanban(state.tasks);
+  // Responses without a mails field (runs, approvals) keep the last mail table.
+  if (Array.isArray(state.mails)) renderMails(state.mails);
+  return traceErrors(state);
+}
+
+async function readResponse(res) {
+  const text = await res.text();
+  try { return { json: JSON.parse(text), text }; } catch { return { json: null, text }; }
+}
+
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const { json, text } = await readResponse(res);
+  return { res, json, text };
+}
+
+// Server error bodies are {error: string}; fall back to the raw text, always shown as plain text.
+const failure = (res, json, text) =>
+  "HTTP " + res.status + " : " + (isObject(json) && typeof json.error === "string" ? json.error : (text || "aucun détail"));
+
+async function loadState() {
+  setStatus("Loading state…");
+  try {
+    const res = await fetch("/api/state");
+    const { json, text } = await readResponse(res);
+    if (!res.ok || !isObject(json)) {
+      showErrors(["GET /api/state failed (HTTP " + res.status + "): " + text]);
+      setStatus("Could not load state.", "error");
+      return;
+    }
+    showErrors(renderState(json));
+    setStatus("State loaded.", "ok");
+  } catch (e) {
+    showErrors(["Network error: " + e.message + ". Is the prototype server running?"]);
+    setStatus("Could not load state.", "error");
+  }
+}
+
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const problems = [];
+  const kind = fields.kind.value.trim();
+  if (!kind) { setFieldError(fields.kind, "Kind is required."); problems.push(fields.kind); }
+  else setFieldError(fields.kind, "");
+  const payload = parseJson(fields.payload, "Payload", (v) => isObject(v) ? null : "must be a JSON object.");
+  if (!payload.ok) problems.push(fields.payload);
+  if (problems.length) {
+    showErrors(problems.map((el) => $(el.dataset.error).textContent));
+    setStatus("Fix the highlighted fields.", "error");
+    problems[0].focus();
+    return;
+  }
+
+  const btn = $("submit");
+  btn.disabled = true;
+  setStatus("Running…");
+  try {
+    const { res, json, text } = await postJson("/api/run", { kind, payload: payload.value });
+    if (!res.ok || !isObject(json)) {
+      showErrors(["Run rejected (" + failure(res, json, text) + ")"]);
+      setStatus("Run rejected.", "error");
+      $("errors").focus();
+      return;
+    }
+    const errs = renderState(json);
+    showErrors(errs);
+    if (errs.length) { setStatus("Run finished with errors.", "error"); $("errors").focus(); }
+    else setStatus("Run finished.", "ok");
+  } catch (e) {
+    showErrors(["Network error: " + e.message]);
+    setStatus("Run failed.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Clear a field's error as soon as the user edits it.
+for (const el of Object.values(fields)) {
+  el.setAttribute("aria-invalid", "false");
+  el.addEventListener("input", () => { if (el.getAttribute("aria-invalid") === "true") setFieldError(el, ""); });
+}
+
+for (const [name, preset] of Object.entries(PRESETS)) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = "Load " + name + " example";
+  b.addEventListener("click", () => {
+    fields.kind.value = preset.kind;
+    fields.payload.value = pretty(preset.payload);
+    setFieldError(fields.kind, "");
+    setFieldError(fields.payload, "");
+    setStatus("Loaded " + name + " example.");
+  });
+  $("preset-buttons").append(b);
+}
+
+$("format").addEventListener("click", () => {
+  try { fields.payload.value = pretty(JSON.parse(fields.payload.value)); } catch { /* leave invalid JSON as typed */ }
+});
+
+$("chat-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const message = fields.message.value.trim();
+  if (!message) {
+    setFieldError(fields.message, "la demande est vide.");
+    fields.message.focus();
+    return;
+  }
+  setFieldError(fields.message, "");
+  // A follow-up refines the pending proposal on the server; block decisions until the new one arrives.
+  $("proposal-status").textContent = "Envoi de la demande…";
+  $("approve").disabled = $("refuse").disabled = true;
+  say("Vous", message);
+  $("send").disabled = true;
+  try {
+    const { res, json, text } = await postJson("/api/propose", { message });
+    if (!res.ok || !isObject(json)) {
+      const msg = "Échec de la demande (" + failure(res, json, text) + ")";
+      say("Assistant", msg);
+      clearProposal(msg);
+      return;
+    }
+    fields.message.value = "";
+    say("Assistant", String(json.explanation ?? "(aucune explication)"));
+    showProposal(json);
+    $("proposal").focus();
+  } catch (e) {
+    const msg = "Erreur réseau : " + e.message;
+    say("Assistant", msg);
+    clearProposal(msg);
+  } finally {
+    $("send").disabled = false;
+    $("refuse").disabled = pendingId === null;
+    $("approve").disabled = !canApprove;
+  }
+});
+
+const mailFields = { days: $("mail-days"), limit: $("mail-limit") };
+const mailLabels = { days: "le nombre de jours", limit: "le nombre maximum" };
+
+function setMailStatus(text, tone) {
+  $("mail-status").textContent = text;
+  $("mail-status").dataset.tone = tone || "";
+}
+
+// Native constraints (required, min, max, step) are the source of truth; the message is ours, in French.
+function checkMailField(name) {
+  const el = mailFields[name];
+  if (el.checkValidity()) { setFieldError(el, ""); return Number(el.value); }
+  setFieldError(el, mailLabels[name] + " doit être un entier entre " + el.min + " et " + el.max + ".");
+  return null;
+}
+
+for (const el of Object.values(mailFields)) {
+  el.setAttribute("aria-invalid", "false");
+  el.addEventListener("input", () => { if (el.getAttribute("aria-invalid") === "true") setFieldError(el, ""); });
+}
+
+$("mail-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const days = checkMailField("days");
+  const limit = checkMailField("limit");
+  if (days === null || limit === null) {
+    setMailStatus("Corrigez les champs signalés.", "error");
+    (days === null ? mailFields.days : mailFields.limit).focus();
+    return;
+  }
+  const btn = $("read-mail");
+  btn.disabled = true;
+  setMailStatus("Lecture des mails des " + days + " derniers jours (" + limit + " au plus)…");
+  try {
+    const { res, json, text } = await postJson("/api/read-mail", { days, limit });
+    if (!res.ok || !isObject(json)) {
+      setMailStatus("Lecture impossible (" + failure(res, json, text) + ").", "error");
+      return;
+    }
+    showErrors(renderState(json));
+    const mails = Array.isArray(json.mails) ? json.mails : [];
+    const failed = mails.filter((m) => isObject(m) && m.error != null && m.error !== "").length;
+    if (!mails.length) setMailStatus("Aucun mail trouvé sur cette période.", "ok");
+    else if (failed) setMailStatus(mails.length + " mail(s) lu(s), dont " + failed + " en erreur (voir la colonne Erreur).", "error");
+    else setMailStatus(mails.length + " mail(s) lu(s) et classé(s).", "ok");
+  } catch (e) {
+    setMailStatus("Erreur réseau : " + e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function decide(url, verb) {
+  if (pendingId === null) return;
+  const id = pendingId;
+  $("approve").disabled = $("refuse").disabled = true;
+  try {
+    const { res, json, text } = await postJson(url, { proposal_id: id });
+    if (!res.ok || !isObject(json)) {
+      // Stale or unknown proposal: it can no longer be approved or refused.
+      const msg = "Impossible de " + verb + " la proposition (" + failure(res, json, text) + ").";
+      clearProposal(msg);
+      say("Système", msg);
+      return;
+    }
+    const done = verb === "approuver" ? "Proposition approuvée : le workflow est actif." : "Proposition refusée.";
+    clearProposal(done);
+    say("Système", done);
+    showErrors(renderState(json));
+    // Replay lives outside #proposal so clearing the pending proposal never hides it.
+    if (verb === "approuver") { hasApproved = true; $("replay-row").hidden = false; $("replay").disabled = false; }
+  } catch (e) {
+    $("proposal-status").textContent = "Erreur réseau : " + e.message;
+    $("refuse").disabled = false;
+    $("approve").disabled = !canApprove;
+  }
+}
+$("approve").addEventListener("click", () => decide("/api/approve", "approuver"));
+$("refuse").addEventListener("click", () => decide("/api/refuse", "refuser"));
+
+// Enabled only once this page has approved a workflow; the server replays every active workflow.
+// Response shape: {app: <AppState>, runs: number, errors: number}.
+let hasApproved = false;
+$("replay").addEventListener("click", async () => {
+  if (!hasApproved) return;
+  const btn = $("replay");
+  btn.disabled = true;
+  setStatus("Rejeu du dernier workflow approuvé sur les mails déjà lus…");
+  try {
+    const { res, json, text } = await postJson("/api/replay", {});
+    if (!res.ok || !isObject(json) || !isObject(json.app)) {
+      const msg = "Rejeu impossible (" + failure(res, json, text) + ").";
+      showErrors([msg]);
+      setStatus(msg, "error");
+      $("errors").focus();
+      return;
+    }
+    showErrors(renderState(json.app));
+    const runs = Number.isInteger(json.runs) ? json.runs : 0;
+    const errors = Number.isInteger(json.errors) ? json.errors : 0;
+    if (errors) setStatus("Rejeu terminé : " + runs + " exécution(s), dont " + errors + " en erreur (voir la trace).", "error");
+    else if (!runs) setStatus("Rejeu terminé : aucun mail à traiter (déjà traité, sans correspondance ou aucun mail lu).", "ok");
+    else setStatus("Rejeu terminé : " + runs + " exécution(s) sans erreur.", "ok");
+  } catch (e) {
+    setStatus("Rejeu impossible — erreur réseau : " + e.message, "error");
+  } finally {
+    btn.disabled = !hasApproved;
+  }
+});
+
+fields.kind.value = PRESETS.invoice.kind;
+fields.payload.value = pretty(PRESETS.invoice.payload);
+renderState({ trace: [], outbox: [], tasks: [], workflows: [] });
+loadState();
+</script>
+</body>
+</html>

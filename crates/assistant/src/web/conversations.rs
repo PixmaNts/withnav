@@ -1,0 +1,934 @@
+//! The owner's conversations with the conversational personas: `nav`'s session operations
+//! ([`withnav_session_http`]) over each persona's own session service, under
+//! `/api/v1/personas/{persona}/`, limited to that persona's workspace.
+//!
+//! What differs from `nav` is security only: the persona, its workspace and its agent are fixed
+//! by the server (no client field names them, the path only picks among the personas this host
+//! serves), a conversation of another persona, outside the workspace or with a parent answers
+//! `404 not_found` as if it did not exist, the sender is the server's, the model is chosen by a
+//! typed operation (no generic command, no bypass, no MCP call), and errors are RFC 9457
+//! problems. Nav switches agents inside one session; here a conversation keeps its persona,
+//! since each persona's composition is its service's.
+
+use std::path::{Path, PathBuf};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, PathRejection};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, extract::Query};
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
+use withnav_harness::bus::command::ContentBlock;
+use withnav_harness::bus::event::ROOT_ACTOR_ID;
+use withnav_harness::error::ServerError;
+use withnav_harness::session::{AnswerOutcome, Service};
+use withnav_session_http::create::{SessionStart, create_session};
+use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
+use withnav_session_http::request::{
+    PostMessageRequest, build_command, parse_mode, parse_session_id, present_or_null,
+};
+
+use super::{Caller, HostState, problem};
+use crate::engine_tools::WRITES;
+use crate::persona_editor::PersonaEditor;
+use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
+use crate::personas::Persona;
+
+/// The personas this host serves, each with its session service and the one workspace its
+/// conversations run in, and the editor of their definitions.
+#[derive(Clone)]
+pub struct Conversations {
+    pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
+    chats: std::sync::Arc<[Chat]>,
+    editor: PersonaEditor,
+    memory: crate::persona_memory::PersonaMemory,
+}
+
+/// One persona's conversations.
+#[derive(Clone)]
+struct Chat {
+    persona: Persona,
+    service: Service,
+    workspace: PathBuf,
+    /// The definitions in effect, the persona's among them.
+    roster: std::sync::Arc<LiveRoster>,
+}
+
+impl Conversations {
+    /// Every conversational persona `host` started, in roster order.
+    pub fn from_host(host: &PersonaHost) -> Self {
+        let roster = host.roster();
+        let chats = roster
+            .personas()
+            .filter_map(|persona| {
+                Some(Chat {
+                    persona: persona.clone(),
+                    service: host.service(persona)?.clone(),
+                    workspace: host.workspace(persona).to_path_buf(),
+                    roster: host.live_roster(),
+                })
+            })
+            .collect();
+        Self {
+            host: host.core().clone(),
+            chats,
+            editor: host.editor(),
+            memory: host.memory(),
+        }
+    }
+
+    /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
+    /// persona this host did not start are unknown.
+    fn chat(&self, id: &str) -> Option<&Chat> {
+        self.chats.iter().find(|chat| chat.persona.id() == id)
+    }
+}
+
+impl Chat {
+    /// `id` when it names a root conversation of this persona's workspace; any other id,
+    /// stored or not, is unknown to this host.
+    async fn reachable(&self, id: String) -> Result<Ulid, ServerError> {
+        let id = parse_session_id(id)?;
+        let summary = self.service.session_summary(id).await?;
+        if summary.parent_session_id.is_some() || Path::new(&summary.workspace) != self.workspace {
+            return Err(ServerError::SessionNotFound(id.to_string()));
+        }
+        Ok(id)
+    }
+
+    fn workspace_text(&self) -> Result<&str, ServerError> {
+        self.workspace
+            .to_str()
+            .ok_or_else(|| ServerError::History("the workspace path is not UTF-8".into()))
+    }
+}
+
+/// A refusal decided before the operation runs; boxed, since a response is large.
+pub(super) type Refused = Box<Response>;
+
+fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
+    state.conversations.as_ref().ok_or_else(|| {
+        Box::new(problem::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "conversations_unavailable",
+            vec![],
+        ))
+    })
+}
+
+/// The persona the path names, among those served; any other is `404 not_found`.
+fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
+    conversations(state)?
+        .chat(persona)
+        .ok_or_else(|| Box::new(problem::not_found()))
+}
+
+/// A session failure as a problem. Client mistakes carry their message; server faults are
+/// logged and answer `500 internal` without detail.
+fn session_problem(error: ServerError) -> Response {
+    let (status, code) = match &error {
+        ServerError::SessionNotFound(_) | ServerError::ChildReadOnly => {
+            return problem::not_found();
+        }
+        ServerError::MalformedBody(_)
+        | ServerError::NonTextContent
+        | ServerError::UnknownAgent { .. } => (StatusCode::BAD_REQUEST, "malformed"),
+        ServerError::InboxFull => (StatusCode::SERVICE_UNAVAILABLE, "inbox_full"),
+        ServerError::ShuttingDown => (StatusCode::SERVICE_UNAVAILABLE, "shutting_down"),
+        ServerError::SessionStopping => (StatusCode::CONFLICT, "session_stopping"),
+        ServerError::ResumeRequired => (StatusCode::CONFLICT, "resume_required"),
+        ServerError::PermissionSkipRefused { .. } => {
+            (StatusCode::CONFLICT, "permission_skip_refused")
+        }
+        ServerError::PermissionStale => (StatusCode::CONFLICT, "permission_stale"),
+        ServerError::SessionArchived { .. } => (StatusCode::FORBIDDEN, "session_archived"),
+        ServerError::BudgetTopupLimit => (StatusCode::CONFLICT, "budget_topup_limit"),
+        ServerError::NoContextWindow { .. } => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "no_context_window")
+        }
+        ServerError::ImpossibleBudget { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "impossible_context_budget",
+        ),
+        ServerError::UnknownVariant { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "unknown_variant"),
+        ServerError::ModelIdentityChanged { .. } => {
+            (StatusCode::CONFLICT, "model_identity_changed")
+        }
+        ServerError::VariantUnavailable { .. } => (StatusCode::CONFLICT, "variant_unavailable"),
+        ServerError::SavedAgentUnavailable { .. } => {
+            (StatusCode::CONFLICT, "saved_agent_unavailable")
+        }
+        ServerError::VariantOfferUnknown { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "variant_offer_unknown")
+        }
+        _ => {
+            tracing::error!(%error, "conversation operation failed");
+            return problem::internal();
+        }
+    };
+    problem::problem(
+        status,
+        code,
+        vec![assistant_api::web::Diagnostic {
+            code: code.to_owned(),
+            path: String::new(),
+            step_id: None,
+            message: error.to_string(),
+        }],
+    )
+}
+
+fn json<T: serde::Serialize>(result: Result<T, ServerError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => session_problem(error),
+    }
+}
+
+/// A strict JSON body: anything unreadable, over the limit, or with an unknown field is
+/// `400 malformed`.
+fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refused> {
+    let body = body.map_err(|_| Box::new(problem::malformed()))?;
+    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
+}
+
+/// The path's parameters; an unreadable path is `404 not_found`.
+pub(super) type Params<T> = Result<UrlPath<T>, PathRejection>;
+
+pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refused> {
+    raw.map(|UrlPath(params)| params)
+        .map_err(|_| Box::new(problem::not_found()))
+}
+
+/// The persona the path names, among those served, and the editor of its definition.
+pub(super) fn served(
+    state: &HostState,
+    persona: &str,
+) -> Result<(Persona, PersonaEditor), Refused> {
+    let found = chat(state, persona)?;
+    Ok((found.persona.clone(), conversations(state)?.editor.clone()))
+}
+
+/// The editor of the host's persona definitions.
+pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refused> {
+    Ok(conversations(state)?.editor.clone())
+}
+
+/// The persona the path names, among those served, and the handle on its remembered facts.
+pub(super) fn served_memory(
+    state: &HostState,
+    persona: &str,
+) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refused> {
+    let found = chat(state, persona)?;
+    Ok((found.persona.clone(), conversations(state)?.memory.clone()))
+}
+
+/// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
+/// ever be built behind that guard.
+pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
+    owner(caller)
+}
+
+fn owner(caller: Caller) -> Result<(), Refused> {
+    match caller {
+        Caller::Cookie { .. } => Ok(()),
+        Caller::Bearer => Err(Box::new(problem::forbidden("owner_only"))),
+    }
+}
+
+macro_rules! try_response {
+    ($value:expr) => {
+        match $value {
+            Ok(value) => value,
+            Err(refused) => return *refused,
+        }
+    };
+}
+
+/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order.
+pub(super) async fn personas(State(state): State<HostState>) -> Response {
+    let chats = try_response!(conversations(&state));
+    #[derive(Serialize)]
+    struct Listed<'a> {
+        id: &'a str,
+    }
+    let personas: Vec<_> = chats
+        .chats
+        .iter()
+        .map(|chat| Listed {
+            id: chat.persona.id(),
+        })
+        .collect();
+    Json(serde_json::json!({ "personas": personas })).into_response()
+}
+
+/// One tool a persona is granted, as the model calls it.
+#[derive(Serialize)]
+struct GrantedTool<'d> {
+    name: String,
+    /// `native`, `mcp`, or `mcp_server` for a server granted whole (`name` is then
+    /// `mcp__<server>`, the prefix of every tool of it).
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<&'d str>,
+    /// The tool's original name on its server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'d str>,
+    /// The server's state in this persona's service (`starting`, `ready`, `failed`,
+    /// `disabled`), or `not_declared` when `persona-mcp.json` does not declare it: the tool is
+    /// granted but unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_state: Option<String>,
+}
+
+/// `GET .../tools` query: the conversation whose live offer is shown with the grants.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ToolsQuery {
+    conversation: Option<String>,
+}
+
+/// `GET /api/v1/personas/{persona}/tools[?conversation=<id>]`: the tools the persona is
+/// granted, read from its definition and its service's MCP status, and for one of its
+/// conversations what that conversation's model is offered now: `live` with its `advertised`
+/// names while it runs, `advertised: null` once it is stopped. Informational only: neither list
+/// authorizes a call. No conversation is read beyond its summary, woken or resumed; an id of
+/// another persona, a child or an unknown one is `404`.
+pub(super) async fn tools(
+    State(state): State<HostState>,
+    raw: Params<String>,
+    query: Result<Query<ToolsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    let Ok(Query(query)) = query else {
+        return problem::malformed();
+    };
+    let conversation = match query.conversation {
+        None => serde_json::Value::Null,
+        Some(raw) => {
+            let id = match chat.reachable(raw).await {
+                Ok(id) => id,
+                Err(error) => return session_problem(error),
+            };
+            let advertised = chat.service.advertised_tools(id);
+            serde_json::json!({
+                "id": id.to_string(),
+                "live": advertised.is_some(),
+                "advertised": advertised,
+            })
+        }
+    };
+    let roster = chat.roster.current();
+    let Some(definition) = roster.definition(&chat.persona) else {
+        return problem::not_found();
+    };
+    let status = chat.service.mcp_status();
+    let native = definition.tools.iter().map(|name| GrantedTool {
+        name: name.clone(),
+        kind: "native",
+        server: None,
+        tool: None,
+        server_state: None,
+    });
+    let mcp = definition.mcp.iter().map(|grant| GrantedTool {
+        name: grant.wire(),
+        kind: "mcp",
+        server: Some(&grant.server),
+        tool: Some(&grant.tool),
+        server_state: Some(
+            status
+                .servers
+                .iter()
+                .find(|server| server.server_id == grant.server)
+                .map_or_else(|| "not_declared".to_owned(), |server| server.state.clone()),
+        ),
+    });
+    let servers = definition.mcp_servers.iter().map(|server| GrantedTool {
+        name: format!("mcp__{server}"),
+        kind: "mcp_server",
+        server: Some(server),
+        tool: None,
+        server_state: Some(
+            status
+                .servers
+                .iter()
+                .find(|s| &s.server_id == server)
+                .map_or_else(|| "not_declared".to_owned(), |s| s.state.clone()),
+        ),
+    });
+    Json(serde_json::json!({
+        "persona": chat.persona.id(),
+        "root": chat.workspace,
+        "tools": native.chain(mcp).chain(servers).collect::<Vec<_>>(),
+        "conversation": conversation,
+    }))
+    .into_response()
+}
+
+/// `GET /api/v1/personas/{persona}/workflow-tools` (owner only): the workflow tools the persona's
+/// model receives in a conversation started now, read from the engine's approved workflows: its
+/// pinned workflows as direct tools, then `workflow_search` and `workflow_call`; an empty list when
+/// it may call no workflow. The persona's definition does not list them, so `.../tools` never
+/// shows them. Informational only: each call is checked again against the engine's execute
+/// grant. Reads no conversation and starts no turn.
+pub(super) async fn workflow_tools(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<String>,
+) -> Response {
+    try_response!(owner(caller));
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    let engine = state.engine.clone();
+    let id = chat.persona.id().to_owned();
+    let callable = tokio::task::spawn_blocking(move || engine.callable_workflows(&id)).await;
+    match callable {
+        Ok(Ok(callable)) => Json(serde_json::json!({
+            "persona": chat.persona.id(),
+            "tools": crate::workflow_tools::offered(&callable),
+        }))
+        .into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, persona = chat.persona.id(), "callable workflows unreadable");
+            problem::internal()
+        }
+        Err(error) => {
+            tracing::error!(%error, "callable workflows read stopped");
+            problem::internal()
+        }
+    }
+}
+
+/// `GET /api/v1/personas/{persona}/models`: the catalogue a conversation can choose from.
+pub(super) async fn models(State(state): State<HostState>, raw: Params<String>) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    json(withnav_session_http::catalog::list_models(&chat.service, &chat.workspace).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NoQuery {}
+
+/// `GET /api/v1/personas/{persona}/conversations`: the root conversations, newest activity
+/// first.
+pub(super) async fn list(
+    State(state): State<HostState>,
+    raw: Params<String>,
+    query: Result<Query<NoQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    if query.is_err() {
+        return problem::malformed();
+    }
+    let workspace = match chat.workspace_text() {
+        Ok(workspace) => workspace,
+        Err(error) => return session_problem(error),
+    };
+    json(
+        withnav_session_http::listing::list_sessions(&chat.service, workspace)
+            .await
+            .map(|mut body| {
+                body.sessions.retain(|row| row.parent_session_id.is_none());
+                body
+            }),
+    )
+}
+
+/// `POST /api/v1/personas/{persona}/conversations` body: a new conversation's selection, or the id to resume.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateConversation {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    variant: Option<Option<String>>,
+    #[serde(default)]
+    resume: Option<String>,
+}
+
+/// `POST /api/v1/personas/{persona}/conversations`: a new conversation with the persona, or
+/// the resume of one of its own.
+pub(super) async fn create(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    persona: Params<String>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let persona = try_response!(params(persona));
+    let chat = try_response!(chat(&state, &persona));
+    let request: CreateConversation = try_response!(body(raw));
+    let start = match request.resume {
+        Some(resume) => {
+            if request.model.is_some() || request.variant.is_some() {
+                return session_problem(ServerError::MalformedBody(
+                    "resume accepts only resume; the saved selection is retained".into(),
+                ));
+            }
+            let id = match chat.reachable(resume).await {
+                Ok(id) => id,
+                Err(error) => return session_problem(error),
+            };
+            SessionStart {
+                workspace: chat.workspace.clone(),
+                model: None,
+                editor: false,
+                agent: None,
+                variant: withnav_harness::session::VariantChoice::Default,
+                resume: Some(id),
+            }
+        }
+        None => SessionStart {
+            workspace: chat.workspace.clone(),
+            model: request.model,
+            editor: false,
+            agent: Some(chat.persona.id().to_owned()),
+            variant: match request.variant {
+                None => withnav_harness::session::VariantChoice::Default,
+                Some(None) => withnav_harness::session::VariantChoice::Clear,
+                Some(Some(name)) => withnav_harness::session::VariantChoice::Exact(name),
+            },
+            resume: None,
+        },
+    };
+    json(create_session(&chat.service, start).await)
+}
+
+/// `GET /api/v1/personas/{persona}/conversations/{id}`: the conversation's state and
+/// selection.
+pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, String)>) -> Response {
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    json(
+        async {
+            let id = chat.reachable(raw).await?;
+            chat.service.session_summary(id).await
+        }
+        .await,
+    )
+}
+
+/// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
+/// children; `204`.
+pub(super) async fn delete(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<(String, String)>,
+    request: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    try_response!(empty_body(request));
+    let result = async {
+        let id = chat.reachable(raw).await?;
+        chat.service.delete(id).await
+    }
+    .await;
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => session_problem(error),
+    }
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which
+/// is always the conversation's root agent. Content is text and at most one skill.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerMessage {
+    #[serde(default)]
+    answer: Option<withnav_harness::tools::control::AskAnswer>,
+    #[serde(default)]
+    mode: Option<String>,
+    content: Vec<OwnerBlock>,
+}
+
+/// The blocks the owner may send, each with exactly its fields. Stricter than nav's shared
+/// `ContentBlock`, which ignores unknown fields inside a block: here any other field or block
+/// type is malformed input, refused before the conversation sees the message.
+///
+/// Each variant is its own struct: serde ignores `deny_unknown_fields` on the struct variants of
+/// an internally tagged enum, but applies it to a newtype variant's struct once the tag is
+/// taken out.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum OwnerBlock {
+    Text(TextBlock),
+    Skill(SkillBlock),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextBlock {
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillBlock {
+    name: String,
+}
+
+/// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
+/// an array, text) is malformed, refused before the operation acts.
+pub(super) fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
+    let raw = raw.map_err(|_| Box::new(problem::malformed()))?;
+    if raw.is_empty() {
+        return Ok(());
+    }
+    match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw) {
+        Ok(object) if object.is_empty() => Ok(()),
+        _ => Err(Box::new(problem::malformed())),
+    }
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/messages`: the owner's message,
+/// acknowledged once the conversation has recorded it; never waits for the reply.
+pub(super) async fn send(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw_id: Params<(String, String)>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let (persona, raw_id) = try_response!(params(raw_id));
+    let chat = try_response!(chat(&state, &persona));
+    let request: OwnerMessage = try_response!(body(raw));
+    let id = match chat.reachable(raw_id).await {
+        Ok(id) => id,
+        Err(error) => return session_problem(error),
+    };
+    if let Err(error) = chat.service.routable_handle(id).await {
+        return session_problem(error);
+    }
+    let mode = match parse_mode(request.mode.as_deref()) {
+        Ok(mode) => mode,
+        Err(error) => return session_problem(error),
+    };
+    let content = match owner_content(request.content, request.answer.is_some()) {
+        Ok(content) => content,
+        Err(error) => return session_problem(error),
+    };
+    let command = build_command(
+        id,
+        PostMessageRequest {
+            answer: request.answer,
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: None,
+            content,
+        },
+        mode,
+    );
+    json(chat.service.send(command).await)
+}
+
+/// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
+/// take in this crate, and at most one skill is named. Anything else (images, tool blocks) is
+/// refused before the conversation sees it.
+fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBlock>, ServerError> {
+    let mut content = Vec::with_capacity(blocks.len());
+    let mut skills = 0;
+    for block in blocks {
+        match block {
+            OwnerBlock::Text(TextBlock { text }) => {
+                let text = OwnerText::authenticated(text);
+                content.push(ContentBlock::Text {
+                    text: text.as_str().to_owned(),
+                });
+            }
+            OwnerBlock::Skill(SkillBlock { name }) => {
+                skills += 1;
+                if skills > 1 {
+                    return Err(ServerError::MalformedBody(
+                        "at most one skill per message".into(),
+                    ));
+                }
+                content.push(ContentBlock::Skill { name });
+            }
+        }
+    }
+    if !answers
+        && !content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { .. }))
+    {
+        return Err(ServerError::MalformedBody("a message needs text".into()));
+    }
+    Ok(content)
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/stop`: ends the conversation, as
+/// `nav web`'s stop button; it is resumed with `POST .../conversations` `{"resume"}`.
+pub(super) async fn stop(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<(String, String)>,
+    request: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    try_response!(empty_body(request));
+    json(
+        async {
+            let id = chat.reachable(raw).await?;
+            chat.service.close_session(id).await?;
+            Ok(withnav_client_api::protocol::StopResponse {
+                accepted: true,
+                actor_state: "stopped".into(),
+            })
+        }
+        .await,
+    )
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/model` body: exactly one of a model alias or a variant
+/// (`null` clears it).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelChoice {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    variant: Option<Option<String>>,
+}
+
+/// A selection word: one token of visible characters, as the harness's selection commands read
+/// their argument. Anything else would be split or reinterpreted there.
+fn selection_word(word: &str) -> Result<&str, ServerError> {
+    if word.is_empty() || word.len() > 256 || !word.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(ServerError::MalformedBody(
+            "a model or variant name is one word of visible characters".into(),
+        ));
+    }
+    Ok(word)
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/model`: switches the conversation's
+/// model or variant through the same session operation as `nav`'s `/model` and `/variant`; the
+/// answer is that operation's outcome (`ok: false` with `error` when it was refused).
+pub(super) async fn select_model(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw_id: Params<(String, String)>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let (persona, raw_id) = try_response!(params(raw_id));
+    let chat = try_response!(chat(&state, &persona));
+    let choice: ModelChoice = try_response!(body(raw));
+    let (name, argument) = match (&choice.model, &choice.variant) {
+        (Some(model), None) => ("model", model.as_str()),
+        (None, Some(Some(variant))) => ("variant", variant.as_str()),
+        (None, Some(None)) => ("variant", withnav_harness::session::CLEAR_WORD),
+        _ => {
+            return session_problem(ServerError::MalformedBody(
+                "give exactly one of model or variant".into(),
+            ));
+        }
+    };
+    let outcome = async {
+        let argument = selection_word(argument)?;
+        let id = chat.reachable(raw_id).await?;
+        chat.service.run_command(id, name, argument).await
+    }
+    .await;
+    match outcome {
+        Ok(outcome) if outcome.ok => Json(outcome).into_response(),
+        // The shared operation refused the choice and published its `command.result`; the
+        // owner's request did not change the conversation, which is a conflict with its state.
+        Ok(outcome) => problem::problem(
+            StatusCode::CONFLICT,
+            "selection_refused",
+            vec![assistant_api::web::Diagnostic {
+                code: "selection_refused".to_owned(),
+                path: if name == "model" {
+                    "/model"
+                } else {
+                    "/variant"
+                }
+                .to_owned(),
+                step_id: None,
+                message: outcome
+                    .error
+                    .unwrap_or_else(|| "the selection was refused".to_owned()),
+            }],
+        ),
+        Err(error) => session_problem(error),
+    }
+}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
+/// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
+/// ([`WRITES`]) is allowed once only, and a native file write (`write`, `edit`) too unless its
+/// card offers Always (a file in the persona's root), which Always alone may then answer. Always would store an allow rule, and an allow rule skips
+/// the permission flow for every later call, so one card would become standing consent. For the
+/// folder and for the session's configuration are applied by the harness as one approval
+/// (`PermissionDecision::current`), but they name a wider scope than the one call the card
+/// allows, so they are refused too. Each is `409 permission_once_only`, and the card still
+/// waits.
+pub(super) async fn answer_permission(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw_ids: Params<(String, String, String)>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner(caller));
+    let (persona, raw_id, request_id) = try_response!(params(raw_ids));
+    let chat = try_response!(chat(&state, &persona));
+    let id = match chat.reachable(raw_id).await {
+        Ok(id) => id,
+        Err(error) => return session_problem(error),
+    };
+    let handle = match chat.service.routable_handle(id).await {
+        Ok(handle) => handle,
+        Err(error) => return session_problem(error),
+    };
+    let Ok(request_id) = request_id.parse::<Ulid>() else {
+        return session_problem(ServerError::PermissionStale);
+    };
+    let request: AnswerPermissionRequest = try_response!(body(raw));
+    if lasting(request.decision) {
+        let waiting = handle
+            .status
+            .waiting_request()
+            .filter(|waiting| waiting.request_id == request_id);
+        let write = match &waiting {
+            // A file write's card that offers Always was found eligible by the persona's gate
+            // from its bound target (a file in the root): Always, and nothing wider, may answer it.
+            Some(waiting)
+                if matches!(waiting.tool.as_str(), "write" | "edit")
+                    && waiting.reusable
+                    && request.decision == DecisionKind::AllowAlways =>
+            {
+                false
+            }
+            Some(waiting) => once_only(&waiting.tool),
+            // Not this conversation's own waiting request (claimed, a child's, or none): the
+            // request cannot be identified, so no lasting answer is accepted for it.
+            None => true,
+        };
+        if write {
+            let tool = waiting.map_or_else(|| "an unidentified request".to_owned(), |w| w.tool);
+            return problem::problem(
+                StatusCode::CONFLICT,
+                "permission_once_only",
+                vec![assistant_api::web::Diagnostic {
+                    code: "permission_once_only".to_owned(),
+                    path: "/decision".to_owned(),
+                    step_id: None,
+                    message: format!(
+                        "{tool} can be allowed once only: this card allows one call, never a rule \
+                         or a wider scope. Answer allow_once or reject."
+                    ),
+                }],
+            );
+        }
+    }
+    let answer = match captain_answer(request.decision, request.message) {
+        Ok(answer) => answer,
+        Err(error) => return session_problem(error),
+    };
+    match chat
+        .service
+        .answer_permission_bound(id, request_id, answer, request.call_digest, request.turn_id)
+        .await
+    {
+        Ok(AnswerOutcome::Accepted) => {
+            Json(serde_json::json!({ "accepted": true })).into_response()
+        }
+        Ok(AnswerOutcome::Held) => {
+            Json(serde_json::json!({ "accepted": true, "held": true })).into_response()
+        }
+        // The review allowed the call before this answer: it already started, and the answer
+        // never implies that it was undone.
+        Ok(AnswerOutcome::AlreadyStarted) => {
+            problem::problem(StatusCode::CONFLICT, "permission_already_started", vec![])
+        }
+        Err(error) => session_problem(error),
+    }
+}
+
+/// Whether `decision` names more than this one call: Always (which stores a rule), for the
+/// folder or for the session's configuration (which the harness applies as one approval today).
+/// A machine-wide skill approval is refused by `captain_answer` already.
+/// A tool whose card allows one call only: an engine write, or a native file write unless its
+/// card offers Always. The persona's gate lets a file write's card offer Always only for a file
+/// in the persona's root, whose rule names that exact file; outside it, Always would also store
+/// a rule for the whole parent folder (ADR 0015), lasting consent the owner gave for one call.
+fn once_only(tool: &str) -> bool {
+    WRITES.contains(&tool)
+        || matches!(tool, "write" | "edit")
+        || crate::personas::OUTSIDE_TOOLS.contains(&tool)
+        || crate::note_runs::TOOLS.contains(&tool)
+}
+
+fn lasting(decision: DecisionKind) -> bool {
+    matches!(
+        decision,
+        DecisionKind::AllowAlways | DecisionKind::AllowFolder | DecisionKind::AllowConfigSession
+    )
+}
+
+/// `GET /api/v1/personas/{persona}/conversations/{id}/events`: the conversation's events as
+/// `nav` streams them (`id:` = event `seq`, `Last-Event-ID` resumes, `resync` for a rejected
+/// cursor). An absent or unreadable `Last-Event-ID` replays everything; it is never read as `0`.
+pub(super) async fn events(
+    State(state): State<HostState>,
+    raw: Params<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    let cursor = withnav_session_http::sse::parse_last_event_id(&headers);
+    let subscription = async {
+        let id = chat.reachable(raw).await?;
+        chat.service.subscribe(id, cursor).await
+    }
+    .await;
+    match subscription {
+        Ok(subscription) => {
+            withnav_session_http::sse::sse_from_subscription(subscription).into_response()
+        }
+        Err(error) => session_problem(error),
+    }
+}
+
+/// `GET /api/v1/personas/{persona}/conversations/{id}/skills`: the skills a message may name.
+pub(super) async fn skills(
+    State(state): State<HostState>,
+    raw: Params<(String, String)>,
+) -> Response {
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    json(
+        async {
+            let id = chat.reachable(raw).await?;
+            chat.service.skills(id).await
+        }
+        .await,
+    )
+}
+
+/// `GET /api/v1/personas/{persona}/conversations/{id}/context`: the estimate of the next
+/// request's context.
+pub(super) async fn context(
+    State(state): State<HostState>,
+    raw: Params<(String, String)>,
+) -> Response {
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    json(
+        async {
+            let id = chat.reachable(raw).await?;
+            chat.service.context(id).await
+        }
+        .await,
+    )
+}

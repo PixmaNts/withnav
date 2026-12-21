@@ -1,0 +1,474 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+
+use assistant::{Assistant, AssistantDirs};
+use time::OffsetDateTime;
+
+/// The personal assistant, on the WithNav session harness.
+#[derive(Debug, Parser)]
+#[command(name = "assistant", version = assistant::update::DISPLAY_VERSION)]
+struct Cli {
+    /// Keep configuration, data and the personas' working folders under this folder
+    /// (`config/`, `data/`, `personas/`) instead of the user's directories. `ASSISTANT_HOME`
+    /// sets it too; `config/assistant.json` can still move the persona folders.
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Serve the web app and the owner's API on engine.db, until interrupted. The read-only
+    /// bearer token comes from the systemd credential `host-token` or `ASSISTANT_TOKEN`; browsers
+    /// pair with `assistant pair`.
+    Serve {
+        /// Address to listen on. Use a private interface for remote access.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
+        /// The origin browsers use behind a trusted HTTPS proxy (`https://assistant.example`).
+        /// Without it, the allowed origin is `http://<listen>` (and `http://localhost:<port>`
+        /// on a loopback address), and session cookies are not marked `Secure`.
+        #[arg(long)]
+        public_origin: Option<String>,
+    },
+    /// Mint a single-use browser pairing code or sign out every browser.
+    Pair {
+        #[arg(long, default_value = "http://127.0.0.1:8711")]
+        url: String,
+        #[arg(long, conflicts_with = "url")]
+        revoke_all: bool,
+    },
+    /// Write demonstration tasks, two workflows and the synthetic invoice kind into an explicit
+    /// --home made for the demo, and run one demonstration event through both workflows. Refused for
+    /// a home that already holds other data and is not marked as a demo home, and while `serve`
+    /// runs on that home.
+    SeedDemo,
+    /// The home's webhook source. Offline only: refused while `serve` holds the home.
+    Webhook {
+        #[command(subcommand)]
+        command: WebhookCommand,
+    },
+    /// Start the session service, check the persona definitions and roots, print where it keeps
+    /// its data, and stop.
+    Health,
+    /// Write a consistent copy of the home into a new directory: every SQLite database with
+    /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
+    /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
+    /// `serve` runs.
+    Backup {
+        /// The new directory to create; it must not exist.
+        dir: PathBuf,
+    },
+    /// Restore a backup into a new home (`--home` is required): refuses a non-empty home, a
+    /// manifest whose engine schema is newer than this binary or a file whose SHA-256 does not
+    /// match, then copies everything back with private modes and prints the next steps.
+    Restore {
+        /// The backup directory holding `manifest.json`.
+        dir: PathBuf,
+    },
+    /// Write a systemd user unit, a private credentials folder and a commented env template for
+    /// running `serve` as a user service, wiring in any sealed `.cred` file already present and
+    /// printing the sealing command for each missing credential. Never runs `systemctl`; refuses
+    /// to replace an existing unit unless `--force`.
+    InstallService {
+        /// Listen address for the unit's `serve --listen`.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
+        /// Replace an existing unit file.
+        #[arg(long)]
+        force: bool,
+    },
+    /// The detached helper the web host starts to install one release (download, signature,
+    /// install, restart, health, rollback); it reports to the home's update status file. Not
+    /// meant to be run by hand.
+    #[command(hide = true)]
+    UpdateApply {
+        #[arg(long)]
+        version: String,
+        /// The release running when the update started.
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        archive_url: String,
+        #[arg(long)]
+        signature_url: String,
+        /// The host's public health route, checked after the restart.
+        #[arg(long)]
+        health_url: String,
+    },
+    /// Create the encrypted secrets vault's key (never overwriting one) or report its state.
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommand,
+    },
+    /// Ask one question in a new session and print the answer.
+    Ask {
+        prompt: String,
+        /// The model alias from the assistant's `models.json`; defaults to the one
+        /// `config.json` assigns to the `assistant` agent.
+        #[arg(long)]
+        model: Option<String>,
+        /// Give up after this many seconds.
+        #[arg(long, default_value_t = 600)]
+        timeout_secs: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultCommand {
+    /// Create a private 32-byte key file (at `ASSISTANT_VAULT_KEY_FILE` or the user's
+    /// `~/.config/withnav-assistant/vault.key`) and an empty vault, migrating
+    /// `config/secrets.json` if present. Refuses to overwrite an existing key or vault.
+    Init,
+    /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
+    /// its key is looked for; never a value.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum WebhookCommand {
+    /// Provision the home's one webhook source for a new workflow: a 256-bit token is written to
+    /// a new private file, never printed; engine.db keeps only its SHA-256, the generation and
+    /// the target. No event is admitted until the owner approves that workflow, subscribed to
+    /// `webhook.wake@1` at this source and generation. Prints the source, never the token.
+    Provision {
+        /// The id of the new workflow the source wakes; it must not exist yet.
+        #[arg(long)]
+        workflow: String,
+        /// The new file the token is written to, readable by the user alone; outside the
+        /// assistant's folders, the personas' roots and any Git checkout.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// Replace the provisioned source: a new generation and token; the old token and any
+        /// approval of the old generation admit nothing more.
+        #[arg(long)]
+        replace: bool,
+    },
+}
+
+/// The home named by `--home` or `ASSISTANT_HOME`, made absolute, if any.
+fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let home = home.or_else(|| {
+        std::env::var_os("ASSISTANT_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    });
+    Ok(match home {
+        Some(home) => Some(std::path::absolute(home)?),
+        None => None,
+    })
+}
+
+fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
+    let home = home.or_else(|| std::env::var_os("ASSISTANT_HOME").map(PathBuf::from));
+    let dirs = match home {
+        Some(home) => AssistantDirs::under(&std::path::absolute(home)?)?,
+        None => AssistantDirs::user()?,
+    };
+    Ok(dirs.configured()?)
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    match cli.command {
+        Commands::Serve {
+            listen,
+            public_origin,
+        } => {
+            let home = explicit_home(cli.home.clone())?;
+            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::UpdateApply {
+            version,
+            from,
+            archive_url,
+            signature_url,
+            health_url,
+        } => {
+            let home = explicit_home(cli.home)?
+                .ok_or_else(|| anyhow::anyhow!("update-apply requires an explicit --home"))?;
+            let plan = assistant::update::apply::Plan {
+                version,
+                from,
+                target: assistant::update::TARGET.to_owned(),
+                archive_url,
+                signature_url,
+            };
+            Ok(
+                if assistant::update::apply::run(&home, plan, health_url).await? {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                },
+            )
+        }
+        Commands::Pair { url, revoke_all } => {
+            let dirs = dirs(cli.home)?;
+            anyhow::ensure!(dirs.engine_db().is_file(), "run serve first");
+            let mut store = assistant::pairing::PairingStore::open(&dirs.browser_db())?;
+            if revoke_all {
+                let (sessions, _) = store.clear()?;
+                println!("revoked {sessions} browser sessions");
+            } else {
+                let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+                let code = store.mint_code(i64::try_from(now)?)?;
+                println!("open {}/#pair={code}", url.trim_end_matches('/'));
+                println!("code {code} (single use, expires in 5 minutes)");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::SeedDemo => {
+            let home = cli
+                .home
+                .ok_or_else(|| anyhow::anyhow!("seed-demo requires an explicit --home"))?;
+            let report = assistant::demo_home::seed(dirs(Some(home))?).await?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Webhook {
+            command:
+                WebhookCommand::Provision {
+                    workflow,
+                    token_file,
+                    replace,
+                },
+        } => {
+            let report =
+                assistant::webhook::provision(dirs(cli.home)?, &workflow, &token_file, replace)
+                    .await?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Health => {
+            let dirs = dirs(cli.home)?;
+            dirs.check_apart_from_withnav()?;
+            let detail = assistant::health::detail(
+                &dirs.engine_db(),
+                &dirs.config_dir,
+                &dirs.data_dir,
+                assistant::health::now_ms(),
+            );
+            let report = assistant::health::report(&dirs, &detail);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(if assistant::health::healthy(&detail) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Commands::Backup { dir } => {
+            let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;
+            println!("backup: {}", report.directory.display());
+            println!("databases: {}", report.databases);
+            println!("files: {}", report.files);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Restore { dir } => {
+            let home = cli
+                .home
+                .ok_or_else(|| anyhow::anyhow!("restore requires an explicit --home"))?;
+            let home = std::path::absolute(home)?;
+            let report = assistant::restore::restore(&dir, &home)?;
+            println!(
+                "restored {} files into {}",
+                report.files,
+                report.home.display()
+            );
+            println!(
+                "rewrote {} project permission rule(s) for the new home",
+                report.rewritten_rules
+            );
+            println!(
+                "left {} project permission rule(s) outside the old home unchanged",
+                report.unchanged_project_rules
+            );
+            println!("next:");
+            println!(
+                "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
+            );
+            println!(
+                "  set the provider API key or keep config/auth.json restored from the backup"
+            );
+            println!(
+                "  provide the secrets vault key (the same key file or systemd credential); a \
+                 backup never carries it"
+            );
+            println!(
+                "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
+                 store the telegram_bot_token secret"
+            );
+            println!("  assistant --home {} serve", report.home.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::InstallService { listen, force } => {
+            let home = cli
+                .home
+                .or_else(|| {
+                    std::env::var_os("ASSISTANT_HOME")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("install-service requires an explicit --home or ASSISTANT_HOME")
+                })?;
+            let home = std::path::absolute(home)?;
+            let dirs = AssistantDirs::under(&home)?.configured()?;
+            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            println!("unit: {}", report.unit.display());
+            println!(
+                "env: {} ({})",
+                report.env.display(),
+                if report.env_created {
+                    "created"
+                } else {
+                    "existing, untouched"
+                }
+            );
+            println!("credentials: {}", report.credentials_dir.display());
+            for name in &report.uncommented_env_names {
+                eprintln!(
+                    "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
+                     credential and remove the line (its value is never printed)",
+                    report.env.display()
+                );
+            }
+            println!("next steps:");
+            println!("  edit {}", report.env.display());
+            if !report.seal_commands.is_empty() {
+                println!("  seal the missing credentials (one systemd encrypted credential each):");
+                for command in &report.seal_commands {
+                    println!("  {command}");
+                }
+            }
+            println!("  systemctl --user daemon-reload");
+            println!("  systemctl --user enable --now withnav-assistant");
+            println!("  loginctl enable-linger $USER  # keep the service after logout");
+            println!("  journalctl --user -u withnav-assistant");
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Vault { command } => {
+            let dirs = dirs(cli.home)?;
+            match command {
+                VaultCommand::Init => {
+                    let report = assistant::vault::init(&dirs.config_dir)?;
+                    println!(
+                        "vault: {}",
+                        assistant::vault::path(&dirs.config_dir).display()
+                    );
+                    println!(
+                        "key: {} ({})",
+                        report.key_path.display(),
+                        report.key_source.as_str()
+                    );
+                    println!("state: {}", report.status.state.as_str());
+                    if report.migrated > 0 {
+                        println!(
+                            "migrated: {} secret(s) from {}",
+                            report.migrated,
+                            assistant::vault::LEGACY_FILE
+                        );
+                    }
+                }
+                VaultCommand::Status => {
+                    let status = assistant::vault::status(&dirs.config_dir)?;
+                    println!("state: {}", status.state.as_str());
+                    match (status.key_path, status.key_source) {
+                        (Some(path), Some(source)) => {
+                            println!("key: {} ({})", path.display(), source.as_str());
+                        }
+                        _ => println!("key: missing"),
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Ask {
+            prompt,
+            model,
+            timeout_secs,
+        } => {
+            let assistant = Assistant::start(dirs(cli.home)?)?;
+            let code = match assistant
+                .ask(&prompt, model.as_deref(), Duration::from_secs(timeout_secs))
+                .await
+            {
+                Ok(reply) => {
+                    println!("{}", reply.text);
+                    if reply.outcome == "done" {
+                        ExitCode::SUCCESS
+                    } else {
+                        eprintln!("error: the turn ended with '{}'", reply.outcome);
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+            assistant.close().await;
+            Ok(code)
+        }
+    }
+}
+
+/// Puts each provider key delivered by a systemd credential into the process environment the
+/// provider crate reads its keys from. A credential overrides any value the environment held.
+/// Only `serve` loads them, at the start of `main` before any thread exists.
+fn load_provider_credentials(home: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let dirs = dirs(home.map(std::path::Path::to_path_buf))?;
+    for name in assistant::service::provider_env_names(&dirs.config_dir) {
+        let Some(value) = assistant::credentials::read_credential(&name)? else {
+            continue;
+        };
+        // SAFETY: called at the very start of `main`, after `Cli::parse` and before the Tokio
+        // runtime or any other thread is created. The tracing subscriber installed above writes
+        // to stderr synchronously and spawns no thread, so no other thread reads or writes the
+        // process environment concurrently.
+        unsafe { std::env::set_var(&name, value) };
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("ASSISTANT_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
+                // MCP wire and diagnostic text can contain mailbox data. The assistant
+                // reports typed source failures instead of logging the server's text.
+                .add_directive(
+                    "withnav_harness::mcp=off"
+                        .parse()
+                        .expect("static log directive"),
+                )
+                .add_directive("rmcp=off".parse().expect("static log directive")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    if matches!(&cli.command, Commands::Serve { .. })
+        && let Err(error) = load_provider_credentials(cli.home.as_deref())
+    {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(cli)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

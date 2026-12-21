@@ -53,7 +53,8 @@ impl PermissionStore {
                 action_bare_glob TEXT, resource_bare_glob TEXT,
                 precision INTEGER NOT NULL,
                 effect TEXT NOT NULL CHECK(effect IN ('allow','ask','deny')),
-                scope TEXT NOT NULL CHECK(scope IN ('global','project','agent')),
+                scope TEXT NOT NULL
+                    CHECK(scope IN ('global','project','agent','agent_workspace')),
                 scope_value TEXT NOT NULL,
                 origin TEXT NOT NULL CHECK(origin IN ('always','manual','flow')),
                 created_at TEXT NOT NULL, revoked_at TEXT
@@ -77,6 +78,10 @@ impl PermissionStore {
             CREATE INDEX IF NOT EXISTS permission_decisions_session_time
                 ON permission_decisions(session_id, time DESC, id DESC);",
         )?;
+        // Added after the first release of the table: the scope of a rule saved for one agent
+        // in one workspace. SQLite cannot change a CHECK in place, so a table created before it
+        // is rebuilt once, every row and id kept.
+        Self::allow_agent_workspace_scope(&connection)?;
         // Added after the first release of the table: the flow runs behind a
         // decision (run ids and per-node scores), as JSON.
         let has_trace = connection
@@ -101,6 +106,54 @@ impl PermissionStore {
                 ON validations(kind, location, content_sha256) WHERE revoked_at IS NULL;",
         )?;
         Ok(Self::with_connection(connection))
+    }
+
+    fn allow_agent_workspace_scope(connection: &Connection) -> Result<(), Error> {
+        let current = |connection: &Connection| -> Result<bool, Error> {
+            let sql: String = connection.query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='permission_rules'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(sql.contains("'agent_workspace'"))
+        };
+        if current(connection)? {
+            return Ok(());
+        }
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        let rebuilt = (|| -> Result<(), Error> {
+            // Another process may have rebuilt it while this one waited for the lock.
+            if current(connection)? {
+                return Ok(());
+            }
+            connection.execute_batch(
+                "ALTER TABLE permission_rules RENAME TO permission_rules_before_scope;
+                 CREATE TABLE permission_rules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action TEXT NOT NULL, resource TEXT NOT NULL,
+                    action_glob TEXT NOT NULL, resource_glob TEXT NOT NULL,
+                    action_bare_glob TEXT, resource_bare_glob TEXT,
+                    precision INTEGER NOT NULL,
+                    effect TEXT NOT NULL CHECK(effect IN ('allow','ask','deny')),
+                    scope TEXT NOT NULL
+                        CHECK(scope IN ('global','project','agent','agent_workspace')),
+                    scope_value TEXT NOT NULL,
+                    origin TEXT NOT NULL CHECK(origin IN ('always','manual','flow')),
+                    created_at TEXT NOT NULL, revoked_at TEXT
+                 );
+                 INSERT INTO permission_rules SELECT * FROM permission_rules_before_scope;
+                 DROP TABLE permission_rules_before_scope;",
+            )?;
+            Ok(())
+        })();
+        match rebuilt {
+            Ok(()) => connection.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// A store over an already opened connection, with nothing in flight.
@@ -214,6 +267,63 @@ pub(crate) fn path_text(path: &Path) -> Result<&str, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Given a database whose rules table was created before the agent-in-workspace scope, with a
+    //   rule in it
+    // When the store opens it
+    // Then the table accepts the new scope, and the old rule keeps its id and content
+    #[test]
+    fn an_older_rules_table_accepts_the_agent_in_workspace_scope() {
+        use crate::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let connection = Connection::open(dir.path().join("withnav.db")).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE permission_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        action TEXT NOT NULL, resource TEXT NOT NULL,
+                        action_glob TEXT NOT NULL, resource_glob TEXT NOT NULL,
+                        action_bare_glob TEXT, resource_bare_glob TEXT,
+                        precision INTEGER NOT NULL,
+                        effect TEXT NOT NULL CHECK(effect IN ('allow','ask','deny')),
+                        scope TEXT NOT NULL CHECK(scope IN ('global','project','agent')),
+                        scope_value TEXT NOT NULL,
+                        origin TEXT NOT NULL CHECK(origin IN ('always','manual','flow')),
+                        created_at TEXT NOT NULL, revoked_at TEXT
+                    );
+                    INSERT INTO permission_rules VALUES (7, 'read', 'x', 'read', 'x', NULL, NULL,
+                        1, 'allow', 'agent', 'build', 'manual', '2026-01-01T00:00:00Z', NULL);",
+                )
+                .unwrap();
+        }
+        let store = PermissionStore::open(dir.path()).unwrap();
+        let before = store.list(&RuleFilter::default()).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].id, 7);
+        assert_eq!(before[0].scope, RuleScope::Agent("build".into()));
+        let scope = crate::permission::rules::agent_in_workspace("budget", dir.path()).unwrap();
+        let added = store
+            .add(
+                "write",
+                "f",
+                Effect::Allow,
+                scope.clone(),
+                RuleOrigin::Always,
+            )
+            .unwrap();
+        assert!(added.id > 7);
+        assert_eq!(added.scope, scope);
+        drop(store);
+        assert_eq!(
+            PermissionStore::open(dir.path())
+                .unwrap()
+                .list(&RuleFilter::default())
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 
     // Given a decision write still running on the blocking pool
     // When the owner waits for detached writes before releasing the database

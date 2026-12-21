@@ -1,0 +1,70 @@
+[package]
+# A working name: the personal assistant product built on the WithNav harness, with its own
+# executable, configuration and data. The public name is decided once daily use settles it.
+name = "assistant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Personal assistant on the WithNav session harness: its own sessions, data and tools, no editor"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "assistant"
+path = "src/lib.rs"
+
+[[bin]]
+name = "assistant"
+path = "src/main.rs"
+
+[dependencies]
+withnav-harness = { path = "../withnav-harness" }
+withnav-session-http = { path = "../withnav-session-http" }
+withnav-client-api = { path = "../withnav-client-api" }
+instinct-flow = { path = "../instinct-flow" }
+assistant-api = { path = "../assistant-api" }
+assistant-core = { path = "../assistant-core" }
+assistant-engine = { path = "../assistant-engine" }
+assistant-n1-worker = { path = "../assistant-n1-worker" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal", "net"] }
+tokio-util = { workspace = true, features = ["rt"] }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+# The same SQLite build as the harness's conversation history.
+rusqlite = { version = "0.42", features = ["bundled"] }
+time = { workspace = true, features = ["formatting", "parsing"] }
+ulid.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+anyhow = "1.0.104"
+directories = "6.0"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+axum = "0.8.9"
+include_dir = "0.7"
+futures-util.workspace = true
+sha2.workspace = true
+hex.workspace = true
+reqwest = { workspace = true, features = ["rustls", "json"] }
+percent-encoding = "2"
+getrandom = "0.2"
+subtle = { version = "2.6", default-features = false }
+# Authenticated encryption for the secrets vault; ring is already in Cargo.lock (rustls).
+ring = "0.17.14"
+zeroize = "1.9.1"
+# Minisign verification of release archives: Ed25519 signatures, BLAKE2b-512 prehash, base64.
+ed25519-dalek = "2.2.0"
+blake2 = "0.10.6"
+base64 = "0.22.1"
+# Reading a verified release archive (`.tar.gz`): only the two binaries are taken out of it.
+flate2 = "1.1"
+tar = { version = "0.4.46", default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+withnav-harness = { path = "../withnav-harness", features = ["test-support"] }
+tempfile = "3"
+wiremock = "0.6"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

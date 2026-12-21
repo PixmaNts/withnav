@@ -274,7 +274,9 @@ impl PromptRun {
             Ok(ServerResult::GetPromptResult(result)) => result,
             Ok(_) => return Err("invalid MCP prompts/get result".into()),
             Err(RequestError::Interrupted) => return Err("the prompt was cancelled".into()),
-            Err(RequestError::Disconnected) => return Err("MCP server is disconnected".into()),
+            Err(RequestError::NotSent | RequestError::Disconnected) => {
+                return Err("MCP server is disconnected".into());
+            }
             Err(RequestError::Timeout) => return Err("MCP prompts/get timed out".into()),
             Err(RequestError::Rejected(_)) => {
                 return Err("MCP server rejected prompts/get".into());

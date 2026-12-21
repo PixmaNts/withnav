@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { followSession, type StreamSignal } from "../api/sse";
 import type { Envelope } from "../api/types";
+import { SessionClientContext, type SessionClient } from "./client";
 import { emptyView, reduceAll, type SessionView } from "./reducer";
 
 export type StreamStatus = "idle" | "connecting" | "live" | "reconnecting" | "ended" | "error";
@@ -17,12 +18,19 @@ export interface SessionStream {
  * Follows one session's events into a {@link SessionView}. Envelopes are
  * batched per animation frame: a fast stream of `llm.delta` would otherwise
  * render once per token. `once` is for a conversation known to be stopped:
- * its replay ends and is not retried.
+ * its replay ends and is not retried. The stream is opened by `client`, else
+ * by the SessionClient provided above.
  */
 export function useSessionStream(
   sessionId: string | null,
-   options: { once?: boolean; ready?: boolean; bypass?: boolean; bypassSeq?: number; onEnvelope?: (envelope: Envelope) => void } = {},
+   options: { client?: SessionClient; once?: boolean; ready?: boolean; bypass?: boolean; bypassSeq?: number; onEnvelope?: (envelope: Envelope) => void } = {},
 ): SessionStream {
+  const provided = useContext(SessionClientContext);
+  const client = options.client ?? provided;
+  // Read when a connection opens, not a dependency of it: a product that builds a new client
+  // object on a render (nav's, per workspace) must not reopen the stream and replay its events.
+  const clientRef = useRef(client);
+  clientRef.current = client;
   const [view, setView] = useState<SessionView>(emptyView);
   const [status, setStatus] = useState<StreamStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +44,7 @@ export function useSessionStream(
   const sessionRef = useRef(sessionId);
   const snapshot = useRef(options);
   snapshot.current = options;
-  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1 }), []);
+  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1, bypassNotices: clientRef.current?.bypass ?? true }), []);
   useEffect(() => {
     setView((current) => (options.bypassSeq ?? -1) >= current.bypassSeq ? { ...current, bypass: options.bypass === true, bypassSeq: options.bypassSeq ?? -1 } : current);
   }, [options.bypass, options.bypassSeq]);
@@ -63,7 +71,8 @@ export function useSessionStream(
   const ready = options.ready ?? true;
   const once = options.once ?? false;
   useEffect(() => {
-    if (!sessionId || !ready) return;
+    const opener = clientRef.current;
+    if (!sessionId || !ready || !opener) return;
     const abort = new AbortController();
     const cursor = viewRef.current.lastSeq;
     setStatus("connecting");
@@ -96,7 +105,8 @@ export function useSessionStream(
           break;
       }
     };
-    void followSession(sessionId, cursor, onSignal, abort.signal, { once });
+    const open = (lastSeq: number | null, signal: AbortSignal) => opener.events(sessionId, lastSeq, signal);
+    void followSession(open, cursor, onSignal, abort.signal, { once, onUnauthorized: () => opener.onUnauthorized() });
     return () => {
       abort.abort();
       if (frame.current !== null) cancelAnimationFrame(frame.current);

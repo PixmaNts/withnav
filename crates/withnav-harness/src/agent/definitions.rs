@@ -213,6 +213,22 @@ pub struct AgentDefinition {
 }
 
 impl AgentDefinition {
+    /// The text of an agent file named `<id>.md`, parsed as the loader parses one: a YAML header
+    /// (`description`, `mode`, `model`, `tools`, `access`, any other key kept in `extra`) and
+    /// the body as the prompt. For a host that keeps agent files in a folder of its own.
+    pub fn from_file_text(id: &str, text: &str, source: AgentSource) -> Result<Self, String> {
+        parse(AgentId::parse(id)?, text, source)
+    }
+
+    /// The keys an agent file's header writes, as written: lets a host tell a field the file
+    /// states from the default the parser fills in (`mode` is `all` when absent).
+    pub fn header_keys(text: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        let (yaml, _) = frontmatter::split(text)?;
+        let header: BTreeMap<String, serde_json::Value> =
+            serde_saphyr::from_str(yaml).map_err(|e| format!("invalid YAML header: {e}"))?;
+        Ok(header.into_keys().collect())
+    }
+
     /// Cartographe's write exception is confined to Mermaid chart files.
     /// Checked before the permission decision and again at dispatch: an approval must not broaden it.
     pub fn validate_write_scope(

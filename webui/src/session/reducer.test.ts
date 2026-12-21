@@ -335,3 +335,19 @@ describe("transcript projection", () => {
     expect(epochAfter(first, first)).toBe(1);
   });
 });
+
+describe("bypass notices", () => {
+  const reopened = () => env("session.bypass", { enabled: false, by: "system:resume" });
+
+  it("says a reopened session's bypass is off where the server has a bypass", () => {
+    const view = reduce(emptyView(), reopened());
+    expect(view.items.map((i) => (i.kind === "notice" ? i.text : i.kind))).toEqual(["Bypass off: the session was reopened"]);
+  });
+
+  it("says nothing of bypass where the server has none, and still tracks the mode", () => {
+    const view = reduce({ ...emptyView(), bypassNotices: false }, reopened());
+    expect(view.items).toEqual([]);
+    expect(view.bypass).toBe(false);
+    expect(view.bypassSeq).toBeGreaterThanOrEqual(0);
+  });
+});

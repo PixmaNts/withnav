@@ -1,0 +1,667 @@
+//! The owner's web host on the engine: the embedded web app and the `/api/v1/` routes.
+//!
+//! Every route belongs to one class, and the router is built from [`ROUTES`] alone, so a route
+//! without a class is not mounted and answers `404 not_found` like any unknown path:
+//!
+//! - **Public**: no credential, a request budget per client address.
+//! - **Read**: the paired browser cookie or the service's bearer token; `GET` only.
+//! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
+//!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
+//!   (`403 origin`), a missing `Origin` included.
+//! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
+//!   request budget per client address; served only on a loopback listener without a public
+//!   origin ([`events`]).
+//!
+//! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
+
+mod admin;
+mod auto_tasks;
+mod browser;
+mod conversations;
+mod events;
+mod handlers;
+mod limit;
+mod mail_intake;
+mod missions;
+mod page;
+mod pause;
+mod persona_definition;
+mod persona_memory;
+mod problem;
+mod rollback;
+mod serve;
+mod settings;
+mod simulation;
+mod timers;
+mod update;
+
+pub use conversations::Conversations;
+pub use serve::serve;
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use assistant_engine::Engine;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{MethodRouter, delete, get, patch, post, put};
+use axum::{Router, middleware::from_fn_with_state};
+
+use crate::auth;
+
+/// The credential a route accepts and the checks it adds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Class {
+    Public,
+    Read,
+    Owner,
+    Source,
+}
+
+/// One mounted route: method, axum path and class.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub class: Class,
+}
+
+const fn route(method: &'static str, path: &'static str, class: Class) -> Route {
+    Route {
+        method,
+        path,
+        class,
+    }
+}
+
+const CONVERSATIONS: &str = "/api/v1/personas/{persona}/conversations";
+const CONVERSATION: &str = "/api/v1/personas/{persona}/conversations/{id}";
+const MESSAGES: &str = "/api/v1/personas/{persona}/conversations/{id}/messages";
+const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
+const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
+const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
+const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
+const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
+const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
+const WORKFLOW_TOOLS: &str = "/api/v1/personas/{persona}/workflow-tools";
+const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
+const MEMORY: &str = "/api/v1/personas/{persona}/memory";
+const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
+const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
+const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
+const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
+const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
+const ADMIN: &str = "/api/v1/admin";
+const ADMIN_CATALOGUE: &str = "/api/v1/admin/catalogue";
+const ADMIN_ASSIGNMENTS: &str = "/api/v1/admin/assignments";
+const ADMIN_KEY: &str = "/api/v1/admin/providers/{id}/key";
+const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
+const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
+const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
+const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
+const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
+const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
+const ADMIN_REPLACE_PREVIEW: &str = "/api/v1/admin/models/{alias}/replace-preview";
+const ADMIN_REPLACE: &str = "/api/v1/admin/models/{alias}/replace";
+const ADMIN_REPLACE_UNDO: &str = "/api/v1/admin/models/replace/{token}/undo";
+const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
+const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
+const ADMIN_UPDATE: &str = "/api/v1/admin/update";
+const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
+const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
+const AUTO_TASKS: &str = "/api/v1/auto-tasks";
+const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
+const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
+
+/// Every route the host mounts. Nothing else is reachable.
+pub const ROUTES: &[Route] = &[
+    route("GET", "/", Class::Public),
+    route("GET", "/assets/{*path}", Class::Public),
+    route("GET", "/api/v1/health", Class::Public),
+    route("GET", "/api/v1/health/detail", Class::Read),
+    route("POST", "/api/v1/pair/exchange", Class::Public),
+    route("GET", "/api/v1/session", Class::Read),
+    route("POST", "/api/v1/logout", Class::Owner),
+    route("GET", "/api/v1/tasks", Class::Read),
+    route("POST", "/api/v1/tasks", Class::Owner),
+    route("GET", "/api/v1/tasks/{id}", Class::Read),
+    route("GET", AUTO_TASKS, Class::Read),
+    route("PATCH", "/api/v1/tasks/{id}", Class::Owner),
+    route("POST", "/api/v1/tasks/{id}/done", Class::Owner),
+    route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
+    route("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
+    route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/cards", Class::Read),
+    route("GET", "/api/v1/cards/{id}", Class::Read),
+    route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
+    route("POST", CARD_PREVIEW, Class::Owner),
+    route("POST", CARD_TEST_CASES, Class::Owner),
+    route("POST", "/api/v1/demo/invoices", Class::Owner),
+    route("GET", "/api/v1/timers", Class::Read),
+    route("POST", "/api/v1/timers", Class::Owner),
+    route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
+    route("GET", "/api/v1/notices", Class::Read),
+    route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
+    route("GET", "/api/v1/mail/intake", Class::Owner),
+    route("GET", "/api/v1/mail/quarantine", Class::Owner),
+    route(
+        "POST",
+        "/api/v1/mail/quarantine/{ref}/dismiss",
+        Class::Owner,
+    ),
+    route("GET", "/api/v1/missions", Class::Read),
+    route("POST", "/api/v1/missions", Class::Owner),
+    route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/workflows", Class::Read),
+    route("GET", "/api/v1/workflows/{id}", Class::Read),
+    route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
+    route("GET", WORKFLOW_PAUSE, Class::Owner),
+    route("POST", WORKFLOW_PAUSE, Class::Owner),
+    route("POST", WORKFLOW_RESUME, Class::Owner),
+    route("GET", WORKFLOW_VERSIONS, Class::Read),
+    route("GET", ADMIN, Class::Read),
+    route("POST", ADMIN_CATALOGUE, Class::Owner),
+    route("POST", ADMIN_ASSIGNMENTS, Class::Owner),
+    route("POST", ADMIN_KEY, Class::Owner),
+    route("POST", ADMIN_KEY_CLEAR, Class::Owner),
+    route("GET", ADMIN_SECRETS, Class::Owner),
+    route("PUT", ADMIN_SECRET, Class::Owner),
+    route("DELETE", ADMIN_SECRET, Class::Owner),
+    route("GET", ADMIN_SETTINGS, Class::Owner),
+    route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_DISCOVER, Class::Owner),
+    route("GET", ADMIN_PRESETS, Class::Owner),
+    route("POST", ADMIN_SUGGESTION, Class::Owner),
+    route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
+    route("POST", ADMIN_REPLACE, Class::Owner),
+    route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
+    route("POST", ADMIN_TEST, Class::Owner),
+    route("GET", ADMIN_USAGE, Class::Read),
+    route("GET", ADMIN_UPDATE, Class::Owner),
+    route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
+    route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
+    route("POST", WORKFLOW_ROLLBACK, Class::Owner),
+    route("GET", "/api/v1/runs", Class::Read),
+    route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("POST", "/api/v1/events", Class::Source),
+    route("GET", "/api/v1/sources", Class::Read),
+    route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/sources/webhook", Class::Read),
+    route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
+    route("GET", "/api/v1/personas", Class::Read),
+    route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+    route("GET", WORKFLOW_TOOLS, Class::Owner),
+    route("GET", "/api/v1/personas/{persona}/models", Class::Read),
+    route("GET", DEFINITION, Class::Owner),
+    route("PUT", DEFINITION, Class::Owner),
+    route("GET", MEMORY, Class::Owner),
+    route("POST", MEMORY, Class::Owner),
+    route("DELETE", FACT, Class::Owner),
+    route("GET", CONVERSATIONS, Class::Read),
+    route("POST", CONVERSATIONS, Class::Owner),
+    route("GET", CONVERSATION, Class::Read),
+    route("DELETE", CONVERSATION, Class::Owner),
+    route("POST", MESSAGES, Class::Owner),
+    route("POST", STOP, Class::Owner),
+    route("POST", MODEL, Class::Owner),
+    route("POST", PERMISSION, Class::Owner),
+    route("GET", EVENTS, Class::Read),
+    route("GET", SKILLS, Class::Read),
+    route("GET", CONTEXT, Class::Read),
+];
+
+/// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
+pub const PUBLIC_BUDGET: u32 = 120;
+pub const PUBLIC_WINDOW: Duration = Duration::from_secs(60);
+
+/// Where the host listens and the origin browsers reach it at.
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    pub listen: SocketAddr,
+    /// The public origin behind a trusted HTTPS proxy (`https://assistant.example`). Without
+    /// it, the allowed origin is derived from the listen address.
+    pub public_origin: Option<String>,
+}
+
+impl HostConfig {
+    /// The origins a browser mutation may come from: the public origin alone when set, else
+    /// `http://<listen>`, plus `http://localhost:<port>` for a loopback address.
+    pub fn allowed_origins(&self) -> Vec<String> {
+        if let Some(origin) = &self.public_origin {
+            return vec![origin.trim_end_matches('/').to_owned()];
+        }
+        let mut origins = vec![format!("http://{}", self.listen)];
+        if self.listen.ip().is_loopback() {
+            origins.push(format!("http://localhost:{}", self.listen.port()));
+        }
+        origins
+    }
+
+    /// Session cookies carry `Secure` when browsers reach the host over HTTPS.
+    pub fn secure_cookies(&self) -> bool {
+        self.public_origin
+            .as_deref()
+            .is_some_and(|origin| origin.starts_with("https://"))
+    }
+}
+
+/// What every route shares.
+#[derive(Clone)]
+pub struct HostState {
+    engine: Engine,
+    browser_db: PathBuf,
+    /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
+    /// live there.
+    config_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    token: Arc<str>,
+    origins: Arc<[String]>,
+    secure_cookies: bool,
+    public_limit: Arc<limit::RateLimit>,
+    /// The owner's conversations with the personas; `None` answers their routes
+    /// `503 conversations_unavailable`.
+    conversations: Option<Conversations>,
+    /// Only attempts claimed by this router via the owner's start route.
+    owner_turns: handlers::OwnerTurns,
+    /// The automatic-task loop's running turns, so a stopping host stops them before its
+    /// personas close and leaves their tasks for the next start's recovery.
+    auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// The inbound mail intake `serve` runs, when configured.
+    mail_intake: Option<crate::mail_intake::IntakeInfo>,
+    /// Serialises settings writes so two saves cannot both read one revision.
+    settings_lock: Arc<tokio::sync::Mutex<()>>,
+    /// At most one offline preview runs at a time per host, bounding the private copy's memory.
+    previews: Arc<tokio::sync::Semaphore>,
+    /// `POST /api/v1/events` is served: a loopback listener and no public origin.
+    events_eligible: bool,
+    /// The webhook source's request budget per client address, apart from the public routes'.
+    events_limit: Arc<limit::RateLimit>,
+    /// Administration › Mises à jour: the channel, the release offered and the install.
+    updates: Arc<crate::update::check::Updater>,
+}
+
+impl HostState {
+    /// `token` is the read-only bearer; it must hold at least 32 visible ASCII characters.
+    pub fn new(
+        engine: Engine,
+        browser_db: PathBuf,
+        token: String,
+        config: &HostConfig,
+    ) -> Result<Self, &'static str> {
+        auth::validate_token(&token)?;
+        if let Some(origin) = &config.public_origin
+            && !(origin.starts_with("https://") || origin.starts_with("http://"))
+        {
+            return Err("the public origin must start with https:// or http://");
+        }
+        Ok(Self {
+            engine,
+            browser_db,
+            config_dir: None,
+            data_dir: None,
+            token: token.into(),
+            origins: config.allowed_origins().into(),
+            secure_cookies: config.secure_cookies(),
+            public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            conversations: None,
+            owner_turns: Default::default(),
+            auto_turns: Default::default(),
+            mail_intake: None,
+            settings_lock: Arc::new(tokio::sync::Mutex::new(())),
+            previews: Arc::new(tokio::sync::Semaphore::new(1)),
+            events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
+            events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            updates: Arc::new(crate::update::check::Updater::unconfigured()),
+        })
+    }
+
+    /// Serve Administration › Mises à jour from `updates`.
+    pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
+        self.updates = updates;
+        self
+    }
+
+    /// Serve the owner's persona conversations from `conversations`.
+    pub fn with_conversations(mut self, conversations: Conversations) -> Self {
+        self.conversations = Some(conversations);
+        self
+    }
+
+    /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
+    pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
+        self.mail_intake = Some(info);
+        self
+    }
+
+    /// The assistant's real directories, for diagnostics that read `config/` and `data/`, and for
+    /// the owner's named secrets kept in `config_dir`, served under `/api/v1/admin/secrets`.
+    pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
+        self.config_dir = Some(dirs.config_dir.clone());
+        self.data_dir = Some(dirs.data_dir.clone());
+        self
+    }
+
+    /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
+    pub fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
+        self.config_dir = Some(config_dir);
+        self
+    }
+
+    /// Replace the public request budget (tests).
+    pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
+        self.public_limit = Arc::new(limit::RateLimit::new(budget, window));
+        self.events_limit = Arc::new(limit::RateLimit::new(budget, window));
+        self
+    }
+}
+
+/// How a request on a Read or Owner route authenticated.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Caller {
+    Bearer,
+    Cookie { expires_at: i64 },
+}
+
+fn handler(route: &Route) -> MethodRouter<HostState> {
+    match (route.method, route.path) {
+        ("GET", "/") => get(page::page),
+        ("GET", "/assets/{*path}") => get(page::asset),
+        ("GET", "/api/v1/health") => get(handlers::health),
+        ("GET", "/api/v1/health/detail") => get(handlers::health_detail),
+        ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
+        ("GET", "/api/v1/session") => get(handlers::session),
+        ("POST", "/api/v1/logout") => post(handlers::logout),
+        ("GET", "/api/v1/tasks") => get(handlers::tasks),
+        ("POST", "/api/v1/tasks") => post(handlers::create_task),
+        ("GET", "/api/v1/tasks/{id}") => get(handlers::task),
+        ("GET", AUTO_TASKS) => get(auto_tasks::status),
+        ("PATCH", "/api/v1/tasks/{id}") => patch(handlers::edit_task),
+        ("POST", "/api/v1/tasks/{id}/done") => post(handlers::finish_task),
+        ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),
+        ("POST", "/api/v1/tasks/{id}/relaunch") => post(handlers::relaunch_task),
+        ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
+        ("GET", "/api/v1/cards") => get(handlers::cards),
+        ("GET", "/api/v1/cards/{id}") => get(handlers::card),
+        ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
+        ("POST", CARD_PREVIEW) => post(simulation::preview),
+        ("POST", CARD_TEST_CASES) => post(simulation::test_cases),
+        ("POST", "/api/v1/demo/invoices") => post(handlers::submit_demo_invoice),
+        ("GET", "/api/v1/timers") => get(timers::list),
+        ("POST", "/api/v1/timers") => post(timers::create),
+        ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
+        ("GET", "/api/v1/notices") => get(timers::notices),
+        ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
+        ("GET", "/api/v1/mail/intake") => get(mail_intake::status),
+        ("GET", "/api/v1/mail/quarantine") => get(mail_intake::quarantine),
+        ("POST", "/api/v1/mail/quarantine/{ref}/dismiss") => post(mail_intake::dismiss),
+        ("GET", "/api/v1/missions") => get(missions::list),
+        ("POST", "/api/v1/missions") => post(missions::create),
+        ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
+        ("GET", "/api/v1/workflows") => get(handlers::workflows),
+        ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
+        ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
+        ("GET", WORKFLOW_PAUSE) => get(pause::preview),
+        ("POST", WORKFLOW_PAUSE) => post(pause::pause),
+        ("POST", WORKFLOW_RESUME) => post(pause::resume),
+        ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
+        ("GET", ADMIN) => get(admin::state),
+        ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),
+        ("POST", ADMIN_ASSIGNMENTS) => post(admin::write_assignments),
+        ("POST", ADMIN_KEY) => post(admin::store_key),
+        ("POST", ADMIN_KEY_CLEAR) => post(admin::clear_key),
+        ("GET", ADMIN_SECRETS) => get(admin::list_secrets),
+        ("PUT", ADMIN_SECRET) => put(admin::put_secret),
+        ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
+        ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_DISCOVER) => get(admin::discover),
+        ("GET", ADMIN_PRESETS) => get(admin::presets),
+        ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),
+        ("POST", ADMIN_REPLACE_PREVIEW) => post(admin::replace_preview),
+        ("POST", ADMIN_REPLACE) => post(admin::replace),
+        ("POST", ADMIN_REPLACE_UNDO) => post(admin::replace_undo),
+        ("POST", ADMIN_TEST) => post(admin::test),
+        ("GET", ADMIN_USAGE) => get(admin::usage),
+        ("GET", ADMIN_UPDATE) => get(update::view),
+        ("POST", ADMIN_UPDATE_INSTALL) => post(update::install),
+        ("GET", ADMIN_UPDATE_STATUS) => get(update::status),
+        ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
+        ("GET", "/api/v1/runs") => get(handlers::runs),
+        ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("POST", "/api/v1/events") => post(events::submit),
+        ("GET", "/api/v1/sources") => get(events::sources),
+        ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),
+        ("GET", "/api/v1/sources/webhook") => get(events::status),
+        ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
+        ("GET", "/api/v1/personas") => get(conversations::personas),
+        ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
+        ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),
+        ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
+        ("GET", DEFINITION) => get(persona_definition::get),
+        ("PUT", DEFINITION) => put(persona_definition::put),
+        ("GET", MEMORY) => get(persona_memory::list),
+        ("POST", MEMORY) => post(persona_memory::add),
+        ("DELETE", FACT) => delete(persona_memory::remove),
+        ("GET", CONVERSATIONS) => get(conversations::list),
+        ("POST", CONVERSATIONS) => post(conversations::create),
+        ("GET", CONVERSATION) => get(conversations::get),
+        ("DELETE", CONVERSATION) => delete(conversations::delete),
+        ("POST", MESSAGES) => post(conversations::send),
+        ("POST", STOP) => post(conversations::stop),
+        ("POST", MODEL) => post(conversations::select_model),
+        ("POST", PERMISSION) => post(conversations::answer_permission),
+        ("GET", EVENTS) => get(conversations::events),
+        ("GET", SKILLS) => get(conversations::skills),
+        ("GET", CONTEXT) => get(conversations::context),
+        (method, path) => panic!("route {method} {path} has no handler"),
+    }
+}
+
+/// The host's router, built from [`ROUTES`].
+pub fn router(state: HostState) -> Router {
+    // One method router per path, so a path declared for two methods (a conversation's GET and
+    // DELETE) carries both, each behind its own class.
+    let mut paths: Vec<(&'static str, MethodRouter<HostState>, Vec<Method>)> = Vec::new();
+    for route in ROUTES {
+        let handler = handler(route);
+        let guarded = match route.class {
+            Class::Public => handler.route_layer(from_fn_with_state(state.clone(), public)),
+            Class::Read => handler.route_layer(from_fn_with_state(state.clone(), read)),
+            Class::Owner => handler.route_layer(from_fn_with_state(state.clone(), owner)),
+            Class::Source => handler.route_layer(from_fn_with_state(state.clone(), source)),
+        };
+        let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
+        match paths.iter_mut().find(|(path, ..)| *path == route.path) {
+            Some((_, methods, declared_methods)) => {
+                *methods = std::mem::take(methods).merge(guarded);
+                declared_methods.push(declared);
+            }
+            None => paths.push((route.path, guarded, vec![declared])),
+        }
+    }
+    let mut router = Router::new();
+    for (path, methods, declared) in paths {
+        // Outermost, so it runs before the class's checks: axum answers HEAD with the GET
+        // handler, which would make HEAD a mounted method the route table never declared.
+        let declared: Arc<[Method]> = declared.into();
+        router = router.route(
+            path,
+            methods.layer(from_fn_with_state(declared, declared_method)),
+        );
+    }
+    router
+        .fallback(|| async { problem::not_found() })
+        // A mounted path with another method is an unclassified route too.
+        .method_not_allowed_fallback(|| async { problem::not_found() })
+        .layer(middleware::from_fn(no_store_api))
+        .with_state(state)
+}
+
+/// Any method other than the route's declared one is an unclassified route: `404 not_found`.
+async fn declared_method(
+    State(declared): State<Arc<[Method]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if declared.contains(request.method()) {
+        next.run(request).await
+    } else {
+        problem::not_found()
+    }
+}
+
+/// Every `/api/` answer is private to its caller and never cached.
+async fn no_store_api(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    if api {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+fn client(request: &Request) -> Option<IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip())
+}
+
+async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
+    match state.public_limit.admit(client(&request), Instant::now()) {
+        Ok(()) => next.run(request).await,
+        Err(retry_after) => problem::rate_limited(retry_after),
+    }
+}
+
+/// The webhook source's budget; its credential is the handler's to check, against the engine.
+async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
+    match state.events_limit.admit(client(&request), Instant::now()) {
+        Ok(()) => next.run(request).await,
+        Err(retry_after) => problem::rate_limited(retry_after),
+    }
+}
+
+/// Why a request carries no usable credential.
+enum Refusal {
+    Unauthenticated,
+    /// browser.db could not be read.
+    Internal,
+}
+
+impl Refusal {
+    fn response(self) -> Response {
+        match self {
+            Self::Unauthenticated => problem::unauthenticated(),
+            Self::Internal => problem::internal(),
+        }
+    }
+}
+
+/// The caller's credential: a bearer if one is presented (valid or not), else the cookie.
+async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, Refusal> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return if auth::authorized(headers, &state.token) {
+            Ok(Caller::Bearer)
+        } else {
+            Err(Refusal::Unauthenticated)
+        };
+    }
+    let Some(secret) = auth::session_cookie(headers) else {
+        return Err(Refusal::Unauthenticated);
+    };
+    let secret = secret.to_owned();
+    match browser::browser_operation(state.browser_db.clone(), move |store| {
+        store.session_expiry(&secret, handlers::now_ms())
+    })
+    .await
+    {
+        Ok(Some(expires_at)) => Ok(Caller::Cookie { expires_at }),
+        Ok(None) => Err(Refusal::Unauthenticated),
+        Err(_) => Err(Refusal::Internal),
+    }
+}
+
+async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    match authenticate(&state, request.headers()).await {
+        Ok(caller) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    let caller = match authenticate(&state, request.headers()).await {
+        Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
+        Ok(caller) => caller,
+        Err(refusal) => return refusal.response(),
+    };
+    if request.method() != Method::GET {
+        let headers = request.headers();
+        if headers
+            .get("x-assistant-request")
+            .is_none_or(|value| value != "1")
+        {
+            return problem::forbidden("csrf");
+        }
+        if !origin_allowed(headers, &state.origins) {
+            return problem::forbidden("origin");
+        }
+    }
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+/// Exactly one `Origin` header, equal to an allowed origin.
+fn origin_allowed(headers: &HeaderMap, origins: &[String]) -> bool {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    match (values.next(), values.next()) {
+        (Some(origin), None) => origin
+            .to_str()
+            .is_ok_and(|origin| origins.iter().any(|allowed| allowed == origin)),
+        _ => false,
+    }
+}
+
+/// A foreign `Origin` on a public mutation; a request without one (a script) passes.
+fn foreign_origin(headers: &HeaderMap, origins: &[String]) -> bool {
+    headers.contains_key(header::ORIGIN) && !origin_allowed(headers, origins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_origins_follow_the_listen_address_or_the_public_origin() {
+        let local = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        assert_eq!(
+            local.allowed_origins(),
+            ["http://127.0.0.1:8711", "http://localhost:8711"]
+        );
+        assert!(!local.secure_cookies());
+        let lan = HostConfig {
+            listen: "192.168.1.4:9000".parse().unwrap(),
+            public_origin: None,
+        };
+        assert_eq!(lan.allowed_origins(), ["http://192.168.1.4:9000"]);
+        let proxied = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: Some("https://assistant.example/".into()),
+        };
+        assert_eq!(proxied.allowed_origins(), ["https://assistant.example"]);
+        assert!(proxied.secure_cookies());
+    }
+}

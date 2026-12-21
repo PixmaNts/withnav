@@ -1,0 +1,21 @@
+[package]
+name = "assistant-poc-model"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "PROTOTYPE: OpenAI-compatible chat client, JSON extraction helpers and morning digest prompt for assistant-poc"
+
+[features]
+# A loopback fake chat endpoint for other crates' tests; never enabled in a build.
+test-support = ["dep:axum", "dep:tokio"]
+
+[dependencies]
+reqwest = { workspace = true, features = ["rustls", "json"] }
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting"] }
+axum = { version = "0.8.9", optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
+
+[dev-dependencies]
+axum = "0.8.9"
+tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }

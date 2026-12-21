@@ -1,5 +1,3 @@
-import { api } from "../api/client";
-
 /** Files already stored, by session: the Composer keeps a failed message's files for the retry. */
 const uploaded = new WeakMap<File, { session: string; id: string }>();
 
@@ -17,7 +15,7 @@ export const UPLOAD_CONCURRENCY = 3;
 export async function uploadImages(
   sessionId: string,
   files: File[],
-  upload: (sessionId: string, file: File) => Promise<{ attachment_id: string }> = api.upload,
+  upload: (sessionId: string, file: File) => Promise<{ attachment_id: string }>,
   limit = UPLOAD_CONCURRENCY,
 ): Promise<string[]> {
   const ids = new Map<File, string>();

@@ -1,0 +1,71 @@
+//! The personal assistant: a second product on the WithNav session harness, with its own
+//! executable, directories and session composition, and no editor.
+//!
+//! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
+//! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
+//!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
+//! - [`demo_home`]: demonstration data for a home made for it.
+//! - [`backup`]: a consistent, private copy of a home, with its manifest.
+//! - [`restore`]: restore a backup into a fresh home after verifying every file.
+//! - [`service`]: write the systemd user unit and private env template.
+//! - [`health`]: engine counts, schema and quick check for the owner and the CLI.
+//! - [`update`]: the build's release identity and release signature verification.
+//! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
+//! - [`host`]: the session service started over both, answering the owner or analysing an
+//!   external observation.
+//! - [`persona_host`], [`persona_mcp`], [`personas`]: the Coordinator, Budget, Ops and Shopper,
+//!   each in its own session service; [`engine_tools`]: the Coordinator's reads of the engine
+//!   and its task creation; [`grants`]: the tool gate that checks each of their actions against
+//!   the persona's grants.
+//! - [`mail`], [`mailbox`]: the read-only mail connectors (Thunderbird over MCP, a fixture
+//!   folder).
+
+pub mod admin;
+pub mod assets;
+pub mod auth;
+pub mod backup;
+pub mod credentials;
+pub mod decision_flows;
+pub(crate) mod decision_models;
+pub mod delegation;
+pub mod demo_home;
+pub mod dirs;
+pub mod engine_tools;
+pub mod grants;
+pub mod health;
+pub mod host;
+pub mod introspection;
+pub mod mail;
+pub mod mail_filter;
+pub mod mail_intake;
+pub mod mailbox;
+pub mod memory_tool;
+pub mod mission_tools;
+pub mod missions;
+pub mod n1;
+pub mod note_runs;
+pub mod pairing;
+pub(crate) mod persona_agents;
+pub mod persona_editor;
+pub mod persona_host;
+pub mod persona_mcp;
+pub mod persona_memory;
+pub(crate) mod persona_tools;
+pub mod personas;
+pub mod profile;
+pub mod restore;
+pub mod secrets;
+pub mod service;
+pub mod settings;
+pub(crate) mod source_fetch;
+pub(crate) mod source_run;
+pub(crate) mod source_schedule;
+pub mod telegram;
+pub mod update;
+pub mod vault;
+pub mod web;
+pub mod webhook;
+pub mod workflow_tools;
+
+pub use dirs::AssistantDirs;
+pub use host::{Assistant, HostError, ObservationKind, Reply};

@@ -47,3 +47,12 @@ export function windowSize(n: number | null | undefined): string {
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** A key hint for the platform: `⌘K` on macOS, `Ctrl K` elsewhere. */
 export const modKey = (key: string) => (isMac ? `⌘${key}` : `Ctrl ${key}`);
+
+/** `just now`, `2 min ago`, `3 h ago`, `4 d ago`. */
+export function ago(then: number, now = Date.now()): string {
+  const seconds = Math.max(0, Math.round((now - then) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86_400)} d ago`;
+}

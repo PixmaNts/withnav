@@ -211,6 +211,32 @@ impl AgentActor {
         self.tool_allowed_for_role(name, self.role.as_deref())
     }
 
+    /// The host gate's refusal of `call` at `point`, for this session and its current agent;
+    /// `None` when it may go on, and always `None` without a gate. The reason is the host's
+    /// text, so the session's secrets are hidden in it before it reaches an event, the
+    /// transcript, a decision row or a log.
+    pub(crate) fn gate_refusal(
+        &self,
+        point: super::host::GatePoint,
+        call: &crate::provider::ToolCall,
+        target: Option<&std::path::Path>,
+    ) -> Option<String> {
+        self.host.gate.as_ref()?;
+        let mut message = self.host.refusal(&super::host::GateQuery {
+            session: &self.permission_session,
+            agent: self.role.as_ref().map(|role| role.id.as_str()),
+            point,
+            call_id: Some(&call.id),
+            tool: &call.name,
+            args: &call.args,
+            target,
+        })?;
+        if let Some(secrets) = &self.tool_context.secrets {
+            secrets.redact_in_place(&mut message);
+        }
+        Some(message)
+    }
+
     /// Destination-role projection for switch preparation, without mutation.
     pub fn tool_allowed_for_role(&self, name: &str, role: Option<&AgentDefinition>) -> bool {
         self.registry.get(name).is_some()
@@ -237,6 +263,22 @@ impl AgentActor {
             })
     }
 
+    /// Whether `name` is offered to the model as `role`: installed and allowed for the role,
+    /// and not refused at the host gate's offer point. A hidden tool still reaches the
+    /// call-time gate when a model calls it directly, where the same rule refuses it.
+    pub fn tool_offered_for_role(&self, name: &str, role: Option<&AgentDefinition>) -> bool {
+        self.tool_allowed_for_role(name, role)
+            && self.host.offers(&super::host::GateQuery {
+                session: &self.permission_session,
+                agent: role.map(|role| role.id.as_str()),
+                point: super::host::GatePoint::Offer,
+                call_id: None,
+                tool: name,
+                args: &serde_json::Value::Null,
+                target: None,
+            })
+    }
+
     /// Read-only follows the known child access exclusions, including session
     /// control and the navigator's intent writer. Unknown installed tools keep
     /// their declared policy; they are not guessed to be mutations by name.
@@ -249,7 +291,7 @@ impl AgentActor {
         role: Option<&AgentDefinition>,
     ) -> Vec<crate::provider::openai::ToolDef> {
         self.registry
-            .schemas_filtered(|name| self.tool_allowed_for_role(name, role))
+            .schemas_filtered(|name| self.tool_offered_for_role(name, role))
     }
 
     pub fn effective_skills_catalog(&self) -> Option<&str> {
@@ -581,24 +623,27 @@ impl AgentActor {
     /// transcript is used (not the stored `agent.yield` event) because that
     /// event does not carry the tool call id, and a dangling `ask` needs its
     /// result whatever the events say.
-    pub fn restore_pending_ask(&mut self) {
+    ///
+    /// Returns whether a waiting question was settled with the host's refusal instead: the
+    /// transcript then changed, and the caller stores it.
+    pub fn restore_pending_ask(&mut self) -> bool {
         self.pending = None;
         let Some(last) = self
             .transcript
             .iter()
             .rposition(|m| matches!(m, ChatMessage::Assistant { .. }))
         else {
-            return;
+            return false;
         };
         let ChatMessage::Assistant { tool_calls, .. } = &self.transcript[last] else {
-            return;
+            return false;
         };
         let answered = |id: &str| {
             self.transcript[last + 1..]
                 .iter()
                 .any(|m| matches!(m, ChatMessage::Tool { tool_call_id, .. } if tool_call_id == id))
         };
-        self.pending = tool_calls
+        let Some(waiting) = tool_calls
             .iter()
             .rev()
             .find(|tc| {
@@ -607,9 +652,41 @@ impl AgentActor {
                     "ask" | crate::tools::secret::REQUEST_SECRET_TOOL
                 ) && !answered(&tc.id)
             })
-            .map(|tc| PendingInteraction::Ask {
-                tool_call_id: tc.id.clone(),
-            });
+            .cloned()
+        else {
+            return false;
+        };
+        // A host that gates every action is asked again: a question it refuses now is settled
+        // with that refusal under its own id and never waits for an answer.
+        if self.host.gate.is_some() {
+            let call = crate::provider::ToolCall {
+                id: waiting.id.clone(),
+                name: waiting.function.name.clone(),
+                args: serde_json::from_str(&waiting.function.arguments)
+                    .unwrap_or(serde_json::Value::Null),
+                args_valid: true,
+            };
+            let refusal = if self.tool_allowed(&call.name) {
+                self.gate_refusal(super::host::GatePoint::Yield, &call, None)
+            } else {
+                Some(format!(
+                    "tool '{}' is disabled by this session's policy",
+                    call.name
+                ))
+            };
+            if let Some(message) = refusal {
+                super::run_loop::append_tool_result(
+                    self,
+                    &call.id,
+                    &crate::tools::ToolResult::error("tool_error", message),
+                );
+                return true;
+            }
+        }
+        self.pending = Some(PendingInteraction::Ask {
+            tool_call_id: waiting.id,
+        });
+        false
     }
 
     /// Appends user text. It answers a pending `ask`; it never answers a

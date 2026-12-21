@@ -156,6 +156,10 @@ pub struct WaitingRequest {
     pub since: String,
     /// The parallel review's state; `None` when no review shows (off, shadow, not eligible).
     pub review_state: Option<crate::bus::event::PermissionReviewState>,
+    /// Whether the card offers "Always" (the request's reusable approval); not shown on the
+    /// waiting list.
+    #[serde(skip)]
+    pub reusable: bool,
 }
 
 /// The longest waiting-list summary, in characters.
@@ -284,6 +288,10 @@ pub struct RuntimeStatus {
     pub ended: CancellationToken,
     /// Why the runtime returned without a stop request; `None` after a stop.
     exit_cause: Mutex<Option<String>>,
+    /// The tool names the actor's next request offers its model, in request order: recorded
+    /// when the runtime starts and whenever its registry or agent changes. Informational: the
+    /// actor itself decides what runs.
+    offer: Mutex<Vec<String>>,
 }
 
 impl RuntimeStatus {
@@ -296,6 +304,36 @@ impl RuntimeStatus {
             tracing::warn!(%recorded, ignored = %id, "runtime status already belongs to another session");
         }
         recorded == id
+    }
+
+    /// Records what `actor`'s next request offers its model, from the same tool schemas the
+    /// request is built from.
+    pub(crate) fn record_offer(&self, actor: &AgentActor) {
+        self.install_offer(Self::offer_for(actor, actor.role.as_deref()));
+    }
+
+    /// The tool names `actor` offers its model when it runs as `role`. A switch computes its
+    /// destination's offer up front and installs it with [`Self::install_offer`] once the switch
+    /// is committed, so a reader never sees the tools of a role that did not become active.
+    pub(crate) fn offer_for(
+        actor: &AgentActor,
+        role: Option<&crate::agent::definitions::AgentDefinition>,
+    ) -> Vec<String> {
+        actor
+            .effective_tool_schemas_for_role(role)
+            .into_iter()
+            .map(|tool| tool.function.name)
+            .collect()
+    }
+
+    /// Replaces the recorded offer with `names`.
+    pub(crate) fn install_offer(&self, names: Vec<String>) {
+        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = names;
+    }
+
+    /// The tool names last recorded by [`Self::record_offer`].
+    pub fn offer(&self) -> Vec<String> {
+        self.offer.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Why the runtime returned on its own, once [`Self::ended`] fired.
@@ -924,6 +962,7 @@ impl RuntimeStatus {
             summary,
             since: crate::bus::event::now_rfc3339(),
             review_state: None,
+            reusable: request.reusable_approval,
         });
     }
 
@@ -1538,6 +1577,7 @@ pub fn spawn_with_completion(
     *status.goal.lock().unwrap_or_else(|e| e.into_inner()) = goal;
     actor.goal = status.goal.clone();
     actor.parent_captain = status.parent_captain.clone();
+    status.record_offer(&actor);
     tokio::spawn(runtime_loop(
         session_id,
         actor,
@@ -1682,7 +1722,7 @@ async fn runtime_loop(
             }
             _ = std::future::ready(()), if mcp_waiting.is_some() && !actor.has_pending() && !status.progress_parked() => {
                 if let Some(request) = mcp_waiting.take() {
-                    mcp_tools::apply(&mut actor, &sequencer, request);
+                    mcp_tools::apply(&mut actor, &status, &sequencer, request);
                 }
                 continue;
             }
@@ -1988,7 +2028,23 @@ async fn runtime_loop(
         let mut interrupted_for_input = false;
         let mut replacement = None;
         let mut outcome = {
-            let mut observe = |event: AgentEvent<'_>| turn.observe(event);
+            let gate = actor.host.gate.clone();
+            let session = gate.as_ref().map(|_| _session_id.to_string());
+            let mut observe = |event: AgentEvent<'_>| {
+                if let (
+                    Some(gate),
+                    Some(session),
+                    AgentEvent::PostCall {
+                        tool_call_id,
+                        result,
+                        ..
+                    },
+                ) = (&gate, &session, &event)
+                {
+                    gate.tool_finished(session, tool_call_id, result);
+                }
+                turn.observe(event);
+            };
             let turn_fut = async {
                 let first = match resume {
                     None => run_agent(&mut actor, &mut observe).await,
@@ -2684,6 +2740,9 @@ fn bounded(message: &str, cap: usize) -> String {
 /// Coarse typed error-code vocabulary for `turn.end{error}` payloads.
 fn error_code(err: &AgentError) -> String {
     match err {
+        AgentError::Provider(crate::provider::error::ProviderError::StreamLimitExceeded) => {
+            "provider_stream_limit".to_string()
+        }
         AgentError::Provider(_) => "provider".to_string(),
         AgentError::Tool(_) => "tool".to_string(),
         AgentError::Config(_) => "config".to_string(),
@@ -3957,9 +4016,18 @@ mod tests {
     }
 
     async fn harness_with_steps(server_url: String, max_steps: Option<usize>) -> Harness {
+        harness_with_gate(server_url, max_steps, None).await
+    }
+
+    async fn harness_with_gate(
+        server_url: String,
+        max_steps: Option<usize>,
+        gate: Option<Arc<dyn crate::agent::host::ToolGate>>,
+    ) -> Harness {
         let (inbox_tx, inbox) = ActorInbox::channel();
         let session_cancel = CancellationToken::new();
         let mut actor = make_actor(server_url, CancellationToken::new());
+        Arc::make_mut(&mut actor.host).gate = gate;
         // These runs are about the bus, not about permissions.
         allow_everything(&actor);
         if let Some(n) = max_steps {
@@ -4404,6 +4472,50 @@ mod tests {
     }
 
     // ---- (c) on_tool fires around each dispatch ----
+
+    #[tokio::test]
+    async fn host_gate_observes_each_tool_result_once() {
+        use crate::agent::host::{GateQuery, GateVerdict, ToolGate};
+        use crate::tools::{ToolResult, ToolStatus};
+
+        #[derive(Debug, Default)]
+        struct Gate(std::sync::Mutex<Vec<(String, String, ToolStatus)>>);
+        impl ToolGate for Gate {
+            fn check(&self, _: &GateQuery<'_>) -> GateVerdict {
+                GateVerdict::Run
+            }
+
+            fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((session.into(), call_id.into(), result.status));
+            }
+        }
+
+        // Given a host with a result observer and a scripted tool call.
+        let call = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+        let done = r#"{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}"#;
+        let server = spawn_mock(vec![
+            http_sse(&sse_body(&[call])),
+            http_sse(&sse_body(&[done])),
+        ])
+        .await;
+        let gate = Arc::new(Gate::default());
+        let mut h = harness_with_gate(server.url.clone(), None, Some(gate.clone())).await;
+
+        // When the turn completes.
+        h.send("run true");
+        drain_until(&mut h.live, |e| kind_of(e) == "turn.end").await;
+        let session = h.session_id.to_string();
+        h.take_actor().await;
+
+        // Then the observer has the session, provider call id and outcome exactly once.
+        assert_eq!(
+            *gate.0.lock().unwrap(),
+            vec![(session, "call_1".into(), ToolStatus::Ok)]
+        );
+    }
 
     #[tokio::test]
     async fn tool_events_bracket_each_dispatch_in_order() {

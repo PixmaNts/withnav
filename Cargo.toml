@@ -35,7 +35,7 @@ tracing = "0.1"
 name = "withnav"
 version.workspace = true
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 homepage = "https://withnav.dev"
 repository = "https://github.com/PixmaNts/withnav"
 description = "WithNav: a pair-programming assistant around a coding-agent core (reflex, instinct, metacognition, cognition)"
@@ -60,6 +60,7 @@ withnav-client-state = { path = "crates/withnav-client-state" }
 withnav-tui = { path = "crates/withnav-tui" }
 withnav-provider = { path = "crates/withnav-provider" }
 withnav-harness = { path = "crates/withnav-harness" }
+withnav-session-http = { path = "crates/withnav-session-http" }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",

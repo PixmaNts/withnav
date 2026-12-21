@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Derived from the illustrative JSON of the technical specification; normative only after owner review. Unsettled constructs are refused, not represented as accepted syntax.",
+  "title": "Provisional workflow definition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lang", "kind", "id", "persona", "mode", "sensitivity", "inputs", "subscribe", "limits", "outputs", "steps"],
+  "properties": {
+    "lang": { "const": 1 },
+    "kind": { "const": "workflow" },
+    "id": { "type": "string", "minLength": 1 },
+    "persona": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["parallel", "queued"] },
+    "sensitivity": { "const": "private" },
+    "inputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "callable": {
+      "$comment": "Optional callable tool contract: what a persona sees when searching for this workflow, its typed arguments (one closed object result schema), the personas allowed to execute it, and the separate subset pinned into their context. Pinning is a context choice and never a right; every pinned persona must also be allowed. Absent for event-only workflows, whose canonical bytes and hash stay unchanged.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "input", "allow"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "input": { "$ref": "#/$defs/resultSchema" },
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "pin": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "subscribe": { "type": "array", "items": { "$ref": "#/$defs/subscription" } },
+    "limits": { "$ref": "#/$defs/limits" },
+    "outputs": { "type": "object", "additionalProperties": { "$ref": "#/$defs/outputSchema" } },
+    "steps": { "$ref": "#/$defs/block" }
+  },
+  "$defs": {
+    "subscription": {
+      "$comment": "`at` is the one instant a `clock.once@1` subscription wakes the workflow at, written in RFC 3339 with `Z` or an explicit offset. `task_id` and `revision` name the one task, at the revision it has before the owner finishes it, a `kanban.owner_done@1` subscription wakes the workflow for. `source` and `generation` name the one provisioned webhook source, at the credential generation it has when the owner approves, a `webhook.wake@1` subscription is woken by. `expression`, `timezone` and `catch_up` give a `clock.cron@1` subscription its five-field cron expression, its time zone and what to do about occurrences missed while the host was off (`once` by default).",
+      "type": "object", "additionalProperties": false, "required": ["event"],
+      "properties": {
+        "event": { "type": "string", "minLength": 1 }, "at": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 }, "revision": { "type": "integer", "minimum": 0 },
+        "source": { "type": "string", "minLength": 1 }, "generation": { "type": "integer", "minimum": 1 },
+        "expression": { "type": "string", "minLength": 1 }, "timezone": { "type": "string", "minLength": 1 },
+        "catch_up": { "enum": ["once", "all", "skip"] }
+      }
+    },
+    "limits": {
+      "type": "object", "additionalProperties": false, "required": ["allowance_s"],
+      "properties": {
+        "allowance_s": { "type": "integer", "minimum": 1 },
+        "runs_per_day": { "type": "integer" }
+      }
+    },
+    "outputSchema": {
+      "$comment": "Only the primitive type subset shown in the illustrative example is admitted; field optionality and richer schemas remain unsettled.",
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": { "type": { "enum": ["boolean", "integer", "number", "string"] } }
+    },
+    "resultSchema": {
+      "$comment": "A tool or transform result field: a primitive, an array of fields, or an object with declared properties and optional required names. Closed: unknown keywords are refused. The validator bounds nesting to three containers (arrays or objects) and requires every required name to be a declared property.",
+      "oneOf": [
+        { "$ref": "#/$defs/primitiveResult" },
+        { "$ref": "#/$defs/arrayResult" },
+        { "$ref": "#/$defs/objectResult" }
+      ]
+    },
+    "primitiveResult": {
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": { "type": { "enum": ["boolean", "integer", "number", "string"] } }
+    },
+    "arrayResult": {
+      "type": "object", "additionalProperties": false, "required": ["type", "items"],
+      "properties": {
+        "type": { "const": "array" },
+        "items": { "$ref": "#/$defs/resultSchema" }
+      }
+    },
+    "objectResult": {
+      "type": "object", "additionalProperties": false, "required": ["type", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/resultSchema" } },
+        "required": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "block": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+    "step": {
+      "$comment": "Closed provisional registry: the unmodelled step shapes below are always refused; the illustrative shapes are not approval evidence until the runtime executor registry and validator are integrated.",
+      "oneOf": [
+        { "$ref": "#/$defs/conditionStep" },
+        { "$ref": "#/$defs/loopStep" },
+        { "$ref": "#/$defs/transformStep" },
+        { "$ref": "#/$defs/decideStep" },
+        { "$ref": "#/$defs/llmStep" },
+        { "$ref": "#/$defs/agentStep" },
+        { "$ref": "#/$defs/toolStep" },
+        { "$ref": "#/$defs/callWorkflowStep" },
+        { "$ref": "#/$defs/taskStep" },
+        { "$ref": "#/$defs/scheduleStep" },
+        { "$ref": "#/$defs/askStep" },
+        { "$ref": "#/$defs/findTasksStep" },
+        { "$ref": "#/$defs/seenStep" },
+        { "$ref": "#/$defs/outputStep" }
+      ]
+    },
+    "conditionStep": {
+      "$comment": "Condition and branch: `if` is an N0 condition, `then` runs when it is true, `else` when it is false (empty for nothing), then the run goes on after the step. Both arms are written so the canonical form has one spelling.",
+      "type": "object", "additionalProperties": false, "required": ["id", "if", "then", "else"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "if": { "type": "string", "minLength": 1 },
+        "then": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+        "else": { "$ref": "#/$defs/block" }
+      }
+    },
+    "loopStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "loop"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "loop": {
+          "type": "object", "additionalProperties": false, "required": ["over", "max", "as", "do"],
+          "properties": {
+            "over": { "type": "string", "minLength": 1 },
+            "max": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "as": { "type": "string", "minLength": 1 },
+            "do": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
+          }
+        }
+      }
+    },
+    "transformStep": {
+      "$comment": "One N1 transform run in a supervised Monty worker: `program` is the sandboxed code whose final expression is the result (assistant-core never parses it; the worker does, at execution), `arguments` projects the N0 values bound to the worker's `source` (evaluated by the engine, dates and datetimes as ISO-8601 text), `result` declares the closed set of primitive, array or object fields (nested at most three containers) later steps read, and `limits` bounds the run. The ceilings are enforced by the validator, which names the offending field; a limit below 1 is refused here.",
+      "type": "object", "additionalProperties": false, "required": ["id", "transform"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "transform": {
+          "type": "object", "additionalProperties": false, "required": ["program", "arguments", "result"],
+          "properties": {
+            "program": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/resultSchema" } },
+            "limits": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "cpu_ms": { "type": "integer", "minimum": 1 },
+                "memory_bytes": { "type": "integer", "minimum": 1 },
+                "output_bytes": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
+    "agentStep": {
+      "$comment": "A bounded run of the workflow's own persona: a fixed goal, N0 arguments projected as its only data, an exact allowlist of tools (native tool names, or `workflow:<callable workflow id>`; empty for none), a turn limit from 1 to 20, an output limit in tokens and a timeout in seconds. Without `result`, later steps read its `answer` text; with `result` (a closed object schema the final answer must match), they read `result.<field>`. The validator checks each tool entry and that `result` is an object schema.",
+      "type": "object", "additionalProperties": false, "required": ["id", "agent"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "agent": {
+          "type": "object", "additionalProperties": false,
+          "required": ["goal", "arguments", "tools", "max_turns", "max_output_tokens", "timeout_s"],
+          "properties": {
+            "goal": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "max_turns": { "type": "integer", "minimum": 1, "maximum": 20 },
+            "max_output_tokens": { "type": "integer", "minimum": 1 },
+            "timeout_s": { "type": "integer", "minimum": 1 },
+            "result": { "$ref": "#/$defs/resultSchema" }
+          }
+        }
+      }
+    },
+    "toolStep": {
+      "$comment": "One call of an MCP tool granted to the workflow's persona: the exact server id and the tool's own name there, never a wire name. Each argument is an N0 expression; `result` declares the closed set of primitive, array or object fields (nested at most three containers) later steps read from the tool's structured content.",
+      "type": "object", "additionalProperties": false, "required": ["id", "tool"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "tool": {
+          "type": "object", "additionalProperties": false, "required": ["server", "name", "arguments", "result"],
+          "properties": {
+            "server": { "type": "string", "minLength": 1 },
+            "name": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/resultSchema" } }
+          }
+        }
+      }
+    },
+    "callWorkflowStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "call"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "call": {
+          "type": "object", "additionalProperties": false, "required": ["workflow", "arguments"],
+          "properties": {
+            "workflow": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "taskStep": {
+      "$comment": "A task step either creates a task, finds the one task a few literal fields select, or moves a task it names: exactly one, never both. Creation takes a literal assignee (`owner` or `persona:<id>`), an N0 title, a literal category, data mapping each field name to an N0 expression over projected scalar values, optionally an `after` list of 1 to 8 N0 text expressions naming predecessor task ids (a quoted literal id or an earlier step's `task_id`), the task then waits for each to be done, optionally the literal `start: \"auto\"`, which asks the board to start the task and is valid only for a persona assignee, and optionally the literal `send_result: \"telegram\"`, which asks for the result to be sent to the owner on Telegram when the task ends done. Finding and updating name their fields with N0 text; an update names its target state, the revision it read (required) and optionally a result to record.",
+      "type": "object", "additionalProperties": false, "required": ["id", "task"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "task": {
+          "type": "object",
+          "oneOf": [
+            {
+              "required": ["create"], "additionalProperties": false,
+              "properties": {
+                "create": {
+                  "type": "object", "additionalProperties": false, "required": ["assignee", "title", "category", "data"],
+                  "properties": {
+                    "assignee": { "type": "string", "minLength": 1 },
+                    "title": { "type": "string", "minLength": 1 },
+                    "category": { "type": "string", "minLength": 1 },
+                    "data": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "waiting_for": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "after": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1 } },
+                    "start": { "enum": ["auto"] },
+                    "send_result": { "enum": ["telegram"] }
+                  }
+                }
+              }
+            },
+            {
+              "required": ["find"], "additionalProperties": false,
+              "properties": {
+                "find": {
+                  "type": "object", "additionalProperties": false, "minProperties": 1,
+                  "properties": {
+                    "state": { "type": "string", "minLength": 1 },
+                    "assignee": { "type": "string", "minLength": 1 },
+                    "category": { "type": "string", "minLength": 1 },
+                    "waiting_for": { "type": "object", "additionalProperties": { "type": "string" } }
+                  }
+                }
+              }
+            },
+            {
+              "required": ["update", "state", "revision"], "additionalProperties": false,
+              "properties": {
+                "update": { "type": "string", "minLength": 1 },
+                "state": { "type": "string", "minLength": 1 },
+                "revision": { "type": "string", "minLength": 1 },
+                "result": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "scheduleStep": {
+      "type": "object",
+      "required": ["id", "schedule"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "schedule": {
+          "oneOf": [
+            { "type": "object", "required": ["in_minutes"], "additionalProperties": false,
+              "properties": { "in_minutes": { "type": "integer", "minimum": 1, "maximum": 43200 } } },
+            { "type": "object", "required": ["at"], "additionalProperties": false,
+              "properties": { "at": { "type": "string", "minLength": 1 } } }
+          ]
+        }
+      }
+    },
+    "decideStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "decide"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "decide": {
+          "type": "object", "additionalProperties": false, "required": ["question", "answers"],
+          "properties": {
+            "question": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "answers": { "type": "object", "required": ["unsure"], "additionalProperties": { "$ref": "#/$defs/block" } }
+          }
+        }
+      }
+    },
+    "askStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "ask"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "ask": {
+          "type": "object", "additionalProperties": false, "required": ["context", "options", "on_answer", "on_refused"],
+          "properties": {
+            "context": { "type": "string" },
+            "options": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "urgent": { "type": "boolean" },
+            "on_answer": { "type": "object", "additionalProperties": { "$ref": "#/$defs/block" } },
+            "on_refused": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "findTasksStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "find_tasks"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "find_tasks": {
+          "type": "object", "additionalProperties": false, "required": ["none", "one", "several"],
+          "properties": {
+            "state": { "type": "string", "minLength": 1 },
+            "assignee": { "type": "string", "minLength": 1 },
+            "category": { "type": "string", "minLength": 1 },
+            "waiting_for": { "type": "object", "additionalProperties": { "type": "string" } },
+            "none": { "$ref": "#/$defs/block" },
+            "one": { "$ref": "#/$defs/block" },
+            "several": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "seenStep": {
+      "$comment": "Cross-run keyed membership: `set` names one of the workflow's own sets (lowercase letters, digits and _, 1 to 32 characters, checked by the validator), `key` is an N0 text expression evaluated and trimmed to 1 to 200 characters at execution, and `mode` either checks whether an earlier commit added the key (result `seen`) or adds it now (result `added`).",
+      "type": "object", "additionalProperties": false, "required": ["id", "seen"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "seen": {
+          "type": "object", "additionalProperties": false, "required": ["set", "key", "mode"],
+          "properties": {
+            "set": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 },
+            "mode": { "enum": ["check", "add"] }
+          }
+        }
+      }
+    },
+    "outputStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "output"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "output": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } }
+      }
+    }
+  }
+}

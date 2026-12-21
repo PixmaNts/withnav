@@ -1,0 +1,16 @@
+[package]
+name = "assistant-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+assistant-api = { path = "../assistant-api" }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json_canonicalizer = "0.3"
+sha2 = { workspace = true }
+time = { workspace = true, features = ["parsing"] }
+url = "2"

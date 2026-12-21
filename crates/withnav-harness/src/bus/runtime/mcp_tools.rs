@@ -32,7 +32,14 @@ impl std::fmt::Debug for McpRefresh {
 
 /// Installs the servers' current tools into the actor's registry and tells the Captain what
 /// was added or removed. The role's own tool policy still filters on top of the registry.
-pub(super) fn apply(actor: &mut AgentActor, sequencer: &Sequencer, request: McpRefresh) {
+/// The new offer is recorded in `status` before the note is published, so a reader of the note
+/// sees the tools it announces.
+pub(super) fn apply(
+    actor: &mut AgentActor,
+    status: &super::RuntimeStatus,
+    sequencer: &Sequencer,
+    request: McpRefresh,
+) {
     let Some(change) = request.installed.refresh(request.manager.inventory()) else {
         return;
     };
@@ -55,6 +62,7 @@ pub(super) fn apply(actor: &mut AgentActor, sequencer: &Sequencer, request: McpR
             actor.registry.register(Box::new(tool.clone()));
         }
     }
+    status.record_offer(actor);
     if change.worth_a_note() {
         let _ = sequencer.publish(Candidate::new(
             EventKind::CommandResult,

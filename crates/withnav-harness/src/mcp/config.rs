@@ -1,10 +1,104 @@
 //! Global stdio and Streamable HTTP configuration; resolved environment values never enter
 //! settings.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
+
+pub(super) type ToolAllowlists = BTreeMap<String, ToolAdmission>;
+pub(super) type ServerDeclaration = (String, Result<ServerConfig, String>);
+
+/// Which tools of a server in a [`ToolScope`] the host admits. Either way the server stays
+/// tool-only: no resources, prompts or MCP App calls.
+#[derive(Debug, Clone)]
+pub(super) enum ToolAdmission {
+    /// Only these exact original names.
+    Named(Arc<BTreeSet<String>>),
+    /// Every tool the server offers, except those its declaration's `tools` globs deny.
+    Offered,
+}
+
+impl ToolAdmission {
+    pub(super) fn admits(&self, original: &str) -> bool {
+        match self {
+            Self::Named(names) => names.contains(original),
+            Self::Offered => true,
+        }
+    }
+}
+
+/// Trusted host policy plus explicit server declarations. No legacy/global config is merged.
+#[derive(Default)]
+pub struct ToolScope {
+    servers: Vec<ServerDeclaration>,
+    allowlists: ToolAllowlists,
+}
+
+impl ToolScope {
+    /// Validates all declarations before any server is started. Each configured server must
+    /// be present in the host's policy and may offer only its exact original names.
+    pub fn parse(value: &Value, allowed: &[(&str, &[&str])]) -> Result<Self, String> {
+        if !value.is_object() {
+            return Err("persona MCP servers must be an object".into());
+        }
+        let mut scope = Self::default();
+        for (id, config) in parse(Some(value)) {
+            let Some((_, names)) = allowed.iter().find(|(server, _)| *server == id) else {
+                return Err("MCP server is not allowed for this host".into());
+            };
+            if names.is_empty() {
+                return Err(format!("{id}: no tools allowed"));
+            }
+            let config = config.map_err(|error| format!("{id}: {error}"))?;
+            scope.allowlists.insert(
+                id.clone(),
+                ToolAdmission::Named(Arc::new(
+                    names.iter().map(|name| (*name).to_owned()).collect(),
+                )),
+            );
+            scope.servers.push((id, Ok(config)));
+        }
+        Ok(scope)
+    }
+
+    /// Adds servers declared in WithNav's own `mcp` format (the `mcp` object of
+    /// `config.json`) whose tools the host does not know in advance: each admits every tool it
+    /// offers except those its `tools` globs deny, and stays tool-only like the rest of the
+    /// scope. Validates every declaration before adding any; an id already in the scope or an
+    /// invalid declaration is refused, naming the server and never a value. Returns the ids
+    /// added, in declaration order.
+    pub fn add_configured(&mut self, value: &Value) -> Result<Vec<String>, String> {
+        if !value.is_object() {
+            return Err("mcp must be an object".into());
+        }
+        let mut added = vec![];
+        for (id, config) in parse(Some(value)) {
+            if self.allowlists.contains_key(&id) || self.servers.iter().any(|(s, _)| *s == id) {
+                return Err(format!(
+                    "{id}: MCP server id is already declared by this host"
+                ));
+            }
+            added.push((
+                id.clone(),
+                config.map_err(|error| format!("{id}: {error}"))?,
+            ));
+        }
+        Ok(added
+            .into_iter()
+            .map(|(id, config)| {
+                self.allowlists.insert(id.clone(), ToolAdmission::Offered);
+                self.servers.push((id.clone(), Ok(config)));
+                id
+            })
+            .collect())
+    }
+
+    pub(super) fn into_parts(self) -> (Vec<ServerDeclaration>, ToolAllowlists) {
+        (self.servers, self.allowlists)
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -207,9 +301,12 @@ fn sorted_secrets(mut secrets: Vec<String>) -> Vec<String> {
     secrets
 }
 
-pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
+/// The host's environment variables a child process may inherit: where programs, the home and
+/// temporary folders are and the locale, never anything else (a credential the host was given
+/// by its environment stays with it).
+pub fn base_env() -> BTreeMap<String, String> {
     #[cfg(unix)]
-    let mut env: BTreeMap<_, _> = std::env::vars()
+    let env: BTreeMap<_, _> = std::env::vars()
         .filter(|(key, _)| {
             matches!(key.as_str(), "PATH" | "HOME" | "LANG" | "TMPDIR")
                 || key.starts_with("LC_")
@@ -217,9 +314,14 @@ pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec
         })
         .collect();
     #[cfg(windows)]
-    let mut env: BTreeMap<_, _> = std::env::vars()
+    let env: BTreeMap<_, _> = std::env::vars()
         .filter(|(key, _)| windows_child_variable(key))
         .collect();
+    env
+}
+
+pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
+    let mut env = base_env();
     let mut secrets = vec![];
     for (key, value) in &config.env {
         let parts = std::cell::RefCell::new(vec![]);
@@ -312,6 +414,36 @@ mod tests {
         );
         assert_eq!(env.get("pAtH").unwrap(), "fixture-path-sentinel");
         assert!(env.keys().any(|key| key.eq_ignore_ascii_case("SystemRoot")));
+    }
+    #[test]
+    fn configured_servers_join_a_scope_and_never_replace_a_declared_one() {
+        let mut scope =
+            ToolScope::parse(&json!({"poc":{"command":["x"]}}), &[("poc", &["state"])]).unwrap();
+        let added = scope
+            .add_configured(&json!({"files":{"command":["y"],"tools":{"drop":false}}}))
+            .unwrap();
+        assert_eq!(added, vec!["files".to_owned()]);
+        assert!(matches!(scope.allowlists["files"], ToolAdmission::Offered));
+        assert!(scope.allowlists["files"].admits("anything"));
+        assert!(!scope.allowlists["poc"].admits("mail_read"));
+        for taken in ["poc", "files"] {
+            let error = scope
+                .add_configured(&json!({taken:{"command":["z"]}}))
+                .unwrap_err();
+            assert!(error.starts_with(&format!("{taken}:")), "{error}");
+        }
+        // One invalid declaration adds nothing, and its message never carries a value.
+        let error = scope
+            .add_configured(&json!({"aaa":{"command":["ok"]},
+                "bad":{"type":"http","url":"https://user:secret-pw@h/"}}))
+            .unwrap_err();
+        assert!(
+            error.starts_with("bad:") && !error.contains("secret-pw"),
+            "{error}"
+        );
+        assert!(!scope.allowlists.contains_key("aaa"));
+        assert!(scope.add_configured(&json!([])).is_err());
+        assert_eq!(scope.servers.len(), 2);
     }
     #[test]
     fn interpolation_is_explicit_and_missing_values_fail() {

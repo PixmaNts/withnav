@@ -64,9 +64,9 @@ export function route(line: string, delegate = false): Routed {
  * The title to show for a session. The server titles a session after its first
  * message, so a delegated first message would otherwise show the delegation line.
  */
-export function sessionTitle(title: string | null | undefined): string {
+export function sessionTitle(title: string | null | undefined, untitled = "Untitled session"): string {
   const text = title ? readDelegation(title).text : "";
-  return text || "Untitled session";
+  return text || untitled;
 }
 
 /** Splits a stored Captain message back into its delegation flag and text. */

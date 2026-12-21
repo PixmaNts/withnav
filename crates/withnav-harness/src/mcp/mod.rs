@@ -10,7 +10,7 @@ pub use prompt::{
     BLOCK_CLOSE as PROMPT_BLOCK_CLOSE, BLOCK_OPEN as PROMPT_BLOCK_OPEN, Fetched, PromptCommand,
     PromptRun, captain_prose, carries_prompt,
 };
-pub use tool::McpTool;
+pub use tool::{DirectOutcome, McpTool, UnknownOutcome};
 pub use ui_error::{McpUiError, UI_ERROR_DETAIL_CHARS};
 
 use crate::tools::Tool;
@@ -222,6 +222,9 @@ pub(crate) struct Ready {
 pub(crate) struct Server {
     id: String,
     config: config::ServerConfig,
+    /// A host-supplied ceiling on original MCP names, before provider name normalization.
+    /// `Some` also makes the server tool-only: no resources, prompts or MCP App calls.
+    tool_allowlist: Option<config::ToolAdmission>,
     ready: Mutex<Option<Ready>>,
     status: Mutex<ServerStatus>,
     stderr: Mutex<redaction::StderrTail>,
@@ -270,13 +273,35 @@ impl std::fmt::Debug for Server {
 
 impl McpManager {
     pub fn start(settings: &crate::settings::Settings) -> Arc<Self> {
+        Self::start_servers(settings.mcp(), None)
+    }
+
+    /// Starts only the explicitly supplied servers and admits only the listed original
+    /// tool names for each. No resources, prompts or direct MCP App calls are exposed.
+    /// An empty scope starts no server and never reads the host's ordinary MCP settings.
+    pub fn start_tool_scope(scope: config::ToolScope) -> Arc<Self> {
+        let (servers, allowlists) = scope.into_parts();
+        Self::start_servers(servers, Some(allowlists))
+    }
+
+    fn start_servers(
+        configs: Vec<config::ServerDeclaration>,
+        allowlists: Option<config::ToolAllowlists>,
+    ) -> Arc<Self> {
         let cancel = CancellationToken::new();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
         let (changed, _) = tokio::sync::watch::channel(0u64);
         let mut servers = vec![];
         let mut invalid = vec![];
         let mut tasks = vec![];
-        for (id, config) in settings.mcp() {
+        for (id, config) in configs {
+            let tool_allowlist = match &allowlists {
+                None => None,
+                Some(lists) => match lists.get(&id) {
+                    Some(admission) => Some(admission.clone()),
+                    None => continue,
+                },
+            };
             let mut status = ServerStatus {
                 server_id: id.clone(),
                 state: "starting",
@@ -300,6 +325,7 @@ impl McpManager {
             let server = Arc::new(Server {
                 id,
                 config,
+                tool_allowlist,
                 ready: Mutex::new(None),
                 status: Mutex::new(status),
                 stderr: Mutex::new(Default::default()),
@@ -492,7 +518,11 @@ impl McpManager {
     /// configuration did not parse are unavailable rather than unknown.
     fn ui_server(&self, server_id: &str) -> Result<&Arc<Server>, McpUiError> {
         if let Some(server) = self.servers.iter().find(|s| s.id == server_id) {
-            return Ok(server);
+            return if server.tool_allowlist.is_none() {
+                Ok(server)
+            } else {
+                Err(McpUiError::UnknownServer)
+            };
         }
         if self.invalid.iter().any(|s| s.server_id == server_id) {
             return Err(McpUiError::Unavailable);
@@ -639,6 +669,98 @@ impl McpManager {
         ui_tool_response(METHOD, &response, &secrets)
     }
 
+    /// The original names of the tools each ready server offers and this manager admits, by
+    /// server id, in name order; a server not ready is absent. For a host's catalogue shown to
+    /// its owner: reading it installs nothing in any session.
+    pub fn offered_tools(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        self.servers
+            .iter()
+            .filter_map(|s| {
+                let ready = s.ready.lock().unwrap_or_else(|e| e.into_inner());
+                let mut names: Vec<String> = ready
+                    .as_ref()?
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.kind == tool::Kind::Call)
+                    .map(|tool| tool.original.clone())
+                    .collect();
+                names.sort();
+                names.dedup();
+                Some((s.id.clone(), names))
+            })
+            .collect()
+    }
+
+    /// The one admitted server tool named exactly `original` on `server`, when its wire name is
+    /// unambiguous among the admitted tools: what [`Self::admitted_call`] then finds under that
+    /// wire name.
+    pub(crate) fn admitted_by_name(&self, server: &str, original: &str) -> Option<McpTool> {
+        let inventory = self.inventory();
+        let mut named = inventory.iter().filter(|tool| {
+            tool.kind == tool::Kind::Call && tool.server_id() == server && tool.original == original
+        });
+        let tool = named.next()?;
+        if named.next().is_some()
+            || inventory
+                .iter()
+                .filter(|other| other.wire == tool.wire)
+                .count()
+                != 1
+        {
+            return None;
+        }
+        Some(tool.clone())
+    }
+
+    /// The one admitted server tool named exactly `original` on `server` whose wire name is
+    /// `wire`, among the tools a session of this service is given: `None` when the server is not
+    /// ready or does not admit that tool, and when another admitted tool takes the same wire
+    /// name, so that an ambiguous name is never resolved by guessing.
+    pub(crate) fn admitted_call(
+        &self,
+        server: &str,
+        original: &str,
+        wire: &str,
+    ) -> Option<McpTool> {
+        let inventory = self.inventory();
+        if inventory.iter().filter(|tool| tool.wire == wire).count() != 1 {
+            return None;
+        }
+        inventory.into_iter().find(|tool| {
+            tool.kind == tool::Kind::Call
+                && tool.server_id() == server
+                && tool.original == original
+                && tool.wire == wire
+        })
+    }
+
+    /// The tools of every ready server this manager admits, as `(server id, original name, wire
+    /// name)`, in server then wire order: what a session of its service can be given now.
+    /// Reading it installs nothing and wakes no session.
+    pub fn admitted_tools(&self) -> Vec<(String, String, String)> {
+        let mut tools: Vec<_> = self
+            .servers
+            .iter()
+            .flat_map(|s| {
+                s.ready
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|ready| {
+                        ready
+                            .tools
+                            .iter()
+                            .filter(|tool| tool.kind == tool::Kind::Call)
+                            .map(|tool| (s.id.clone(), tool.original.clone(), tool.wire.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        tools.sort();
+        tools
+    }
+
     pub async fn shutdown(&self) {
         self.cancel.cancel();
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
@@ -658,6 +780,18 @@ const MAX_UI_ARGUMENT_DEPTH: usize = 64;
 
 /// Largest MCP App tool response returned to a client, serialised, before and after redaction.
 const MAX_UI_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whether `arguments` stay within the bounds an MCP App's call is held to: nesting depth and
+/// serialised size. The reason is a static message naming the limit.
+pub(crate) fn check_arguments(
+    arguments: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    match check_ui_arguments(arguments) {
+        Ok(()) => Ok(()),
+        Err(McpUiError::InvalidRequest(reason)) => Err(reason),
+        Err(_) => Err("invalid MCP tool arguments"),
+    }
+}
 
 fn check_ui_arguments(
     arguments: &serde_json::Map<String, serde_json::Value>,
@@ -1028,6 +1162,7 @@ mod tests {
         Arc::new(Server {
             id: id.into(),
             config,
+            tool_allowlist: None,
             ready: Mutex::new(None),
             status: Mutex::new(ServerStatus {
                 server_id: id.into(),
@@ -1147,6 +1282,7 @@ mod tests {
             let server = Arc::new(Server {
                 id: id.into(),
                 config,
+                tool_allowlist: None,
                 ready: Mutex::new(None),
                 status: Mutex::new(ServerStatus {
                     server_id: id.into(),

@@ -49,6 +49,9 @@ pub(super) enum Authorized {
     Ask(Box<PermissionRequest>),
     /// The session was stopped while the flows were asked.
     Interrupted,
+    /// The host's tool gate refused the call once the decision was made: the model reads the
+    /// reason, and no question or pending decision is recorded.
+    Refused(String),
 }
 
 /// The session's permission flows: the flow runtime's aggregate verdict and its
@@ -380,6 +383,25 @@ pub(super) async fn authorize(
     previous: Option<i64>,
     validated: bool,
 ) -> Authorized {
+    authorize_bound(actor, call, repeats, previous, validated, None).await
+}
+
+/// [`authorize`] for a call bound to `target`: the host's gate is asked about that target each
+/// time it is consulted during the decision, and the rules, the permission flows, the card's
+/// scope and the "Always" rules are all about that target. The fixed floor still reads the
+/// path as the call spells it, and the card shows the call's own arguments.
+pub(super) async fn authorize_bound(
+    actor: &AgentActor,
+    call: &ToolCall,
+    repeats: usize,
+    previous: Option<i64>,
+    validated: bool,
+    target: Option<&std::path::Path>,
+) -> Authorized {
+    let decided = match target {
+        Some(target) => std::borrow::Cow::Owned(bound_call(call, target)),
+        None => std::borrow::Cow::Borrowed(call),
+    };
     let commands = if call.name == "bash" {
         shell::split(
             call.args
@@ -393,7 +415,12 @@ pub(super) async fn authorize(
     let mut cx = floor_context(actor);
     let agent = agent_name(actor);
     let scratch = actor.scratch_roots.clone();
-    let mut place = location(call, &commands, &cx, &scratch);
+    // A bound call's place is its bound target's, never its path resolved again.
+    let place_of = |cx: &FloorContext| match target {
+        Some(target) => Some(crate::permission::floor::location_of(target, cx, &scratch)),
+        None => location(call, &commands, cx, &scratch),
+    };
+    let mut place = place_of(&cx);
     // A call that would leave the project may be in another worktree of the repository. The list
     // is read on this call, never kept: a worktree created a moment ago is already known, and a
     // call inside the project never runs git.
@@ -401,7 +428,7 @@ pub(super) async fn authorize(
         let worktrees = crate::workspace::worktrees::list(&cx.workspace).await;
         if !worktrees.is_empty() {
             cx.worktree_roots = worktrees;
-            place = location(call, &commands, &cx, &scratch);
+            place = place_of(&cx);
         }
     }
     let (turn_start, turn_start_lost) = actor.request_boundary();
@@ -409,7 +436,7 @@ pub(super) async fn authorize(
         reason: std::sync::Mutex::new(None),
         runs: Default::default(),
         hook: actor.tool_flows.clone(),
-        call: call.clone(),
+        call: decided.clone().into_owned(),
         agent: actor.role.as_ref().map(|role| role.id.as_str().to_owned()),
         workspace: actor.tool_context.workspace.clone(),
         commands: (call.name == "bash").then(|| {
@@ -422,7 +449,14 @@ pub(super) async fn authorize(
                 })
                 .collect()
         }),
-        inside_project: inside_project(call, &cx, place),
+        inside_project: match target {
+            Some(_) => place.and_then(|place| match place {
+                Location::Project | Location::Scratch => Some(true),
+                Location::Temp | Location::Outside => Some(false),
+                Location::Unknown => None,
+            }),
+            None => inside_project(call, &cx, place),
+        },
         location: place.map(Location::as_str),
         skill: actor
             .active_validated_skill()
@@ -443,12 +477,13 @@ pub(super) async fn authorize(
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
     let lookup = {
-        let (store, call, commands, cx, agent) = (
+        let (store, call, commands, cx, agent, bound) = (
             actor.permission_store.clone(),
             call.clone(),
             commands.clone(),
             cx.clone(),
             agent.clone(),
+            target.map(std::path::Path::to_path_buf),
         );
         let read = tokio::task::spawn_blocking(move || {
             decide::lookup(&Input {
@@ -460,6 +495,7 @@ pub(super) async fn authorize(
                 agent: &agent,
                 repeats,
                 validated,
+                bound: bound.as_deref(),
             })
         });
         tokio::select! {
@@ -479,6 +515,7 @@ pub(super) async fn authorize(
         agent: &agent,
         repeats,
         validated,
+        bound: target,
     };
     let mut decision = tokio::select! {
         biased;
@@ -536,7 +573,17 @@ pub(super) async fn authorize(
             if let Some(id) = previous {
                 update(actor, id, Outcome::Cancelled, None, None);
             }
-            let mut request = PermissionRequest::new(call, scope(call, &cx), &agent);
+            // The flows may have taken a while: a grant revoked meanwhile raises no card.
+            if let Some(message) =
+                actor.gate_refusal(super::host::GatePoint::Admission, call, target)
+            {
+                return Authorized::Refused(message);
+            }
+            let scope = match target {
+                Some(target) => bound_scope(&call.name, target),
+                None => scope(call, &cx),
+            };
+            let mut request = PermissionRequest::new(call, scope, &agent);
             // The scores behind the question, so that the card explains itself.
             request.reason = match flow_trace(&decision)
                 .map(|trace| decisions::trace_summary(&trace))
@@ -546,6 +593,17 @@ pub(super) async fn authorize(
                 None => reason,
             };
             request.requires_captain = actor.permission_store.is_none() || !bypassable(&decision);
+            // A host whose gate would refuse to save this call's rules offers no "Always": the
+            // card allows the one call.
+            let always = if !always.is_empty()
+                && actor
+                    .gate_refusal(super::host::GatePoint::SaveRule, call, target)
+                    .is_some()
+            {
+                Vec::new()
+            } else {
+                always
+            };
             request.always_label = always_label(&always);
             request.reusable_approval = !always.is_empty() && actor.permission_store.is_some();
             request.permission_gate = Some(Box::new(evidence(
@@ -565,10 +623,19 @@ pub(super) async fn authorize(
                 ),
             )
             .await;
+            // Storing the question waited too: a grant revoked meanwhile closes it unasked.
+            if let Some(message) =
+                actor.gate_refusal(super::host::GatePoint::Admission, call, target)
+            {
+                if let Some(id) = request.decision_id {
+                    update(actor, id, Outcome::Cancelled, None, None);
+                }
+                return Authorized::Refused(message);
+            }
             request.always = always;
             if reviewable(actor, call, &decision, request.requires_captain)
                 && !flows.evidence().current_request_cut
-                && let Some(input) = review_input(actor, call, &flows)
+                && let Some(input) = review_input(actor, &decided, &flows)
             {
                 request.review = Some(Box::new(crate::agent::permissions::ReviewTicket {
                     captain_words: captain_words(&input),
@@ -583,13 +650,16 @@ pub(super) async fn authorize(
 
 /// Reads the rules and the floor again for a call the parallel review allowed: true when
 /// nothing changed since the question (see [`decide::Lookup::unchanged_since_question`]). A
-/// rule table that cannot be read counts as changed.
+/// rule table that cannot be read counts as changed. `bound` is the target a gated call is
+/// bound to (`None` resolves the path again, as WithNav does).
 pub(super) async fn review_still_holds(
     actor: &AgentActor,
     call: &ToolCall,
     repeats: usize,
     rule_id: Option<i64>,
+    bound: Option<&std::path::Path>,
 ) -> bool {
+    let bound = bound.map(std::path::Path::to_path_buf);
     let commands = if call.name == "bash" {
         shell::split(
             call.args
@@ -617,6 +687,7 @@ pub(super) async fn review_still_holds(
             agent: &agent,
             repeats,
             validated: false,
+            bound: bound.as_deref(),
         })
         .is_ok_and(|lookup| lookup.unchanged_since_question(rule_id))
     })
@@ -746,6 +817,30 @@ fn bound_review_input(mut input: Value, budget: usize) -> Option<String> {
     fits(&input).then(|| input.to_string())
 }
 
+/// The folder a bound call's card names: the bound search root, or the bound file's folder.
+fn bound_scope(tool: &str, target: &std::path::Path) -> Scope {
+    match tool {
+        "read" | "write" | "edit" => Scope::Folder(
+            target
+                .parent()
+                .map_or_else(|| target.to_path_buf(), std::path::Path::to_path_buf),
+        ),
+        _ => Scope::Folder(target.to_path_buf()),
+    }
+}
+
+/// `call` with its `path` replaced by the target a host's gate bound it to.
+fn bound_call(call: &ToolCall, target: &std::path::Path) -> ToolCall {
+    let mut bound = call.clone();
+    if let Some(args) = bound.args.as_object_mut() {
+        args.insert(
+            "path".into(),
+            Value::String(target.to_string_lossy().into_owned()),
+        );
+    }
+    bound
+}
+
 fn scope(call: &ToolCall, cx: &FloorContext) -> Scope {
     let path = call.args.get("path").and_then(Value::as_str);
     match call.name.as_str() {
@@ -786,6 +881,7 @@ fn scope_name(scope: &RuleScope) -> &'static str {
         RuleScope::Global => "global",
         RuleScope::Project(_) => "project",
         RuleScope::Agent(_) => "agent",
+        RuleScope::AgentInWorkspace { .. } => "this agent in this workspace",
     }
 }
 
@@ -820,8 +916,24 @@ pub(super) fn always_label(always: &[RuleProposal]) -> Option<String> {
 /// Save every proposal of an "Always" answer in one transaction.
 pub(super) async fn save_always(
     actor: &AgentActor,
+    call: &crate::provider::ToolCall,
     always: &[RuleProposal],
+    target: Option<&std::path::Path>,
 ) -> Result<Vec<i64>, String> {
+    // A lasting rule for a call the host refuses now is never written.
+    if let Some(message) = actor.gate_refusal(super::host::GatePoint::SaveRule, call, target) {
+        return Err(message);
+    }
+    // Nor one for a call whose path names another file than the one it was decided for.
+    if actor.host.gate.is_some()
+        && target.is_some()
+        && super::run_loop::identified_target(actor, call).as_deref() != target
+    {
+        return Err(format!(
+            "tool '{}' is refused: its target changed while it was decided",
+            call.name
+        ));
+    }
     let rules: Vec<_> = always
         .iter()
         .map(|p| {

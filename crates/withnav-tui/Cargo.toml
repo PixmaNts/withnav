@@ -27,7 +27,7 @@ time = { workspace = true, features = ["formatting", "parsing"] }
 
 # Kills a clipboard reader's whole process group when it hangs.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal"] }
+nix = { version = "0.32", features = ["signal"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "net"] }

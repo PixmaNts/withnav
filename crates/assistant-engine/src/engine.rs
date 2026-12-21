@@ -43,6 +43,7 @@ mod delegation;
 mod mail_intake;
 mod missions;
 mod owner_done_wake;
+mod retention;
 mod runs;
 pub(crate) mod simulation;
 mod source;
@@ -65,6 +66,7 @@ pub use mail_intake::{
     Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use retention::RetentionSaved;
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
@@ -198,6 +200,8 @@ pub struct Engine {
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
+    /// Woken when the retention setting is saved, so a shorter duration is applied at once.
+    retention: Arc<tokio::sync::Notify>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -284,6 +288,7 @@ impl Engine {
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
+            retention: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
     }

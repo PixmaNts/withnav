@@ -944,6 +944,14 @@ assistant serve                 # adopts the files on the first start, then serv
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
   change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
   part is shown as not configured.
+- **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
+  and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
+  line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
+  duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
+  never touched. The same screen changes the duration (1 to 3650 days) or turns it off
+  (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
+  Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ## Telegram
 

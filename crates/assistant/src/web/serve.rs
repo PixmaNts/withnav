@@ -169,6 +169,17 @@ pub async fn serve(
             }
         }
     });
+    let stop_drain = startup_drain.abort_handle();
+    // Erases the detail of runs finished longer ago than the owner keeps it, once the runs a
+    // previous server left were recovered, then once a day and when the setting is saved.
+    let retention = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            let _ = startup_drain.await;
+            engine.run_retention().await;
+        }
+    });
+    let stop_retention = retention.abort_handle();
     // The clock's workflows, each woken once at its approved instant, caught up from engine.db
     // after a stop; its own task, so a slow run never delays a reminder or a mission.
     let clock = tokio::spawn(engine.clone().run_clock());
@@ -202,7 +213,6 @@ pub async fn serve(
         eprintln!("Telegram: {}", channel.summary());
         tokio::spawn(channel.run())
     });
-    let stop_drain = startup_drain.abort_handle();
     let stop_clock = clock.abort_handle();
     let stop_cron = cron.abort_handle();
     let stop_source_schedule = source_schedule.abort_handle();
@@ -225,6 +235,7 @@ pub async fn serve(
         shutdown().await;
         // Before the personas close: a drain still running would otherwise find their tools
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
+        stop_retention.abort();
         stop_drain.abort();
         stop_clock.abort();
         stop_cron.abort();

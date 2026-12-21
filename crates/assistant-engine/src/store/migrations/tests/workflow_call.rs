@@ -1,5 +1,48 @@
 use super::*;
 
+// Given a database at version 31 holding a finished run with its content
+// When it is upgraded by this build
+// Then every earlier row is unchanged, no run is marked erased, no purge is recorded, and the
+//   copy taken before the upgrade still holds the content
+#[test]
+fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..31]).unwrap();
+    db.execute_batch(
+        "INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled');
+         INSERT INTO run (id, workflow_id, state, admission_sequence, finished_at, finished_sequence)
+           VALUES ('run','w','stopped',1,1000,1);
+         INSERT INTO node_result (run_id, node_id, iteration, result) VALUES ('run','a',0,'{\"x\":1}');",
+    )
+    .unwrap();
+    let kept = |db: &Connection| {
+        [
+            rows(db, "SELECT * FROM run"),
+            rows(db, "SELECT * FROM node_result"),
+        ]
+    };
+    let before = kept(&db);
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 32);
+    assert_eq!(kept(&db), before);
+    assert!(rows(&db, "SELECT * FROM run_erasure").is_empty());
+    assert!(rows(&db, "SELECT * FROM run_end_seen").is_empty());
+    use rusqlite::types::Value::{Integer, Null};
+    assert_eq!(
+        rows(&db, "SELECT * FROM retention_pass"),
+        [vec![Integer(1), Integer(0), Null, Null]]
+    );
+    assert!(
+        db.execute("INSERT INTO run_erasure VALUES ('absent', 1)", [])
+            .is_err()
+    );
+    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-32.db")).unwrap();
+    assert_eq!(version(&backup), 31);
+    assert_eq!(kept(&backup), before);
+}
+
 #[test]
 fn version_31_preserves_existing_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -8,7 +51,7 @@ fn version_31_preserves_existing_runs() {
     apply(&mut db, &path, &MIGRATIONS[..30]).unwrap();
     db.execute_batch("INSERT INTO workflow (id, mode, state) VALUES ('w','parallel','enabled'); INSERT INTO run (id, workflow_id, state, admission_sequence) VALUES ('run','w','stopped',1);").unwrap();
     let before = rows(&db, "SELECT * FROM run");
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..31]).unwrap();
     assert_eq!(version(&db), 31);
     assert_eq!(rows(&db, "SELECT * FROM run"), before);
     assert!(rows(&db, "SELECT * FROM run_schedule").is_empty());

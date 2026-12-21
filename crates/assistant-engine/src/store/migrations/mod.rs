@@ -171,6 +171,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 31,
         sql: include_str!("run_schedule.sql"),
     },
+    Migration {
+        version: 32,
+        sql: include_str!("run_retention.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.

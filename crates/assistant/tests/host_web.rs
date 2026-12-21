@@ -215,6 +215,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/admin/secrets/{name}", Class::Owner),
         ("GET", "/api/v1/admin/settings", Class::Owner),
         ("PUT", "/api/v1/admin/settings", Class::Owner),
+        ("GET", "/api/v1/admin/retention", Class::Owner),
+        ("PUT", "/api/v1/admin/retention", Class::Owner),
         ("GET", "/api/v1/admin/providers/{id}/models", Class::Owner),
         ("GET", "/api/v1/admin/presets", Class::Owner),
         (

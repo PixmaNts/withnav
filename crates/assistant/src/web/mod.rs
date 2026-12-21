@@ -103,6 +103,7 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
 const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
@@ -174,6 +175,8 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_RETENTION, Class::Owner),
+    route("PUT", ADMIN_RETENTION, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
@@ -419,6 +422,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_RETENTION) => get(settings::get_retention),
+        ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("GET", ADMIN_PRESETS) => get(admin::presets),
         ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),

@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Callout, Pill, plural } from "../../ui"
 import type { AdminAssignment, AdminState } from "../admin-api"
 import { FieldError, Group, PageHead, SELECT } from "./parts"
-import { LAYER_APIS, modelProblem, roleLabel } from "./shared"
+import { API_LABEL, LAYER_APIS, modelProblem, roleLabel } from "./shared"
 
 export type RolesProps = {
   state: AdminState
@@ -79,6 +79,21 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
     setRoleError(null)
   }
 
+  const toModels = (label: string) => (
+    <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline pointer-coarse:min-h-11" onClick={goModels}>{label}</button>
+  )
+  const noVariant = (assignment: AdminAssignment) => variantsOf(assignment.model).length === 0 && !assignment.variant
+  const generated = (alias: string) => {
+    const provider = state.models.find((model) => model.alias === alias)?.provider
+    return state.providers.find((entry) => entry.id === provider)?.catalog_format === "omniroute"
+  }
+  const variantReason = (assignment: AdminAssignment) => {
+    if (!noVariant(assignment)) return null
+    return generated(assignment.model)
+      ? <span>Le catalogue OmniRoute fournit les variantes de ce modèle. {toModels("Déclarer les vôtres")}</span>
+      : <span>Ce modèle n’a aucune variante. {toModels("Ajouter une variante")}</span>
+  }
+
   /** A model select and its variant select: changing the model drops a variant the new model does not declare. */
   const pick = (kind: "rôle" | "couche", assignment: AdminAssignment, options: string[], id: string, set: (next: AdminAssignment) => void) => {
     const label = roleLabel(assignment.role)
@@ -95,7 +110,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
           {options.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
         </select>
         <select id={`${id}-variant`} aria-label={`Variante ${kind === "rôle" ? "du rôle" : "de la couche"} ${label}`} className={cn(SELECT, "@lg:w-28 @lg:shrink-0")}
-          value={assignment.variant ?? ""} disabled={variants.length === 0 && !assignment.variant}
+          value={assignment.variant ?? ""} disabled={noVariant(assignment)}
           onChange={(event) => set({ ...assignment, variant: event.target.value || undefined })}>
           <option value="">—</option>
           {assignment.variant && !variants.includes(assignment.variant) && <option value={assignment.variant}>{assignment.variant}</option>}
@@ -118,13 +133,15 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
       return (
         <Row key={role} data-layer-absent={role} what={what} sub={sub}
           pick={<p className="m-0 self-center text-meta text-muted-foreground">Non configurée : le rôle par défaut s’applique.</p>}
-          note={
+          note={<>
             <Button size="sm" variant="outline" disabled={!options.length}
-              title={options.length ? undefined : `Aucun modèle activé dont l’API est ${LAYER_APIS[role]}`}
               onClick={() => replaceLayers([...layers, { role, model: options[0] }])}>
               <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
             </Button>
-          } />
+            {!options.length && (
+              <span>Aucun modèle activé dont l’API est « {API_LABEL[LAYER_APIS[role] as keyof typeof API_LABEL]} ». {toModels("Choisir le type d’un modèle")}</span>
+            )}
+          </>} />
       )
     }
     return (
@@ -132,6 +149,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
         pick={pick("couche", layer, options, `layer-${role}`, (next) => replaceLayers(layers.map((entry, at) => (at === index ? next : entry))))}
         note={<>
           {unavailable(layer.model)}
+          {variantReason(layer)}
           <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer la couche ${roleLabel(role)}`} data-action="remove-layer"
             onClick={() => replaceLayers(layers.filter((_, at) => at !== index))}>
             <TrashIcon aria-hidden />
@@ -152,6 +170,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
             pick={pick("rôle", agent, aliases, `agent-${index}`, (next) => replaceAgents(agents.map((entry, at) => (at === index ? next : entry))))}
             note={<>
               {unavailable(agent.model)}
+              {variantReason(agent)}
               <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer le rôle ${roleLabel(agent.role)}`} data-action="remove-agent"
                 disabled={agent.role === defaultAgent} title={agent.role === defaultAgent ? "Le rôle par défaut ne peut pas être retiré." : undefined}
                 onClick={() => replaceAgents(agents.filter((_, at) => at !== index))}>

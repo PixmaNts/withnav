@@ -40,7 +40,6 @@ mod clock_wake;
 mod cron_wake;
 mod definitions;
 mod delegation;
-mod mail_intake;
 mod missions;
 mod owner_done_wake;
 mod runs;
@@ -60,9 +59,6 @@ pub use definitions::{
 pub use delegation::{
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, DelegatedTask,
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
-};
-pub use mail_intake::{
-    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};

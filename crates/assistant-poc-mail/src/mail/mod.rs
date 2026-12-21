@@ -1,5 +1,5 @@
-//! Read-only mail ingress. Polling has no durable side effects; the engine's intake ledger
-//! (`crate::mail_intake`) owns the cursor, the dedup and the health.
+//! Read-only mail ingress. Polling has no durable side effects: the caller owns the cursor, the
+//! dedup and the health.
 
 mod thunderbird;
 
@@ -45,9 +45,7 @@ pub enum MailError {
     Incomplete,
 }
 
-/// A batch can include already recorded messages: the intake deduplicates durably by source and
-/// message id, and records a read error as the source's health instead of a batch
-/// (`crate::mail_intake::MailIntake::poll_once`).
+/// A batch can include already recorded messages: the caller deduplicates by source and message id.
 pub trait MailSource: Send + Sync {
     fn reconciliation_scope(&self) -> Option<String> {
         None

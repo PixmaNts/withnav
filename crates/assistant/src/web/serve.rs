@@ -119,10 +119,11 @@ pub async fn serve(
             None
         }
     };
-    // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
-    // now, its first poll once the listener is bound.
-    let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)
-        .map_err(anyhow::Error::msg)?;
+    // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
+    // who upgrades is told why that mail stopped arriving.
+    if dirs.config_dir.join("mail-intake.json").exists() {
+        eprintln!("config/mail-intake.json is ignored; mail now goes through workflows");
+    }
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
@@ -140,14 +141,11 @@ pub async fn serve(
     if updates.channel() == &crate::update::check::Channel::Enabled {
         updates.recover_interrupted();
     }
-    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+    let state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
         .with_updates(updates.clone());
-    if let Some(intake) = &intake {
-        state = state.with_mail_intake(intake.info());
-    }
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
@@ -194,10 +192,6 @@ pub async fn serve(
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
     // Once a day, only when this host may update itself; a failed check is logged, never fatal.
     let update_check = tokio::spawn(updates.run_daily());
-    let intake = intake.map(|intake| {
-        eprintln!("mail intake: polling the configured folder (read only)");
-        tokio::spawn(intake.run())
-    });
     let telegram = telegram.map(|channel| {
         eprintln!("Telegram: {}", channel.summary());
         tokio::spawn(channel.run())
@@ -244,9 +238,6 @@ pub async fn serve(
     update_check.abort();
     if let Some(telegram) = telegram {
         telegram.abort();
-    }
-    if let Some(intake) = intake {
-        intake.abort();
     }
     Ok(())
 }

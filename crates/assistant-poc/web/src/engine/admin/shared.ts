@@ -22,7 +22,7 @@ export function explain(e: unknown, placed: ReadonlySet<string> = new Set()): Re
   if (!(e instanceof EngineError)) return { text: `Enregistrement refusé : ${describe(e)}. Rien n’a été écrit.`, fields: [] }
   if (e.unknown) return { text: "Réponse perdue : on ne sait pas si l’enregistrement a abouti. Relisez l’état avant de réessayer ; rien n’a été renvoyé.", fields: [] }
   if (e.status === 409 && e.code === "settings_changed") return { text: "Les réglages ont changé depuis votre lecture : lisez-les à nouveau avant d’enregistrer. Rien n’a été écrit.", fields: [] }
-  if (e.code === "redirect_unconfirmed") return { text: "Une clé utilisable (enregistrée ou dans une variable d’environnement) serait envoyée à une adresse ou par une variable qu’elle ne servait pas : cochez la confirmation avant d’enregistrer.", fields: [] }
+  if (e.code === "redirect_unconfirmed") return { text: "Une clé utilisable (enregistrée ou dans une variable d’environnement) ou un en-tête enregistré serait envoyé à une nouvelle adresse ou par une nouvelle variable : cochez la confirmation avant d’enregistrer.", fields: [] }
   if (e.code === "import_unconfirmed") return { text: "Les fichiers existants du service n’ont pas pu être importés et cet enregistrement les remplacerait : cochez la confirmation de remplacement des fichiers avant d’enregistrer.", fields: [] }
   if ((e.status === 422 || e.status === 400) && e.fields.length > 0) {
     const rest = e.fields.filter((field) => !placed.has(field.path))
@@ -47,8 +47,11 @@ export function providerOf(draft: ProviderDraft): CatalogueDocument["providers"]
     // Written only when true: a direct connection carries no flag, as in the file the engine keeps.
     proxy: draft.proxy ? true : undefined,
     enabled: draft.enabled,
-    // Omitted unless the form actually holds values: the engine then keeps the stored ones.
-    headers: draft.headers && Object.keys(draft.headers).length > 0 ? draft.headers : undefined,
+    // New values only. `{}` drops what is not named below; `undefined` with no name below keeps all.
+    headers: draft.headers ?? (draft.keep_headers ? {} : undefined),
+    // Stored values are asked for by name, even untouched ones: a renamed connection then gets a
+    // refusal from the engine instead of losing them quietly.
+    keep_headers: draft.keep_headers ?? (draft.header_names?.length ? draft.header_names : undefined),
   }
 }
 
@@ -198,6 +201,12 @@ export function assignmentsOf(agents: AdminAssignment[], layers: AdminAssignment
  */
 export function redirectsCredential(draft: ProviderDraft, saved: AdminProvider | undefined): boolean {
   if (!saved) return Boolean(draft.api_key_env?.trim())
+  // A stored header can hold a secret too, and it follows the address.
+  const keepsHeader = (draft.keep_headers ?? draft.header_names ?? []).length > 0
+  // A stored name typed again may carry the same value, which the page cannot tell and the engine does.
+  const stored = saved.header_names.map((name) => name.toLowerCase())
+  const retypes = Object.keys(draft.headers ?? {}).some((name) => stored.includes(name.toLowerCase()))
+  if ((keepsHeader || retypes) && draft.base_url.trim() !== saved.base_url) return true
   if (saved.credential === "missing") return false
   return draft.base_url.trim() !== saved.base_url || (draft.api_key_env?.trim() || undefined) !== (saved.api_key_env || undefined)
 }

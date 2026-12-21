@@ -6,11 +6,32 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Assistant, Administration: model variants, extra provider headers, the proxy flag and the
+  advanced model fields can be edited from the page. One header can be changed without entering the
+  others again (`keep_headers` on the catalogue write); a stored value is never shown.
+  A catalogue write now refuses a header name stated twice in two cases.
+
+### Removed
+
+- Assistant: the opt-in internal mail poller, its filter and its quarantine
+  (`config/mail-intake.json`, `/api/v1/mail/*`). Mail goes through ordinary workflows and the MCP
+  servers granted to personas. The file is ignored with a warning, and the mail records already in
+  `engine.db` are left untouched.
+
 ### Fixed
 
+- Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with
+  this flake's own nixpkgs, so it works on NixOS 26.05, whose Rust 1.95 is too old. A nixpkgs with an
+  older Rust than WithNav needs is refused with a message that says so.
 - Assistant, Administration: a discovered model's API type can be set where it is selected. Every
   discovered model was declared as a chat model, so a SystemOne model never appeared among the
   choices of the decision layer, and the Roles screen did not say why. It now does, with a link.
+- Assistant: moving a connection to another address now asks for confirmation when a stored header
+  would follow it, not only when a key would.
+- Assistant: a connection removed and added again under the same identifier no longer gets its old
+  headers back.
 
 ## [0.10.1] - 2026-12-21
 

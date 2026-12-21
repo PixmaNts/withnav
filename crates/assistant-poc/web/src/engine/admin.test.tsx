@@ -380,11 +380,14 @@ describe("Fournisseurs", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     rename()
-    expect(screen.getByText(/En-têtes supplémentaires de cette connexion : X-Title/)).toBeTruthy()
+    const headers = within(document.querySelector("[data-section=provider-headers]") as HTMLElement)
+    expect(headers.getByText("X-Title")).toBeTruthy()
+    expect(headers.getByText("valeur conservée")).toBeTruthy()
     saveCatalogue()
     await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
     // Omitted, not emptied: the engine keeps the stored values, which the page never saw.
     expect(catalogueBody().catalogue.providers.omniroute.headers).toBeUndefined()
+    expect(catalogueBody().catalogue.providers.omniroute.keep_headers).toEqual(["X-Title"])
   })
 
   it("disables a connection with a warning that its models stay selected, and sends it disabled", async () => {

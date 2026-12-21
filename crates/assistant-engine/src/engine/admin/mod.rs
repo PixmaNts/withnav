@@ -295,7 +295,7 @@ impl Engine {
                             &format!("/providers/{provider}/{field}"),
                             format!(
                                 "{provider} has a usable key (stored, or in its environment \
-                                 variable) and this edit would send it somewhere it was not sent \
+                                 variable) or a stored header, and this edit would send it somewhere it was not sent \
                                  before; confirm that this connection may use it"
                             ),
                         )
@@ -944,8 +944,23 @@ fn redirected_providers(
                 Some(previous) if previous.api_key_env != provider.api_key_env => "api_key_env",
                 Some(_) => return None,
             };
-            (environment.credential(name, provider.api_key_env.as_deref())
-                != assistant_api::admin::CredentialState::Missing)
+            // A stored header can hold a secret as well as the key does, and it follows the address.
+            let carries_header = changed == "base_url"
+                && before
+                    .providers
+                    .get(name)
+                    .and_then(|previous| previous.headers.as_ref())
+                    .zip(provider.headers.as_ref())
+                    .is_some_and(|(stored, kept)| {
+                        kept.iter().any(|(header, value)| {
+                            stored.iter().any(|(name, old)| {
+                                name.eq_ignore_ascii_case(header) && old == value
+                            })
+                        })
+                    });
+            (carries_header
+                || environment.credential(name, provider.api_key_env.as_deref())
+                    != assistant_api::admin::CredentialState::Missing)
                 .then(|| (name.clone(), changed))
         })
         .collect()

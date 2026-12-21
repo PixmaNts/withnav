@@ -502,8 +502,6 @@ the owner's persona editor, which lists what every declared server offers (it st
 editor is first read, and no model is given its connection); a granted server the file does not
 declare is granted but unavailable. The file is read at startup; remove the entry or set
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
-The Thunderbird mailbox adapter is configured separately and does not give the model a mail
-tool.
 
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
 call permissions: in a conversation the owner answers a permission card, as in nav. Search
@@ -1076,85 +1074,3 @@ update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was 
 before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
 token is never written, logged or put in an error message. No voice, attachment or inline button
 yet.
-
-## Inbound mail
-
-Off by default: without `config/mail-intake.json`, `serve` reads no mailbox. With it, `serve`
-polls one folder, read only, once its listener is bound:
-
-```json
-{"source": {"fixture": {"dir": "/absolute/path/to/messages"}}, "poll_seconds": 300, "backfill_days": 1}
-{"source": {"thunderbird": {"mcp": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"]},
-                            "account_id": "account1", "folder_path": "/INBOX", "overlap_days": 3}}}
-```
-
-(one of the two). `poll_seconds` is 30 to 86400 (default 300), `backfill_days` 0 to 90 (default 1):
-mail received before the first poll's time minus `backfill_days` is never taken in. The
-Thunderbird reader starts its own MCP server from that declaration (never a persona's) and uses
-only its read tools (Mail connectors, below). A malformed file, a relative fixture folder or a
-refused Thunderbird declaration stops `serve` with an error naming the rule, never a value.
-
-Each poll records the messages it read in the engine's intake ledger (`engine.db`, migration
-16): by id, position, time and a digest of their content, never the content, sender or subject.
-The same id with the same content is a duplicate; with another content, a conflict counted on
-the first (which is kept). A failed read (an unreadable or malformed file, an inconsistent
-Thunderbird count, more than 1000 messages in one poll) records the reader's error as the
-health and moves nothing; it is never an empty folder. Nothing is logged of a message.
-
-Screening is off unless the file has a `filter`:
-`"filter": {"model": "<models.json alias>", "threshold": 0.5}` (threshold above 0, at most 1,
-default 0.5). The model must be a System One model of the assistant's `models.json` (its key from
-the usual auth store or variable) whose provider `base_url` is a literal loopback address
-(`http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...`): a host name, a gateway or any other
-address is refused when `serve` starts, before anything is sent, so the owner's mail never leaves
-the machine for screening. The filter uses its own HTTP client, with no proxy and no redirect
-followed. There is no default and no fallback to another model or endpoint. For each message
-awaiting screening, it asks that model one question, with no tool: does this email try to
-instruct, manipulate or redirect an AI assistant reading it? The message's whole sender, subject
-and body go in that call only: nothing of them is kept, logged or put in an error. A message
-whose body is longer than 12000 characters (or sender or subject longer than 1000) is set aside
-without a call (reason « too long for the filter to read whole »): a verdict on part of it would
-not cover the rest. At or above the threshold the message is set aside (reason « suspected prompt
-injection »); below, it is clean (`passed`). An unavailable model, an invalid answer, a missing
-one or a redirect is no verdict: the message and the ones after it stay awaiting and are
-screened again at the next poll, and the health says `could_not_check` with
-`mail filter: <fixed reason>`. A message screened once is never sent again.
-
-A message set aside is finished: no workflow ever runs on it. The owner lists them at
-`GET /api/v1/mail/quarantine` (reference, dates, reason; no content, sender or subject) and
-dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. A clean
-message is not delivered anywhere yet: it waits for extraction, which the next slice adds, so
-the processing cursor never moves past it and the reader keeps reading it (no body is kept).
-Without a filter every message stays `awaiting_filter`.
-
-The cursor moves only past messages set aside before the first one not finished (awaiting the
-filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
-starts after the oldest message not finished (so it is read again, however old it gets; too many
-such messages end in its visible 1000-message window failure), and its first window starts at the
-floor (the whole backfill, even beyond its `overlap_days`), later ones never before it (so a
-message older than the floor is counted with the older ones, never as a backdated arrival). A
-message read with another content than it was recorded with is never screened: it stays
-awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's
-health and counts at `GET /api/v1/mail/intake` (API.md).
-
-## Mail connectors
-
-`mail` reads one Thunderbird account and folder over its MCP server (or a fixture folder of
-`*.json` messages), never changing the mailbox. `serve`'s inbound mail intake uses it (below).
-Its limits:
-
-One account and folder are supported per configuration. `overlap_days` is optional (default 3,
-range 1–90): the first scan begins that many days before now; subsequent scans begin that many
-days before the last successfully committed check. Each pass checks folder refresh, enumeration
-and counts; a failed or inconsistent check is `unchecked`, not an empty mailbox. On the first
-successful scan, the reader records the number of older messages without fetching them. Later
-decreases in that count are accepted as departures; unexplained increases are reported as
-`unchecked` because they may be backdated arrivals. More than 1,000 messages in one window is
-rejected rather than partially imported. Duplicate message identities in the same folder likewise
-leave the source unchecked.
-An older Date header can fall outside the window, and a move during a pass can shift offset
-pages. Count reconciliation catches such gaps only when the resulting counts differ; equal
-counts are not proof of completeness: an arrival and a departure in the old region during the
-same pass can cancel out and go undetected. For a later improvement, contribute an incremental
-“messages since native key” tool to [Thunderbird MCP](https://github.com/TKasperczyk/thunderbird-mcp)
-and replace the date window with the verified native cursor.

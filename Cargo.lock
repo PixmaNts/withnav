@@ -309,7 +309,6 @@ dependencies = [
 name = "assistant-poc-app"
 version = "0.1.0"
 dependencies = [
- "assistant",
  "assistant-poc-engine",
  "assistant-poc-mail",
  "assistant-poc-model",
@@ -355,13 +354,16 @@ dependencies = [
 name = "assistant-poc-mail"
 version = "0.1.0"
 dependencies = [
- "assistant",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
  "thiserror",
  "time",
+ "tokio",
+ "withnav-harness",
 ]
 
 [[package]]

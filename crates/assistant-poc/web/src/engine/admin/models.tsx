@@ -216,7 +216,10 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   const inUse = users.length > 0
   const problem = problems[index]
   const variants = Object.keys(model.variants ?? {})
-  // The saved roles and layers, not the unsaved ones: the engine accepts an assignment whose variant is gone.
+  // With none declared, such a catalogue generates one variant per effort tier at run time.
+  const generated = variants.length === 0 && providers.find((provider) => provider.id.trim() === model.provider.trim())?.catalog_format === "omniroute"
+  // Only the saved roles and layers are known here: the engine refuses a catalogue save that removes a
+  // variant one of them names, and a later Roles save that names a removed one.
   const variantUsers = (name: string) => [
     ...(model.default_variant === name ? ["la variante par défaut du modèle"] : []),
     ...([["agents", state.agents], ["layers", state.layers]] as const).flatMap(([kind, list]) =>
@@ -346,9 +349,9 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           {model.default_variant && !variants.includes(model.default_variant) && <option value={model.default_variant}>{model.default_variant}</option>}
           {variants.map((variant) => <option key={variant} value={variant}>{variant}</option>)}
         </select>
-        {variants.length === 0 && <p className="m-0 text-meta text-muted-foreground">Aucune variante : ajoutez-en une ci-dessous.</p>}
+        {variants.length === 0 && !generated && <p className="m-0 text-meta text-muted-foreground">Aucune variante : ajoutez-en une ci-dessous.</p>}
       </Field>
-      <VariantsEditor variants={model.variants} usersOf={variantUsers} onChange={(next) => update({ variants: next })} />
+      <VariantsEditor variants={model.variants} generated={generated} usersOf={variantUsers} onChange={(next) => update({ variants: next })} />
       <div className="flex flex-col gap-2" data-section="model-capabilities">
         <span className="font-medium">Capacités</span>
         <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2.5">

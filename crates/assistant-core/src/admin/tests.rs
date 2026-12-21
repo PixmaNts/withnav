@@ -399,6 +399,43 @@ fn a_connection_keeps_the_stored_headers_it_names() {
     assert_eq!(errors[0].path, "/providers/openrouter/keep_headers/X-Gone");
 }
 
+// Given a connection whose stored headers hold a name twice in two cases, as a hand-written file can
+// When it is read, written untouched, or written with a new value under one of those names
+// Then it still reads, the untouched write is refused since HTTP sees one header, and the new value
+//   replaces both old ones
+#[test]
+fn header_names_are_one_whatever_their_case() {
+    let read = |headers: serde_json::Value| {
+        let mut provider = json!({"base_url": "https://openrouter.example/v1"});
+        provider
+            .as_object_mut()
+            .unwrap()
+            .extend(headers.as_object().unwrap().clone());
+        let Checked::Ok(catalogue) =
+            Catalogue::check(json!({"providers": {"openrouter": provider}, "models": []}))
+        else {
+            panic!("refused");
+        };
+        catalogue
+    };
+    let stored = read(json!({"headers": {"X-Auth": "old", "x-auth": "older"}}));
+
+    for untouched in [json!({}), json!({"keep_headers": ["X-Auth", "x-auth"]})] {
+        let errors = read(untouched).with_kept_headers(&stored).validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, "duplicate_header_name");
+    }
+
+    let replaced =
+        read(json!({"headers": {"X-AUTH": "new"}, "keep_headers": ["X-Auth", "x-auth"]}))
+            .with_kept_headers(&stored);
+    assert_eq!(replaced.validate(), vec![]);
+    assert_eq!(
+        replaced.materialised()["providers"]["openrouter"]["headers"],
+        json!({"X-AUTH": "new"})
+    );
+}
+
 // Given a disabled model and a catalogue where its provider is off
 // When a role names it
 // Then the assignment is refused: a role never runs on something switched off

@@ -31,8 +31,10 @@ function parseObject(text: string): Record<string, unknown> | null {
 }
 
 /** The variants of one model: named request settings that a role or the model's default picks. */
-export function VariantsEditor({ variants = {}, usersOf, onChange }: {
+export function VariantsEditor({ variants = {}, generated, usersOf, onChange }: {
   variants?: Variants
+  /** The connection's catalogue provides the effort variants as long as the model declares none. */
+  generated?: boolean
   /** Who uses the variant of this name: a used one is neither removed nor renamed. */
   usersOf: (name: string) => string[]
   onChange: (next: Variants | undefined) => void
@@ -78,6 +80,12 @@ export function VariantsEditor({ variants = {}, usersOf, onChange }: {
   return (
     <div className="flex flex-col gap-2" data-section="model-variants">
       <span className="font-medium">Variantes</span>
+      {generated && (
+        <p className="m-0 text-meta text-warn">
+          Le catalogue OmniRoute fournit les variantes d’effort de ce modèle. Dès que vous en ajoutez une, toutes les variantes d’effort du
+          catalogue disparaissent : recréez celles dont vous avez besoin.
+        </p>
+      )}
       <ul className="m-0 flex list-none flex-col gap-1 p-0">
         {Object.entries(variants).map(([name, body]) => (
           <li key={name} className="flex flex-wrap items-center gap-2">

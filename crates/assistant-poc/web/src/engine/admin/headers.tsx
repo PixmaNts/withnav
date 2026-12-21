@@ -32,7 +32,8 @@ export function HeadersEditor({ id, provider, renamed, update }: {
 
   /** Writes the two halves back; a set equal to the stored one is no edit at all. */
   const write = (headers: Record<string, string>, keep: string[]) => {
-    const untouched = keep.length === stored.length && Object.keys(headers).length === 0
+    // A connection that was not read from the state keeps its explicit, possibly empty, set.
+    const untouched = provider.header_names !== undefined && keep.length === stored.length && Object.keys(headers).length === 0
     update({
       headers: untouched ? undefined : headers,
       keep_headers: untouched ? undefined : stored.filter((header) => keep.includes(header)),

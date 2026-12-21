@@ -158,17 +158,20 @@ pub fn catalog_scope(config_dir: &Path) -> Result<(ToolScope, String), ConfigErr
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(error) => return Err(invalid(error.to_string())),
     };
-    let mut declarations = if text.is_empty() {
-        serde_json::Map::new()
+    let scope = if text.is_empty() {
+        ToolScope::default()
     } else {
-        declarations(&text).map_err(invalid)?
+        validated_catalogue(config_dir, &text).map_err(invalid)?
     };
-    resolve_secrets(&mut declarations, config_dir).map_err(invalid)?;
-    let mut scope = ToolScope::default();
-    scope
-        .add_configured(&Value::Object(declarations))
-        .map_err(invalid)?;
     Ok((scope, text))
+}
+
+pub(crate) fn validated_catalogue(config_dir: &Path, text: &str) -> Result<ToolScope, String> {
+    let mut declarations = declarations(text)?;
+    resolve_secrets(&mut declarations, config_dir)?;
+    let mut scope = ToolScope::default();
+    scope.add_configured(&Value::Object(declarations))?;
+    Ok(scope)
 }
 
 /// The server ids `config/persona-mcp.json` declares, in id order; none when it is absent.

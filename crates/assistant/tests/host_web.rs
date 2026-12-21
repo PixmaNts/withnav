@@ -142,6 +142,214 @@ async fn json_body(response: Response) -> Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
+const MCP_ADMIN: &str = "/api/v1/admin/mcp";
+
+#[tokio::test]
+async fn mcp_http_redacts_and_preserves_references_and_refuses_invalid_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(dir.path().into())
+    })
+    .await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+    ];
+    let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
+    let draft = json!({"revision":revision,"id":"remote","url":"https://one.test/private-path","headers":{"Authorization":"Bearer {env:PRIVATE_REF}"}});
+    let response = host
+        .send("POST", MCP_ADMIN, &draft.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    for body in [
+        created.clone(),
+        json_body(host.get(MCP_ADMIN, &headers).await).await,
+    ] {
+        assert_eq!(
+            body["servers"][0]["headers"],
+            json!([{"name":"Authorization","set":true}])
+        );
+        assert!(!body.to_string().contains("PRIVATE_REF"));
+        assert!(!body.to_string().contains("private-path"));
+    }
+    let saved = std::fs::read(&file).unwrap();
+    let path = format!("{MCP_ADMIN}/remote");
+    for (fields, status, code) in [
+        (
+            json!({"url":"https://two.test/new"}),
+            StatusCode::CONFLICT,
+            "mcp_origin_changed",
+        ),
+        (
+            json!({"url":"https://user:planted-secret@two.test/new"}),
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+        ),
+        (
+            json!({"headers":{"Authorization":"planted-secret"}}),
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+        ),
+    ] {
+        let mut edit = fields;
+        edit["revision"] = created["revision"].clone();
+        let response = host.send("PUT", &path, &edit.to_string(), &headers).await;
+        assert_eq!(response.status(), status);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], code);
+        assert!(!body.to_string().contains("planted-secret"));
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+    }
+    let edit =
+        json!({"revision":created["revision"],"url":"https://two.test/new","confirm_origin":true});
+    let response = host.send("PUT", &path, &edit.to_string(), &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !json_body(response)
+            .await
+            .to_string()
+            .contains("PRIVATE_REF")
+    );
+    let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(after["remote"]["withnav"]["headers"], draft["headers"]);
+    let invalid = br#"{"planted-secret":{"type":"http","unknown":"private-value"}}"#;
+    std::fs::write(&file, invalid).unwrap();
+    for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        let response = host
+            .send(
+                method,
+                if matches!(method, "GET" | "POST") {
+                    MCP_ADMIN
+                } else {
+                    &path
+                },
+                "{}",
+                &headers,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "mcp_unreadable");
+        assert!(body.to_string().contains("field names omitted"));
+        assert!(!body.to_string().contains("planted-secret"));
+        assert!(!body.to_string().contains("private-value"));
+        assert_eq!(std::fs::read(&file).unwrap(), invalid);
+    }
+}
+
+#[tokio::test]
+async fn mcp_command_confirmation_and_exact_argv() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(dir.path().into())
+    })
+    .await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+    ];
+    let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
+    let argv = json!(["/bin/echo", "with spaces", "$NOT_EXPANDED"]);
+    let mut command =
+        json!({"revision":revision,"id":"local","type":"stdio","command":argv,"enabled":false});
+    let response = host
+        .send("POST", MCP_ADMIN, &command.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_confirm_command");
+    assert!(!file.exists());
+    command["confirm_command"] = json!(true);
+    let response = host
+        .send("POST", MCP_ADMIN, &command.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    assert_eq!(created["servers"][0]["command"], argv);
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["local"]["withnav"]["command"],
+        argv
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !json_body(refused)
+            .await
+            .to_string()
+            .contains("NOT_EXPANDED")
+    );
+    let path = format!("{MCP_ADMIN}/local");
+    let mut enable = json!({"revision":created["revision"],"enabled":true});
+    let response = host
+        .send("PATCH", &path, &enable.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_confirm_command");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    enable["confirm_command"] = json!(true);
+    let response = host
+        .send("PATCH", &path, &enable.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["servers"][0]["enabled"], true);
+}
+
+#[tokio::test]
+async fn mcp_admin_owner_and_revision() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let file = config_dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(config_dir.path().to_owned())
+    })
+    .await;
+    let bearer = format!("Bearer {TOKEN}");
+    let response = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!file.exists());
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+    ];
+    let response = host.get(MCP_ADMIN, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = json_body(response).await;
+    assert_eq!(first["applies"], "restart");
+    assert_eq!(first["servers"], json!([]));
+    let create =
+        json!({"revision": first["revision"], "id": "example", "url": "https://example.test/mcp"});
+    let response = host
+        .send("POST", MCP_ADMIN, &create.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(json_body(response).await["servers"][0]["id"], "example");
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["example"],
+        json!({"type":"http","url":"https://example.test/mcp"})
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let response = host
+        .send("POST", MCP_ADMIN, &create.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_changed");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
 /// Assert a problem response: status, content type, no caching and its code.
 async fn assert_problem(response: Response, status: StatusCode, code: &str) -> Value {
     assert_eq!(response.status(), status);
@@ -215,6 +423,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/admin/secrets/{name}", Class::Owner),
         ("GET", "/api/v1/admin/settings", Class::Owner),
         ("PUT", "/api/v1/admin/settings", Class::Owner),
+        ("GET", MCP_ADMIN, Class::Owner),
+        ("POST", MCP_ADMIN, Class::Owner),
+        ("PUT", "/api/v1/admin/mcp/{id}", Class::Owner),
+        ("PATCH", "/api/v1/admin/mcp/{id}", Class::Owner),
+        ("DELETE", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("GET", "/api/v1/admin/providers/{id}/models", Class::Owner),
         ("GET", "/api/v1/admin/presets", Class::Owner),
         (

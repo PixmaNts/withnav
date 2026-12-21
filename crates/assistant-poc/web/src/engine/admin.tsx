@@ -15,12 +15,15 @@ import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/provid
 import { RolesScreen } from "./admin/roles"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
+import { McpScreen } from "./admin/mcp"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
   aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
-  type Screen,
+   type Screen as ModelScreen,
 } from "./admin/shared"
+
+type Screen = ModelScreen | "mcp"
 
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
@@ -39,12 +42,13 @@ const NAV: { id: Screen; label: string }[] = [
   { id: "models", label: "Modèles" },
   { id: "roles", label: "Rôles" },
   { id: "secrets", label: "Secrets" },
+  { id: "mcp", label: "Serveurs MCP" },
   { id: "settings", label: "Réglages" },
   { id: "updates", label: "Mises à jour" },
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Screen>> = { "mises-a-jour": "updates" }
+const SCREEN_OF_ARG: Partial<Record<string, Screen>> = { "mises-a-jour": "updates", "serveurs-mcp": "mcp" }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
@@ -481,6 +485,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
+          {panel("mcp", <McpScreen onSignedOut={onSignedOut} />)}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 

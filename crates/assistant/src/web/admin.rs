@@ -283,11 +283,15 @@ fn invalid_secret_field(field: &str, message: &str) -> Response {
     )
 }
 
-/// `GET /api/v1/admin/providers/{id}/models`: what the connection announces.
+/// `GET /api/v1/admin/presets`: the suggested provider setups, as metadata the screen copies from.
 pub(super) async fn presets() -> Response {
     Json(withnav_harness::provider::config::PROVIDER_PRESETS).into_response()
 }
 
+/// `POST /api/v1/admin/models/{alias}/capability-suggestion`: what models.dev states about the
+/// model behind `alias`. A proxy's aliases (`combo/…` on OmniRoute, a LiteLLM route name) name
+/// whatever the owner configured behind them, so nothing is looked up for them: `422 proxy_alias`.
+/// Nothing found, or an id several vendors list differently, is `404 no_match`.
 pub(super) async fn capability_suggestion(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,
@@ -302,14 +306,58 @@ pub(super) async fn capability_suggestion(
     let Some(model) = admin.models.iter().find(|model| model.alias == alias) else {
         return problem::not_found();
     };
+    if admin
+        .providers
+        .iter()
+        .any(|provider| provider.id == model.provider && provider.proxy)
+    {
+        return problem::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "proxy_alias",
+            vec![diagnostic(
+                "",
+                "this alias goes through a proxy: its capabilities are not guessed",
+            )],
+        );
+    }
     match crate::admin::suggest_capabilities(&model.model).await {
         Ok(Some(suggestion)) => Json(suggestion).into_response(),
-        Ok(None) => problem::not_found(),
+        Ok(None) => problem::problem(StatusCode::NOT_FOUND, "no_match", vec![]),
         Err(message) => problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "models_dev",
             vec![diagnostic("", message)],
         ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplacementChoice {
+    to: String,
+    variant: Option<String>,
+}
+
+pub(super) async fn replace_preview(
+    State(state): State<HostState>,
+    alias: Result<Path<String>, PathRejection>,
+    body: Result<Json<ReplacementChoice>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let (Ok(Path(alias)), Ok(Json(choice))) = (alias, body) else {
+        return problem::malformed();
+    };
+    match state
+        .engine
+        .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref())
+    {
+        Ok(usage) => Json(usage).into_response(),
+        Err(assistant_engine::EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "previewing a model replacement failed");
+            problem::internal()
+        }
     }
 }
 

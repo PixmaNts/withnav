@@ -711,6 +711,98 @@ async fn discovery_and_a_connection_test_report_without_storing() {
     );
 }
 
+fn announced(id: &str) -> crate::ports::admin::AnnouncedModel {
+    crate::ports::admin::AnnouncedModel {
+        id: id.into(),
+        context_window: Some(128_000),
+        max_output_tokens: Some(8_000),
+        supports_tools: true,
+        effort_tiers: vec![],
+    }
+}
+
+// Given connections named after the well-known proxies, one flagged as a proxy, one reporting
+//   OmniRoute's format, and one plain
+// When each is discovered and the state is read
+// Then only the flagged and the OmniRoute-format connections are proxies: their capabilities are
+//   not reported, the others carry what the connection announced, whatever their id
+#[tokio::test]
+async fn a_proxy_comes_from_the_document_never_from_the_connection_id() {
+    let (_dir, engine, admin) = engine();
+    let document = json!({
+        "providers": {
+            "litellm": {"base_url": "http://litellm/v1"},
+            "openrouter": {"base_url": "http://openrouter/v1"},
+            "gateway": {"base_url": "http://gateway/v1", "proxy": true},
+            "omniroute": {"base_url": "http://omniroute/v1", "catalog_format": "omniroute"}
+        },
+        "models": []
+    });
+    engine
+        .write_catalogue(0, document, CatalogueConsent::default())
+        .await
+        .unwrap();
+    for id in ["litellm", "openrouter", "gateway", "omniroute"] {
+        admin.announcing(id, vec![announced("model-a")]);
+    }
+    let proxy_state: Vec<_> = engine
+        .admin_state()
+        .unwrap()
+        .providers
+        .iter()
+        .map(|provider| (provider.id.clone(), provider.proxy))
+        .collect();
+    assert_eq!(
+        proxy_state,
+        [
+            ("gateway".to_owned(), true),
+            ("litellm".to_owned(), false),
+            ("omniroute".to_owned(), true),
+            ("openrouter".to_owned(), false)
+        ]
+    );
+    for (id, reports) in [
+        ("litellm", true),
+        ("openrouter", true),
+        ("gateway", false),
+        ("omniroute", false),
+    ] {
+        let discovery = engine.discover_models(id).await.unwrap();
+        assert_eq!(
+            discovery.models[0].context_window.is_some(),
+            reports,
+            "{id}"
+        );
+        assert_eq!(discovery.models[0].supports_tools, reports, "{id}");
+    }
+}
+
+// Given a stored discovery row that cannot be decoded next to a good one
+// When the state is read, then the connection is refreshed
+// Then the bad row is skipped, never an internal error, and the refresh replaces it
+#[tokio::test]
+async fn an_undecodable_discovery_row_is_skipped_not_fatal() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO admin_discovery(provider,snapshot) VALUES('omniroute','{\"ids\":5}'),
+             ('other','{\"ids\":[\"x\"],\"new\":[],\"gone\":[],\"fetched_at_ms\":1}')"
+                .into(),
+        )
+        .await;
+    let state = engine.admin_state().expect("a corrupt row is not fatal");
+    assert!(state.gone_models.is_empty());
+    admin.announcing("omniroute", vec![announced("combo/claude-opus-5-5")]);
+    let refreshed = engine.discover_models("omniroute").await.unwrap();
+    assert_eq!(refreshed.new, ["combo/claude-opus-5-5"]);
+    assert!(engine.admin_state().is_ok());
+}
+
 // Given a model named by a role, a persona and an approved workflow
 // When its usage is read
 // Then every one of them is named, so a removal can be refused with a reason

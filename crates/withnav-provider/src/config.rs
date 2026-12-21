@@ -457,6 +457,159 @@ pub fn load_models_with_document(
     Ok((config, path, document))
 }
 
+/// A suggested provider setup. These are metadata, not defaults applied to runtime configuration:
+/// the owner's screen copies `base_url`, `api_key_env` and `catalog_format` into a provider entry,
+/// so each of those must be a value the runtime parser accepts.
+#[derive(serde::Serialize)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub protocol: &'static str,
+    pub api: &'static str,
+    pub base_url: &'static str,
+    pub api_key_env: Option<&'static str>,
+    /// Present only for a connection whose model list the runtime reads in a richer shape
+    /// (OmniRoute); the runtime refuses any other value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_format: Option<&'static str>,
+    /// Whether the connection fronts other vendors' models under aliases (OmniRoute, LiteLLM),
+    /// so what it reports about a model is not the model's real capability. OpenRouter is not:
+    /// its listing carries authoritative per-model metadata.
+    pub proxy: bool,
+}
+
+const fn preset(
+    id: &'static str,
+    label: &'static str,
+    protocol: &'static str,
+    base_url: &'static str,
+    api_key_env: Option<&'static str>,
+    catalog_format: Option<&'static str>,
+    proxy: bool,
+) -> ProviderPreset {
+    ProviderPreset {
+        id,
+        label,
+        protocol,
+        api: "chat",
+        base_url,
+        api_key_env,
+        catalog_format,
+        proxy,
+    }
+}
+
+pub static PROVIDER_PRESETS: &[ProviderPreset] = &[
+    preset(
+        "openai",
+        "OpenAI",
+        "openai",
+        "https://api.openai.com/v1",
+        Some("OPENAI_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "anthropic",
+        "Anthropic",
+        "anthropic",
+        "https://api.anthropic.com/v1",
+        Some("ANTHROPIC_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "gemini",
+        "Google Gemini",
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        Some("GEMINI_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "mistral",
+        "Mistral",
+        "openai",
+        "https://api.mistral.ai/v1",
+        Some("MISTRAL_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "openrouter",
+        "OpenRouter",
+        "openai",
+        "https://openrouter.ai/api/v1",
+        Some("OPENROUTER_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "deepseek",
+        "DeepSeek",
+        "openai",
+        "https://api.deepseek.com/v1",
+        Some("DEEPSEEK_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "groq",
+        "Groq",
+        "openai",
+        "https://api.groq.com/openai/v1",
+        Some("GROQ_API_KEY"),
+        None,
+        false,
+    ),
+    preset(
+        "omniroute",
+        "OmniRoute",
+        "openai",
+        "",
+        Some("OMNIROUTE_API_KEY"),
+        Some("omniroute"),
+        true,
+    ),
+    preset(
+        "litellm",
+        "LiteLLM",
+        "openai",
+        "",
+        Some("LITELLM_API_KEY"),
+        None,
+        true,
+    ),
+    preset(
+        "ollama",
+        "Ollama",
+        "openai",
+        "http://localhost:11434/v1",
+        None,
+        None,
+        false,
+    ),
+    preset(
+        "llamacpp",
+        "llama.cpp / LM Studio",
+        "openai",
+        "",
+        None,
+        None,
+        false,
+    ),
+    preset(
+        "custom",
+        "Compatible OpenAI (personnalisé)",
+        "openai",
+        "",
+        Some("CUSTOM_API_KEY"),
+        None,
+        false,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,153 +1038,57 @@ mod tests {
         assert!(none.deprecations().is_empty());
     }
 
+    // A preset is copied into a provider entry field by field. The runtime parser refuses unknown
+    // fields and unknown catalog formats, so a preset carrying a value it cannot read (observed
+    // 2026-12-21: `openai`, `ollama`, `gemini` as catalog formats) would make a freshly added
+    // connection unloadable.
+    #[test]
+    fn every_preset_becomes_a_provider_the_runtime_parser_accepts() {
+        for preset in PROVIDER_PRESETS {
+            let value = serde_json::to_value(preset).unwrap();
+            let mut entry = serde_json::Map::new();
+            let base_url = value["base_url"]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .unwrap_or("http://127.0.0.1:1/v1");
+            entry.insert("base_url".into(), base_url.into());
+            for field in ["api_key_env", "catalog_format"] {
+                if !value[field].is_null() {
+                    entry.insert(field.into(), value[field].clone());
+                }
+            }
+            let document = serde_json::json!({
+                "providers": {preset.id: entry},
+                "models": {format!("{}/m", preset.id): {"provider": preset.id, "model": "m"}},
+            });
+            ModelsConfig::parse(&document.to_string())
+                .unwrap_or_else(|error| panic!("preset {}: {error}", preset.id));
+        }
+    }
+
+    #[test]
+    fn only_omniroute_declares_a_catalog_format_and_openrouter_is_not_a_proxy() {
+        let formats: Vec<_> = PROVIDER_PRESETS
+            .iter()
+            .filter_map(|preset| preset.catalog_format.map(|format| (preset.id, format)))
+            .collect();
+        assert_eq!(formats, [("omniroute", "omniroute")]);
+        let proxies: Vec<_> = PROVIDER_PRESETS
+            .iter()
+            .filter(|preset| preset.proxy)
+            .map(|preset| preset.id)
+            .collect();
+        assert_eq!(proxies, ["omniroute", "litellm"]);
+        let gemini = PROVIDER_PRESETS.iter().find(|p| p.id == "gemini").unwrap();
+        assert_eq!(
+            gemini.base_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+    }
+
     #[test]
     fn repo_models_json_has_no_deprecated_setting() {
         let cfg = ModelsConfig::parse(include_str!("../../../models.example.json")).unwrap();
         assert!(cfg.deprecations().is_empty(), "{:?}", cfg.deprecations());
     }
 }
-/// A suggested provider setup. These are metadata, not defaults applied to runtime configuration.
-#[derive(serde::Serialize)]
-pub struct ProviderPreset {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub protocol: &'static str,
-    pub api: &'static str,
-    pub base_url: &'static str,
-    pub api_key_env: Option<&'static str>,
-    pub catalog_format: &'static str,
-    pub proxy: bool,
-}
-
-const fn preset(
-    id: &'static str,
-    label: &'static str,
-    protocol: &'static str,
-    base_url: &'static str,
-    api_key_env: Option<&'static str>,
-    catalog_format: &'static str,
-    proxy: bool,
-) -> ProviderPreset {
-    ProviderPreset {
-        id,
-        label,
-        protocol,
-        api: "chat",
-        base_url,
-        api_key_env,
-        catalog_format,
-        proxy,
-    }
-}
-
-pub static PROVIDER_PRESETS: &[ProviderPreset] = &[
-    preset(
-        "openai",
-        "OpenAI",
-        "openai",
-        "https://api.openai.com/v1",
-        Some("OPENAI_API_KEY"),
-        "openai",
-        false,
-    ),
-    preset(
-        "anthropic",
-        "Anthropic",
-        "anthropic",
-        "https://api.anthropic.com/v1",
-        Some("ANTHROPIC_API_KEY"),
-        "anthropic",
-        false,
-    ),
-    preset(
-        "gemini",
-        "Google Gemini",
-        "gemini",
-        "https://generativelanguage.googleapis.com/v1beta",
-        Some("GEMINI_API_KEY"),
-        "gemini",
-        false,
-    ),
-    preset(
-        "mistral",
-        "Mistral",
-        "openai",
-        "https://api.mistral.ai/v1",
-        Some("MISTRAL_API_KEY"),
-        "openai",
-        false,
-    ),
-    preset(
-        "openrouter",
-        "OpenRouter",
-        "openai",
-        "https://openrouter.ai/api/v1",
-        Some("OPENROUTER_API_KEY"),
-        "openrouter",
-        true,
-    ),
-    preset(
-        "deepseek",
-        "DeepSeek",
-        "openai",
-        "https://api.deepseek.com/v1",
-        Some("DEEPSEEK_API_KEY"),
-        "openai",
-        false,
-    ),
-    preset(
-        "groq",
-        "Groq",
-        "openai",
-        "https://api.groq.com/openai/v1",
-        Some("GROQ_API_KEY"),
-        "openai",
-        false,
-    ),
-    preset(
-        "omniroute",
-        "OmniRoute",
-        "openai",
-        "",
-        Some("OMNIROUTE_API_KEY"),
-        "omniroute",
-        true,
-    ),
-    preset(
-        "litellm",
-        "LiteLLM",
-        "openai",
-        "",
-        Some("LITELLM_API_KEY"),
-        "litellm",
-        true,
-    ),
-    preset(
-        "ollama",
-        "Ollama",
-        "openai",
-        "http://localhost:11434/v1",
-        None,
-        "ollama",
-        false,
-    ),
-    preset(
-        "llamacpp",
-        "llama.cpp / LM Studio",
-        "openai",
-        "",
-        None,
-        "openai",
-        false,
-    ),
-    preset(
-        "custom",
-        "Compatible OpenAI (personnalisé)",
-        "openai",
-        "",
-        Some("CUSTOM_API_KEY"),
-        "openai",
-        false,
-    ),
-];

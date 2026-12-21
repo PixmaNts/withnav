@@ -405,6 +405,45 @@ fn patch_with(
     document
 }
 
+// Given connections stating `proxy`, an OmniRoute catalogue format, or neither
+// When the catalogue is checked and materialised
+// Then a legacy document without the flag still parses, the flag or the format marks a proxy, and
+//   the flag never reaches the runtime's file
+#[test]
+fn the_proxy_flag_is_additive_and_never_materialised() {
+    let Checked::Ok(catalogue) = Catalogue::check(json!({
+        "providers": {
+            "plain": {"base_url": "http://plain/v1"},
+            "flagged": {"base_url": "http://flagged/v1", "proxy": true},
+            "format": {"base_url": "http://format/v1", "catalog_format": "omniroute"}
+        },
+        "models": []
+    })) else {
+        panic!("refused");
+    };
+    let proxies: Vec<_> = catalogue
+        .providers
+        .iter()
+        .map(|(id, provider)| (id.as_str(), provider.is_proxy()))
+        .collect();
+    assert_eq!(
+        proxies,
+        [("flagged", true), ("format", true), ("plain", false)]
+    );
+    assert!(
+        catalogue.materialised()["providers"]["flagged"]
+            .get("proxy")
+            .is_none(),
+        "the proxy flag is the host's own and never reaches the runtime file"
+    );
+    let stored = serde_json::to_value(&catalogue).unwrap();
+    assert_eq!(stored["providers"]["flagged"]["proxy"], json!(true));
+    assert!(
+        stored["providers"]["plain"].get("proxy").is_none(),
+        "a connection that is not a proxy keeps its stored document as it was"
+    );
+}
+
 #[test]
 fn a_model_alias_is_the_gateway_then_the_verbatim_id() {
     let model = Model {

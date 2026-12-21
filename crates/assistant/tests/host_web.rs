@@ -221,6 +221,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/admin/models/{alias}/capability-suggestion",
             Class::Owner,
         ),
+        (
+            "POST",
+            "/api/v1/admin/models/{alias}/replace-preview",
+            Class::Owner,
+        ),
         ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
         ("GET", "/api/v1/admin/models/usage", Class::Read),
         ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),

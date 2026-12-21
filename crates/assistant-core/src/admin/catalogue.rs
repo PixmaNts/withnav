@@ -112,6 +112,11 @@ pub struct Provider {
     pub request_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_format: Option<CatalogFormat>,
+    /// Whether this connection fronts other vendors' models under aliases of its own (OmniRoute,
+    /// LiteLLM), so what it reports about an alias says nothing about the model behind it. Host
+    /// metadata only: never written to the runtime's files, and absent from legacy documents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxy: bool,
     /// Switched off: kept in the document, absent from the materialised catalogue.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -131,8 +136,17 @@ impl Default for Provider {
             connect_timeout_ms: default_connect_timeout(),
             request_timeout_ms: default_request_timeout(),
             catalog_format: None,
+            proxy: false,
             enabled: yes(),
         }
+    }
+}
+
+impl Provider {
+    /// Whether capabilities must not be guessed for this connection's aliases: it says so itself,
+    /// or it reports OmniRoute's catalogue format.
+    pub fn is_proxy(&self) -> bool {
+        self.proxy || self.catalog_format == Some(CatalogFormat::Omniroute)
     }
 }
 

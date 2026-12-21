@@ -46,6 +46,10 @@ pub struct AdminProvider {
     pub request_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_format: Option<String>,
+    /// Whether this connection fronts other vendors' models under its own aliases (stated by the
+    /// owner, or implied by an OmniRoute catalogue format): its capabilities are never guessed.
+    #[serde(default)]
+    pub proxy: bool,
     pub enabled: bool,
     /// `stored`, `environment` or `missing`.
     pub credential: String,
@@ -329,6 +333,21 @@ pub struct AdminModelUsage {
     pub workflows: Vec<String>,
     /// The conversations currently pinned to it.
     pub conversations: u64,
+}
+
+/// A read-only replacement plan, including consumers that must stay pinned.
+#[derive(Serialize)]
+pub struct ReplacementPreview {
+    #[serde(flatten)]
+    pub usage: AdminModelUsage,
+    pub not_changed: Vec<ReplacementExclusion>,
+}
+
+/// An approved workflow that a replacement leaves untouched.
+#[derive(Serialize)]
+pub struct ReplacementExclusion {
+    pub workflow: String,
+    pub reason: &'static str,
 }
 
 /// A refused administration write: one diagnostic per problem, at its pointer.

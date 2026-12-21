@@ -24,6 +24,9 @@ use super::{Engine, EngineError};
 use crate::ports::admin::AdminEnvironment;
 use crate::store::settings::WriteResult;
 
+/// A read-only replacement plan, including consumers that must stay pinned.
+use assistant_api::admin::{ReplacementExclusion, ReplacementPreview};
+
 /// What an administration write came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AdminWrite {
@@ -477,8 +480,9 @@ impl Engine {
             .discover(provider, &entry)
             .await
             .map_err(host_error)?;
-        let proxy = entry.catalog_format.is_some()
-            || matches!(provider, "omniroute" | "litellm" | "openrouter");
+        // The document decides, never the connection's id: an id is a free label, and OpenRouter's
+        // own listing is authoritative metadata, unlike an alias on a proxy.
+        let proxy = entry.is_proxy();
         let snapshot = self
             .store
             .save_discovery(
@@ -537,6 +541,98 @@ impl Engine {
             )]));
         };
         Ok(environment.test_connection(provider, &entry).await)
+    }
+
+    /// Validate the owner's replacement choice and report where the source model is used.
+    pub fn preview_model_replacement(
+        &self,
+        from: &str,
+        to: &str,
+        variant: Option<&str>,
+    ) -> Result<ReplacementPreview, EngineError> {
+        let stored = self.store.read_admin()?;
+        let catalogue = stored
+            .catalogue
+            .and_then(|document| Catalogue::check(document).accepted())
+            .unwrap_or_default();
+        let invalid =
+            |code, path, message| EngineError::Invalid(vec![diagnostic(code, path, message)]);
+        let source = catalogue
+            .models
+            .iter()
+            .find(|model| model.alias() == from)
+            .ok_or_else(|| {
+                invalid(
+                    "unknown_model",
+                    "/alias",
+                    "the source alias is not declared",
+                )
+            })?;
+        let target = catalogue
+            .models
+            .iter()
+            .find(|model| model.alias() == to)
+            .ok_or_else(|| {
+                invalid(
+                    "unknown_model",
+                    "/to",
+                    "the replacement alias is not declared",
+                )
+            })?;
+        if source.api != target.api {
+            return Err(invalid(
+                "wrong_api",
+                "/to",
+                "the replacement alias must use the same API kind",
+            ));
+        }
+        if !catalogue.usable_as(to, source.api) {
+            return Err(invalid(
+                "disabled_model",
+                "/to",
+                "the replacement alias or its connection is disabled",
+            ));
+        }
+        let mut assignments = stored
+            .assignments
+            .and_then(|document| Assignments::check(document).accepted())
+            .unwrap_or_default();
+        for assignment in assignments
+            .agents
+            .values_mut()
+            .chain(assignments.layers.values_mut())
+        {
+            if assignment.model == from {
+                assignment.model = to.to_owned();
+                assignment.variant = variant.map(str::to_owned);
+            }
+        }
+        if assignments.workflow_decision.as_deref() == Some(from) {
+            assignments.workflow_decision = Some(to.to_owned());
+        }
+        let diagnostics = assignments.validate_against(&catalogue);
+        if !diagnostics.is_empty() {
+            return Err(EngineError::Invalid(diagnostics));
+        }
+        let mut usage = self.admin_model_usage(from)?;
+        let now = self.now_ms();
+        let mut not_changed = Vec::new();
+        for (workflow, model, instant) in self.store.workflow_model_uses()? {
+            if model == from && instant.is_some_and(|instant| instant <= now) {
+                usage.workflows.retain(|id| id != &workflow);
+                if !not_changed
+                    .iter()
+                    .any(|entry: &ReplacementExclusion| entry.workflow == workflow)
+                {
+                    not_changed.push(ReplacementExclusion {
+                        workflow,
+                        reason: "one_shot_past",
+                    });
+                }
+            }
+        }
+        usage.workflows.dedup();
+        Ok(ReplacementPreview { usage, not_changed })
     }
 
     /// Everything that would break if `alias` were removed: the roles, personas and workflows that
@@ -951,6 +1047,7 @@ fn providers(
                 }
                 .to_owned()
             }),
+            proxy: provider.is_proxy(),
             enabled: provider.enabled,
             credential: environment
                 .as_deref()

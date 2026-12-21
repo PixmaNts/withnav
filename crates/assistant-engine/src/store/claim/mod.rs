@@ -225,7 +225,7 @@ impl Store {
                 drop(statement);
                 // A run admitted without a position starts at its pinned definition's first step, bound
                 // here under the claim so no worker ever reads a run without one.
-                 let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3, wait_reason=CASE WHEN wait_reason='schedule' THEN NULL ELSE wait_reason END,
+                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3, wait_reason=CASE WHEN wait_reason='schedule' THEN NULL ELSE wait_reason END,
                     next_node=COALESCE(next_node,(SELECT json_extract(v.definition,'$.steps[0].id') FROM definition_version v
                       WHERE v.target_kind='workflow' AND v.target_id=run.workflow_id AND v.version=run.definition_version))
                     WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;

@@ -46,6 +46,10 @@ pub struct AdminProvider {
     pub request_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_format: Option<String>,
+    /// Whether this connection fronts other vendors' models under its own aliases (stated by the
+    /// owner, or implied by an OmniRoute catalogue format): its capabilities are never guessed.
+    #[serde(default)]
+    pub proxy: bool,
     pub enabled: bool,
     /// `stored`, `environment` or `missing`.
     pub credential: String,

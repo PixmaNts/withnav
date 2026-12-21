@@ -480,8 +480,9 @@ impl Engine {
             .discover(provider, &entry)
             .await
             .map_err(host_error)?;
-        let proxy = entry.catalog_format.is_some()
-            || matches!(provider, "omniroute" | "litellm" | "openrouter");
+        // The document decides, never the connection's id: an id is a free label, and OpenRouter's
+        // own listing is authoritative metadata, unlike an alias on a proxy.
+        let proxy = entry.is_proxy();
         let snapshot = self
             .store
             .save_discovery(
@@ -1046,6 +1047,7 @@ fn providers(
                 }
                 .to_owned()
             }),
+            proxy: provider.is_proxy(),
             enabled: provider.enabled,
             credential: environment
                 .as_deref()

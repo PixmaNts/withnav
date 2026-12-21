@@ -17,18 +17,13 @@ pub(crate) struct DiscoverySnapshot {
     pub fetched_at_ms: i64,
 }
 
-fn decode_snapshot(value: String) -> rusqlite::Result<DiscoverySnapshot> {
-    let decode = || -> serde_json::Result<DiscoverySnapshot> {
-        let mut value: Value = serde_json::from_str(&value)?;
-        Ok(DiscoverySnapshot {
-            ids: serde_json::from_value(value["ids"].take())?,
-            new: serde_json::from_value(value["new"].take())?,
-            gone: serde_json::from_value(value["gone"].take())?,
-            fetched_at_ms: serde_json::from_value(value["fetched_at_ms"].take())?,
-        })
-    };
-    decode().map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+fn decode_snapshot(value: &str) -> serde_json::Result<DiscoverySnapshot> {
+    let mut value: Value = serde_json::from_str(value)?;
+    Ok(DiscoverySnapshot {
+        ids: serde_json::from_value(value["ids"].take())?,
+        new: serde_json::from_value(value["new"].take())?,
+        gone: serde_json::from_value(value["gone"].take())?,
+        fetched_at_ms: serde_json::from_value(value["fetched_at_ms"].take())?,
     })
 }
 
@@ -49,14 +44,25 @@ impl Store {
         fetched_at_ms: i64,
     ) -> Result<DiscoverySnapshot, StoreError> {
         self.write(move |tx| {
-            let previous = tx
+            let previous: Option<String> = tx
                 .query_row(
                     "SELECT snapshot FROM admin_discovery WHERE provider=?1",
                     [&provider],
-                    |row| decode_snapshot(row.get::<_, String>(0)?),
+                    |row| row.get(0),
                 )
                 .optional()?;
-            let old = previous.map(|snapshot| snapshot.ids).unwrap_or_default();
+            // An undecodable previous row compares as "nothing seen before": the refresh then
+            // replaces it, where failing here would keep the connection from ever recovering.
+            let old = previous
+                .and_then(|text| {
+                    decode_snapshot(&text)
+                        .inspect_err(|error| {
+                            tracing::warn!(%provider, %error, "ignoring an undecodable discovery snapshot");
+                        })
+                        .ok()
+                })
+                .map(|snapshot| snapshot.ids)
+                .unwrap_or_default();
             let snapshot = DiscoverySnapshot {
                 new: ids.difference(&old).cloned().collect(),
                 gone: old.difference(&ids).cloned().collect(),
@@ -81,9 +87,24 @@ impl Store {
     ) -> Result<BTreeMap<String, DiscoverySnapshot>, StoreError> {
         self.read(|tx| {
             let mut statement = tx.prepare("SELECT provider,snapshot FROM admin_discovery")?;
-            statement
-                .query_map([], |row| Ok((row.get(0)?, decode_snapshot(row.get(1)?)?)))?
-                .collect()
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // One bad row only costs its own connection its "gone models" view: failing the read
+            // would take the whole administration state down with a 500.
+            Ok(rows
+                .into_iter()
+                .filter_map(|(provider, text)| {
+                    decode_snapshot(&text)
+                        .inspect_err(|error| {
+                            tracing::warn!(%provider, %error, "skipping an undecodable discovery snapshot");
+                        })
+                        .ok()
+                        .map(|snapshot| (provider, snapshot))
+                })
+                .collect())
         })
     }
     /// Read the administration rows. Never writes, so a home without them reads as empty.

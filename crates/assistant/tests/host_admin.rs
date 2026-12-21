@@ -212,6 +212,70 @@ async fn only_the_owner_can_read_provider_presets() {
             .iter()
             .any(|entry| entry["id"] == "omniroute" && entry["proxy"] == true)
     );
+    let by_id = |id: &str| {
+        presets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(by_id("omniroute")["catalog_format"], json!("omniroute"));
+    assert_eq!(by_id("litellm")["proxy"], json!(true));
+    assert_eq!(by_id("openrouter")["proxy"], json!(false));
+    assert!(
+        by_id("openai").get("catalog_format").is_none(),
+        "only a preset the runtime can read a format for states one"
+    );
+}
+
+// Given an imported home whose connection is flagged as a proxy
+// When the owner asks for a capability suggestion, a bearer client asks, and the alias is unknown
+// Then the proxy alias is refused with 422 `proxy_alias` before any lookup, the bearer client is
+//   refused, and an unknown alias is a plain 404
+#[tokio::test]
+async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let mut document = catalogue("http://127.0.0.1:9/v1");
+    document["providers"]["local"]["proxy"] = json!(true);
+    let written = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": state["revision"], "catalogue": document})),
+        )
+        .await;
+    assert_eq!(written.status(), StatusCode::OK);
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["proxy"], json!(true));
+    let runtime: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
+    assert!(
+        runtime["providers"]["local"].get("proxy").is_none(),
+        "the proxy flag never reaches the runtime's file"
+    );
+
+    let path = "/api/v1/admin/models/local%2Fprobe/capability-suggestion";
+    let refused = home.owner(&cookie, "POST", path, None).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(refused).await["code"], json!("proxy_alias"));
+    assert_eq!(
+        home.bearer("POST", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let unknown = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/models/local%2Fabsent/capability-suggestion",
+            None,
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body(unknown).await["code"], json!("not_found"));
 }
 
 fn catalogue(base_url: &str) -> Value {

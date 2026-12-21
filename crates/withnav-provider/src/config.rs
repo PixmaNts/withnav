@@ -457,7 +457,9 @@ pub fn load_models_with_document(
     Ok((config, path, document))
 }
 
-/// A suggested provider setup. These are metadata, not defaults applied to runtime configuration:
+/// A suggested provider setup. Every preset speaks the OpenAI-compatible chat protocol, the only
+/// one the runtime sends: Anthropic and Gemini are reached through their OpenAI-compatible base
+/// URLs, so the screen must not warn about a native protocol for them. These are metadata, not defaults applied to runtime configuration:
 /// the owner's screen copies `base_url`, `api_key_env` and `catalog_format` into a provider entry,
 /// so each of those must be a value the runtime parser accepts.
 #[derive(serde::Serialize)]
@@ -512,7 +514,7 @@ pub static PROVIDER_PRESETS: &[ProviderPreset] = &[
     preset(
         "anthropic",
         "Anthropic",
-        "anthropic",
+        "openai",
         "https://api.anthropic.com/v1",
         Some("ANTHROPIC_API_KEY"),
         None,
@@ -521,7 +523,7 @@ pub static PROVIDER_PRESETS: &[ProviderPreset] = &[
     preset(
         "gemini",
         "Google Gemini",
-        "gemini",
+        "openai",
         "https://generativelanguage.googleapis.com/v1beta/openai",
         Some("GEMINI_API_KEY"),
         None,
@@ -1083,6 +1085,13 @@ mod tests {
         assert_eq!(
             gemini.base_url,
             "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+        // The runtime only sends the OpenAI-compatible chat protocol; a preset naming another one
+        // made the first-run screen warn « Protocole natif » for a URL that is OpenAI-compatible.
+        assert!(
+            PROVIDER_PRESETS
+                .iter()
+                .all(|preset| preset.protocol == "openai")
         );
     }
 

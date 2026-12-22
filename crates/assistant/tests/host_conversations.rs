@@ -4144,6 +4144,511 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     host.personas.close().await;
 }
 
+const IMAGE_LIMIT: usize = withnav_harness::session::attachments::MAX_IMAGE_BYTES;
+
+fn png() -> Vec<u8> {
+    withnav_harness::session::attachments::fixtures::png(4, 3)
+}
+
+/// The path of `persona`'s conversation `id`, followed by `rest`.
+fn below(persona: &str, id: &str, rest: &str) -> String {
+    format!("/api/v1/personas/{persona}/conversations/{id}{rest}")
+}
+
+impl Host {
+    /// A host serving the Coordinator and the Shopper.
+    async fn pair_of_personas() -> Self {
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(reply("Bonjour ", "propriétaire."))
+            .mount(&provider)
+            .await;
+        let base = provider.uri();
+        let personas = [Persona::Coordinator, Persona::Shopper];
+        Self::serving(provider, &base, &personas, None, None, false).await
+    }
+
+    /// A paired browser's upload of raw bytes.
+    async fn upload(&self, path: &str, bytes: Vec<u8>) -> Response {
+        let request = Request::post(path)
+            .header("cookie", &self.cookie)
+            .header("x-assistant-request", "1")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(bytes))
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn post_image(&self, persona: &str, id: &str, attachment: &str) -> Response {
+        self.owner(
+            "POST",
+            &below(persona, id, "/messages"),
+            json!({"content": [{"type": "image", "attachment_id": attachment}]}),
+        )
+        .await
+    }
+}
+
+// Given a conversation and a file named .png that is a page, an SVG, a truncated PNG, empty or
+//   over the image limit
+// When it is uploaded as an image
+// Then it is refused by what its bytes are, nothing enters the conversation and no model is called
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_is_judged_by_its_bytes_never_by_its_name() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let before = stored_kinds(&host, &id).await;
+    let path = below("coordinator", &id, "/attachments?name=photo.png");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
+    let mut cut = png();
+    cut.truncate(cut.len() - 6);
+    for (bytes, status, code) in [
+        (
+            b"<!doctype html><title>Photo</title>".to_vec(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_image",
+        ),
+        (
+            svg.into(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_image",
+        ),
+        (
+            vec![],
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_image",
+        ),
+        (cut, StatusCode::BAD_REQUEST, "invalid_image"),
+        (
+            vec![0; IMAGE_LIMIT + 1],
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "image_too_large",
+        ),
+    ] {
+        assert_problem(host.upload(&path, bytes).await, status, code).await;
+    }
+    assert_problem(
+        host.upload(&format!("{path}&width=9"), png()).await,
+        StatusCode::BAD_REQUEST,
+        "malformed",
+    )
+    .await;
+    assert_eq!(stored_kinds(&host, &id).await, before);
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+// Given an image uploaded to one conversation
+// When it is sent there, and read or sent from another conversation and another persona
+// Then it is part of its own conversation's history and served with headers that keep it an
+//   image; anywhere else it is 404 not_found, and nothing is recorded there
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_belongs_to_its_conversation_alone() {
+    let host = Host::pair_of_personas().await;
+    let id = host.create(json!({})).await;
+    let other = host.create(json!({})).await;
+    let foreign = host.create_for("shopper").await;
+    let uploaded = host
+        .upload(
+            &below("coordinator", &id, "/attachments?name=..%2Fphoto%0A.html"),
+            png(),
+        )
+        .await;
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let image = json_body(uploaded).await;
+    assert_eq!(image["name"], "photo.html");
+    assert_eq!(image["media_type"], "image/png");
+    let attachment = image["attachment_id"].as_str().unwrap().to_owned();
+
+    let read = host
+        .read(&below(
+            "coordinator",
+            &id,
+            &format!("/attachments/{attachment}"),
+        ))
+        .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    for (name, value) in [
+        ("content-type", "image/png"),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", "default-src 'none'; sandbox"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("cache-control", "no-store"),
+    ] {
+        assert_eq!(read.headers()[name], value, "{name}");
+    }
+    let bytes = read.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes, png());
+
+    for (persona, elsewhere) in [("coordinator", &other), ("shopper", &foreign)] {
+        let service = host
+            .personas
+            .service(Persona::conversational(persona).unwrap())
+            .unwrap();
+        let summary = service.session_summary(elsewhere.parse().unwrap());
+        let before = summary.await.unwrap().current_seq;
+        assert_problem(
+            host.read(&below(
+                persona,
+                elsewhere,
+                &format!("/attachments/{attachment}"),
+            ))
+            .await,
+            StatusCode::NOT_FOUND,
+            "not_found",
+        )
+        .await;
+        assert_problem(
+            host.post_image(persona, elsewhere, &attachment).await,
+            StatusCode::NOT_FOUND,
+            "not_found",
+        )
+        .await;
+        let summary = service.session_summary(elsewhere.parse().unwrap());
+        assert_eq!(summary.await.unwrap().current_seq, before);
+    }
+    // The Shopper's address with the Coordinator's conversation names nothing either.
+    for response in [
+        host.upload(&below("shopper", &id, "/attachments"), png())
+            .await,
+        host.read(&below(
+            "shopper",
+            &id,
+            &format!("/attachments/{attachment}"),
+        ))
+        .await,
+    ] {
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    assert_eq!(provider_turns(&host.provider).await, 0);
+
+    let sent = host.post_image("coordinator", &id, &attachment).await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let frames = host
+        .frames(&id, None, |f| f.kind() == Some("turn.end"))
+        .await;
+    assert_eq!(
+        payloads(&frames, "message.received")[0]["images"],
+        json!([image])
+    );
+    host.personas.close().await;
+}
+
+// Given a persona's conversation
+// When an upload lacks the owner's cookie, CSRF header or Origin
+// Then it is refused as every other owner write, and nothing is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_need_the_owner_as_any_write() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let bearer = format!("Bearer {TOKEN}");
+    for rest in ["/attachments?name=a.png", "/files?name=a.txt"] {
+        let path = below("coordinator", &id, rest);
+        for (headers, code) in [
+            (
+                vec![
+                    ("authorization", bearer.as_str()),
+                    ("x-assistant-request", "1"),
+                    ("origin", ORIGIN),
+                ],
+                "owner_only",
+            ),
+            (
+                vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
+                "csrf",
+            ),
+            (
+                vec![
+                    ("cookie", host.cookie.as_str()),
+                    ("x-assistant-request", "1"),
+                    ("origin", "https://evil.example"),
+                ],
+                "origin",
+            ),
+        ] {
+            let refused = host.send("POST", &path, "text", &headers).await;
+            assert_problem(refused, StatusCode::FORBIDDEN, code).await;
+        }
+    }
+    let search = host
+        .send(
+            "GET",
+            "/api/v1/conversations/search?q=bonjour",
+            "",
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    assert_problem(search, StatusCode::FORBIDDEN, "owner_only").await;
+    let root = host.personas.workspace(Persona::Coordinator);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    host.personas.close().await;
+}
+
+/// The files below `folder`, as paths relative to it.
+#[cfg(unix)]
+fn files_below(folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut todo = vec![folder.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                found.push(path.strip_prefix(folder).unwrap().display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+// Given a conversation with a persona that may read files
+// When the owner attaches the same page twice under a name that climbs out of the folder
+// Then both are kept as they came, private, below pieces-jointes/<date>/ of the persona's own
+//   folder, each answer naming its path; an empty file and one over 20 MB are refused
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_file_is_stored_in_the_personas_folder_as_it_came() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let path = below("coordinator", &id, "/files?name=..%2F..%2Fpage.html");
+    let page = b"<script>alert(1)</script>".to_vec();
+    let mut paths = Vec::new();
+    for _ in 0..2 {
+        let stored = host.upload(&path, page.clone()).await;
+        assert_eq!(stored.status(), StatusCode::CREATED);
+        let stored = json_body(stored).await;
+        assert_eq!(stored["size"], page.len());
+        paths.push(stored["path"].as_str().unwrap().to_owned());
+    }
+    let day = time::OffsetDateTime::now_utc().date();
+    assert_eq!(paths[0], format!("pieces-jointes/{day}/page.html"));
+    assert_eq!(paths[1], format!("pieces-jointes/{day}/page-2.html"));
+    let root = host.personas.workspace(Persona::Coordinator);
+    for path in &paths {
+        assert_eq!(std::fs::read(root.join(path)).unwrap(), page);
+        let mode = std::fs::metadata(root.join(path))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_problem(
+        host.upload(&path, vec![]).await,
+        StatusCode::BAD_REQUEST,
+        "empty_file",
+    )
+    .await;
+    // Past the 2 MiB every other route accepts, up to this route's own limit.
+    let largest = host.upload(&path, vec![b'x'; 20_000_000]).await;
+    assert_eq!(largest.status(), StatusCode::CREATED);
+    assert_problem(
+        host.upload(&path, vec![b'x'; 20_000_001]).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "file_too_large",
+    )
+    .await;
+    assert_problem(
+        host.upload(
+            &below("shopper", &id, "/files?name=a.txt"),
+            b"text".to_vec(),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    assert_eq!(files_below(root).len(), 3);
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+// Given a link in the persona's folder where the attached files go
+// When the owner attaches a file
+// Then it is refused and nothing is written where the link leads
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_file_never_goes_through_a_link() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let outside = host.dirs.data_dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let root = host.personas.workspace(Persona::Coordinator);
+    std::os::unix::fs::symlink(&outside, root.join("pieces-jointes")).unwrap();
+    assert_problem(
+        host.upload(
+            &below("coordinator", &id, "/files?name=a.txt"),
+            b"text".to_vec(),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "folder_unavailable",
+    )
+    .await;
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    host.personas.close().await;
+}
+
+// Given a persona without the right to read files
+// When the owner attaches one
+// Then it is refused, since the persona could never open it, and nothing is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_that_cannot_read_files_is_given_none() {
+    let provider = MockServer::start().await;
+    let base = provider.uri();
+    let grants = Arc::new(Revocable::default());
+    grants.0.lock().unwrap().insert("read".to_owned());
+    let host = Host::serving_with(
+        provider,
+        &base,
+        &[Persona::Coordinator],
+        ServingSettings::default(),
+        |_| grants,
+    )
+    .await;
+    let id = host.create(json!({})).await;
+    assert_problem(
+        host.upload(
+            &below("coordinator", &id, "/files?name=a.txt"),
+            b"text".to_vec(),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "files_not_readable",
+    )
+    .await;
+    let root = host.personas.workspace(Persona::Coordinator);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    host.personas.close().await;
+}
+
+// Given a persona whose folder the owner pointed outside the assistant's own
+// When a file is attached
+// Then nothing is written before the owner confirms that folder, once for each conversation
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_outside_the_assistants_own_is_confirmed_once_per_conversation() {
+    let host = Host::new().await;
+    let folder = host.dirs.config_dir.parent().unwrap().parent().unwrap();
+    let folder = folder.canonicalize().unwrap().join("documents");
+    std::fs::create_dir(&folder).unwrap();
+    let default = host.personas.workspace(Persona::Coordinator).to_path_buf();
+    std::fs::remove_dir(&default).unwrap();
+    std::os::unix::fs::symlink(&folder, &default).unwrap();
+    let host = host.restart(&[Persona::Coordinator]).await;
+    let (first, second) = (host.create(json!({})).await, host.create(json!({})).await);
+    let attach = async |id: &str, rest: &str| {
+        let path = below("coordinator", id, &format!("/files?name=a.txt{rest}"));
+        host.upload(&path, b"text".to_vec()).await
+    };
+    let refused = attach(&first, "").await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await;
+    assert_eq!(refused["code"], "outside_folder");
+    assert_eq!(
+        refused["errors"][0]["message"],
+        folder.display().to_string()
+    );
+    assert_eq!(files_below(&folder).len(), 0);
+    let confirmed = attach(&first, "&outside_confirmed=true").await;
+    assert_eq!(confirmed.status(), StatusCode::CREATED);
+    assert_eq!(attach(&first, "").await.status(), StatusCode::CREATED);
+    assert_eq!(files_below(&folder).len(), 2);
+    assert_problem(
+        attach(&second, "").await,
+        StatusCode::CONFLICT,
+        "outside_folder",
+    )
+    .await;
+    host.personas.close().await;
+}
+
+// Given conversations with two personas
+// When the owner searches a word one of them holds, whatever its case and accents
+// Then each match names its persona, title, date, the message and the text around the word;
+//   a deleted conversation is found no more
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_searches_what_was_said_to_every_persona() {
+    let host = Host::pair_of_personas().await;
+    let id = host.create(json!({})).await;
+    let foreign = host.create_for("shopper").await;
+    host.turn("coordinator", &id, "Range le relevé de décembre")
+        .await;
+    host.turn("shopper", &foreign, "Une lampe pour DECEMBRE")
+        .await;
+    let body = json_body(
+        host.read("/api/v1/conversations/search?q=d%C3%A9cembre")
+            .await,
+    )
+    .await;
+    assert_eq!(body["truncated"], Value::Null);
+    assert_eq!(body["unreadable"], json!([]));
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{body}");
+    // Latest first.
+    assert_eq!(results[0]["persona"], "shopper");
+    assert_eq!(results[0]["excerpt"]["match"], "DECEMBRE");
+    assert_eq!(results[1]["persona"], "coordinator");
+    assert_eq!(results[1]["conversation"], id);
+    assert_eq!(results[1]["title"], "Range le relevé de décembre");
+    assert_eq!(results[1]["author"], "owner");
+    assert_eq!(
+        results[1]["excerpt"],
+        json!({"before": "Range le relevé de ", "match": "décembre", "after": ""})
+    );
+    let frames = host
+        .frames(&id, None, |f| f.kind() == Some("turn.end"))
+        .await;
+    let asked = frames
+        .iter()
+        .find(|f| f.kind() == Some("message.received"))
+        .unwrap();
+    assert_eq!(results[1]["seq"], asked.id.unwrap());
+    assert_eq!(
+        results[1]["at"],
+        asked.data.as_ref().unwrap()["occurred_at"]
+    );
+
+    let said = json_body(
+        host.read("/api/v1/conversations/search?q=PROPRIETAIRE")
+            .await,
+    )
+    .await;
+    assert_eq!(said["results"].as_array().unwrap().len(), 2);
+    assert_eq!(said["results"][1]["author"], "persona");
+    assert_eq!(
+        said["results"][1]["turn_id"],
+        payloads(&frames, "turn.start")[0]["turn_id"]
+    );
+
+    host.owner("DELETE", &below("coordinator", &id, ""), json!({}))
+        .await;
+    let body = json_body(host.read("/api/v1/conversations/search?q=releve").await).await;
+    assert_eq!(body["results"], json!([]));
+
+    let long = "x".repeat(201);
+    for query in [
+        "",
+        "?q=",
+        "?q=a",
+        "?q=%20%20%20",
+        &format!("?q={long}"),
+        "?q=deux&persona=budget",
+    ] {
+        assert_problem(
+            host.read(&format!("/api/v1/conversations/search{query}"))
+                .await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+    host.personas.close().await;
+}
+
 /// The kinds of the conversation's stored events, read through the harness.
 async fn stored_kinds(host: &Host, id: &str) -> Vec<String> {
     let id = id.parse().unwrap();

@@ -41,6 +41,7 @@ pub mod note_runs;
 pub mod pairing;
 pub(crate) mod persona_agents;
 pub mod persona_editor;
+pub(crate) mod persona_files;
 pub mod persona_host;
 pub mod persona_mcp;
 pub mod persona_memory;

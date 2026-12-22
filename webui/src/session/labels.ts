@@ -3,6 +3,30 @@
 
 import { createContext, useContext } from "react";
 
+/** The words around what a message carries besides text. */
+export interface AttachmentLabels {
+  attachImages: string;
+  attachImagesHint: string;
+  attachFiles: string;
+  takePhoto: string;
+  /** The list of what the message will carry. */
+  pending: string;
+  remove: (name: string) => string;
+  imageTooLarge: (names: string) => string;
+  fileTooLarge: (names: string) => string;
+  emptyFile: (names: string) => string;
+  tooMany: (max: number) => string;
+  textOnly: string;
+  notWithCommand: string;
+  size: (bytes: number) => string;
+  /** A thumbnail's button, from the image's name and size. */
+  openImage: (label: string) => string;
+  unavailable: string;
+  fullSize: (label: string) => string;
+  newTab: string;
+  gone: string;
+}
+
 export interface ChatLabels {
   /** The empty composer's placeholder. */
   placeholder: string;
@@ -20,7 +44,37 @@ export interface ChatLabels {
   untitled: string;
   /** The delete button of a conversation row, followed by its title. */
   deleteConversation: string;
+  /** Absent: nav's words. */
+  attachments?: AttachmentLabels;
 }
+
+/** `10 B`, `1.2 KiB`, `3.4 MiB`. */
+export function humanSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+}
+
+export const NAV_ATTACHMENTS: AttachmentLabels = {
+  attachImages: "Attach images",
+  attachImagesHint: "Attach images (or paste or drop them in the message)",
+  attachFiles: "Attach files",
+  takePhoto: "Take a photo",
+  pending: "Images to send",
+  remove: (name) => `Remove ${name}`,
+  imageTooLarge: (names) => `${names}: larger than 3.75 MiB, not attached.`,
+  fileTooLarge: (names) => `${names}: larger than 20 MB, not attached.`,
+  emptyFile: (names) => `${names}: empty, not attached.`,
+  tooMany: (max) => `A message carries at most ${max} images.`,
+  textOnly: "This conversation takes text only: images are not sent.",
+  notWithCommand: "Images go with a message, not with a command.",
+  size: humanSize,
+  openImage: (label) => `${label}: open in the panel`,
+  unavailable: "unavailable",
+  fullSize: (label) => `IMAGE · ${label}`,
+  newTab: "Open in a new tab",
+  gone: "This image is no longer available from the server.",
+};
 
 export const NAV_LABELS: ChatLabels = {
   placeholder: "What course would you like to set?  /skill  /command",
@@ -36,3 +90,5 @@ export const NAV_LABELS: ChatLabels = {
 export const ChatLabelsContext = createContext<ChatLabels>(NAV_LABELS);
 
 export const useChatLabels = () => useContext(ChatLabelsContext);
+
+export const useAttachmentLabels = () => useChatLabels().attachments ?? NAV_ATTACHMENTS;

@@ -26,10 +26,15 @@ interface Props {
   readOnly?: boolean;
   empty?: React.ReactNode;
   secrets?: SecretActions;
+  /**
+   * The item to open at, by its key (`m:<seq>`, `turn:<id>`): brought into view and marked once it
+   * has arrived. Absent or never found, the transcript opens at its end.
+   */
+  focus?: string | null;
 }
 
 /** Follows the newest content unless the Captain scrolled up to read. */
-function useStickToBottom(dep: unknown) {
+function useStickToBottom(dep: unknown, focus: string | undefined) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useEffect(() => {
@@ -45,27 +50,37 @@ function useStickToBottom(dep: unknown) {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [dep]);
+  // Once per item asked for: what arrives later must not pull the reader back to it.
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const found = focus && box?.querySelector("[data-found]");
+    if (!box || !found) return;
+    stick.current = false;
+    box.scrollTop += found.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 4;
+  }, [focus]);
   return ref;
 }
 
-export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets }: Props) {
-  const ref = useStickToBottom(view);
+export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus }: Props) {
+  // A turn resumed after a permission keeps its key and takes the new turn's id.
+  const found = focus ? view.items.find((item) => item.key === focus || (item.kind === "turn" && `turn:${item.turnId}` === focus))?.key : undefined;
+  const ref = useStickToBottom(view, found);
   return (
     <div className="transcript" ref={ref} role="log" aria-live="polite" aria-relevant="additions">
       {view.items.length === 0 && empty}
       {view.items.map((item) => (
-        <ItemView key={item.key} item={item} view={view} agent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />
+        <ItemView key={item.key} item={item} found={item.key === found || undefined} view={view} agent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />
       ))}
     </div>
   );
 }
 
-function ItemView({ item, view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { item: Item } & Omit<Props, "empty">) {
+function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { item: Item; found?: true } & Omit<Props, "empty" | "focus">) {
   switch (item.kind) {
     case "captain": {
       const { delegated, text } = readDelegation(item.text);
       return (
-        <div className="msg-captain">
+        <div className="msg-captain" data-found={found}>
           <div className="byline">
             <Crew id="captain" />{delegated ? " · Delegation" : ""}
             {item.skill ? ` · skill ${item.skill}` : ""}
@@ -97,7 +112,7 @@ function ItemView({ item, view, agent, onAnswer, onAnswerQuestion, onOpenChild, 
         </div>
       );
     case "turn":
-      return <TurnView turn={item} view={view} fallbackAgent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />;
+      return <TurnView turn={item} found={found} view={view} fallbackAgent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />;
     case "permission": {
       const perm = view.permissions[item.requestId];
       return perm ? <PermissionBlock perm={perm} onAnswer={onAnswer} readOnly={readOnly} /> : null;
@@ -115,11 +130,11 @@ function PermissionBlock({ perm, onAnswer, readOnly }: { perm: Permission; onAns
   return <PermissionCard perm={perm} onAnswer={(decision, message) => onAnswer(perm.requestId, decision, message)} readOnly={readOnly} />;
 }
 
-function TurnView({ turn, view, fallbackAgent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { turn: Turn; fallbackAgent?: string } & Omit<Props, "agent" | "empty">) {
+function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { turn: Turn; found?: true; fallbackAgent?: string } & Omit<Props, "agent" | "empty" | "focus">) {
   const agent = turn.agent ?? view.agent ?? fallbackAgent;
   const childCalls: Record<string, number> = {};
   return (
-    <div className={`msg-cog${agent === "plan" ? " plan" : ""}`}>
+    <div className={`msg-cog${agent === "plan" ? " plan" : ""}`} data-found={found}>
       <div className="byline"><Crew id={agent ?? "nav"} /></div>
       {turn.parts.map((part, i) => {
         switch (part.type) {

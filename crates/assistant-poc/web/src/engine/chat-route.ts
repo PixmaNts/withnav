@@ -3,17 +3,22 @@ import { DEFAULT_PERSONA } from "./persona"
 
 /**
  * The conversation the owner is in, apart from the screen shown. On the Conversation screen it is the hash
- * (`#conversation/<persona>[/<id>][?workflow=<id>]`); elsewhere the docked chat keeps showing it, and a thread picked
+ * (`#conversation/<persona>[/<id>][?workflow=<id>|?message=<item>]`); elsewhere the docked chat keeps showing it, and a thread picked
  * or created in the dock changes it here without touching the hash, so the screen beside never moves. Only the
  * persona and thread IDs are copied into the current browser history entry, so a reload finds them again.
  */
-export type Thread = { persona: string; id: string | null }
+/**
+ * `message`: the item of the transcript to open at, by its key (`m:<seq>` for the owner's message, `turn:<id>` for the
+ * persona's turn), as a search result names it.
+ */
+export type Thread = { persona: string; id: string | null; message?: string }
 /** The Conversation screen's route, with the workflow a « Change it » link names, if any. */
 export type ConversationRoute = Thread & { workflow: string | null }
 
 const KEY = "assistant.chat-thread"
 const PERSONA = /^[A-Za-z0-9_-]{1,64}$/
 const ID = /^[A-Za-z0-9_-]{1,128}$/
+const MESSAGE = /^(m:\d{1,16}|turn:[A-Za-z0-9_-]{1,64})$/
 
 const decode = (s: string) => { try { return decodeURIComponent(s) } catch { return "" } }
 
@@ -24,11 +29,13 @@ export function parseConversation(hash: string): ConversationRoute | null {
   const path = q < 0 ? raw : raw.slice(0, q)
   const [head, persona = "", id = ""] = path.split("/")
   if (head !== "conversation") return null
-  const workflow = q < 0 ? null : new URLSearchParams(raw.slice(q + 1)).get("workflow")
-  return { persona: decode(persona) || DEFAULT_PERSONA, id: decode(id) || null, workflow: workflow && workflow.trim() ? workflow.slice(0, 200) : null }
+  const query = q < 0 ? null : new URLSearchParams(raw.slice(q + 1))
+  const workflow = query?.get("workflow") ?? null
+  const message = query?.get("message") ?? ""
+  return { persona: decode(persona) || DEFAULT_PERSONA, id: decode(id) || null, ...(MESSAGE.test(message) ? { message } : {}), workflow: workflow && workflow.trim() ? workflow.slice(0, 200) : null }
 }
 
-export const threadHref = (t: Thread) => `#conversation/${encodeURIComponent(t.persona)}${t.id ? `/${encodeURIComponent(t.id)}` : ""}`
+export const threadHref = (t: Thread) => `#conversation/${encodeURIComponent(t.persona)}${t.id ? `/${encodeURIComponent(t.id)}${t.message ? `?message=${encodeURIComponent(t.message)}` : ""}` : ""}`
 
 function stored(): Thread {
   try {
@@ -49,12 +56,12 @@ function current(): Thread {
   thread = r ? { persona: r.persona, id: r.id } : stored()
   return thread
 }
-function remember(next: Thread) {
-  try { history.replaceState({ ...history.state, [KEY]: next }, "") } catch { /* kept for this page only */ }
+function remember({ persona, id }: Thread) {
+  try { history.replaceState({ ...history.state, [KEY]: { persona, id } }, "") } catch { /* kept for this page only */ }
 }
 function set(next: Thread) {
   const now = current()
-  if (now.persona === next.persona && now.id === next.id) return
+  if (now.persona === next.persona && now.id === next.id && now.message === next.message) return
   thread = next
   listeners.forEach((l) => l())
 }

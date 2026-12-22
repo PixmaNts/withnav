@@ -98,11 +98,15 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/personas/{persona}/memory` | Owner | `{"text"}`, 1 to 1000 characters: one fact, kept in WithNav's memory register under the persona's own scope. `201` with the fact; `422 invalid`; `503 memory_unavailable` |
 | `DELETE /api/v1/personas/{persona}/memory/{id}` | Owner | removes the fact from what the persona's next conversations read (invalidated in the register, its versions kept; earlier conversations keep what they saw). `200` with the fact and `"removed": true`; `404` for another persona's fact or one already removed |
 | `GET /api/v1/personas/{persona}/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
+| `GET /api/v1/conversations/search?q=` | Owner | `{results: [{persona, conversation, title, at, author, seq?, turn_id?, excerpt: {before, match, after}}], truncated, unreadable}`: the root conversations of every served persona whose title or words hold every word of `q`, whatever their case and accents, latest first. One result per conversation, on its newest matching message (`author` is `owner` or `persona`, `seq` the event, `turn_id` the persona's turn) or, when only the title matches, `author: "title"`. Searched: the owner's messages, the persona's replies and its questions; never tool calls or results, reasoning, other senders' notes or child conversations. `at` is the message's time, or the last activity for a title. `q` has 2 to 200 characters and at most 8 words, else `400 malformed`. At most 50 results and 2 seconds of reading: `truncated` is then `count` or `time`, else `null`. `unreadable` lists the personas whose history could not be read |
 | `GET /api/v1/personas/{persona}/conversations` | Read | the persona's root conversations, newest activity first, as `nav`'s list rows |
 | `POST /api/v1/personas/{persona}/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |
 | `GET /api/v1/personas/{persona}/conversations/{id}` | Read | its state and selection, as `nav`'s `GET /v1/sessions/{id}` |
 | `DELETE /api/v1/personas/{persona}/conversations/{id}` | Owner | `204`; stops and deletes it with its child sessions |
-| `POST /api/v1/personas/{persona}/conversations/{id}/messages` | Owner | `{"content": [text blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
+| `POST /api/v1/personas/{persona}/conversations/{id}/messages` | Owner | `{"content": [text blocks, {"type": "image", "attachment_id"} blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
+| `POST /api/v1/personas/{persona}/conversations/{id}/attachments?name=` | Owner | one image as the raw body, stored for this conversation; `{attachment_id, media_type, name, size, width, height}`. PNG, JPEG, GIF or WebP, told from the bytes: anything else, an SVG or a page named `.png` included, is `415 unsupported_image`; a truncated or oversized-in-pixels one `400 invalid_image`; over 3 932 160 bytes `413 image_too_large`; past 64 images in the conversation `409 attachment_quota` |
+| `GET /api/v1/personas/{persona}/conversations/{id}/attachments/{attachment_id}` | Owner | the image's bytes under its detected type, with `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy: same-origin`. `404 not_found` for an image of another conversation or persona |
+| `POST /api/v1/personas/{persona}/conversations/{id}/files?name=&outside_confirmed=` | Owner | any other file as the raw body, stored as it came in the persona's folder; `201 {path, size}`, `path` relative to that folder (`pieces-jointes/<UTC date>/<name>`), for the owner's message to name. Nothing enters the conversation. `400 empty_file`; over 20 000 000 bytes `413 file_too_large`; `409 files_not_readable` for a persona not granted `read`; `409 outside_folder`, with the folder as the diagnostic's message, until the owner confirms it for this conversation with `outside_confirmed=true`; `409 folder_unavailable` when the folder is missing, closed to writing, or a link stands on the way |
 | `POST /api/v1/personas/{persona}/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
 | `POST /api/v1/personas/{persona}/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
 | `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}`. On an engine write (`task_create`, `workflow_propose`) only `allow_once`, `reject` and `hold`: `allow_always` would store an allow rule that skips the permission flow for every later call; `allow_folder` and `allow_config_session`, which the harness applies as one approval, promise a wider scope than the one call the card allows. All three answer `409 permission_once_only` with the card still waiting |
@@ -463,15 +467,22 @@ sessions and use the same code (`withnav-session-http`); only security differs:
   agents inside one session; here each persona's tools are its service's). A conversation of
   another persona, a session outside the workspace, or one with a parent answers
   `404 not_found` on every route, as if it did not exist, and is not listed.
-- The sender of a message is the server's (`user:http`); its `content` is text blocks and at
-  most one skill the conversation lists (an unknown skill is refused before anything is sent),
+- The sender of a message is the server's (`user:http`); its `content` is text blocks, images
+  already uploaded to this conversation (at most 8; one of another conversation is
+  `404 not_found`) and at most one skill the conversation lists (an unknown skill is refused
+  before anything is sent),
   plus an optional `answer` to an `ask`; `mode` is `next-turn` (default), `steer` or
-  `interrupt`. Images, tool blocks, a `target_actor_id` and unknown fields, inside a block or an
+  `interrupt`. Tool blocks, a `target_actor_id` and unknown fields, inside a block or an
   `answer` too, are `400 malformed`. Stop and delete take no body: nothing or `{}`; any other body
   is `400 malformed` and nothing is stopped or deleted.
 - The model is chosen by the typed `/model` operation, which runs the same session operation as
-  `nav`'s `/model` and `/variant` commands. There is no generic command, bypass, MCP call or
-  attachment route.
+  `nav`'s `/model` and `/variant` commands. There is no generic command, bypass or MCP
+  call.
+- Images live in the conversation's database, with `nav`'s store and limits, and are deleted with
+  it. A model that does not declare `images` in the catalogue receives a mention instead of the
+  picture; the page says so before sending. Files live in the persona's folder and stay there when
+  the conversation is deleted: the host never opens, converts or runs one. Their names keep letters,
+  digits and plain punctuation only, a taken name gets a number, and each file is `0600`.
 - The event stream is `nav`'s: `id:` is the event `seq`, `Last-Event-ID: <seq>` resumes after
   it (absent or unreadable replays everything, never read as `0`), a cursor past the head gets
   one `event: resync` frame, and a stopped conversation's stream replays then ends. Partial
@@ -483,7 +494,7 @@ sessions and use the same code (`withnav-session-http`); only security differs:
 
 **Errors** are RFC 9457 problems, `Content-Type: application/problem+json`:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
-(bad JSON, an unknown body field or query parameter, a body over 2 MiB), `401 unauthenticated`, `403 owner_only`,
+(bad JSON, an unknown body field or query parameter, a body over 2 MiB, except on the two upload routes, which have their own limits), `401 unauthenticated`, `403 owner_only`,
 `403 csrf`, `403 origin`, `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
 message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
 `413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with

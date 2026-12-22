@@ -8,6 +8,16 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
+  previewed and removed before sending, and seen again in the history. The page says so before
+  sending when the conversation's model does not declare images, and leads to the model choice.
+- Assistant, Conversation: any other file can be attached, 20 MB at most. It is stored as it came in
+  the persona's own folder, under `pieces-jointes/<date>/`, and the message names its path. The page
+  says when the persona may not read files, and asks once per conversation before writing in a
+  folder outside the assistant's own.
+- Assistant, Conversation: a search field over the conversations of every persona, titles and
+  messages alike, without case or accents, which opens the conversation at the message found
+  (`GET /api/v1/conversations/search`).
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm

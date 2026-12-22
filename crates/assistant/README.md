@@ -151,7 +151,7 @@ Workflows read the engine, and Tasks says who created each task and can mark an 
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
 are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
 Coordinator by default: the persona picker beside New conversation switches to another
-persona's own list (list, new, resume, send, stream, model and skill choice; see `API.md`), and
+persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
 it: another persona's, one in another workspace, and the child conversations of delegated
 tasks, answer `404` and are not listed. nav web shows children under their parent; the
@@ -662,6 +662,16 @@ names: the harness never offers them to a persona's sessions), a granted tool no
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
+
+The owner can attach images and files to a message. An image is kept with the conversation and
+shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
+in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
+the message names its path: the persona reads it with its own file tools, so it needs `read`, and
+opens only what those tools can read. When the root is outside `persona_roots`, the page asks once
+per conversation before writing there. The files stay when the conversation is deleted.
+
+The field above the conversation list searches the titles and the messages of every persona's
+conversations, without case or accents.
 
 A conversation is reached in its persona's root: moving a root leaves the persona's earlier
 conversations in its database, but they are no longer listed or resumable.

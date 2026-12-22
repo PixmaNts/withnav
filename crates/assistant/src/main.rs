@@ -286,6 +286,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "left {} project permission rule(s) outside the old home unchanged",
                 report.unchanged_project_rules
             );
+            println!(
+                "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
+            );
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"

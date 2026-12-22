@@ -666,7 +666,9 @@ impl Engine {
             .map(|(_, state)| *state)
             .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
         let history = projection::project(state, record.nodes, PATH_LIMIT);
+        let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;
         Ok(Some(RunDetail {
+            right_withdrawn,
             item: record.item,
             path: history
                 .nodes

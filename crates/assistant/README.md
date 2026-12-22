@@ -115,7 +115,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   with `serve` does not redo what was done: cron occurrences already received are not admitted
   again, keys a workflow remembered stay remembered, pending questions stay answerable, the
   Telegram channel resumes after the last update it handled. Restored without its key the vault
-  reports `locked:key_missing`; with another key, `locked:key_wrong`.
+  reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
+  also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
+  Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`), creates the private credentials folder

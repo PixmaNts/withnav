@@ -40,7 +40,19 @@ const TOOL = {
 }
 const EXECUTE = { workflow: "classeur", persona: "budget", state: "enabled", version: 1, kind: "execute", target: "budget", pinned: true, unfinished_runs: 0 }
 const WITHDRAWN = { ...TOOL, workflow: "ancien", withdrawn_at: 1_796_900_000_000 }
-const VIEW = { rules_available: true, rules: [RULE, FOLDER_RULE], workflows: [TOOL, EXECUTE, WITHDRAWN] }
+const BROAD = { ...RULE, id: 9, action: "mcp__searxng__*", affects: [] }
+const AGENT = {
+  workflow: "redacteur", persona: "budget", state: "enabled", version: 3, active: true,
+  approved_at: 1_796_806_800_000, step: "rediger", tools: ["bash", "write", "workflow:classeur"],
+}
+const CALLED = {
+  ...EXECUTE,
+  callers: [
+    { workflow: "appelant", call_steps: ["classer"], agent_steps: [] },
+    { workflow: "redacteur", call_steps: [], agent_steps: ["rediger"] },
+  ],
+}
+const VIEW = { rules_available: true, rules: [RULE, FOLDER_RULE], workflows: [TOOL, EXECUTE, WITHDRAWN], agent_tools: [] }
 
 const show = () => render(<RightsScreen onSignedOut={vi.fn()} notify={vi.fn()} />)
 const item = (id: string) => document.querySelector(`[data-right="${id}"]`) as HTMLElement
@@ -109,6 +121,48 @@ describe("Droits", () => {
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/admin/rights/rules/4")).toBe(true))
   })
 
+  it("names the workflows that call the one a persona may no longer execute", async () => {
+    serve(() => ({ status: 200, body: { ...VIEW, workflows: [CALLED] } }))
+    show()
+    await screen.findByText("/srv/budget/note.md")
+    withdraw("execute-classeur-budget")
+    const warning = item("execute-classeur-budget").textContent
+    expect(warning).toMatch(/« appelant ».*classer.*échoueront/s)
+    expect(warning).toMatch(/« redacteur ».*rediger.*n’auront plus cet outil/s)
+    expect(warning).toMatch(/exécutions de « classeur » déjà lancées continuent/)
+    expect(warning).not.toMatch(/Les exécutions déjà lancées continuent/)
+  })
+
+  it("lists agent step tools read-only and says how to stop them", async () => {
+    serve(() => ({ status: 200, body: { ...VIEW, rules: [], workflows: [], agent_tools: [AGENT] } }))
+    show()
+    const listed = await screen.findByRole("region", { name: "Outils des étapes d’agent" })
+    expect(listed.textContent).toMatch(/redacteur.*rediger.*bash, write, workflow:classeur.*version 3/s)
+    expect(listed.textContent).toMatch(/ne peut pas les retirer/)
+    expect(listed.textContent).toMatch(/pause.*version sans ces outils/s)
+    expect(listed.textContent).toMatch(/déjà commencée/)
+    expect(within(listed).queryByRole("button")).toBeNull()
+    expect(screen.queryByText(/Aucun workflow ne détient de droit sur un outil/)).toBeNull()
+  })
+
+  it("does not promise a refusal after removing a saved rule, and names what still covers it", async () => {
+    serve((call) => (call.method === "GET"
+      ? { status: 200, body: { ...VIEW, rules: [{ ...RULE, covered_by: [9] }, BROAD, FOLDER_RULE] } }
+      : { status: 204 }))
+    const notify = vi.fn()
+    render(<RightsScreen onSignedOut={vi.fn()} notify={notify} />)
+    await screen.findByText("/srv/budget/note.md")
+    withdraw("rule-4")
+    const warning = item("rule-4").textContent
+    expect(warning).toMatch(/peut encore autoriser.*mcp__searxng__\*/s)
+    expect(warning).toMatch(/retirée pour toutes les personas qu’elle atteint : shopper, budget/)
+    confirm()
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ tone: "ok" })))
+    const [{ text }] = notify.mock.calls.at(-1)!
+    expect(text).not.toMatch(/refus vaut/)
+    expect(text).toMatch(/Règle retirée/)
+  })
+
   it("says why a withdrawal failed and reads the list again", async () => {
     const calls = serve((call) => (call.method === "GET" ? { status: 200, body: VIEW } : { status: 404, body: { code: "not_found" } }))
     const notify = vi.fn()
@@ -121,7 +175,7 @@ describe("Droits", () => {
   })
 
   it("says when the saved rules cannot be listed and when there is nothing", async () => {
-    serve(() => ({ status: 200, body: { rules_available: false, rules: [], workflows: [] } }))
+    serve(() => ({ status: 200, body: { rules_available: false, rules: [], workflows: [], agent_tools: [] } }))
     show()
     expect(await screen.findByText(/conversations ne sont pas servies/)).toBeTruthy()
   })

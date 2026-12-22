@@ -776,6 +776,18 @@ impl PermissionStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The ids of the rules in effect whose action pattern matches `action`, by the same
+    /// `GLOB` comparison a call is matched with.
+    pub fn rules_matching_action(&self, action: &str) -> Result<Vec<i64>, Error> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT id FROM permission_rules WHERE revoked_at IS NULL
+             AND (?1 GLOB action_glob OR ?1 GLOB action_bare_glob)",
+        )?;
+        let rows = statement.query_map([action], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Revokes the allow rule `id` for an owner who may only narrow: unlike [`Self::revoke`],
     /// a deny or ask rule is left in place.
     pub fn withdraw(&self, id: i64) -> Result<Withdrawal, Error> {

@@ -2,7 +2,7 @@
 //! read by the next call: a tool step is refused before anything is sent and an execute call is
 //! refused as unauthorized. A call already dispatched is not undone.
 
-use assistant_api::web::{WorkflowRightItem, WorkflowRightKind};
+use assistant_api::web::{AgentStepTools, WorkflowRightItem, WorkflowRightKind};
 
 use super::{Engine, EngineError};
 
@@ -10,6 +10,12 @@ impl Engine {
     /// Every right of every active workflow, held or withdrawn.
     pub fn workflow_rights(&self) -> Result<Vec<WorkflowRightItem>, EngineError> {
         Ok(self.store.workflow_rights()?)
+    }
+
+    /// The tools of every agent step that may still run: approved with their version, with no
+    /// grant of their own to withdraw.
+    pub fn agent_step_tools(&self) -> Result<Vec<AgentStepTools>, EngineError> {
+        Ok(self.store.agent_step_tools()?)
     }
 
     /// Withdraws one right of `workflow` for good; false when it holds no such right.

@@ -16,6 +16,8 @@ export type RuleGrant = {
   last_used_at?: string
   /** Active workflows whose tool step this rule may let run. */
   affects: string[]
+  /** Other listed rules that also match this rule's action. */
+  covered_by?: number[]
 }
 
 export type WorkflowRight = {
@@ -31,9 +33,23 @@ export type WorkflowRight = {
   pinned: boolean
   unfinished_runs: number
   withdrawn_at?: number
+  /** For execute, the persona's other active workflows that call this one. */
+  callers?: { workflow: string; call_steps: string[]; agent_steps: string[] }[]
 }
 
-export type Rights = { rules_available: boolean; rules: RuleGrant[]; workflows: WorkflowRight[] }
+/** The tools one agent step was approved with: listed, never withdrawn here. */
+export type AgentStepTools = {
+  workflow: string
+  persona?: string
+  state: string
+  version: number
+  active: boolean
+  approved_at?: number
+  step: string
+  tools: string[]
+}
+
+export type Rights = { rules_available: boolean; rules: RuleGrant[]; workflows: WorkflowRight[]; agent_tools: AgentStepTools[] }
 
 const BASE = "/api/v1/admin/rights"
 
@@ -59,7 +75,7 @@ async function call(path: string, init: RequestInit): Promise<unknown> {
 export async function getRights(): Promise<Rights> {
   const body = await call(BASE, { method: "GET", headers: { accept: "application/json" } })
   const rights = body as Partial<Rights> | null
-  if (!rights || typeof rights.rules_available !== "boolean" || !Array.isArray(rights.rules) || !Array.isArray(rights.workflows))
+  if (!rights || typeof rights.rules_available !== "boolean" || !Array.isArray(rights.rules) || !Array.isArray(rights.workflows) || !Array.isArray(rights.agent_tools))
     throw new EngineError(200, "réponse illisible")
   return rights as Rights
 }

@@ -1153,6 +1153,37 @@ pub struct WorkflowRightItem {
     pub unfinished_runs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn_at: Option<i64>,
+    /// For execute, the persona's other active workflows that call this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<WorkflowCaller>,
+}
+
+/// A workflow that calls another, by the steps that do.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowCaller {
+    pub workflow: String,
+    /// Its nested call steps.
+    pub call_steps: Vec<String>,
+    /// Its agent steps that list the called workflow as a tool.
+    pub agent_steps: Vec<String>,
+}
+
+/// The tools one agent step was approved with. They belong to that version's definition, not to
+/// a grant that can be withdrawn.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentStepTools {
+    pub workflow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    /// `enabled`, `disabled` or `invalid`.
+    pub state: String,
+    /// The version holding the step: the active one, or one a run not finished is pinned to.
+    pub version: u64,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+    pub step: String,
+    pub tools: Vec<String>,
 }
 
 /// A right the owner withdrew from a workflow and a pending proposal asks for again.
@@ -1196,6 +1227,9 @@ pub struct RuleGrantItem {
     pub last_used_at: Option<String>,
     /// Active workflows whose tool step this rule may let run.
     pub affects: Vec<String>,
+    /// Other listed rules that also match this rule's action for a persona it reaches: removing
+    /// this one may leave the call allowed by them.
+    pub covered_by: Vec<i64>,
 }
 
 /// `GET /api/v1/admin/rights`.
@@ -1205,6 +1239,7 @@ pub struct RightsView {
     pub rules_available: bool,
     pub rules: Vec<RuleGrantItem>,
     pub workflows: Vec<WorkflowRightItem>,
+    pub agent_tools: Vec<AgentStepTools>,
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
@@ -1406,6 +1441,9 @@ pub struct RunDetail {
     pub truncated: bool,
     pub outputs: Vec<RunOutput>,
     pub effects: Vec<RunEffect>,
+    /// The step this run was refused at because the owner had withdrawn the right it needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_withdrawn: Option<String>,
 }
 
 /// `GET /api/v1/workflows` query.

@@ -1297,6 +1297,8 @@ export type RunItem = {
   detail_erased_at?: string
 }
 export type RunDetail = RunItem & {
+  /** The step this run was refused at because the owner had withdrawn the right it needed. */
+  right_withdrawn?: string
   path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
@@ -1367,7 +1369,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
         output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
       } : undefined,
       decision: str(s.decision), failure: str(s.failure) })),
-    truncated: v.truncated === true,
+    truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),
   }

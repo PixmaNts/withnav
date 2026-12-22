@@ -8303,3 +8303,154 @@ async fn a_proposal_answer_names_the_withdrawn_right_it_asks_for_again() {
     );
     host.personas.close().await;
 }
+
+/// A workflow of Budget that calls `classeur`, as a nested step or as a tool of an agent step.
+fn caller_workflow(id: &str, step: Value) -> Value {
+    let mut definition = callable_workflow(id, &["budget"], &[]);
+    definition["steps"] = json!([step]);
+    definition["outputs"] = json!({});
+    definition
+}
+
+fn nested_step() -> Value {
+    json!({"id": "classer", "call": {"workflow": "classeur",
+        "arguments": {"reference": "event.payload.reference"}}})
+}
+
+// Given `classeur`, a workflow of Budget that calls it as a nested step, another that lists it as
+//   an agent step's tool beside `bash`, and a run of the nested caller admitted and still queued
+// When the owner reads the rights, then withdraws Budget's execute right and the queued run runs
+// Then the right names both calling workflows with their steps; the agent step's tools are listed
+//   as granted with the approved version; the nested call is refused with no run of `classeur`,
+//   and the run says its right was withdrawn
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_execute_right_names_and_refuses_the_workflows_that_call_it() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    worker.abort();
+    host.approve_workflow(&callable_workflow("classeur", &["budget"], &[]))
+        .await;
+    host.approve_workflow(&caller_workflow("appelant", nested_step()))
+        .await;
+    host.approve_workflow(&caller_workflow(
+        "redacteur",
+        json!({"id": "rediger", "agent": {"goal": "Classer.",
+            "arguments": {}, "tools": ["bash", "workflow:classeur"], "max_turns": 2,
+            "max_output_tokens": 100, "timeout_s": 30}}),
+    ))
+    .await;
+    let admitted = host
+        .engine
+        .call_workflow("budget", "r-1", "appelant", json!({"reference": "N-1"}))
+        .await
+        .unwrap();
+    assert!(
+        matches!(admitted, assistant_engine::WorkflowCall::Admitted { .. }),
+        "{admitted:?}"
+    );
+
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "classeur")[0].clone();
+    assert_eq!(
+        right["callers"],
+        json!([
+            {"workflow": "appelant", "call_steps": ["classer"], "agent_steps": []},
+            {"workflow": "redacteur", "call_steps": [], "agent_steps": ["rediger"]},
+        ]),
+        "{right}"
+    );
+    let tools = right_where(&listed["agent_tools"], "workflow", "redacteur");
+    assert_eq!(tools.len(), 1, "{listed}");
+    assert_eq!(tools[0]["step"], "rediger");
+    assert_eq!(tools[0]["tools"], json!(["bash", "workflow:classeur"]));
+    assert_eq!(tools[0]["version"], 1);
+    assert_eq!(tools[0]["persona"], "budget");
+    assert!(tools[0]["approved_at"].is_i64(), "{listed}");
+
+    let withdrawn = host.withdraw_right("classeur", "execute", "budget").await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+    host.engine.drain_runs().await.unwrap();
+    let runs = host
+        .engine
+        .runs(&assistant_api::web::RunQuery {
+            workflow: Some("appelant".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(runs[0].state, "failed");
+    assert_eq!(host.call_rows("classeur").0, 0, "no run of the called one");
+    let detail = host.engine.run(&runs[0].id).unwrap().unwrap();
+    assert_eq!(detail.right_withdrawn.as_deref(), Some("classer"));
+    host.personas.close().await;
+}
+
+// Given an approved workflow whose step calls the search tool, with one run admitted and queued
+// When the owner withdraws the tool right and the queued run runs
+// Then nothing is sent to the server, and the run says its right was withdrawn at that step
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_run_after_a_withdrawal_sends_nothing_and_says_why() {
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    let mut definition = search_workflow();
+    definition["subscribe"] = json!([]);
+    definition["callable"] = json!({"description": "Cherche.", "allow": ["shopper"],
+        "input": {"type": "object", "properties": {"text": {"type": "string"}},
+            "required": ["text"]}});
+    host.approve_workflow(&definition).await;
+    let admitted = host
+        .engine
+        .call_workflow("shopper", "q-1", "recherche", json!({"text": "lamp"}))
+        .await
+        .unwrap();
+    let assistant_engine::WorkflowCall::Admitted { run_id } = admitted else {
+        panic!("{admitted:?}");
+    };
+    let target = format!("searxng/{}", support::SEARCH);
+    let withdrawn = host.withdraw_right("recherche", "tool", &target).await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+    host.engine.drain_runs().await.unwrap();
+    let detail = host.engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "failed");
+    assert_eq!(support::calls(&mcp).await.len(), 0);
+    assert_eq!(detail.right_withdrawn.as_deref(), Some("search"));
+    host.personas.close().await;
+}
+
+// Given a saved rule on the search tool and a broader rule covering every tool of its server
+// When the owner reads the rights, then removes the narrow rule
+// Then the narrow rule names the broader one as still covering it, both name the workflow whose
+//   tool step they may let run, and the broader rule stays in effect
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broader_rule_is_named_as_still_covering_a_removed_one() {
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let broad = host.shopper_rule("mcp__searxng__*", Effect::Allow);
+    let narrow = host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    host.approve_workflow(&search_workflow()).await;
+
+    let listed = host.rights().await;
+    let rules = listed["rules"].as_array().unwrap();
+    let rule = |id: i64| rules.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(rule(narrow)["covered_by"], json!([broad]), "{listed}");
+    assert_eq!(rule(broad)["covered_by"], json!([]), "{listed}");
+    assert_eq!(rule(narrow)["affects"], json!(["recherche"]));
+    assert_eq!(rule(broad)["affects"], json!(["recherche"]), "{listed}");
+
+    assert_eq!(
+        host.withdraw_rule(narrow).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let run = host
+        .engine
+        .run_owner_note("recherche", "B-1", "lamp", None)
+        .await
+        .unwrap();
+    let assistant_engine::NoteSubmitted::Started(run) = run else {
+        panic!("not started");
+    };
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    host.personas.close().await;
+}

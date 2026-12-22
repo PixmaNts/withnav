@@ -16,6 +16,9 @@ requests land in `develop`.
   set-up steps are folded once the channel is configured.
 - Assistant: a change that waits for a restart says so in one sentence, with how to restart. « Un
   persona » is masculine everywhere, and dates follow your time zone on every screen.
+- Assistant: in `assistant health` and `/api/v1/health/detail`, `disabled_workflows` counts only the
+  workflows stopped after three failures; those you retired are counted apart in
+  `retired_workflows`.
 
 ### Added
 
@@ -72,7 +75,7 @@ requests land in `develop`.
   review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
   the webhook source can be created, its token replaced and the source stopped from the page, the
   token shown once (`POST /api/v1/sources/webhook`); backups can be written beside the data,
-  listed and deleted (`/api/v1/admin/backups`); the page says which time zone is used and where.
+  listed and deleted (`/api/v1/admin/backups`).
   No persona file tool may touch the page's backup folder. The administration now writes
   `config.json` under the same lock as its other writers, and a rolled-back save keeps the
   settings written meanwhile.

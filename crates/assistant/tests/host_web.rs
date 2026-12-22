@@ -1117,6 +1117,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/admin/backups/{name}", Class::Owner),
         ("GET", "/api/v1/admin/conversations", Class::Owner),
         ("PUT", "/api/v1/admin/conversations", Class::Owner),
+        ("GET", "/api/v1/admin/timezone", Class::Owner),
+        ("PUT", "/api/v1/admin/timezone", Class::Owner),
         ("GET", "/api/v1/admin/retention", Class::Owner),
         ("PUT", "/api/v1/admin/retention", Class::Owner),
         ("POST", "/api/v1/admin/retention/resume", Class::Owner),

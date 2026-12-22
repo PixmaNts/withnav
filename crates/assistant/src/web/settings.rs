@@ -8,18 +8,22 @@
 
 use assistant_api::admin::{
     AdminClockConfirmation, AdminConversationWrite, AdminRetentionWrite, AdminSettingsWrite,
+    AdminTimeZone, AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
 };
-use assistant_api::web::Diagnostic;
-use assistant_engine::{ClockConfirmed, RetentionSaved};
+use assistant_api::web::{Diagnostic, WorkflowQuery};
+use assistant_core::time::zone;
+use assistant_engine::{ClockConfirmed, Engine, RetentionSaved};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
 
 use super::{HostState, problem};
-use crate::settings::{ConversationWriteOutcome, SettingsWriteOutcome};
+use crate::settings::{ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome};
 
 /// A settings body holds two small objects; anything larger is not this body.
 const MAX_SETTINGS_BODY_BYTES: usize = 64 * 1024;
@@ -78,6 +82,109 @@ pub(super) async fn put(
         }
         Err(error) => {
             tracing::error!(%error, "writing the owner's settings failed");
+            problem::internal()
+        }
+    }
+}
+
+/// The zone, every zone the owner may choose with its offset now, and the active schedules
+/// written in another one.
+fn time_zone_state(engine: &Engine, config_dir: &Path) -> Result<AdminTimeZone, String> {
+    let (timezone, revision) = crate::settings::read_time_zone(config_dir)?;
+    let now = OffsetDateTime::now_utc();
+    let zones = zone::names()
+        .filter_map(|name| {
+            let offset = zone::named_zone(name)?.1.offset_at(now)?;
+            Some(AdminZone {
+                name: name.to_owned(),
+                offset_minutes: offset.whole_seconds() / 60,
+            })
+        })
+        .collect();
+    let mut differing = Vec::new();
+    let mut query = WorkflowQuery::default();
+    loop {
+        let page = engine
+            .workflows(&query)
+            .map_err(|error| error.to_string())?;
+        differing.extend(page.items.into_iter().filter_map(|workflow| {
+            let cron = workflow.cron?;
+            (workflow.state == "enabled" && cron.timezone != timezone).then_some(
+                AdminZoneWorkflow {
+                    id: workflow.id,
+                    timezone: cron.timezone,
+                },
+            )
+        }));
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    Ok(AdminTimeZone {
+        revision,
+        timezone: timezone.to_owned(),
+        zones,
+        differing,
+    })
+}
+
+async fn time_zone_response(engine: Engine, config_dir: PathBuf) -> Response {
+    match tokio::task::spawn_blocking(move || time_zone_state(&engine, &config_dir)).await {
+        Ok(Ok(state)) => Json(state).into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the time zone setting failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
+    }
+}
+
+/// `GET /api/v1/admin/timezone`.
+pub(super) async fn get_time_zone(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    time_zone_response(state.engine.clone(), config_dir).await
+}
+
+/// `PUT /api/v1/admin/timezone`: applies at once. `400 invalid` for a name no schedule would
+/// accept, `409 settings_changed` when `assistant.json` moved.
+pub(super) async fn put_time_zone(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminTimeZoneWrite>(&body) else {
+        return problem::malformed();
+    };
+    let _guard = state.settings_lock.lock().await;
+    match crate::settings::write_time_zone(&config_dir, &request) {
+        Ok(TimeZoneWriteOutcome::Applied(zone)) => {
+            if let Err(error) = state.engine.set_owner_zone(zone).await {
+                tracing::error!(%error, "applying the time zone failed; it applies at next start");
+                return problem::internal();
+            }
+            time_zone_response(state.engine.clone(), config_dir).await
+        }
+        Ok(TimeZoneWriteOutcome::Stale { current }) => conflict(
+            "settings_changed",
+            "",
+            format!("assistant.json is at revision {current}; read it again before writing"),
+        ),
+        Ok(TimeZoneWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing the time zone failed");
             problem::internal()
         }
     }

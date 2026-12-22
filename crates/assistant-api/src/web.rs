@@ -1362,12 +1362,13 @@ pub struct RunItem {
     pub detail_erased_at: Option<String>,
 }
 
-/// One workflow whose daily run cap stopped something on a Paris day, as the notification loop
+/// One workflow whose daily run cap stopped something on one of the owner's days, as the
+/// notification loop
 /// reports it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CapHit {
     pub workflow_id: String,
-    /// The Europe/Paris day, `YYYY-MM-DD`.
+    /// The day in the owner's zone, `YYYY-MM-DD`.
     pub day: String,
     pub runs_per_day: i64,
 }

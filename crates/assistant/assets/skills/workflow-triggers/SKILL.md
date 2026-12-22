@@ -53,8 +53,9 @@ is stopped. Use a single subscription, for example
 minutes is `*/5 * * * *`, every hour `0 * * * *`, every day at 14:00 `0 14 * * *`. Nothing
 faster than one minute is accepted, and an invalid or never-occurring expression is refused
 with a diagnostic. `timezone` is a case-sensitive IANA zone such as `Asia/Kolkata`, or `UTC`.
-For new proposals, ask which zone the owner wants if none was provided; the default is
-`Europe/Paris`. Keep the zone of an approved schedule unless the owner asks to change it.
+Propose a new schedule in the owner's zone, the `timezone` that `tasks_read` returns beside
+`today`, unless the owner names another one. Keep the zone of an approved schedule unless the
+owner asks to change it.
 `catch_up` is `once` (default: one
 run for the latest missed occurrence), `all` (each missed occurrence, up to 24, then one run for
 the latest) or `skip` (missed occurrences do not run). The occurrence is the event

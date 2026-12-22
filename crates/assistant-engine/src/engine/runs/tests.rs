@@ -960,3 +960,54 @@ async fn a_daily_cap_admits_only_one_of_two_concurrent_notes() {
     );
     assert!(outcomes.contains(&NoteSubmitted::Refused("runs_per_day_reached".into())));
 }
+
+// Given an owner who chose Asia/Tokyo and a note workflow capped at one run per day
+// When one note runs at 18:00 Tokyo, another seven hours later (01:00 Tokyo, still the same day
+//   in Paris), and the engine is reopened
+// Then the cap follows the owner's day, the second note starts its run, and the zone is kept
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daily_cap_follows_the_owners_day_and_the_zone_outlives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = open(&path, &clock);
+    engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    assert!(engine.set_owner_zone("US/Eastern").await.is_err());
+    assert_eq!(engine.owner_zone().0, "Asia/Tokyo");
+    let mut notes = note_workflow("notes");
+    notes["limits"]["runs_per_day"] = json!(1);
+    propose(&engine, &notes, true).await;
+    let run = |reference: &'static str| engine.run_owner_note("notes", reference, "Rappeler", None);
+    assert!(matches!(
+        run("R-1").await.unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+    assert_eq!(
+        run("R-2").await.unwrap(),
+        NoteSubmitted::Refused("runs_per_day_reached".into())
+    );
+    clock.advance(Duration::from_secs(7 * 3600));
+    assert!(matches!(
+        run("R-2").await.unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+    engine.close();
+    assert_eq!(open(&path, &clock).owner_zone().0, "Asia/Tokyo");
+}
+
+// Given an owner who chose Asia/Tokyo
+// When a card that is not urgent is created at 00:00 Tokyo, 16:00 in Paris
+// Then its deadline is one hour after the quiet hours end at 08:00 Tokyo
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_deadline_follows_quiet_hours_on_the_owners_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning() + Duration::from_secs(5 * 3600));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    propose(&engine, &note_workflow("notes"), false).await;
+    let cards = engine
+        .cards(&assistant_api::web::CardQuery::default())
+        .unwrap()
+        .items;
+    assert_eq!(cards[0].expires_at, "2026-12-10T00:00:00Z");
+}

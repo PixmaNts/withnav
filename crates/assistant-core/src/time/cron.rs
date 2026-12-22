@@ -70,7 +70,7 @@ impl fmt::Display for CronError {
             ),
             Self::Zone(zone) => write!(
                 f,
-                "unknown or legacy time zone {zone:?}; use a supported IANA name such as Europe/Paris, or UTC"
+                "unknown time zone {zone:?}; use an IANA name under a region such as Europe/Paris, or UTC"
             ),
             Self::Policy(policy) => {
                 write!(f, "unknown catch-up {policy:?}; expected once, all or skip")
@@ -577,6 +577,45 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(occurrences(named_zone(name).unwrap()), occurrences(old));
+        }
+    }
+
+    // A name the tz database keeps as a link inside an accepted region is a zone like any other
+    // and stays as written: an approved definition is never rewritten. Links outside those
+    // regions are refused.
+    #[test]
+    fn a_link_is_accepted_as_written_only_inside_an_accepted_region() {
+        for (link, target) in [
+            ("Asia/Calcutta", "Asia/Kolkata"),
+            ("Europe/Kiev", "Europe/Kyiv"),
+            ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
+        ] {
+            let schedule = Schedule::parse("0 9 * * *", link, None).unwrap();
+            assert_eq!(schedule.timezone, link);
+            let from = at("2026-01-01T00:00:00Z");
+            assert_eq!(
+                schedule.cron.next_after(from, schedule.zone).unwrap(),
+                schedule
+                    .cron
+                    .next_after(from, named_zone(target).unwrap())
+                    .unwrap(),
+                "{link}"
+            );
+        }
+        for name in [
+            "US/Eastern",
+            "GMT",
+            "Canada/Eastern",
+            "Factory",
+            "Etc/Unknown",
+        ] {
+            let error = Schedule::parse("0 9 * * *", name, None).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "unknown time zone {name:?}; use an IANA name under a region such as Europe/Paris, or UTC"
+                )
+            );
         }
     }
 

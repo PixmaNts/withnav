@@ -8,8 +8,10 @@ use std::path::Path;
 use assistant_api::admin::{
     AdminAutoTaskSettings, AdminConversationSettings, AdminConversationValues,
     AdminConversationWrite, AdminSettingsState, AdminSettingsWrite, AdminTelegramSettings,
+    AdminTimeZoneWrite,
 };
 use assistant_api::web::Diagnostic;
+use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
 use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
@@ -19,6 +21,78 @@ use crate::telegram::{self, CONFIG_FILE};
 /// The settings are read by the Telegram channel and the automatic-task loop at start: a save
 /// applies at the next start.
 pub const APPLIES_RESTART: &str = "restart";
+
+/// The `assistant.json` key holding the owner's zone.
+const TIMEZONE: &str = "timezone";
+
+/// The owner's zone as `assistant.json` names it, the default one without the key, and the
+/// file's revision.
+pub fn read_time_zone(config_dir: &Path) -> Result<(&'static str, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let zone = match &text {
+        Some(text) => {
+            let document: serde_json::Value = serde_json::from_str(text)
+                .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
+            time_zone_of(document.get(TIMEZONE))?
+        }
+        None => DEFAULT_ZONE,
+    };
+    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    Ok((zone, revision))
+}
+
+/// The zone a `timezone` value names, by the lookup schedules use.
+pub(crate) fn time_zone_of(value: Option<&serde_json::Value>) -> Result<&'static str, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(DEFAULT_ZONE),
+        Some(value) => value
+            .as_str()
+            .and_then(named_zone)
+            .map(|(name, _)| name)
+            .ok_or_else(|| format!("timezone must be an IANA name such as {DEFAULT_ZONE}, or UTC")),
+    }
+}
+
+/// What one write of the time zone came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimeZoneWriteOutcome {
+    Applied(&'static str),
+    Stale { current: String },
+    Refused(Vec<Diagnostic>),
+}
+
+/// Writes the owner's zone in `assistant.json` at the revision read; other keys are kept.
+pub fn write_time_zone(
+    config_dir: &Path,
+    request: &AdminTimeZoneWrite,
+) -> Result<TimeZoneWriteOutcome, String> {
+    let Some((name, _)) = named_zone(&request.timezone) else {
+        return Ok(TimeZoneWriteOutcome::Refused(vec![diagnostic(
+            "/timezone",
+            format!("timezone must be an IANA name such as {DEFAULT_ZONE}, or UTC"),
+        )]));
+    };
+    let path = config_dir.join(SETTINGS_FILE);
+    let old = read_optional(&path)?;
+    let current = revision_of(old.as_deref().map(str::as_bytes), None);
+    if request.revision != current {
+        return Ok(TimeZoneWriteOutcome::Stale { current });
+    }
+    let mut document: serde_json::Value = match &old {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
+        None => serde_json::json!({}),
+    };
+    let Some(object) = document.as_object_mut() else {
+        return Err(format!("{SETTINGS_FILE} is not a JSON object"));
+    };
+    object.insert(TIMEZONE.to_owned(), serde_json::json!(name));
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|error| format!("{SETTINGS_FILE}: cannot encode: {error}"))?;
+    crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
+    write_private(&path, &bytes)?;
+    Ok(TimeZoneWriteOutcome::Applied(name))
+}
 
 /// What one settings write came to.
 #[derive(Clone, Debug, PartialEq)]

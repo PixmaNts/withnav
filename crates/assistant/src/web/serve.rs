@@ -58,6 +58,10 @@ pub async fn serve(
     let quiet =
         crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
+    // assistant.json is what the owner chose; engine.db follows it before anything reads a day.
+    let (zone, _) =
+        crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    engine.set_owner_zone(zone).await?;
     // engine.db is this process's alone, and a delegation lives only inside the tool call of
     // the host that ran it: one still running now was cut off when a previous server stopped.
     // It is failed with that reason, never run again. Before the personas start, so no

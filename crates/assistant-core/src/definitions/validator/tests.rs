@@ -3390,6 +3390,41 @@ fn source_document(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     serde_json::to_vec(&document).unwrap()
 }
 
+// Given definitions carrying a schedule, in the default zone and in a legacy link name
+// When each is validated and encoded
+// Then the canonical bytes keep the zone as written and the hash an approval bound is unchanged
+#[test]
+fn a_schedule_zone_is_hashed_as_written() {
+    for (zone, sha256) in [
+        (
+            "Europe/Paris",
+            "30bcac9ac5e9eda20ce58ce68db0103e97c35ed6bd9840ed8e31f41c05a4baf2",
+        ),
+        (
+            "Asia/Calcutta",
+            "042fd60c3439f885476f1c345416b5f25483690cbc396e9731506f79083b2178",
+        ),
+    ] {
+        let document = source_document(|d| d["schedule"]["timezone"] = zone.into());
+        assert_eq!(validate(&document, &context()), vec![], "{zone}");
+        let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
+        let canonical = crate::canonical::encode(&value).unwrap();
+        let text = String::from_utf8(canonical.bytes).unwrap();
+        assert!(
+            text.contains(&format!(
+                r#""schedule":{{"expression":"0 8 * * *","timezone":"{zone}"}}"#
+            )),
+            "{text}"
+        );
+        let hex: String = canonical
+            .sha256
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, sha256, "{zone}");
+    }
+}
+
 // Given a source document with a fixed https fetch, a cron schedule, a program and an object payload
 // When it is validated and each field is broken one way at a time
 // Then the valid document passes and each refusal names its own code and pointer

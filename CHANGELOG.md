@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, schedules accept any IANA time zone (the data is bundled in the binary), and
+  Administration › Réglages has one « Fuseau horaire » setting, applied at once: quiet hours, the
+  morning summary, today and due dates, the daily run cap, the times written on Telegram and the
+  zone of new schedules follow it. Approved schedules keep their own zone.
 - Assistant, Personas: a persona can be created from the page (empty or copied from another one),
   given a displayed name, paused, resumed and deleted. The name is also shown in Work and
   Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait

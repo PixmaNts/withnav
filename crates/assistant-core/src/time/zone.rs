@@ -6,7 +6,7 @@
 
 use ::time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use std::fmt::Debug;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 
@@ -59,6 +59,56 @@ pub fn named_zone(name: &str) -> Option<(&'static str, &'static dyn Zone)> {
     let (name, entry) = ZONES.get_key_value(name)?;
     let zone = entry.get_or_init(|| DATABASE.get(name).ok()).as_ref()?;
     Some((name, zone))
+}
+
+/// Every name [`named_zone`] accepts, sorted. A link the tz database keeps inside one of the
+/// accepted regions (`Asia/Calcutta`) is a name of its own, kept as written.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    ZONES.keys().map(String::as_str)
+}
+
+/// The zone an owner who chose none is in.
+pub const DEFAULT_ZONE: &str = "Europe/Paris";
+
+/// The owner's zone: one value every clone reads, so a change applies without a restart. It
+/// governs what the host computes for the owner (quiet hours, "today", the dates it writes);
+/// an approved schedule keeps the zone written in it.
+#[derive(Clone, Debug)]
+pub struct OwnerZone(Arc<RwLock<(&'static str, &'static dyn Zone)>>);
+
+impl Default for OwnerZone {
+    fn default() -> Self {
+        let paris = named_zone(DEFAULT_ZONE).unwrap_or((DEFAULT_ZONE, &PARIS));
+        Self(Arc::new(RwLock::new(paris)))
+    }
+}
+
+impl OwnerZone {
+    /// The zone in force, to keep for a whole computation.
+    #[must_use]
+    pub fn get(&self) -> (&'static str, &'static dyn Zone) {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.get().0
+    }
+
+    /// Changes the zone; `false`, and nothing changed, for a name [`named_zone`] refuses.
+    pub fn set(&self, name: &str) -> bool {
+        let Some(zone) = named_zone(name) else {
+            return false;
+        };
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = zone;
+        true
+    }
+}
+
+impl Zone for OwnerZone {
+    fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset> {
+        self.get().1.offset_at(utc)
+    }
 }
 
 /// A zone following the European Union's summer-time rule, in force since 1996: summer time from
@@ -198,4 +248,25 @@ pub fn resolve(local: PrimitiveDateTime, zone: &dyn Zone) -> Result<Resolved, Zo
             Resolved::Skipped { next: at(high)? }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every handle of the owner's zone follows a change; a name no lookup accepts changes nothing.
+    #[test]
+    fn the_owner_zone_is_shared_and_changes_only_to_a_known_name() {
+        let owner = OwnerZone::default();
+        let other = owner.clone();
+        assert_eq!(owner.name(), "Europe/Paris");
+        assert!(owner.set("Asia/Tokyo"));
+        assert_eq!(other.name(), "Asia/Tokyo");
+        let noon = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        assert_eq!(other.offset_at(noon), UtcOffset::from_hms(9, 0, 0).ok());
+        assert!(!owner.set("US/Eastern"));
+        assert_eq!(other.name(), "Asia/Tokyo");
+        assert!(names().any(|name| name == "Asia/Calcutta"));
+        assert!(!names().any(|name| name == "US/Eastern"));
+    }
 }

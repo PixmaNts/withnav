@@ -64,7 +64,7 @@ use assistant_api::web::{
     WorkflowItem, WorkflowQuery,
 };
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
-use assistant_core::time::zone::{PARIS, to_local};
+use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -177,7 +177,7 @@ const RESULT_CHARS: usize = 1500;
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
-/// The default quiet hours and morning digest time, on the Europe/Paris wall clock.
+/// The default quiet hours and morning digest time, on the owner's wall clock.
 const DEFAULT_QUIET_START: &str = "22:00";
 const DEFAULT_QUIET_END: &str = "08:00";
 const DEFAULT_DIGEST_AT: &str = "08:00";
@@ -290,7 +290,7 @@ pub struct TelegramConfig {
     pub notify: NotifyConfig,
     /// The web app's address, for task links in notifications; absent keeps the generic hint.
     pub web_url: Option<String>,
-    /// Quiet hours on the Europe/Paris wall clock, start included and end excluded.
+    /// Quiet hours on the owner's wall clock, start included and end excluded.
     pub quiet_start: String,
     pub quiet_end: String,
     /// The morning digest time, or `None` when the digest is off.
@@ -458,17 +458,17 @@ pub fn configured_quiet_hours(config_dir: &Path) -> Result<QuietHours, String> {
     }
 }
 
-/// Whether `now` falls inside the configured quiet hours on the Europe/Paris wall clock.
-pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime) -> bool {
+/// Whether `now` falls inside the configured quiet hours on the wall clock of `zone`.
+pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime, zone: &dyn Zone) -> bool {
     QuietHours::parse(&config.quiet_start, &config.quiet_end)
         .unwrap_or(QUIET_DEFAULT)
-        .is_quiet(OffsetDateTime::from(now), &PARIS)
+        .is_quiet(OffsetDateTime::from(now), zone)
         .unwrap_or(false)
 }
 
-/// One `HH:MM` wall-clock time on the Europe/Paris clock.
+/// One `HH:MM` wall-clock time on the owner's clock.
 pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
-    let invalid = || format!("{field} is HH:MM (Europe/Paris), from 00:00 to 23:59");
+    let invalid = || format!("{field} is HH:MM in your time zone, from 00:00 to 23:59");
     let bytes = value.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {
         return Err(invalid());
@@ -582,7 +582,7 @@ struct State {
     /// pending, so it never grows with the card history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
-    /// Paris `YYYY-MM-DD` of the last digest marked, so a day sends at most once.
+    /// The owner's date `YYYY-MM-DD` of the last digest marked, so a date sends at most once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_digest_day: Option<String>,
     /// When (unix seconds) the last digest was marked, the previous digest's instant.
@@ -1021,9 +1021,16 @@ impl TelegramChannel {
 }
 
 impl Inner {
+    /// The owner's zone as the engine holds it now; the default one without an engine.
+    fn zone(&self) -> (&'static str, &'static dyn Zone) {
+        self.engine
+            .get()
+            .map_or_else(|| OwnerZone::default().get(), Engine::owner_zone)
+    }
+
     /// Whether the channel's clock now falls inside the configured quiet hours.
     fn quiet_now(&self) -> bool {
-        is_quiet_now(&self.config, (self.now)())
+        is_quiet_now(&self.config, (self.now)(), self.zone().1)
     }
 
     /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
@@ -1397,6 +1404,7 @@ impl Inner {
             // opening or a reminder. They come from state, not from `seen`, so a new episode
             // whose key repeats an earlier one still goes out.
             let mut owed: Vec<Alert> = Vec::new();
+            let zone = self.zone().1;
             let mut recovery_keys: Vec<String> = Vec::new();
             for recovery in &state.recoveries {
                 let key = recovery_key(recovery);
@@ -1411,7 +1419,7 @@ impl Inner {
                 if episode.announced_at.is_none() {
                     owed.push(Alert {
                         key: opening_key(episode),
-                        line: episode_line(episode),
+                        line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
                 } else if episode
@@ -1420,7 +1428,7 @@ impl Inner {
                 {
                     owed.push(Alert {
                         key: reminder_key(episode),
-                        line: episode_line(episode),
+                        line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
                 }
@@ -1430,7 +1438,7 @@ impl Inner {
                 if group.announced_at.is_none() {
                     owed.push(Alert {
                         key: unknown_key(group),
-                        line: unknown_line(group, link_base.as_deref()),
+                        line: unknown_line(group, link_base.as_deref(), zone),
                     });
                     due_unknown.push(index);
                 } else if group
@@ -1439,7 +1447,7 @@ impl Inner {
                 {
                     owed.push(Alert {
                         key: unknown_reminder_key(group),
-                        line: unknown_line(group, link_base.as_deref()),
+                        line: unknown_line(group, link_base.as_deref(), zone),
                     });
                     due_unknown.push(index);
                 }
@@ -1554,8 +1562,11 @@ impl Inner {
         Ok(())
     }
 
-    /// Sends the morning digest when its configured time has passed on the Paris day and the
-    /// day has not been recorded yet. Nothing is sent before the time or twice in one day; a
+    /// Sends the morning digest when its configured time has passed on the owner's local date
+    /// and that date has not been served. A date gets at most one digest, and nothing before the
+    /// time: after a zone change to the west, a date already served is not served again, and
+    /// after one to the east, a date already past the time is served at once. A digest reports
+    /// what changed since the one before, so a date a change jumps over loses nothing. A
     /// failure here is logged and the channel keeps polling.
     async fn digest(&self) {
         if let Err(error) = self.digest_once().await {
@@ -1577,12 +1588,13 @@ impl Inner {
             return Ok(());
         };
         let now = (self.now)();
-        let (day, minute) = paris_day_and_minute(now);
+        let (date, minute) = local_date_and_minute(now, self.zone().1);
+        let day = date_text(date);
         if minute < at_minute {
             return Ok(());
         }
         let snapshot = self.snapshot_state()?;
-        if snapshot.last_digest_day.as_deref() == Some(day.as_str()) {
+        if date_served(snapshot.last_digest_day.as_deref(), date) {
             return Ok(());
         }
         let web_url = self.config.web_url.clone();
@@ -1613,7 +1625,7 @@ impl Inner {
         } = built;
         let day_mark = day.clone();
         let message = self.update_state(move |state| {
-            if state.last_digest_day.as_deref() == Some(day_mark.as_str()) {
+            if date_served(state.last_digest_day.as_deref(), date) {
                 return None;
             }
             state.last_digest_day = Some(day_mark);
@@ -1669,7 +1681,7 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let text = format_ask(&card);
+            let text = format_ask(&card, self.zone());
             let keyboard = ask_keyboard(&card);
             let silent = !card.urgent && self.quiet_now();
             if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
@@ -2093,7 +2105,7 @@ fn workflow_failure_line(
 /// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
 /// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
 /// workflows disabled after three failures, a webhook source the owner stopped, each workflow
-/// whose daily cap stopped something on a Paris day, running runs whose claim expired long ago
+/// whose daily cap stopped something on one of the owner's days, running runs whose claim expired long ago
 /// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
 /// tasks whose last attempt the board started.
 /// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
@@ -2210,7 +2222,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             line: format!(
                 "{} : une exécution n'avance plus depuis {}",
                 clip(&run.workflow_id, 60),
-                paris_minute_of_ms(since)
+                local_minute_of_ms(since, engine.owner_zone().1)
             ),
         });
     }
@@ -2289,6 +2301,7 @@ fn build_digest(
     now_secs: u64,
 ) -> Result<DigestBuilt, ChannelError> {
     let has_snapshot = previous.has_snapshot;
+    let zone = engine.owner_zone().1;
     let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
     let mut tasks = all_tasks(engine).map_err(&failed)?;
     tasks.reverse();
@@ -2352,21 +2365,21 @@ fn build_digest(
     if has_snapshot {
         if previous.episodes.is_empty() {
             for episode in open_episodes(engine, now_secs)? {
-                problems.push(episode_line(&episode));
+                problems.push(episode_line(&episode, zone));
             }
         } else {
             for episode in &previous.episodes {
-                problems.push(episode_line(episode));
+                problems.push(episode_line(episode, zone));
             }
         }
         for group in &previous.unknown {
-            problems.push(unknown_line(group, None));
+            problems.push(unknown_line(group, None, zone));
         }
         for run in engine.stalled_runs().map_err(&failed)? {
             let since = run
                 .claim_expiry
                 .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
-            problems.push(stalled_run_line(&run.workflow_id, since));
+            problems.push(stalled_run_line(&run.workflow_id, since, zone));
         }
         for workflow in &disabled {
             problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
@@ -2560,26 +2573,38 @@ fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError
     Ok(episodes)
 }
 
-fn stalled_run_line(workflow: &str, since_ms: i64) -> String {
+fn stalled_run_line(workflow: &str, since_ms: i64, zone: &dyn Zone) -> String {
     format!(
         "{} : une exécution n'avance plus depuis {}",
         clip(workflow, 60),
-        paris_minute_of_ms(since_ms)
+        local_minute_of_ms(since_ms, zone)
     )
 }
 
-/// The Paris day (`YYYY-MM-DD`) and minute of the day at `now`.
-fn paris_day_and_minute(now: SystemTime) -> (String, u32) {
+/// The local date and minute of the day at `now` in `zone`.
+fn local_date_and_minute(now: SystemTime, zone: &dyn Zone) -> (time::Date, u32) {
     let local =
-        to_local(OffsetDateTime::from(now), &PARIS).unwrap_or_else(|_| OffsetDateTime::from(now));
-    let day = format!(
-        "{:04}-{:02}-{:02}",
-        local.year(),
-        u8::from(local.month()),
-        local.day()
-    );
+        to_local(OffsetDateTime::from(now), zone).unwrap_or_else(|_| OffsetDateTime::from(now));
     let minute = u32::from(local.hour()) * 60 + u32::from(local.minute());
-    (day, minute)
+    (local.date(), minute)
+}
+
+fn date_text(date: time::Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// Whether the digest marked `last` already covers `today`: the same date, or one a zone change
+/// left ahead of it, at most two days since two zones are never further apart. A date further
+/// ahead comes from a wrong clock and silences nothing.
+fn date_served(last: Option<&str>, today: time::Date) -> bool {
+    std::iter::successors(Some(today), |date| date.next_day())
+        .take(3)
+        .any(|date| last == Some(date_text(date).as_str()))
 }
 
 fn hh_mm_minutes(text: &str) -> Option<u32> {
@@ -2744,22 +2769,22 @@ fn apply_finished_runs(
     }
 }
 
-/// `HH:MM` in Europe/Paris at `seconds` since the Unix epoch.
-fn paris_minute(seconds: u64) -> String {
+/// `HH:MM` in `zone` at `seconds` since the Unix epoch.
+fn local_minute(seconds: u64, zone: &dyn Zone) -> String {
     let Ok(seconds) = i64::try_from(seconds) else {
         return "--:--".to_owned();
     };
     let Ok(instant) = OffsetDateTime::from_unix_timestamp(seconds) else {
         return "--:--".to_owned();
     };
-    let local = to_local(instant, &PARIS).unwrap_or(instant);
+    let local = to_local(instant, zone).unwrap_or(instant);
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
-/// `HH:MM` in Europe/Paris at `ms` milliseconds since the Unix epoch.
-fn paris_minute_of_ms(ms: i64) -> String {
+/// `HH:MM` in `zone` at `ms` milliseconds since the Unix epoch.
+fn local_minute_of_ms(ms: i64, zone: &dyn Zone) -> String {
     let seconds = u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
-    paris_minute(seconds)
+    local_minute(seconds, zone)
 }
 
 /// The French name of an episode's cause.
@@ -2789,14 +2814,14 @@ fn recovery_key(recovery: &Recovery) -> String {
     format!("recovered:{}:{}", recovery.workflow, recovery.since)
 }
 
-/// The opening or reminder line of an episode: the workflow, its count, the Paris minute of the
+/// The opening or reminder line of an episode: the workflow, its count, the owner's local minute of the
 /// first failure and its cause in French.
-fn episode_line(episode: &Episode) -> String {
+fn episode_line(episode: &Episode, zone: &dyn Zone) -> String {
     format!(
         "{} : {} exécution(s) en échec depuis {} ({})",
         clip(&episode.workflow, 60),
         episode.count,
-        paris_minute(episode.since),
+        local_minute(episode.since, zone),
         cause_french(&episode.cause)
     )
 }
@@ -2818,14 +2843,14 @@ fn unknown_reminder_key(group: &UnknownIncidentGroup) -> String {
 }
 
 /// The opening or reminder line of a workflow with unresolved unknown-outcome tool calls: the
-/// workflow, the count, the Paris minute the group was first seen, then the oldest incident's
+/// workflow, the count, the owner's local minute the group was first seen, then the oldest incident's
 /// page when `web_url` is set or the hint to check the app.
-fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>) -> String {
+fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>, zone: &dyn Zone) -> String {
     let head = format!(
         "{} : {} appel(s) d'outil à l'issue inconnue depuis {}",
         clip(&group.workflow, 60),
         group.count,
-        paris_minute(group.since)
+        local_minute(group.since, zone)
     );
     match web_url {
         Some(base) => format!("{head} ; {}", task_link(base, &group.oldest_incident)),
@@ -2872,7 +2897,7 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
 
 /// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
 /// to one Telegram message. The choices live in the buttons, never in the text.
-fn format_ask(card: &CardItem) -> String {
+fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> String {
     let mut parts = Vec::new();
     match &card.subject {
         CardSubject::Step {
@@ -2902,7 +2927,7 @@ fn format_ask(card: &CardItem) -> String {
     parts.push(context);
     parts.push(format!(
         "Répondez avant {}. Choisissez un bouton.",
-        deadline_text(&card.expires_at)
+        deadline_text(&card.expires_at, zone)
     ));
     bound(&parts.join("\n"), CHUNK)
 }
@@ -2913,15 +2938,21 @@ fn format_context(value: &Value) -> String {
     bound(&pretty, ASK_CONTEXT_BUDGET)
 }
 
-/// `YYYY-MM-DDTHH:MM` from an RFC 3339 instant, shown as UTC.
-fn deadline_text(iso: &str) -> String {
-    let minute = iso.chars().take(16).collect::<String>();
-    let minute = if minute.is_empty() {
-        iso.to_owned()
-    } else {
-        minute
-    };
-    format!("{minute} UTC")
+/// `YYYY-MM-DDTHH:MM` of an RFC 3339 instant in the owner's `zone`, which is named; text that
+/// is no instant is written as it is.
+fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> String {
+    let local = OffsetDateTime::parse(iso, &Rfc3339)
+        .ok()
+        .and_then(|instant| to_local(instant, zone).ok());
+    match local {
+        Some(local) => format!(
+            "{}T{:02}:{:02} ({name})",
+            date_text(local.date()),
+            local.hour(),
+            local.minute()
+        ),
+        None => iso.to_owned(),
+    }
 }
 
 /// One button per option, then the refusal; `callback_data` is short, so it never approaches
@@ -2992,6 +3023,7 @@ fn bound(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assistant_core::time::zone::named_zone;
 
     fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
         let dir = tempfile::tempdir().unwrap();
@@ -3231,11 +3263,11 @@ mod tests {
     #[test]
     fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
         let card = ask_card();
-        let text = format_ask(&card);
+        let text = format_ask(&card, OwnerZone::default().get());
         assert!(text.contains("étape which"), "{text}");
         assert!(text.contains("Urgent."), "{text}");
         assert!(text.contains("\"montant\": 42"), "{text}");
-        assert!(text.contains("2026-12-16T10:00 UTC"), "{text}");
+        assert!(text.contains("2026-12-16T11:00 (Europe/Paris)"), "{text}");
         assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
 
         let keyboard = ask_keyboard(&card);
@@ -3280,7 +3312,7 @@ mod tests {
     fn ask_context_is_bounded_in_the_message() {
         let mut card = ask_card();
         card.request["context"] = json!("x".repeat(9000));
-        let text = format_ask(&card);
+        let text = format_ask(&card, OwnerZone::default().get());
         assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
         assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
     }
@@ -3464,6 +3496,102 @@ mod tests {
         assert!(after.episodes.is_empty());
     }
 
+    // Given a channel with a morning summary at 08:00 and an owner who changes zone
+    // When the clock passes midnight and the summary hour, moving west after a summary and east
+    //   before and after one
+    // Then a local date gets one summary at most, never before the hour, and never a date
+    //   earlier than one already served
+    #[tokio::test]
+    async fn one_summary_per_local_date_whatever_the_zone_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        let now = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        let read = Arc::clone(&now);
+        inner.now = Arc::new(move || *read.lock().unwrap());
+        assert!(inner.engine.set(engine.clone()).is_ok());
+        for (zone, instant, sent) in [
+            ("Europe/Paris", "2026-12-09T06:59:00Z", None),
+            ("Europe/Paris", "2026-12-09T07:00:00Z", Some("2026-12-09")),
+            ("Europe/Paris", "2026-12-09T22:59:00Z", Some("2026-12-09")),
+            ("Europe/Paris", "2026-12-09T23:01:00Z", Some("2026-12-09")),
+            // 08:00 on the 10th in Tokyo.
+            ("Asia/Tokyo", "2026-12-09T23:00:00Z", Some("2026-12-10")),
+            // Moving west: New York is still on the 9th, then lives the 10th, already served.
+            (
+                "America/New_York",
+                "2026-12-09T23:30:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-10T13:30:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-11T12:59:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-11T13:00:00Z",
+                Some("2026-12-11"),
+            ),
+            // Moving east into the 12th before the hour, then at the hour.
+            (
+                "Pacific/Kiritimati",
+                "2026-12-11T13:05:00Z",
+                Some("2026-12-11"),
+            ),
+            (
+                "Pacific/Kiritimati",
+                "2026-12-11T18:00:00Z",
+                Some("2026-12-12"),
+            ),
+            // Moving east past the hour of a date not served yet: sent at once.
+            ("Europe/Paris", "2026-12-13T06:00:00Z", Some("2026-12-12")),
+            ("Asia/Tokyo", "2026-12-13T06:00:00Z", Some("2026-12-13")),
+            ("Europe/Paris", "2026-12-13T07:05:00Z", Some("2026-12-13")),
+            // A state dated far ahead, left by a wrong clock, does not silence the summaries.
+            ("Europe/Paris", "2026-11-01T08:00:00Z", Some("2026-11-01")),
+        ] {
+            engine.set_owner_zone(zone).await.unwrap();
+            let instant = OffsetDateTime::parse(instant, &Rfc3339).unwrap();
+            *now.lock().unwrap() = SystemTime::from(instant);
+            // The send itself fails (there is no Bot API here); the date is marked before it.
+            let _ = inner.digest_once().await;
+            assert_eq!(
+                inner.load().unwrap().last_digest_day.as_deref(),
+                sent,
+                "{zone} {instant}"
+            );
+        }
+    }
+
+    // Quiet hours, the times of a line and a card's deadline are read on the owner's clock.
+    #[test]
+    fn quiet_hours_and_written_times_follow_the_owners_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = test_inner(dir.path().join(STATE_FILE));
+        // 2026-12-09T09:00:00Z: 10:00 in Paris, 18:00 in Tokyo, 23:00 in Kiritimati.
+        let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_806_800);
+        let zone = |name| named_zone(name).unwrap();
+        assert!(!is_quiet_now(
+            &inner.config,
+            instant,
+            zone("Europe/Paris").1
+        ));
+        assert!(is_quiet_now(
+            &inner.config,
+            instant,
+            zone("Pacific/Kiritimati").1
+        ));
+        assert_eq!(local_minute(1_796_806_800, zone("Asia/Tokyo").1), "18:00");
+        let text = format_ask(&ask_card(), zone("Asia/Tokyo"));
+        assert!(text.contains("2026-12-16T19:00 (Asia/Tokyo)"), "{text}");
+    }
+
     fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {
         Episode {
             workflow: workflow.to_owned(),
@@ -3476,20 +3604,27 @@ mod tests {
     }
 
     #[test]
-    fn episode_lines_use_paris_time_and_french_causes() {
-        assert_eq!(paris_minute(1_796_806_800), "10:00");
+    fn episode_lines_use_the_owners_time_and_french_causes() {
+        let paris = OwnerZone::default();
+        assert_eq!(local_minute(1_796_806_800, &paris), "10:00");
         let outside =
             episode_line_fixture("tri", "outside_service_unavailable", 1_796_806_800, 200);
         assert_eq!(
-            episode_line(&outside),
+            episode_line(&outside, &paris),
             "tri : 200 exécution(s) en échec depuis 10:00 (service extérieur indisponible)"
         );
         assert_eq!(
-            episode_line(&episode_line_fixture("tri", "timeout", 1_796_806_800, 1)),
+            episode_line(
+                &episode_line_fixture("tri", "timeout", 1_796_806_800, 1),
+                &paris
+            ),
             "tri : 1 exécution(s) en échec depuis 10:00 (délai dépassé)"
         );
         for cause in ["failure", "invalid_response", "revoked", "anything_else"] {
-            let line = episode_line(&episode_line_fixture("tri", cause, 1_796_806_800, 1));
+            let line = episode_line(
+                &episode_line_fixture("tri", cause, 1_796_806_800, 1),
+                &paris,
+            );
             assert!(line.ends_with(" (échec)"), "{cause}: {line}");
         }
         assert_eq!(

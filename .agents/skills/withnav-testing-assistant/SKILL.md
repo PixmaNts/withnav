@@ -40,11 +40,19 @@ Below, `A` stands for `assistant` or `assistant --home <dir>`. A service install
   replace a right, a rule, a secret, a source or a key the run did not create.
 - Restore only into a new, empty folder, and never `serve` it: it holds the real keys and the real
   Telegram bot.
-- A backup holds the provider keys in clear. Keep it where the home is, and do not open its files.
+- A backup holds the provider keys in clear, and so does a restored home. Put both in a private folder
+  beside the home (`mkdir -m 700 <parent of the home>/wnst-<run id>`, `<private>` below), never in
+  `/tmp`, and do not open their files.
+- What the model is shown goes to the owner's provider. Send only files this run made, never a
+  screenshot or a document that was already there.
+- Before any deletion, list what will go and compare it with what this run created, by exact path. If
+  anything else is in it, stop and leave it: a name that starts with `wnst-` is not enough.
 - Change a setting only after recording its value, and put it back.
 - Change and approve only what this run created. Never switch « Tâches automatiques activées » on
   for an existing persona: it starts that persona's pending tasks, at a cost.
 - Ask before restarting the service: it interrupts turns and runs in progress.
+- Say in the briefing what stays for good on a real instance: retired workflows, finished or cancelled
+  tasks, incidents of F8, and Telegram messages. A throwaway home avoids it for what needs no Telegram.
 
 ## What you can observe, and what only the owner can judge
 
@@ -68,10 +76,13 @@ window or another profile, or it replaces the owner's session.
 
 - **A1 Version.** `A --version`, and `release` in `GET /api/v1/health/detail` for the running
   server; the owner reads « Version installée : » in Administration › Mises à jour. PASS when the
-  three name the expected version. A `dev` build reads `dev`: record the commit the owner gives.
+  three name the expected version. For a local build, `--version` reads `<version> (dev)` and `release`
+  reads `dev`: record the commit the owner gives.
 - **A2 Health.** `A health`. PASS on exit 0, `status` `ok`, `quick_check` `ok` (or `skipped`),
-  `migration_marker` false, `engine_schema` equal to `latest_schema`, `vault.state` `unlocked` when
-  a vault is used, and `telegram.running` true when Telegram is configured. Record
+  `migration_marker` false, `engine_schema` equal to `latest_schema`, and `telegram.running` true when
+  Telegram is configured. When a vault is used, read `vault.state` from `GET /api/v1/health/detail`:
+  it must be `unlocked`. Your shell may lack the key that the service was given, so the command can
+  say locked while the service is not. Record
   `pending_cards`, `unresolved_incidents`, `stalled_runs` and `disabled_workflows`: a non-zero one
   is a FAIL when the owner cannot explain it.
 - **A3 Recent backup.** `last_automatic_backup` in the health output is less than 36 hours old. If
@@ -116,9 +127,11 @@ throwaway home, except what needs Telegram.
   shows; the owner types a key, « Tester la connexion » gives « Connexion réussie », « Continuer »,
   « Choisissez un modèle », « Parler au Coordinateur », and one message gets an answer. Stop it and
   `rm -r <new-tmp>` (ask first).
-- **F2 Image and file ($).** Create `wnst-<run id>.txt` (one known word) and use any small PNG.
-  « Joindre des images » and « Joindre des fichiers », then ask what the file says and what the
-  picture shows. PASS when the word is quoted and the picture described (or the page says the model
+- **F2 Image and file ($).** Create `wnst-<run id>.txt` (one known word) and a plain red picture:
+  `python3 -c "import struct,zlib;c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d));open('wnst-<run id>.png','wb').write(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>2I5B',64,64,8,2,0,0,0))+c(b'IDAT',zlib.compress((b'\0'+b'\xff\0\0'*64)*64))+c(b'IEND',b''))"`.
+  Say that both go to the owner's model provider. « Joindre des images » and « Joindre des fichiers »,
+  then ask what the file says and which colour the picture is. PASS when the word is quoted and the
+  colour is red (or the page says the model
   « ne déclare pas lire les images »).
 - **F3 Search.** Type `wnst-<run id>` in « Rechercher… ». PASS when « 1 conversation trouvée. » (or
   more, all from this run) shows and opens the conversation.
@@ -146,8 +159,9 @@ throwaway home, except what needs Telegram.
   reads « Échouée » with its failed step named, and, with notifications on, one Telegram line names
   the workflow.
 - **F9 A task given to a persona ($).** « Travail » › « Ajouter une tâche »: title
-  `wnst-<run id> : réponds « fait »`, « Pour » a persona, « Ajouter ». Open it, « Lancer », and
-  « Lancer » again in the dialog. PASS when it ends « Terminée » with an answer
+  `wnst-<run id> : réponds « fait »`, « Pour » a persona whose « Tâches automatiques activées » is off
+  (on, it would start by itself), « Ajouter ». Open it, « Lancer », and « Lancer » again in the dialog.
+  PASS when it ends « Terminée » with an answer
   (`GET /api/v1/tasks/{id}`).
 - **F10 Create a test persona.** « Personas » › « Créer un persona »: « Identifiant »
   `wnst-<run id>`, a one-line « Rôle », no tool, « Créer ce persona ». Restart the service (ask first). PASS when it is
@@ -161,13 +175,16 @@ throwaway home, except what needs Telegram.
   without sound. Answer it, restore both values and save. SKIP without Telegram.
 - **F13 Decision model « Tester » ($).** Administration › Rôles › « Tester » on the decision model.
   PASS on « Réponse correcte en <n> ms. »; record any other message. SKIP when none is configured.
-- **F14 Delete the test persona.** « Voir ce qui serait effacé »: read the list, type the
-  identifier, « Supprimer définitivement ». PASS when only `wnst-<run id>` data is listed and,
-  after the next restart, the persona and its folder are gone.
-- **F15 Backup and restore.** `A backup <new-tmp>/wnst-<run id>-backup` (PASS on the `backup:`,
-  `databases:` and `files:` lines), then `assistant restore <that folder> --home
-  <new-tmp>/wnst-<run id>-restored` and `assistant --home <new-tmp>/wnst-<run id>-restored health`.
-  PASS when both exit 0. Do not serve it. `rm -r` both folders (ask first).
+- **F14 Delete the test persona.** It cannot be undone. « Voir ce qui serait effacé », and check
+  **before** going on: the persona is the one F10 created, its folder ends with `wnst-<run id>`, and
+  `ls -A` on that folder shows only what this run put there. Anything else, or any doubt: stop here,
+  SKIP, and tell the owner. Then ask him to type the identifier and press « Supprimer définitivement ».
+  The folder goes at the next restart (ask first), with whatever was added to it meanwhile. PASS when
+  the persona and its folder are gone after it.
+- **F15 Backup and restore.** `A backup <private>/backup` (PASS on the `backup:`, `databases:` and
+  `files:` lines), then `assistant restore <private>/backup --home <private>/restored` and
+  `assistant --home <private>/restored health`. PASS when both exit 0. Do not serve it. Remove
+  `<private>` at once (ask first): it holds the keys in clear.
 - **F16 360 px.** Viewport 360 px (browser tool, or the owner's narrowest phone): the six tabs, one
   conversation, one workflow page and one Administration screen. PASS when nothing scrolls sideways
   (`document.documentElement.scrollWidth <= 360`) and the buttons of a card stay reachable.
@@ -178,10 +195,11 @@ In this order, keeping whatever predates the run:
 
 1. Every `wnst-<run id>` workflow: « Retirer ce workflow… » › « Confirmer le retrait ». Workflows are
    not deleted: say in the report which retired ones remain.
-2. Every `wnst-<run id>` task still open: « Annuler la tâche ».
+2. Every `wnst-<run id>` task still open: « Annuler la tâche ». Tasks are not deleted either.
 3. Every conversation of the run: « Supprimer la conversation ». Attached files stay in the
    persona's folder: delete those named `wnst-<run id>`.
-4. The test persona, if F14 did not remove it, the test files, and the temporary folders.
+4. The test persona, if F14 did not remove it, with the same checks before confirming; then the test
+   files, `<private>` and the temporary folders, by the exact paths you noted when you created them.
 5. Settings recorded and changed: restore them and read them back.
 6. Keep the backup named in A9. Remove any other backup the run made (« Supprimer » ›
    « Supprimer définitivement », or `rm -r`).

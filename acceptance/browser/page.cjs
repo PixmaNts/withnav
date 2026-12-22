@@ -183,6 +183,87 @@ async function password(page) {
   await last.context().storageState({ path: state })
 }
 
+const providerButton = (page) => page.getByRole("button", { name: "Se connecter avec Essai", exact: true })
+
+/** Leaves for the provider by `button`, accepts there as `who`, and comes back. */
+async function atProvider(page, button, who) {
+  await button.click()
+  await page.getByRole("button", { name: `Accepter en tant que ${who}`, exact: true }).click()
+  await page.waitForURL((address) => address.origin === new URL(input.restored || url).origin && !address.pathname.startsWith("/api/"))
+}
+
+const addressIsClean = (page) => !/code=|state=|oidc=/.test(page.url())
+
+async function identityProvider(page) {
+  const { issuer, clientId, secret, callback, owner, other, state } = input
+  await signInSettings(page, url, link)
+  const group = page.locator("[data-section=admin-oidc]")
+  const shown = await group.getByLabel("Adresse de retour à déclarer chez le fournisseur", { exact: true }).inputValue()
+  check("Administration › Connexion shows the callback address registered at the provider", shown === callback, shown)
+  await fill(group, "Adresse du fournisseur", issuer)
+  await press(group, "Vérifier")
+  await group.getByText("Cette adresse répond bien comme un fournisseur.").waitFor()
+  check("« Vérifier » says the address answers as a provider", true)
+  await fill(group, "Identifiant du client", clientId)
+  await fill(group, "Secret du client", secret)
+  await fill(group, "Nom affiché (facultatif)", "Essai")
+  await press(group, "Enregistrer")
+  await group.getByText("Il reste à lier votre identité.").waitFor()
+  check("the settings are saved, an identity is still to link", true)
+  await atProvider(page, group.getByRole("button", { name: "Lier mon identité", exact: true }), owner)
+  await page.getByText("Identité liée. L’écran de connexion propose maintenant votre fournisseur.").waitFor()
+  check("after accepting at the provider the page says the identity is linked", true)
+  check("linking leaves no code or state in the address bar", addressIsClean(page), page.url())
+
+  const mine = await stranger(page)
+  await mine.goto(url)
+  await atProvider(mine, providerButton(mine), owner)
+  await shell(mine).waitFor()
+  check("a new browser signs in with « Se connecter avec Essai »", true)
+  check("signing in leaves no code or state in the address bar", addressIsClean(mine), mine.url())
+  await mine.context().storageState({ path: state })
+
+  const theirs = await stranger(page)
+  await theirs.goto(url)
+  await atProvider(theirs, providerButton(theirs), other)
+  await theirs.getByText("Cette identité n’est pas celle liée à Bosco.").waitFor()
+  check("another identity of the provider is refused with its message", (await shell(theirs).count()) === 0)
+  check("a refusal leaves no code or state in the address bar", addressIsClean(theirs), theirs.url())
+  await theirs.reload()
+  await heading(theirs, "Se connecter").waitFor()
+  check("the refused browser is not signed in", (await shell(theirs).count()) === 0)
+}
+
+const NO_ANSWER = "Le fournisseur ne répond pas."
+
+async function providerStopped(page) {
+  const { email, second } = input
+  const pressing = await stranger(page)
+  await pressing.goto(url)
+  await heading(pressing, "Se connecter").waitFor()
+  check("with the provider stopped the sign-in screen still opens", true)
+  const other = await stranger(page)
+  await other.goto(url)
+  await fill(other, "E-mail", email)
+  await fill(other, "Mot de passe", second)
+  await press(other, "Se connecter")
+  await shell(other).waitFor()
+  check("the password still signs in", true)
+  const paired = await stranger(page)
+  await paired.goto(link)
+  await shell(paired).waitFor()
+  check("a link still signs in", true)
+}
+
+async function providerStillStopped(page) {
+  await page.goto(url)
+  await heading(page, "Se connecter").waitFor()
+  check("Bosco started again without its provider opens the sign-in screen", true)
+  await providerButton(page).click()
+  await page.getByText(NO_ANSWER).waitFor()
+  check("then the button says the provider does not answer", true)
+}
+
 async function behindProxy(page) {
   const { email, first, direct, browserAddress } = input
   await signInSettings(page, url, link)
@@ -215,6 +296,17 @@ async function restored(page) {
   await signIn(kept, input.restored, input.email, input.second)
   await shell(kept).waitFor()
   check("the password still works on the restored copy", true)
+  if (!input.linked) return
+
+  const mine = await stranger(page, { storageState: input.linked })
+  await mine.goto(url)
+  await shell(mine).waitFor()
+  await mine.goto(input.restored)
+  await heading(mine, "Se connecter").waitFor()
+  check("the restored copy no longer accepts the browser signed in at the provider", (await shell(mine).count()) === 0)
+  await atProvider(mine, providerButton(mine), input.owner)
+  await shell(mine).waitFor()
+  check("on the restored copy the linked identity signs in again", true)
 }
 
 async function open(page) {
@@ -246,7 +338,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { firstStart, mainScreens, password, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { firstStart, mainScreens, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

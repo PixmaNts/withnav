@@ -176,8 +176,8 @@ enum WebhookCommand {
         /// The id of the new workflow the source wakes; it must not exist yet.
         #[arg(long)]
         workflow: String,
-        /// The new file the token is written to, readable by the user alone; outside the
-        /// assistant's folders, the personas' roots and any Git checkout.
+        /// The new file the token is written to, readable by the user alone; outside
+        /// Bosco's own folders, the personas' roots and any Git checkout.
         #[arg(long)]
         token_file: PathBuf,
         /// Replace the provisioned source: a new generation and token; the old token and any

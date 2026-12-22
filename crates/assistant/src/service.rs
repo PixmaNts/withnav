@@ -30,8 +30,8 @@ use crate::telegram;
 /// The systemd user unit `install-service` writes and the updater restarts.
 pub const UNIT_NAME: &str = "bosco.service";
 const ENV_DIR: &str = crate::dirs::APP_NAME;
-const ENV_FILE: &str = "env";
-const CREDENTIALS_DIR: &str = "credentials";
+pub(crate) const ENV_FILE: &str = "env";
+pub(crate) const CREDENTIALS_DIR: &str = "credentials";
 /// The owner API's read-only token, when no credential gives it.
 pub(crate) const BEARER_ENV: &str = "BOSCO_TOKEN";
 /// Where `serve` listens unless told otherwise.

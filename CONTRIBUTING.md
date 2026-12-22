@@ -114,10 +114,13 @@ If you changed the assistant's page:
 cd crates/assistant-poc/web && npm run typecheck && npm test
 ```
 
-CI runs more than this: also nav alone (`cargo test -p withnav --features test-support`), the crate
-boundaries (`python scripts/ci/check_assistant_boundaries.py`) and release builds. The full list is
-[`.github/workflows/ci.yml`](https://github.com/PixmaNts/withnav/blob/develop/.github/workflows/ci.yml). In the description, say what changed for the user
-and how you verified it.
+[`docs/testing.md`](https://github.com/PixmaNts/withnav/blob/develop/docs/testing.md) says what each
+level of tests covers and what a release needs on top. CI runs more than the commands above: also nav
+alone (`cargo test -p withnav --features test-support`), the crate boundaries
+(`python scripts/ci/check_assistant_boundaries.py`) and release builds. The full list is
+[`.github/workflows/ci.yml`](https://github.com/PixmaNts/withnav/blob/develop/.github/workflows/ci.yml).
+
+In the description, say what changed for the user and how you verified it.
 
 ### Known traps of the test suite
 

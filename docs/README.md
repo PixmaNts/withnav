@@ -39,6 +39,8 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 | --- | --- | --- | --- |
 | [`ARCHITECTURE.md`](../ARCHITECTURE.md) | What runs, which module owns what, and where does new code go? | contributor | current; the one map of the code |
 | [`CONTEXT.md`](../CONTEXT.md) | What does each word of the project mean? | contributor | current |
+| [`testing.md`](testing.md) | What is tested, when, and what must pass before a release? | contributor, maintainer | current |
+| [`acceptance/README.md`](../acceptance/README.md) | How do I run the assistant's acceptance journeys, or add one? | contributor | current |
 | [`webui/README.md`](../webui/README.md) | How do I work on the browser client? | contributor | current |
 | [`crates/instinct-flow/README.md`](../crates/instinct-flow/README.md) | How does a program use the flow engine? | contributor | current |
 | [`architecture/v1/`](architecture/v1/README.md) | Which modular workspace could the code become? | maintainer | target design of November 2026, future not decided |

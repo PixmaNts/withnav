@@ -3,7 +3,7 @@
 Date: 2026-12-19
 
 Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §5.1,
-§5.2, §6.1, §6.2; [04-kanban-and-dispatcher.md](../architecture/assistant-tech/04-kanban-and-dispatcher.md).
+§5.2, §6.1, §6.2.
 Related: [0020](0020-workflow-closes-its-own-task.md), [0028](0028-waiting-tasks-across-runs.md).
 Implemented on `feat/task-dispatch`.
 

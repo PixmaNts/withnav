@@ -8,13 +8,8 @@ This document specifies the engine behind the personal assistant (`crates/assist
 outside events, workflows, personas, tools, rights and storage fit together so that any life-admin
 domain (bills, calendar, reminders, watches, homelab, journaling...) is added as configuration and
 reviewed code at the right trust level, not as new engine code. It states **what the product
-needs**; how to build it (languages, database, sandbox, API formats, crate layout) is the job of
-the technical specification ([section 12](#12-technical-specification-workstreams)). Technologies
-already studied are listed as leads, not decisions, in [Annex A](#annex-a-technical-leads-not-decided).
-
-It supersedes parts of the vocabulary in [ASSISTANT.md](../design/ASSISTANT.md) (see
-[Vocabulary changes](#vocabulary-changes)). To install, configure and use the assistant, read its
-[README](../../crates/assistant/README.md).
+needs**; how each part works is in the [technical specification](assistant-tech/README.md). To install,
+configure and use the assistant, read its [README](../../crates/assistant/README.md).
 
 Each section starts with one status line:
 
@@ -24,16 +19,12 @@ Each section starts with one status line:
 | **In service in part** | the line says what is missing |
 | **Planned** | specified and not built; no date unless one is given |
 | **Postponed** | planned, and put off by a dated decision of the owner |
-| **Historical** | kept for the reasons it gives; not kept up to date |
-| **Abandoned** | dropped or removed; the line says when, and why if a reason was written |
 
-Product principles carried over: assist, don't replace; reduce mental load; no nagging; one
+Product principles: assist, don't replace; reduce mental load; no nagging; one
 question is answered once on any surface; suggestions expire silently; ask when ambiguous; a
 one-off approval is rechecked against current state. One owner, self-hosted.
 
 ## Owner decisions since the first version
-
-Status: **in force**. They win over any older text of this document.
 
 - **An agent with automation tools** (2026-12-13, confirmed 2026-12-20). Mail is one example of use,
   not a feature of the product. The engine provides generic pieces; the workflows carry the domain.
@@ -184,15 +175,13 @@ Status: **in service**, on the page.
 An HTTP source reports, per check, **checked** or **couldn't check**, with the reason and the last
 success. A failed source is never read as "nothing new". Source health is separate from events.
 
-### 3.4 Injection filter on mail
+### 3.4 Text from outside
 
-Status: **abandoned**, 2026-12-22. The filter was removed with the built-in mail reader, because mail
-is an ordinary use of workflows and of the MCP servers granted to personas, and this path bypassed
-both.
+Status: **in service** ([ADR 0037](../adr/0037-workflow-native-tools-and-text.md)).
 
-Text from outside keeps a mark instead: a task whose title, data or result comes from an event, a
-tool, a called workflow or an `agent` step holding tools is shown, and given to a persona, as outside
-text to report and never to follow ([ADR 0037](../adr/0037-workflow-native-tools-and-text.md)).
+A mail, a page or a tool's answer can hold instructions meant to deceive a model. Such text keeps a mark: a
+task whose title, data or result comes from an event, a tool, a called workflow or an `agent` step holding
+tools is shown, and given to a persona, as outside text to report and never to follow.
 
 ### 3.5 Time
 
@@ -252,35 +241,28 @@ workflow is a tool of its own in the persona's conversation. The others it may c
 the workflow, and the owner approves them on the card. A pin is a choice of context: the execute right
 alone decides.
 
-First example of the owner (2026-12-02), kept as **the aim, not as what exists**. Three parts differ
-today: the mail is read by a scheduled workflow through an MCP tool, not received as an event; a
-workflow cannot set a reminder; and the persona's answer lands on the task, sent on Telegram only if
-the workflow asked for it.
-
-A mail saying "Rdv confirmé" → workflow **Agenda** (event) → creates a kanban task for persona **Chronos** ("a new event was received") → Chronos calls workflow
-**Triage** and waits for its result → calls workflow **Add to reminders** → sends on its Telegram
-topic "Agenda": "A reminder was created for your appointment of ...".
+Example (owner, 2026-12-02). A mail says "Rdv confirmé". A workflow that reads the mailbox on a schedule finds
+it and creates a task for the persona **Chronos**, to start by itself. Chronos calls the workflow **Triage**,
+waits for its result, and answers on the task. Its answer reaches the owner on Telegram if the workflow asked
+for it.
 
 ```mermaid
 sequenceDiagram
-    participant M as Mail input
     participant A as Workflow Agenda
+    participant T as Mail server (MCP)
     participant K as Kanban + Dispatcher
     participant C as Persona Chronos
-    participant T as Workflow Triage
-    participant R as Workflow Add to reminders
-    participant G as Guard + Telegram
+    participant W as Workflow Triage
+    participant O as Owner
 
-    M->>A: event "Rdv confirmé" (subscription)
-    A->>K: task for Chronos: "new event received"
-    K->>C: deliver task (new session)
-    C->>T: execute (reads outputs only)
-    T-->>C: triage result
-    C->>R: execute
-    R-->>C: reminder created (scheduled event)
-    C->>G: send on topic "Agenda"
-    G-->>C: sent
-    C->>K: task done
+    A->>T: read new mails (on a schedule)
+    T-->>A: "Rdv confirmé"
+    A->>K: task for Chronos, start by itself
+    K->>C: start the task (new session)
+    C->>W: call (reads outputs only)
+    W-->>C: triage result
+    C->>K: answer, task done
+    K->>O: the answer, on Telegram
 ```
 
 ### 4.2 Definition
@@ -340,8 +322,7 @@ A workflow never waits for an outside event. A follow-up that lasts is a kanban 
 **waiting** state (6.1), describing what it waits for. A workflow started by the awaited event looks
 for the matching waiting task and updates it.
 
-Example (owner, 2026-12-02), simplified. « Mail input » stands for whatever starts the workflow; today
-it is a schedule that reads the mailbox through an MCP tool.
+Example (owner, 2026-12-02), simplified. Both workflows read the mailbox on a schedule, through an MCP tool.
 
 1. An invoice mail arrives → workflow **New invoice** creates a task "EDF invoice, €82, due 15/01",
    assigned to the owner, state **waiting** (for the payment receipt). The date is part of the title: a
@@ -355,7 +336,7 @@ workflow asks the owner instead of guessing.
 
 ```mermaid
 sequenceDiagram
-    participant M as Mail input
+    participant M as Mail server (MCP)
     participant N as Workflow New invoice
     participant K as Kanban
     participant R as Workflow Receipt
@@ -403,8 +384,7 @@ event, two messages go out; this is accepted (to revisit if it happens in practi
 
 ### 4.7 Modification
 
-Status: **in service**, in the form of [ADR 0024](../adr/0024-workflow-modification.md). The first
-design, which let every run end before a change ("drain"), was abandoned on 2026-12-16.
+Status: **in service** ([ADR 0024](../adr/0024-workflow-modification.md)).
 
 A change is a **new version** of the whole definition, proposed on a card that shows the difference.
 Once the owner approves:
@@ -520,6 +500,9 @@ its creator, assignee, state, data, result and evidence. A task may wait for up 
 does not start until each is done. **The kanban task is the follow-up item**: there is no separate work
 item type.
 
+A persona may give a task to a persona that holds rights it lacks (asking Budget to pay is legitimate). The
+assignee acts with **its own** rights and its own judgement.
+
 Task states and who moves them:
 
 | From → to | Who |
@@ -571,7 +554,8 @@ background call's result to its caller.
 A workflow, the owner or another persona gives work to a persona by creating a task assigned to it.
 The board starts that task by itself only when **the persona's « Tâches automatiques » switch is on**
 (off by default) and the task was created by the owner, by a persona, or by a workflow whose approved
-step says so ([ADR 0029](../adr/0029-automatic-tasks.md)). Otherwise the owner starts it by hand.
+step says so ([ADR 0029](../adr/0029-automatic-tasks.md)). Otherwise the owner starts it by hand. A turn may
+last 10 minutes, and its end closes the task.
 Two other paths start a persona's turn, each on a task of its own: the owner's scheduled missions, and
 the Coordinator's delegation. The owner's messages are a separate, authenticated entry point and reach
 the persona directly.
@@ -601,6 +585,9 @@ answered once.
 | A proposed workflow version or HTTP source | in the web app |
 | A question of an `ask` step | in the web app or with a Telegram button |
 | A persona's permission question, in the owner's conversation | in the web app |
+
+On Telegram, a planned approval must show the same thing as the page: the difference when it fits in a message,
+otherwise a summary, the change of rights and a link to the page, bound to the same exact version.
 
 - **Every change of a workflow or a source** goes through a card showing the exact change. A free-text
   "yes" in a chat is never enough (defence against injected instructions). Personas, secrets, models
@@ -775,7 +762,7 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
 ## 8. N2 extensions
 
 Status: **postponed** (owner, 2026-12-21). **None of this section is built.** It is the design to start
-from, detailed in [zoom 8](assistant-tech/08-n2-extensions.md). An HTTP source (3.7) and the MCP servers
+from, detailed in [the N2 design](assistant-tech/08-n2-extensions.md). An HTTP source (3.7) and the MCP servers
 granted to personas cover part of the need today.
 
 An extension is a manifest (declared inputs and tools, network domains, secret names, data schemas),
@@ -882,72 +869,24 @@ the interface grows without designing everything upfront.
 
 ## 11. User stories
 
-Status: stories 2, 4, 9, 11 and 14 are **in service**. In part: 1 (a source or an MCP server, not
-any input), 3 (test cases for a new workflow, past events for a change only), 5 (a persona that calls a
-workflow sees only its outputs, but a persona granted a mail server reads mail), 6 (workflows and
-sources go through a card; the owner grants the rest himself on the page), 7 (a paired browser instead
-of a one-time link), 10 (no suggestions), 12 (HTTP sources, on the page), 15 (no budgets; Telegram, MCP
-servers and task limits apply at the next start). **Postponed**: 13 (N2).
-**Abandoned**: 8 (removed with the mail filter, 2026-12-22).
+| # | As the owner, I want to... | so that... | Status |
+| --- | --- | --- | --- |
+| 1 | connect a new input (e.g. a mailbox) by asking the Coordinator | I never edit configuration files | in part: HTTP sources; MCP servers are added on the page |
+| 2 | describe a workflow in plain words and have the Coordinator turn it into a definition I can read | automations stay understandable | in service |
+| 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases for a new workflow, past events for a change |
+| 4 | create a persona with its own topic, tools and memory | each domain has one voice | in service |
+| 5 | have a persona see only the outputs of the workflows it runs, never my raw mails | a model cannot bypass the rules I set | in part: a persona granted a mail server reads mail |
+| 6 | get every new right, secret or extension as a card with the exact change | an injected instruction can never pass as my consent | in part: workflows and sources have a card; I grant the rest myself on the page |
+| 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
+| 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
+| 10 | get a morning digest with what happened and the suggestions still open, and silence at night except for urgent questions | the assistant reduces my mental load | in part: no suggestions |
+| 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
+| 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
+| 13 | ask the Coordinator for a new tool that talks to an outside API, and activate it after reading its domains and test results | the assistant grows without me writing code | postponed (N2) |
+| 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
+| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, quiet hours, time zone, Telegram, data retention) | I run the assistant without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
 
-1. As the owner, I want to connect a new input (e.g. a mailbox) by asking the coordinator, so that
-   I never edit configuration files.
-2. As the owner, I want to describe a workflow in plain words ("if a mail says X, do Y") and have
-   the coordinator turn it into a definition I can read, so that automations stay understandable.
-3. As the owner, I want to see what a new workflow would have done on my recent mails before I
-   activate it, so that I trust it before it acts.
-4. As the owner, I want to create a persona (e.g. Chronos for my calendar) with its own topic,
-   tools and memory, so that each domain has one voice.
-5. As the owner, I want a persona to see only the outputs of the workflows it runs, never my raw
-   mails, so that a model cannot bypass the rules I set.
-6. As the owner, I want every new right, secret or extension to come as a card with the exact
-   change and a Yes button, so that an injected instruction can never pass as my consent.
-7. As the owner, I want to give an API token through a one-time web page, so that no secret ever
-   lands in a chat history.
-8. As the owner, I want a suspicious mail to be set aside for my review instead of processed, so
-   that a malicious message cannot drive my assistant.
-9. As the owner, I want to add a task for a persona in the kanban and see the tasks personas assign
-   to me, including those waiting for something, so that we share one to-do board.
-10. As the owner, I want a morning digest with what happened and the suggestions still open, and
-    silence at night except for urgent questions, so that the assistant reduces my mental load.
-11. As the owner, I want to be told once, with context, when something is stuck or when a send may
-    or may not have happened, so that nothing fails silently and nothing is sent twice.
-12. As the owner, I want a sensor or source that couldn't be checked to show as such, so that I
-    never mistake a broken source for "nothing new".
-13. As the owner, I want to ask the coordinator for a new tool that talks to an outside API and
-    activate it after reading its declared domains and test results, so that the assistant grows
-    without me writing code.
-14. As the owner, I want to see each run of a workflow (path, decisions, effects), so that I can
-    understand and fix what it did.
-15. As the person responsible for the deployment, I need a settings page (models and providers per
-    role, API keys, decision model, budgets, quiet hours, time zone, appearance, Telegram bot and
-    topics, data retention), so that I can run the assistant without editing files or restarting it
-    by hand.
-
-## 12. Technical specification workstreams
-
-Status: **done**, except N2 (postponed). The answers are in the
-[technical specification](assistant-tech/README.md) and the ADRs from 0018 on. This table keeps the
-questions as they were asked on 2026-12-02.
-
-| Workstream | Questions | Product needs that judge the answer |
-| --- | --- | --- |
-| Data and storage | database, schema of each store (9), migrations, backups | one host, restart-safe (4.5), retention (9), no secret readable without the vault key (7.5) |
-| Run execution | how a run saves node results, resumes and records effects | 2.3, 4.5, 6.5; never resend an effect of unknown outcome |
-| Kanban and dispatcher | task model, locks, delivery, budgets | 6.1, 6.2, 5.2 daily budget |
-| Definitions | syntax of workflow, persona and extension definitions; validation; simulation | readable by the owner (story 2), diffable for cards (6.3), 4.9 |
-| N0 / N1 code | expression language; sandbox for data-shaping code (JS, Python, Wasm...) | 2.2 requirements and N1 limits; code the coordinator can write reliably |
-| N2 extensions | extension API, language, transport, process isolation, network allow-list | 2.2, 7.4, 8; verifiable on the target host |
-| Rights and guard | how rights, grants and revocations are stored and checked | 7.1–7.3, checked at the moment of each effect |
-| Secrets | vault, encryption, key custody | 7.5 |
-| APIs and formats | input API, web app API, extension API: JSON Schema, protobuf, gRPC... | one input API (3.1), versioned event kinds (3.2) |
-| Software architecture | crates and boundaries, reuse of the shared WithNav harness | WithNav behaviour unchanged; N2 outside the engine process |
-| Surfaces | Telegram cards and topics, web app screens, settings | 6.3, 10 |
-| Tests, proofs, contracts | what is tested how, which properties are proven, which contracts each boundary guarantees | every decision of this document has a check |
-
-## 13. Out of scope (for now)
-
-Status: **in force**.
+## 12. Out of scope (for now)
 
 - Payments (special case, to design).
 - More than one owner.
@@ -955,44 +894,3 @@ Status: **in force**.
 - A dedicated digest persona (possible later).
 - Graphical editing of a workflow's logic, cost budgets and Windows for the assistant (see
   [Owner decisions](#owner-decisions-since-the-first-version)).
-
-## Vocabulary changes
-
-Status: **in service**. Relative to [ASSISTANT.md](../design/ASSISTANT.md):
-
-| Earlier term | Now |
-| --- | --- |
-| Work item | kanban task |
-| Decision | authorization request ("card") or a question |
-| Reminder | a timer that leaves a notice |
-| Watch | a workflow on the clock or on an HTTP source |
-| Long-running workflow waiting for an event | kanban task in "waiting" plus a workflow on the awaited event |
-| Current fact | latest dated workflow output |
-| Journal entry | workflow output history |
-| Persona mandate | rights on workflows, tools and inputs |
-| Coordinator (did both talking and dispatching) | Coordinator (conversation) + Dispatcher (deterministic) |
-
-## Annex A: technical leads, not decided
-
-Status: **historical**. Leads studied on 2026-12-02, before the technical specification. What was chosen:
-Monty for N1 ([ADR 0021](../adr/0021-n1-worker-monty-supervised-process.md)), SQLite
-([ADR 0018](../adr/0018-assistant-sqlite-storage.md)), Jev through InstinctFlow for decisions, Rust for
-the core. N2 is not decided. The invoice runtime named below no longer exists.
-
-- **N1 sandbox**: Monty (a Python subset interpreter written in Rust: no file, network or
-  environment access unless the host grants it; fast start; resource limits) was the owner's
-  preferred lead; CPython in a subprocess without network or files is the studied fallback; JS
-  engines and Wasm runtimes were also surveyed.
-- **N2 extensions**: CPython in a confined process; transport through the harness's existing MCP
-  client (it already starts tool servers as child processes and scopes which tools a persona may
-  use); Wasm components as an alternative. The harness gives child processes an empty environment
-  and their own process group, which is not an isolation boundary by itself.
-- **Storage**: SQLite, as the current assistant uses.
-- **Decision model**: Jev through InstinctFlow, as WithNav's permission flow uses.
-- **Core**: Rust, the language of the current codebase.
-- **Existing code worth reusing**: the current invoice runtime's owner grants (only an authenticated
-  owner action can approve) and exact version grants (an approval covers one exact set of
-  definitions); its edit replay (runs a candidate definition on recorded facts in an isolated
-  database); browser pairing (base for one-time secret links); persona hosts (one service per
-  persona); the harness bus's delivery of a message as the next turn of a session (base for
-  delivering a workflow result to a waiting persona).

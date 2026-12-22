@@ -3,7 +3,8 @@
 Date: 2026-12-09
 
 Status: Accepted; in service. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§1, 5, 6. Implemented in `crates/assistant-core/src/n0/` on branch `assistant/n0`: commit
+§1. The « §5 » and « §6 » quoted below are sections of its first version: §5 asked to try Monty's parser and
+type checker first, §6 set the trial of 2026-12-08 and its thresholds. Implemented in `crates/assistant-core/src/n0/` on branch `assistant/n0`: commit
 `0d93fd04`, written before this record and kept unchanged, then commit `4a6cab7c`, which adds
 literal lists after `in` (see Consequences).
 

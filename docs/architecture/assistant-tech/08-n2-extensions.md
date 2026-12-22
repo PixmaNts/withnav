@@ -1,20 +1,17 @@
 # Technical specification 8: N2 extensions
 
-**None of this is built.** The owner postponed N2 on 2026-12-21; `assistant-launcher` only prints that it
-is not implemented.
+Status: **postponed** by the owner on 2026-12-21. **None of this is built**: `assistant-launcher` only prints
+that it is not implemented. This is the design to start from, written on 2026-12-08. Product specification:
+[assistant-engine.md](../assistant-engine.md) (sections 2.2, 3.1, 7.4, 7.5, 8).
 
-Status: **postponed design**, revised 2026-12-08 after two independent reviews; owner decisions of
-2026-12-08 integrated (section 11). Product specification:
-[assistant-engine.md](../assistant-engine.md) (sections 2.2, 3.1, 7.4, 7.5, 8). Rights, guard and
-secrets: [zoom 6](06-rights-guard-secrets.md). Input API: [zoom 7](07-inputs-and-apis.md).
-Definitions: [zoom 3](03-definitions.md). Effects and doubt: [zoom 1](01-execution-core.md)
-section 6. Crates and deployment: [zoom 9](09-software-architecture.md). Screens:
-[zoom 10](10-surfaces.md).
+It relies on four other documents, named below by one word: [execution](01-execution-core.md),
+[definitions](03-definitions.md), [rights](06-rights-guard-secrets.md) and [inputs](07-inputs-and-apis.md).
+Where it needs more than what exists today, it says so.
 
 An **N2 extension** is code the coordinator writes, on the owner's request, to reach something the
 engine has no connector for: a carrier's tracking API, a homelab service, a price page. It declares
 **tools** (called by workflows and personas) and **sources** (polled inputs that emit events). This
-zoom fixes the extension API, the process isolation, and how the capabilities an extension holds
+document fixes the extension API, the process isolation, and how the capabilities an extension holds
 are granted, checked and revoked.
 
 Three principles shape every section:
@@ -29,8 +26,7 @@ Three principles shape every section:
    descriptions and schemas are part of the hashed definition; each outside request is described
    once, and the reviewer, the owner's card and the sender all use that same description.
 
-Labels used below: **(default)** is a routine technical choice this zoom makes without an owner
-decision; **(depends on zoom N)** names a choice another chapter owns or must align with.
+**(default)** marks a routine technical choice, made without an owner decision.
 
 ### Terms
 
@@ -54,11 +50,11 @@ decision; **(depends on zoom N)** names a choice another chapter owns or must al
 flowchart LR
     subgraph ENGINE["Engine process (user withnav-assistant)"]
         caller["Workflow step or<br/>persona tool call"]
-        guard["Guard (zoom 6)<br/>final check at send"]
+        guard["Guard<br/>final check at send"]
         broker["Broker<br/>descriptions, latch, limits"]
         review{"Decision model<br/>review"}
         egress["Egress client<br/>DNS, TLS, secrets"]
-        admit["Admission<br/>(zoom 7)"]
+        admit["Admission"]
         store[("Bundle store<br/>content-addressed")]
     end
     subgraph LAUNCH["Launcher (user withnav-ext)"]
@@ -95,10 +91,10 @@ flowchart LR
 
 ### 2.1 The definition
 
-An extension is a definition of kind `extension` ([zoom 3](03-definitions.md)): canonical JSON,
+An extension is a definition of kind `extension`: canonical JSON,
 versioned, hashed, approved by a card. Its **bundle** (code, tests and fixtures, section 2.3) is
 stored content-addressed; the definition carries the bundle's SHA-256, so the definition hash
-covers everything that executes (zoom 3, section 1).
+covers everything that executes (definitions, section 1).
 
 Example: a homelab extension with one read tool, one write tool and one source.
 
@@ -144,19 +140,19 @@ Example: a homelab extension with one read tool, one write tool and one source.
 }
 ```
 
-(Illustrative: exact keys are fixed by the JSON Schema written at implementation, as in zoom 3.)
+(Illustrative: exact keys are fixed by the JSON Schema written at implementation.)
 
 | Field | Meaning | Checked where |
 | --- | --- | --- |
 | `runtime`, `sdk` | the pinned interpreter and SDK protocol version | validation; recorded with every test run and invocation |
 | `bundle` | hash of the closed bundle (section 2.3); `entry` is the module the SDK loads | the engine recomputes the hash before every spawn |
-| `secrets` | secret **names** the broker may inject for this extension (zoom 6: owner kind *connector*) | broker, at each request |
+| `secrets` | secret **names** the broker may inject for this extension. Named secrets have no scope today; this needs one | broker, at each request |
 | `network` | allowed origins (scheme, host or address, port), local pins, read-by-POST paths, where secrets go, provider idempotency headers | validation; broker at each request |
 | `capabilities` | host methods the payload may call (section 3.3) | broker, at each host call |
 | `kv` | `per_caller` (default) or `shared` (section 4.9) | broker |
 | `tools[]` | name, description, effect class, the **operations** a non-read tool may perform with their `reversible` flag, input and output schemas | validation; broker at call, at each request and at result |
-| `sources[]` | schedule, **purpose** (used as the review goal), event kinds emitted | admission (zoom 7, section 2); broker |
-| `allowed` | which workflows and personas may use the tools | guard (zoom 6, section 1: intersection) |
+| `sources[]` | schedule, **purpose** (used as the review goal), event kinds emitted | admission; broker |
+| `allowed` | which workflows and personas may use the tools | guard: the extension allows the caller **and** the caller declares the tool |
 | `limits` | per-invocation values within the ceilings of section 5.4 | validation, launcher, broker |
 
 An **operation** names one kind of mutating request a tool may make: method, origin and path (with
@@ -166,8 +162,8 @@ with the definition, that this operation can be undone (owner decision 1, sectio
 
 ### 2.2 Runtime
 
-- **CPython**, pinned, shipped in the release's closure (Annex A lead). Models write Python best,
-  and N0/N1 already use Python semantics ([zoom 5](05-code-n0-n1.md)). Started in isolated mode
+- **CPython**, pinned, shipped in the release's closure. Models write Python best,
+  and N0/N1 already use Python semantics ([N0 and N1](05-code-n0-n1.md)). Started in isolated mode
   (`-I -S -B`: no user site directory, no environment variable read, no bytecode written, and the
   script's directory is not added to the import path).
 - **Standard library and the WithNav SDK only** (owner decision 2). The SDK replaces the usual
@@ -207,15 +203,16 @@ check completely.
 ### 3.1 Transport
 
 **JSON-RPC 2.0 over the process's stdin and stdout**, one JSON object per line, each frame at most
-1 MiB. Stderr is a bounded diagnostic tail, masked (zoom 6, 6.3) and never shown to a model. The
+1 MiB. Stderr is a bounded diagnostic tail, masked (section 4.8) and never shown to a model. The
 protocol is versioned (`sdk: 1`); the engine refuses an extension whose version it does not speak.
 
-**Why not an MCP session as is** (Annex A lead): an MCP server's tools are discovered at run time
+**Why not an MCP session as is**: an MCP server's tools are discovered at run time
 and its descriptions can change, while N2 tools must be exactly those of the approved manifest; and
 MCP gives a server no way to ask the client for a network request or a key-value write, which is
 the core of this API. The supervision pattern of the harness's MCP client is reused (cleared
-environment, own process group, kill on drop, bounded framing, output redaction); zoom 9 decides
-it is reimplemented in the engine rather than shared. Tool calls keep the shape of MCP's
+environment, own process group, kill on drop, bounded framing, output redaction),
+rewritten in the engine: the harness keeps it in a private function, and sharing it would touch the start-up
+of every MCP server of `nav`. Tool calls keep the shape of MCP's
 `tools/call`, so the coordinator writes familiar code.
 
 ### 3.2 Engine → payload
@@ -250,20 +247,20 @@ the wrong level: the work belongs in a workflow step.
 ### 3.4 Results and errors
 
 - `tool.call` returns `{ "output": … }`, validated strictly against the tool's output schema (the
-  N1 rule of zoom 5: `12.0` for an integer, `NaN` refused). An invalid result fails the step.
+  rule of N1: `12.0` for an integer, `NaN` refused). An invalid result fails the step.
 - A refused host call returns a JSON-RPC error with a stable code, which the SDK raises as an
   exception. Every refusal also **latches** the invocation (section 4.7).
 
 | Code | Meaning | Counts toward the workflow's failure streak |
 | --- | --- | --- |
-| `capability_denied` | the capability is not in the manifest, or was revoked since | as zoom 6: not after a revocation |
+| `capability_denied` | the capability is not in the manifest, or was revoked since | not after a revocation |
 | `origin_denied` | origin, scheme, address, port, header or TLS rule broken (section 4.3) | yes |
 | `operation_denied` | a mutating request from a `read` tool or a source, a second mutating request, or one matching no declared operation | yes |
-| `guard_refused` | the final guard check refused (rights, expiry, floor, claim or lock generation); final, no card can override it | as zoom 6: not after a revocation |
+| `guard_refused` | the final guard check refused (rights, expiry, floor, claim or lock generation); final, no card can override it | not after a revocation |
 | `owner_refused` | escalated, then refused or expired | no: the step takes its `on_refused` branch |
 | `escalation_denied` | a second escalation in the same invocation, or any escalation from a source poll | yes |
 | `limit_exceeded` | a limit of section 5.4, including a fifth invocation waiting on a card | yes |
-| `reviewer_unavailable` | the decision model did not answer in time | no: outside outage (zoom 1, section 8) |
+| `reviewer_unavailable` | the decision model did not answer in time | no: outside outage (execution, section 8) |
 | `network_error` | DNS, connection, TLS or timeout on the outside side | no: outside outage |
 | `latched` | any host call after the first refusal; carries the first refusal's code | no: the outcome is the first refusal |
 
@@ -289,17 +286,17 @@ flowchart TD
     c3 -- yes --> serve["Served (net.fetch goes on<br/>to sections 4.2 to 4.5)"]
 ```
 
-- **Source of truth**: the active extension definition, as for every right (zoom 6, section 1).
+- **Source of truth**: the active extension definition, as for every right.
   `grant` rows for capabilities, origins, operations and secrets are derived at activation, with
   provenance.
-- **Additions apply at activation, removals at approval** (zoom 6). An invocation already running
+- **Additions apply at activation, removals at approval**. An invocation already running
   keeps the version it was spawned with, but every host call is checked against **live** grants, so
   a removed or revoked capability is refused at once, even mid-invocation.
 - **Disabling an extension** refuses all its host calls immediately and kills its running
   invocations; a request already sent becomes a doubt by its class (section 8).
 - **Who may call a tool**: a workflow that declares the tool as an actuator and is listed in
   `allowed.workflows`; a persona whose definition lists the tool and that is listed in
-  `allowed.personas` (the intersection of zoom 6). The guard checks this **before spawn**, so no
+  `allowed.personas` (both, never one alone). The guard checks this **before spawn**, so no
   process starts for a caller that cannot use the tool, and **again at every send** (section 4.5),
   which is the check that counts.
 
@@ -386,7 +383,7 @@ header values.
 ### 4.4 Review and cards
 
 Product spec 8: every command an extension runs is reviewed by the decision model (Jev through
-InstinctFlow, Annex A). Here a command is each `net.fetch`: the only host call that leaves the
+InstinctFlow). Here a command is each `net.fetch`: the only host call that leaves the
 assistant. Key-value writes stay inside the extension's own space and are bounded, so they are not
 reviewed.
 
@@ -419,12 +416,11 @@ workflow whose goal is "summarize the week's watch history" is inconsistent: car
 
 **Escalation.**
 
-- The broker sends a card (zoom 6 section 4: owner only, one hour, routed like an `ask` step's card
-  in zoom 10) showing the operation description, its digest, the reviewer's answers and the goal.
+- The broker sends a card (owner only, one hour, like the card of an `ask` step) showing the operation description, its digest, the reviewer's answers and the goal.
   Options: approve once, refuse.
 - While the card is pending, the invocation's cgroup is **frozen** (it uses no CPU and its deadline
   does not run), the run waits without holding a worker and without consuming its allowance
-  (zoom 1, section 4).
+  (execution, section 4).
 - An approval applies to that one digest, once. Refusal or expiry returns `owner_refused` and
   latches the invocation.
 - **One escalation per invocation**: a second request needing a card is refused with
@@ -439,18 +435,18 @@ workflow whose goal is "summarize the week's watch history" is inconsistent: car
 
 Review and cards judge whether a request makes sense; the **guard** decides, at the last moment,
 whether the caller may still have it sent. Immediately before the egress client writes a request,
-the broker runs the guard (zoom 6, section 2) against current state:
+the broker runs the guard (rights, section 2) against current state:
 
 - the caller's rights: the workflow's pinned rights or the persona's live rights, and the tool in
   the `allowed` intersection;
 - not expired, not revoked, the extension still enabled and its grants live;
 - the fixed floor, including the never-reachable endpoints of section 4.3;
-- the caller's **claim generation** (a workflow run, zoom 1) or **lock generation** (a persona's
-  task session, zoom 4) is still current;
+- the caller's **claim generation** (a workflow run) or **lock generation** (a persona's
+  task session) is still current;
 - for an escalated request, the card is approved, unapplied and bound to this digest.
 
 For a **mutating** request this check, marking the card applied, and writing the effect record in
-state `dispatching` (zoom 1, commit 1) are **one writer transaction**. For a read request the same
+state `dispatching` (execution, commit 1) are **one writer transaction**. For a read request the same
 checks run in a read transaction. The check runs **after** the card answer, not when the card was
 sent, so a right revoked while the card was pending means the request is never sent. Example: the
 owner revokes Hermes' right to `restart_jellyfin` at minute 10, then approves the card at minute 12:
@@ -500,7 +496,7 @@ sequenceDiagram
   calls (two workflow steps), each with its own effect record, review and possible card. A second
   mutating request is refused with `operation_denied`. Example: a "restart then clear cache" tool
   is refused at its second `POST`; the coordinator writes two tools instead.
-- **Effect classes for extension tools in the first version** (a subset of zoom 1, 6.2):
+- **Effect classes for extension tools in the first version** (execution, section 6.2):
 
 | Class | Rule | On doubt (crash or timeout after `dispatching`) |
 | --- | --- | --- |
@@ -514,7 +510,7 @@ sequenceDiagram
 - **The effect outcome is the mutating request's outcome**: a response (any status) is `sent`; a
   connection refused before any byte left is `failed`; a timeout after sending is a doubt. The
   outcome is kept by the broker and written in commit 2 with the step's result, so a crash between
-  the two leaves the record `dispatching`, which zoom 1 already treats as a doubt.
+  the two leaves the record `dispatching`, which is already treated as a doubt.
 
 ### 4.7 The latch
 
@@ -537,7 +533,7 @@ latches too: the step takes its `on_refused` branch.
   the origin they are mapped to, and since redirects are not followed they cannot be carried
   elsewhere.
 - **Responses are masked before anyone reads them**: against all vault values, in the raw, JSON,
-  base64, percent and hex forms of zoom 6 (6.3), before they reach the payload, the decision model,
+  base64, percent and hex forms, before they reach the payload, the decision model,
   a card or a log.
 - **The guarantee, stated precisely**: the broker never writes a raw vault value into a frame to
   the payload, a review prompt, a card or a log. It does **not** promise that no information about
@@ -566,7 +562,7 @@ latches too: the step takes its `on_refused` branch.
 Every tool call and every source poll starts a fresh sandboxed process, killed (whole cgroup) when
 the invocation ends. No long-lived extension process in the first version **(default)**: no state
 leaks between callers, and a compromise lasts one invocation. Cost: one interpreter start per call,
-measured by the trial of section 6.3.
+measured by the trial of section 6.4.
 
 ### 5.2 Engine, launcher and payload
 
@@ -622,8 +618,6 @@ sequenceDiagram
   lapses, the launcher kills every invocation of that connection (`cgroup.kill`), so a crashed
   engine leaves no orphan payload. The engine asks the launcher to **freeze** and **thaw** an
   invocation (`cgroup.freeze`) around a card wait.
-- **No local persona programs in v1.** A passing probe does not enable persona shell or stdio MCP
-  ([zoom 9](09-software-architecture.md), sections 5.4 and 10).
 
 ### 5.3 The sandbox profile
 
@@ -648,7 +642,7 @@ profile **(default; confirmed by section 6)**.
 
 | Limit | Default | Ceiling | Enforcement |
 | --- | --- | --- | --- |
-| Wall-clock per invocation | 60 s | the caller's remaining allowance (zoom 1, section 8); frozen time does not count | the launcher kills the cgroup on the broker's order |
+| Wall-clock per invocation | 60 s | the caller's remaining allowance (execution, section 8); frozen time does not count | the launcher kills the cgroup on the broker's order |
 | Review of one request | 10 s | 10 s | broker; past it, `reviewer_unavailable` |
 | Network time of one request | 15 s | 30 s | egress client |
 | Requests per invocation | 10 | 50 | broker |
@@ -670,7 +664,7 @@ profile **(default; confirmed by section 6)**.
   `deadline_s: 20` is refused; `60` allows about two reviewed requests at worst latency, ten at the
   expected latency.
 - A breach ends the invocation with `limit_exceeded`; the step takes its failure branch, without
-  retry (same rule as N1, zoom 5 section 2).
+  retry (same rule as N1).
 
 ## 6. Verification on the target host
 
@@ -704,7 +698,7 @@ The **host fingerprint** is: the kernel release; the user-namespace settings
 (`user.max_user_namespaces`, and `kernel.unprivileged_userns_clone` where it exists); the cgroup
 controllers delegated to the launcher; the bubblewrap version; the closure hash of runtime and SDK;
 the launcher's and the engine's build hashes; the NixOS system generation; the profile's hash. The
-probe result is stored with it (zoom 2).
+probe result is stored with it.
 
 ```mermaid
 stateDiagram-v2
@@ -726,9 +720,28 @@ stateDiagram-v2
   a weaker profile. Landlock is the one exception: it is a second line, so its absence on an older
   kernel is reported on the isolation status, not fatal.
 
-### 6.3 Trial before an ADR
+### 6.3 What the target host must provide
 
-Throwaway, outside the repository, on pixma-nas, with fake origins and no real credentials:
+A read-only look at the owner's NixOS server on 2026-12-08 found nothing that blocks N2. **Nothing was run**, so it proves
+nothing about isolation. To check there first:
+
+- an unprivileged user namespace can be created at run time;
+- Landlock is compiled in and enabled, and which version of its interface;
+- a child cgroup can be created in the launcher's delegated subtree, with its limits and its freezer;
+- bubblewrap starts (0.12.0 was in the closure).
+
+To set up there:
+
+- a system user for the launcher, apart from the engine's, with a range of subordinate user ids **and** group
+  ids;
+- the delegated cgroup subtree and the launcher's socket, which accepts the engine's user only.
+
+There is no NixOS module for the assistant yet; the launcher needs one. Neither a virtual machine nor a fake
+launcher can stand for this check: the fingerprint is the host's.
+
+### 6.4 Trial before an ADR
+
+Throwaway, outside the repository, on the owner's NixOS server, with fake origins and no real credentials:
 
 1. Build the profile of 5.3, the launcher's stub and attestation, and run the probe of 6.1 on the
    NixOS host.
@@ -757,7 +770,7 @@ Throwaway, outside the repository, on pixma-nas, with fake origins and no real c
   1. **rechecks live state**: the source is enabled, the extension's active version is the one the
      poll ran, `events.emit` is still granted, N2 is still verified. If not, the batch is discarded
      and the poll counts as not run (the next schedule runs on the current version);
-  2. admits each buffered event through the in-process admission function (zoom 7, section 1),
+  2. admits each buffered event through the in-process admission function,
      with trust **external** and deduplication per (source, id), and records each event's outcome:
      **admitted**, **duplicate** (same id and content), or **conflict** (same id, different
      content, recorded for the owner);
@@ -768,10 +781,9 @@ Throwaway, outside the repository, on pixma-nas, with fake origins and no real c
   data. Example: after an API change the extension emits `occurred` as a number; every poll reports
   *couldn't check* until a fixed version is activated.
 - A poll that fails, times out, is latched or exceeds a limit also commits **nothing**.
-- Extension payloads are outside data. The injection filter of product spec 3.4 applies to mail
-  only; a workflow consuming an extension's events treats their text as data, like any external
-  event **(default)**.
-- No inbound listener: an outside service that pushes uses a provider webhook endpoint of zoom 7,
+- Extension payloads are outside data: they keep the mark of outside text (product spec 3.4), and a
+  workflow treats their text as data, like any external event **(default)**.
+- No inbound listener: an outside service that pushes uses the general input API (inputs, section 2),
   not an extension.
 
 ## 8. Effects, doubt and restart
@@ -782,14 +794,13 @@ Throwaway, outside the repository, on pixma-nas, with fake origins and no real c
 - **Engine restart or crash**: the lease lapses and the launcher kills every invocation. Then:
   - a record still `dispatching` is a doubt, settled by its class (section 4.6);
   - an invocation that was frozen on a card had sent no mutating request: its card is withdrawn and
-    the step runs again from the start, as any node interrupted before commit 1 (zoom 1, 6.3); its
+    the step runs again from the start, as any node interrupted before commit 1; its
     read requests are repeated, which reads allow;
   - a source poll commits nothing.
 - **Launcher restart** without an engine restart: same outcome for its invocations, then a new probe
   (section 6.2) before the next spawn.
 - **Cancellation** of a run kills a running invocation between host calls; a pending card is
-  withdrawn; a request already sent finishes or times out and becomes a doubt by its class (zoom 1,
-  section 8).
+  withdrawn; a request already sent finishes or times out and becomes a doubt by its class.
 
 ## 9. Creation, update, tests
 
@@ -820,33 +831,26 @@ flowchart TD
     operations would need a card.
   Every tool and every source has at least one test. Results are bound to the bundle hash and the
   closure hash; a changed bundle needs a new run.
-- The **creation page** is the card (zoom 3, section 5): the inventory digest, the capability,
+- The **creation page** is the card: the inventory digest, the capability,
   origin, operation and secret diff against the active version (with each `reversible` flag and
   each local address, port and certificate pin), the code diff, test results, the `allowed` lists,
   the key-value mode and the host's isolation status. Creation and update happen **only in the web
   app**; Telegram may notify, never approve (product spec 8).
-- **Update and rollback** follow zoom 3 (new version, stale-base check, rollback is a new version).
+- **Update and rollback** work as for a workflow (new version, stale-base check, rollback is a new version).
   Changing a tool's input or output schema revalidates every workflow that uses it, like a
-  workflow's outputs (zoom 3, section 3).
+  workflow's outputs (definitions, section 3).
 - **Owner edits** in the web app pass the same validation and the same owner-started tests.
 
-## 10. Cross-chapter dependencies
+## 10. Open points
 
-These links describe proposed implementation contracts, not completed verification.
+To settle before the code that needs them:
 
-Pending: coordinated backup and restore of the separately stored bundles, the wait/resume
-contract for direct persona N2 calls (distinct from workflow card waits), and authorization for
-coordinator-mediated reads. The target-host isolation probe is unverified.
-
-| Chapter | Shared contract |
-| --- | --- |
-| [Execution core](01-execution-core.md) | A card freezes the invocation, pauses allowance and releases the worker; resume reclaims the run. Commit 1 is at mutating dispatch. N2 tools use read, idempotent and non-idempotent classes only. |
-| [Definitions](03-definitions.md) | N2 tool steps require `on_refused` and a purpose; approved workflow descriptions contribute to the review goal. |
-| [Rights and secrets](06-rights-guard-secrets.md) | Broker-only secret injection; guard checks the exact request and current rights at dispatch. The revoke gesture remains open. |
-| [Inputs](07-inputs-and-apis.md) and [storage](02-data-and-storage.md) | Per-event poll outcomes share the checkpoint transaction with staged KV and cursor. Persist invocation and verification records, with bundles stored separately. |
-| [Software architecture](09-software-architecture.md) | Engine creates the pipes; launcher runs the sandbox stub and owns teardown. The target module supplies subordinate IDs, namespaces and delegated freezer support. The host probe remains pending. |
-| [Surfaces](10-surfaces.md) | Web-only install and update, owner-only test start, isolation status and operation-bound runtime cards. |
-| [Product spec](../assistant-engine.md) | Only goal-consistent reads and explicitly declared, confirmed reversible and goal-consistent writes can pass without a card; guard refusal is final. |
+- **Backup and restore of the bundles**, which are stored apart from `engine.db`.
+- **A persona that calls an N2 tool directly**: how its session waits for a card and resumes. The rules above
+  cover a workflow's call.
+- **Reads that the Coordinator makes for an extension**: who authorizes them.
+- **What the other parts must gain**: `on_refused` on a tool step, a purpose on each step, a scope for named
+  secrets, and the wider masking of section 4.8.
 
 ## 11. Owner decisions (settled 2026-12-08)
 
@@ -860,7 +864,7 @@ coordinator-mediated reads. The target-host isolation probe is unverified.
 4. **Same-host and home-network services** only through a pinned address and port, declared in the
    manifest and shown on the creation page (section 4.3).
 
-## 12. Checks
+## 12. What must be proven
 
 | Contract | Proof |
 | --- | --- |

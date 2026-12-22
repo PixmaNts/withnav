@@ -92,7 +92,7 @@ that shaped it:
   code is needed only for a new node type or a new guard rule.
 - Every workflow declares an output schema; current facts and journals are output history, so the
   storage has no separate fact or journal types.
-- The vocabulary of [ASSISTANT.md](../design/ASSISTANT.md) changes: work item → kanban task,
+- The vocabulary of the first screen design changes: work item → kanban task,
   decision → authorization request, reminder → scheduled event (see the engine specification).
 - N1 and N2 depend on sandbox and isolation mechanisms chosen and verified in the technical
   specification; N2 stays disabled until its isolation is verified on the target host.

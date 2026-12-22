@@ -3,7 +3,7 @@
 Date: 2026-12-15
 
 Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§2, 3, 7. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
+§§2, 3. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
 supervisor, which this decision wires). Implemented on `feat/transform-card` across
 `assistant-core`, `assistant-engine`, `assistant` and `assistant-n1-worker`.
 

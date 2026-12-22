@@ -239,6 +239,7 @@ name = "assistant-core"
 version = "0.1.0"
 dependencies = [
  "assistant-api",
+ "jiff",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -309,7 +310,6 @@ dependencies = [
 name = "assistant-poc-app"
 version = "0.1.0"
 dependencies = [
- "assistant",
  "assistant-poc-engine",
  "assistant-poc-mail",
  "assistant-poc-model",
@@ -355,13 +355,16 @@ dependencies = [
 name = "assistant-poc-mail"
 version = "0.1.0"
 dependencies = [
- "assistant",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
  "thiserror",
  "time",
+ "tokio",
+ "withnav-harness",
 ]
 
 [[package]]
@@ -2299,6 +2302,7 @@ checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2325,6 +2329,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jiter"
@@ -5859,7 +5869,7 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5964,7 +5974,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6043,7 +6053,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-session-http"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "axum",
  "futures",

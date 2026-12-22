@@ -1,26 +1,18 @@
 import { Crew } from "./Crew";
-import { CaretDown, CaretRight, MagnifyingGlass, Plugs } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CaretDown, CaretRight, MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, ModelEntry } from "../api/types";
 import { windowSize } from "../lib/format";
 import { groupCatalog, shortName, type CatalogRow } from "../lib/catalog";
 import type { SessionChat } from "../session/useSessionChat";
+import { useChatWords } from "../session/labels";
+import type { ChatWords } from "../session/words";
 
 // The model picker popover: a session override of the active agent's model and
 // variant. Chat models only, grouped gateway › provider and collapsible, like
 // the terminal picker (`crates/withnav-tui/src/catalog.rs`). It never writes config.json.
 
 type Row = CatalogRow;
-
-const SOURCE_LABEL: Record<string, string> = {
-  config: "config.json",
-  header: "its agent file",
-  default_agent: "the default agent",
-  parent: "its parent session",
-  layer_preference: "the layer preference",
-  model_default: "the model's default",
-  override: "a session override",
-};
 
 function buildRows(models: ModelEntry[], filter: string, collapsed: Set<string>): Row[] {
   return groupCatalog(models, filter, { collapsed: (key) => collapsed.has(key) });
@@ -29,19 +21,27 @@ function buildRows(models: ModelEntry[], filter: string, collapsed: Set<string>)
 export { shortName };
 
 /** The highlighted model's full name, its variants and what it supports. */
-function detail(m: ModelEntry): string {
-  const variants = m.variants?.length ? `variants: ${m.variants.join(" ")}` : "no variants";
-  const caps = [m.supports_tools ? "tools" : "", m.supports_parallel_tool_calls ? "parallel" : ""].filter(Boolean).join(" · ");
+function detail(m: ModelEntry, words: ChatWords["picker"]): string {
+  const variants = m.variants?.length ? words.variants(m.variants.join(" ")) : words.noVariants;
+  const caps = [m.supports_tools ? words.tools : "", m.supports_parallel_tool_calls ? words.parallel : ""].filter(Boolean).join(" · ");
   return [m.name, variants, caps].filter(Boolean).join(" · ");
 }
 
 export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionChat; onClose: () => void; onSwitchAgent: (id: string) => void }) {
+  const chatWords = useChatWords();
+  const words = chatWords.picker;
+  const agentBadge = (id: string) => {
+    const name = chatWords.agentName(id);
+    return name === null ? <Crew id={id} /> : <span className="crew">{name}</span>;
+  };
+  const agentText = (id: string) => chatWords.agentName(id) ?? id;
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [tab, setTab] = useState(chat.agentId);
   const [cursor, setCursor] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const primaries = (chat.agents?.agents ?? []).filter((a) => a.mode === "primary" || a.mode === "all");
   const tabs = primaries.length ? primaries : [{ id: chat.agentId } as AgentEntry];
   const editing = tab === chat.agentId;
@@ -52,7 +52,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   // What each primary agent runs now: the active one per the stream, the others per the server.
   const current = (a: AgentEntry): { model: string | null; variant: string | null; source?: string } =>
     a.id === chat.agentId ? { model: sel.model, variant: sel.variant } : { model: a.effective?.model ?? null, variant: a.effective?.variant ?? null, source: a.effective?.source };
-  const usedBy = (name: string) => tabs.filter((a) => current(a).model === name).map((a) => <Crew key={a.id} id={a.id} />);
+  const usedBy = (name: string) => tabs.filter((a) => current(a).model === name).map((a) => <Fragment key={a.id}>{agentBadge(a.id)}</Fragment>);
 
   const shownAgent = tabs.find((a) => a.id === tab);
   const shown = shownAgent ? current(shownAgent) : { model: sel.model, variant: sel.variant };
@@ -62,7 +62,9 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const variants = shownModel?.variants ?? [];
 
   useEffect(() => {
-    search.current?.focus();
+    // On a touch screen, focusing the search opens the keyboard over the list: only the owner's tap does.
+    if (window.matchMedia?.("(pointer: coarse)").matches) dialog.current?.focus({ preventScroll: true });
+    else search.current?.focus();
   }, []);
   useEffect(() => {
     // Start on the model in use; while searching, on the best match.
@@ -125,29 +127,29 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
 
   const variantDesc = (() => {
     if (!shownModel) return "";
-    const none = variants.length ? "" : "No variants for this model. ";
+    const none = variants.length ? "" : `${words.noneForModel} `;
     // Without agents (the assistant's chat) there is no agent assignment to explain.
     if (!chat.agents) return none.trim();
-    if (!editing) return `${none}Switch the session to ${tab} to change its model here.`;
-    if (!assigned) return `${none}${tab} has no model of its own in config.json.`;
-    if (overridden) return `${none}Session override for ${tab}; config.json keeps ${assigned.model}${assigned.variant ? ` · ${assigned.variant}` : ""}.`;
-    return `${none}Same as ${SOURCE_LABEL[assigned.source] ?? assigned.source} → agents.${tab}.`;
+    if (!editing) return `${none}${words.switchToEdit(tab)}`;
+    if (!assigned) return `${none}${words.noOwnModel(tab)}`;
+    if (overridden) return `${none}${words.overriddenDetail(tab, `${assigned.model}${assigned.variant ? ` · ${assigned.variant}` : ""}`)}`;
+    return `${none}${words.sameAs(words.source(assigned.source), tab)}`;
   })();
 
   return (
     <div className="layer" onMouseDown={onClose}>
-      <div className="picker" role="dialog" aria-label="Model for this session" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
+      <div className="picker" ref={dialog} tabIndex={-1} role="dialog" aria-label={words.title} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <div className="picker-tabs" role="tablist">
           {tabs.map((a) => {
             const c = current(a);
             return (
               <button key={a.id} type="button" role="tab" aria-selected={a.id === tab} className="picker-tab" onClick={() => setTab(a.id)}>
                 <span className="t">
-                  <Crew id={a.id} />
-                  {a.id === chat.agentId ? " · Active" : ""}
+                  {agentBadge(a.id)}
+                  {a.id === chat.agentId ? ` · ${words.active}` : ""}
                 </span>
                 <span className="s">
-                  {c.model ? tabModelName(c.model, chat.chatModels) : "unassigned"}
+                  {c.model ? tabModelName(c.model, chat.chatModels) : words.unassigned}
                   {c.variant ? ` · ${c.variant}` : ""}
                 </span>
               </button>
@@ -161,17 +163,20 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
               ref={search}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Search models"
-              aria-label="Search models"
+              placeholder={words.search}
+              aria-label={words.search}
               role="combobox"
               aria-expanded="true"
               aria-controls="model-list"
               aria-activedescendant={rows[cursor]?.type === "model" ? `model-${cursor}` : undefined}
             />
           </label>
+          <button type="button" className="picker-close" aria-label={words.close} onClick={onClose}>
+            <X size={16} aria-hidden />
+          </button>
         </div>
-        <div className="picker-list" id="model-list" role="listbox" aria-label="Chat models" ref={listRef}>
-          {!rows.length && <div className="picker-empty">{chat.chatModels.length ? "No model matches this search." : "The server lists no chat models."}</div>}
+        <div className="picker-list" id="model-list" role="listbox" aria-label={words.list} ref={listRef}>
+          {!rows.length && <div className="picker-empty">{chat.chatModels.length ? words.noMatch : words.noModels}</div>}
           {rows.map((row, i) => {
             if (row.type === "gateway")
               return (
@@ -179,14 +184,14 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
                   {row.collapsed ? <CaretRight size={11} /> : <CaretDown size={11} />}
                   <Plugs size={14} aria-hidden />
                   <span className="mono">{row.label}</span>
-                  <span className="count">{row.count} models</span>
+                  <span className="count">{words.groupCount(row.count)}</span>
                 </button>
               );
             if (row.type === "provider")
               return (
                 <button key={`p:${row.key}`} type="button" className="p-row" aria-expanded={!row.collapsed} onClick={() => toggle(row.key)}>
                   {row.collapsed ? <CaretRight size={10} /> : <CaretDown size={10} />}
-                  <span className="mono">{row.label}</span>
+                  <span className="mono">{row.direct ? words.direct : row.label}</span>
                   <span className="count">{row.count}</span>
                 </button>
               );
@@ -218,22 +223,22 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
           })}
         </div>
         <div className="picker-detail mono" aria-live="polite">
-          {rows[cursor]?.type === "model" ? detail((rows[cursor] as Extract<Row, { type: "model" }>).model) : "\u00a0"}
+          {rows[cursor]?.type === "model" ? detail((rows[cursor] as Extract<Row, { type: "model" }>).model, words) : "\u00a0"}
         </div>
         <div className="picker-variants">
           <div className="variant-row">
-            <span className="label">Variant</span>
+            <span className="label">{words.variant}</span>
             {variants.map((v) => (
               <button key={v} type="button" className="variant" aria-pressed={shown.variant === v} disabled={!editing} onClick={() => void chat.pickVariant(v)}>
                 {v}
               </button>
             ))}
             {variants.length > 0 && (
-              <button type="button" className="variant" aria-pressed={shown.variant === null} disabled={!editing} onClick={() => void chat.pickVariant(null)} title="No variant">
-                off
+              <button type="button" className="variant" aria-pressed={shown.variant === null} disabled={!editing} onClick={() => void chat.pickVariant(null)} title={words.offHint}>
+                {words.off}
               </button>
             )}
-            {!variants.length && <span className="muted">none offered</span>}
+            {!variants.length && <span className="muted">{words.noneOffered}</span>}
           </div>
           {variantDesc && <div className="variant-desc">{variantDesc}</div>}
         </div>
@@ -242,20 +247,20 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
             <>
               <span className="mono">
                 {overridden
-                  ? `session override · agent ${tab} · config.json unchanged`
-                  : `agent ${tab} · from ${assigned ? SOURCE_LABEL[assigned.source] ?? assigned.source : "the server"}${assigned?.source === "config" ? ` → agents.${tab}.model` : ""}`}
+                  ? words.overriddenFoot(agentText(tab))
+                  : words.foot(agentText(tab), assigned ? words.source(assigned.source) : null, assigned?.source === "config")}
               </span>
               {overridden && (
                 <button type="button" className="btn" onClick={() => void chat.backToConfig()}>
-                  Back to config
+                  {words.backToConfig}
                 </button>
               )}
             </>
           ) : (
             <>
-              <span className="mono">agent {tab} · not active in this session</span>
+              <span className="mono">{words.notActive(tab)}</span>
               <button type="button" className="btn" onClick={() => onSwitchAgent(tab)}>
-                Switch to {tab}
+                {words.switchTo(tab)}
               </button>
             </>
           )}

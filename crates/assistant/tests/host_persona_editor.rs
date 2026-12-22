@@ -566,6 +566,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
+            .with_assistant_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
         Self {
             _root: root,
@@ -8396,5 +8397,205 @@ async fn automatic_private_messages_need_the_private_chat() {
     host.finish_manual_task_with(&id, 0, "FAKE_RESULT").await;
     channel.poll_once().await.unwrap();
     assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
+// Given a Telegram topic of Ops, paused by the owner, then resumed, then deleted once the topic
+//   is taken out of the file while the channel still runs with the topics it started with
+// When the owner writes in the topic each time
+// Then a paused or deleted persona gets nothing and the topic says why; the resumed one answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&forum_file());
+    let channel = host.channel(&bot);
+    channel.poll_once().await.unwrap();
+    let post = async |path: &str, body: Value| {
+        let response = host
+            .owner("POST", &format!("/api/v1/personas/ops/{path}"), &body)
+            .await;
+        response.status()
+    };
+    assert_eq!(post("pause", json!({})).await, StatusCode::OK);
+    bot.queue(vec![forum_update(10, OWNER_ID, Some(5), "Ops en pause")]);
+    channel.poll_once().await.unwrap();
+    let (_, topic, said) = bot.deliveries().await.pop().unwrap();
+    assert_eq!(topic, Some(5));
+    assert!(
+        said.starts_with("Not delivered") && said.contains("paused"),
+        "{said}"
+    );
+    assert_eq!(post("resume", json!({})).await, StatusCode::OK);
+    bot.queue(vec![forum_update(11, OWNER_ID, Some(5), "Ops de retour")]);
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.deliveries().await.pop().unwrap().2, "done");
+
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    let shown = json_body(host.read("/api/v1/personas/ops/deletion").await).await;
+    let confirm = json!({"confirm": "ops", "folder": shown["folder"]["path"]});
+    assert_eq!(post("deletion", confirm).await, StatusCode::ACCEPTED);
+    bot.queue(vec![forum_update(12, OWNER_ID, Some(5), "Ops disparu")]);
+    channel.poll_once().await.unwrap();
+    let said = bot.deliveries().await.pop().unwrap().2;
+    assert!(said.contains("not running"), "{said}");
+    assert_eq!(
+        (
+            host.asked("Ops en pause").await,
+            host.asked("Ops de retour").await,
+            host.asked("Ops disparu").await
+        ),
+        (0, 1, 0)
+    );
+    host.personas.close().await;
+}
+
+// Given the Coordinator granted persona_delegate, and Shopper paused by the owner
+// When the owner asks the Coordinator to delegate to Shopper
+// Then the call is refused as persona_paused, with no conversation opened and no task created
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegation_to_a_paused_persona_is_refused() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.grant_delegation().await;
+    let paused = host
+        .owner("POST", "/api/v1/personas/shopper/pause", &json!({}))
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    let id = host.create("coordinator").await;
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &Host::delegating("shopper", "Compare the chairs"),
+        )
+        .await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains("persona_paused"), "{result}");
+    assert_eq!(host.conversation_count("shopper").await, 0);
+    let none = assistant_api::web::TaskQuery::default();
+    assert!(host.engine.tasks(&none).unwrap().items.is_empty());
+    host.personas.close().await;
+}
+
+const MCP_ADMIN: &str = "/api/v1/admin/mcp";
+
+impl Host {
+    /// Sends an owner write of `searxng`'s declaration at the revision the file has now.
+    async fn change_searxng(&self, method: &str, mut body: Value) -> (StatusCode, Value) {
+        body["revision"] = json_body(self.read(MCP_ADMIN).await).await["revision"].clone();
+        let response = self
+            .owner(method, &format!("{MCP_ADMIN}/searxng"), &body)
+            .await;
+        (response.status(), json_body(response).await)
+    }
+}
+
+// Given a served roster where Shopper is granted a tool of a server by name, Budget is then
+//   granted the whole server, and a persona created since waits for the next start with it
+// When the owner disables or removes the server, by every route that can
+// Then each is refused naming the three personas, with the file unchanged; a persona whose grant
+//   was removed is still named while its running service holds it; confirmed, the change is
+//   written, and disabling a server already disabled asks nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
+    let mcp = support::mcp_server().await;
+    let host = Host::declaring(Some(support::declaration(&mcp))).await;
+    let file = host.dirs.config_dir.join("persona-mcp.json");
+    let whole = json!([{"server": "searxng", "whole": true, "tools": []}]);
+    let budget = with_mcp(&host.definition().await, whole.clone());
+    host.save("budget", &budget).await;
+    let mut created = with_mcp(&host.definition().await, whole);
+    created["revision"] = json!("new");
+    let response = host
+        .owner("PUT", "/api/v1/personas/nouvelle/definition", &created)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let shopper = with_mcp(&host.definition_of("shopper").await, json!([]));
+    host.save("shopper", &shopper).await;
+
+    let before = std::fs::read(&file).unwrap();
+    for (method, body) in [
+        ("DELETE", json!({})),
+        ("PATCH", json!({"enabled": false})),
+        ("PUT", json!({"enabled": false})),
+        ("PUT", json!({"enabled": false, "call_timeout_ms": 5})),
+    ] {
+        let (status, answer) = host.change_searxng(method, body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {body}: {answer}");
+        assert_eq!(answer["code"], "mcp_in_use", "{method} {body}");
+        let named: Vec<_> = answer["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["code"].as_str().unwrap(), e["message"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("persona", "budget"),
+                ("persona", "nouvelle"),
+                ("persona", "shopper")
+            ],
+            "{method} {body}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{method} {body}");
+    }
+    let (status, answer) = host
+        .change_searxng("PATCH", json!({"enabled": false, "confirm_in_use": true}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["servers"][0]["enabled"], false);
+    let (status, answer) = host
+        .change_searxng("PATCH", json!({"enabled": false}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = host.change_searxng("DELETE", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    let (status, answer) = host
+        .change_searxng("DELETE", json!({"confirm_in_use": true}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["servers"], json!([]));
+    host.personas.close().await;
+}
+
+// Given a server no persona is granted, and a persona definition file that cannot be read
+// When the owner disables or removes the server
+// Then the refusal says the check of who uses it is incomplete and asks for the same confirmation,
+//   with nothing written; confirmed, it is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
+    let host = Host::declaring(Some(
+        json!({"searxng": {"type": "http", "url": "http://127.0.0.1:9/"}}),
+    ))
+    .await;
+    let shopper = with_mcp(&host.definition_of("shopper").await, json!([]));
+    host.save("shopper", &shopper).await;
+    // Shopper's running service still holds its grant until a restart.
+    let host = host.restart().await;
+    std::fs::write(
+        host.dirs.personas_dir.join("nouvelle.md"),
+        "not a definition",
+    )
+    .unwrap();
+    let file = host.dirs.config_dir.join("persona-mcp.json");
+    let before = std::fs::read(&file).unwrap();
+    for (method, body) in [("PATCH", json!({"enabled": false})), ("DELETE", json!({}))] {
+        let (status, answer) = host.change_searxng(method, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method}: {answer}");
+        assert_eq!(answer["code"], "mcp_in_use");
+        let codes: Vec<_> = answer["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["code"].clone())
+            .collect();
+        assert_eq!(codes, [json!("incomplete")], "{method}: {answer}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    let (status, answer) = host
+        .change_searxng("DELETE", json!({"confirm_in_use": true}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     host.personas.close().await;
 }

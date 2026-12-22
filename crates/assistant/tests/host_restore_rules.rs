@@ -169,3 +169,54 @@ fn restore_rewrites_project_rules_for_the_new_home() {
         .unwrap();
     assert_eq!(global.scope, RuleScope::Global);
 }
+
+// Given a persona's database holding a conversation of its folder and one of a folder outside the
+//   home, the first hidden from the lists
+// When the home is backed up and restored into a new home
+// Then the first is in the persona's new folder, still hidden, and the other is unchanged
+#[test]
+fn restored_conversations_follow_their_personas_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let source_home = root.path().join("source-home");
+    let dirs = AssistantDirs::under(&source_home).unwrap();
+    dirs.create().unwrap();
+    let budget = dirs.persona_roots.join("budget");
+    fs::create_dir_all(&budget).unwrap();
+    fs::write(budget.join("notes.txt"), "budget").unwrap();
+    fs::create_dir_all(dirs.data_dir.join("personas")).unwrap();
+    let old = fs::canonicalize(&budget).unwrap();
+    let db = rusqlite::Connection::open(dirs.data_dir.join("personas/budget.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace TEXT NOT NULL);
+         CREATE TABLE hidden_workspaces (path TEXT PRIMARY KEY, hidden_at TEXT NOT NULL);
+         INSERT INTO sessions VALUES ('outside', '/elsewhere/budget');",
+    )
+    .unwrap();
+    let old = old.to_str().unwrap();
+    db.execute("INSERT INTO sessions VALUES ('kept', ?1)", [old])
+        .unwrap();
+    db.execute("INSERT INTO hidden_workspaces VALUES (?1, 'then')", [old])
+        .unwrap();
+    drop(db);
+
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source_home, &backup_dir).status.success());
+    let restored_home = root.path().join("restored-home");
+    let output = restore(&backup_dir, &restored_home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let new = fs::canonicalize(restored_home.join("personas/budget")).unwrap();
+    let db = rusqlite::Connection::open(restored_home.join("data/personas/budget.db")).unwrap();
+    let read = |sql: &str| db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    let new = new.to_str().unwrap();
+    assert_eq!(read("SELECT workspace FROM sessions WHERE id='kept'"), new);
+    assert_eq!(read("SELECT path FROM hidden_workspaces"), new);
+    assert_eq!(
+        read("SELECT workspace FROM sessions WHERE id='outside'"),
+        "/elsewhere/budget"
+    );
+}

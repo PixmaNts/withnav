@@ -6,6 +6,171 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+### Changed
+
+- Assistant, Conversation: the chat is French throughout: send and stop, the model picker, the slash
+  commands, attachments, tool rows, permission and question cards and the skill list. nav keeps its
+  English words.
+- Assistant, Administration › Réglages: « Sur cette page » leads to each part, each with its own
+  address (`#administration/reglages/telegram`). Parts go from everyday to rare, and the Telegram
+  set-up steps are folded once the channel is configured.
+- Assistant: a change that waits for a restart says so in one sentence, with how to restart. « Un
+  persona » is masculine everywhere, and dates follow your time zone on every screen.
+- Assistant: in `assistant health` and `/api/v1/health/detail`, `disabled_workflows` counts only the
+  workflows stopped after three failures; those you retired are counted apart in
+  `retired_workflows`.
+
+### Added
+
+- Assistant, Administration › Réglages › Sauvegardes: a backup is now written on its own every
+  night, **on by default, also on an existing home**: 03:00 in your time zone, the 7 most recent
+  kept, all adjustable without a restart. A night missed while the machine was off is made after the
+  next start, even if the machine is never on at that hour. Only automatic backups are ever deleted, once a new one is complete. The page shows the
+  last success, the next one, the last failure and the space used; two failures in a row or three
+  days without a success are told once on Telegram, and health gives `last_automatic_backup`. They
+  are on the same disk as the assistant: copy the folder elsewhere. Before going back to an older
+  release, put these settings back to their defaults, or it refuses `assistant.json`.
+- Assistant: **a restored home sends nothing again**. Its first start stops the runs the backup held
+  unfinished, skips the schedules, HTTP sources and missions that came due since, waits for your
+  agreement before a persona takes its automatic tasks, ignores the Telegram messages waiting, and
+  lists all of it in one incident. Until now a queued run was run again and could repeat an external
+  call the original home had already made.
+- Assistant, Administration › Appareils: add a browser or a phone from the page, with a single-use
+  link of five minutes shown once and its QR code; see the paired browsers, with their last use; and
+  disconnect one, or all the others with every pending link. Until now only `assistant pair` made a
+  link. A disconnected browser's open conversation streams close too. Browsers already paired stay
+  so, as « Appareil inconnu ».
+- Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
+  starts no new run from any trigger and no persona can call it; runs already admitted finish; its
+  history, versions and settings stay. Events received meanwhile are not replayed (unlike a
+  pause), and coming back catches up on nothing. Retired workflows are folded under « Retirés ».
+- Assistant, Workflows: you can cancel one run from its page, even when its workflow is paused,
+  retired or invalidated. A waiting run ends at once and its question is withdrawn; a running one
+  ends after its current step, without undoing what a tool already did. It does not count as a
+  failure, and the history says that you cancelled it.
+- Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
+  the workflow's persona. The right is granted to the approved version, files stay in the persona's
+  folder, and what would ask the owner is refused. Tools that write or run commands are refused.
+  The right is listed and withdrawn in Administration › Droits like an MCP tool's. `fetch` gives an
+  HTML page as Markdown.
+- Assistant, workflows: a workflow's `fetch`, in a tool step or an agent step, reads only addresses
+  your written rules allow, each redirect included, and reaches a server of your network or machine
+  only by a rule naming that exact host. The run names the missing rule. **An agent step already
+  approved with `fetch` needs such a rule from now on.** Conversations are unchanged.
+- Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
+  cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
+  run page says when a text was cut.
+- Assistant, schedules accept any IANA time zone (the data is bundled in the binary), and
+  Administration › Réglages has one « Fuseau horaire » setting, applied at once: quiet hours, the
+  morning summary, today and due dates, the daily run cap, the times written on Telegram and the
+  zone of new schedules follow it. Approved schedules keep their own zone.
+- Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
+  previewed and removed before sending, and seen again in the history. The page says so before
+  sending when the conversation's model does not declare images, and leads to the model choice.
+  A photo over 3.9 MB is reduced in the browser (2,048 px at most, the right way up, without its
+  metadata) and the page gives both sizes; one the browser cannot read, HEIC for example, can be
+  attached as a file.
+- Assistant, Conversation: any other file can be attached, 20 MB at most. It is stored as it came in
+  the persona's own folder, under `pieces-jointes/<date>/`, and the message names its path. The page
+  says when the persona may not read files, and asks once per conversation before writing in a
+  folder outside the assistant's own. It also says what the persona's granted tools can do with a
+  file that is not plain text, how much its attached files take, and offers to delete a file stored
+  for a message that did not go. The host receives two uploads at once and refuses them when the
+  disk is nearly full.
+- Assistant, Conversation: a search field over the conversations of every persona, titles and
+  messages alike, without case or accents, which opens the conversation at the message found
+  (`GET /api/v1/conversations/search`).
+- Assistant, Personas: a persona can be created from the page (empty or copied from another one),
+  given a displayed name, paused, resumed and deleted. The name is also shown in Work and
+  Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait
+  between two steps and go on at the resume. Deleting one, after typing its id, erases its
+  conversations, memory, own folder and model assignment at the next start and gives its open tasks
+  to you; a folder you chose is never erased, the page lists what was left in place, the
+  Coordinator cannot be deleted, and a deleted built-in persona can be restored. A pending deletion
+  brought by a restored backup erases nothing until you confirm it again.
+- Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
+  may call and the personas allowed to execute them are listed and can be withdrawn, with a
+  confirmation that says what will stop working. A withdrawal applies at the next call. A
+  workflow's withdrawn right comes back only when you approve a card that names it: a new version
+  or a rollback that needs it says when you withdrew it.
+- Assistant, Administration › Réglages: the conversation settings of `config.json` (permission
+  review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
+  the webhook source can be created, its token replaced and the source stopped from the page, the
+  token shown once (`POST /api/v1/sources/webhook`); backups can be written beside the data,
+  listed and deleted (`/api/v1/admin/backups`).
+  No persona file tool may touch the page's backup folder. The administration now writes
+  `config.json` under the same lock as its other writers, and a rolled-back save keeps the
+  settings written meanwhile.
+  A backup names what it leaves out (persona folders outside `persona_roots`, links) in its
+  manifest, on the page and in the output of `backup` and `restore`; a temporary file that
+  vanishes during the copy no longer fails it.
+- Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
+  managed from the page: HTTP servers and programs run on the host, their headers, variables and
+  timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm
+  its exact command, and withdrawing a server names the personas and workflows that use it.
+- Assistant, Administration: model variants, extra provider headers, the proxy flag and the
+  advanced model fields can be edited from the page. One header can be changed without entering the
+  others again (`keep_headers` on the catalogue write); a stored value is never shown.
+  A catalogue write now refuses a header name stated twice in two cases.
+- Assistant: the detail of finished runs is erased for good after 30 days: event contents, step
+  data and results, tool and model answers. The run stays listed as erased, with its declared
+  outputs; conversations, tasks and workflows are kept, and an old event is still recognised as a
+  duplicate. **On by default, also on an existing home: the first start after the upgrade erases
+  what is older than 30 days.** Administration › Réglages changes the duration (1 to 3650 days) or
+  turns it off, shows the last purge, and asks before a shorter duration erases runs at once.
+  A machine whose date jumps erases nothing until the date is stable for a day or confirmed on the
+  page. An older release refuses the upgraded database: going back means restoring the copy the
+  upgrade makes of it.
+- Assistant, Administration › Rôles: a model can be declared as a decision model and assigned
+  without leaving the page; « Tester » asks a saved decision model a fixed question and shows the
+  response time or why it failed (`POST /api/v1/admin/models/{alias}/decision-test`); the page says
+  when the built-in workflow decision model is not available, and lists the approved workflows on
+  each decision model with the replacement dialog.
+- Assistant, Administration › Réglages: the whole Telegram setup from the page: bot token (kept in
+  the secrets vault), owner, private chat and forum topics, a connection test that sends no
+  message, detection of who wrote to the bot while the channel is stopped, and turning the channel
+  off (`"enabled": false` in `config/telegram.json`; an older release does not start with it)
+  (`/api/v1/admin/telegram`). A restart applies the changes. `assistant health` also says whether
+  the channel is enabled and running.
+
+### Removed
+
+- Assistant: the opt-in internal mail poller, its filter and its quarantine
+  (`config/mail-intake.json`, `/api/v1/mail/*`). Mail goes through ordinary workflows and the MCP
+  servers granted to personas. The file is ignored with a warning, and the mail records already in
+  `engine.db` are left untouched.
+
+### Fixed
+
+- Assistant: conversations restored into another folder are listed again. They were in the copy, but
+  attached to the old folder.
+- Chat on a phone: the model picker no longer opens the keyboard by itself, uses the height available,
+  has a close button, and keeps its results visible while you search.
+- Assistant on a phone: while the keyboard is open, the page's header and tabs step aside and the
+  message's controls hold on one row, so the conversation stays readable. Closing the model picker no
+  longer opens the keyboard.
+- Assistant, workflows: a task an update gives a result read outside the workflow is marked as
+  outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
+  service. Removing a `fetch` rule names the workflows whose agent step needs it.
+- Assistant: the page said that tasks over the automatic limits stop and ask you, and that an
+  activated schedule cannot be stopped. They wait for a free place, and retiring stops it.
+- Assistant, workflows: a task whose title or data comes from a tool's answer, a called workflow or
+  a step computed from one is marked as outside text, as one made from the event already was.
+- Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with
+  this flake's own nixpkgs, so it works on NixOS 26.05, whose Rust 1.95 is too old. A nixpkgs with an
+  older Rust than WithNav needs is refused with a message that says so.
+- Assistant, Administration: a discovered model's API type can be set where it is selected. Every
+  discovered model was declared as a chat model, so a SystemOne model never appeared among the
+  choices of the decision layer, and the Roles screen did not say why. It now does, with a link.
+- Assistant, Administration: a declared model its provider answers for but never lists is no longer
+  shown as gone. Folded sections now look like something to open.
+- Assistant: moving a connection to another address now asks for confirmation when a stored header
+  would follow it, not only when a key would.
+- Assistant: a connection removed and added again under the same identifier no longer gets its old
+  headers back.
+
 ## [0.10.1] - 2026-12-21
 
 Dependency updates only: nav, the assistant and the extension behave as before.

@@ -145,7 +145,9 @@ Three credentials reach the web listener:
 - **Source credentials** of the input API (zoom 7 section 3): they reach only `POST /api/v1/events`
   and the provider webhook routes, which belong to zoom 7 and are not part of this chapter's routes.
 
-**Pairing.** A pairing code is minted only by the local command line, `assistant pair --url <url>`,
+**Pairing.** Since 0.11.0 a browser already paired can also mint a link, list the paired browsers and
+sign one out ([ADR 0039](../../adr/0039-paired-browser-adds-devices.md)); the rest of this paragraph
+is the first design. A pairing code is minted only by the local command line, `assistant pair --url <url>`,
 which writes the hashed code straight into `browser.db` and prints the link to open, as today. There
 is **no HTTP route that mints a code**, so neither the bearer token nor a remote caller can obtain a
 browser session. The page trades the code once at `POST /api/v1/pair/exchange` (public, single-use,

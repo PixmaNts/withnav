@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
 import { ArrowCounterClockwiseIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -8,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { addFact, getMemory, removeFact, type MemoryFact } from "./conversation-client"
-import { nameOf } from "./persona"
+import { nameOf } from "./persona-names"
 
 /**
  * A persona's memory in the editor: the facts the owner added here or asked it to note in a conversation (its
@@ -111,7 +112,7 @@ export async function saveMemory(id: string, onUnauthorized: () => void): Promis
 
 const dateFr = (iso: string) => {
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" })
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", year: "numeric" })
 }
 
 /**

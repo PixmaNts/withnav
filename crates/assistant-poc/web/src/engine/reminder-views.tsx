@@ -9,17 +9,16 @@ import { Pill } from "../ui"
 import { EngineError, ackNotice, cancelTimer, createTimer, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
 import { nameOf } from "./persona"
 import { refreshReminders, useReminders } from "./reminders"
-
-const ZONE = "Europe/Paris"
+import { ownerZone } from "./owner-zone"
 
 /** An instant as the owner reads it: « 14:05 » today, « ven. 18 déc. à 14:05 » otherwise. */
 export function atFr(iso: string | undefined, now = new Date()): string {
   if (!iso) return ""
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  const day = (x: Date) => x.toLocaleDateString("fr-FR", { timeZone: ZONE })
-  const time = d.toLocaleTimeString("fr-FR", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" })
-  return day(d) === day(now) ? `à ${time}` : `le ${d.toLocaleDateString("fr-FR", { timeZone: ZONE, weekday: "short", day: "numeric", month: "short" })} à ${time}`
+  const day = (x: Date) => x.toLocaleDateString("fr-FR", { timeZone: ownerZone() })
+  const time = d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+  return day(d) === day(now) ? `à ${time}` : `le ${d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), weekday: "short", day: "numeric", month: "short" })} à ${time}`
 }
 
 /** A wait in minutes as « 15 min », « 4 h », « 1 h 30 », « 2 j ». */

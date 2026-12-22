@@ -171,6 +171,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 31,
         sql: include_str!("run_schedule.sql"),
     },
+    Migration {
+        version: 32,
+        sql: include_str!("run_retention.sql"),
+    },
 ];
 
 /// The highest schema version this build's migrations define.
@@ -192,6 +196,12 @@ pub(super) fn migrate_memory(connection: &mut Connection) -> Result<(), Migratio
     }
     transaction.commit()?;
     Ok(())
+}
+
+/// Bring an empty database to schema `version`, as a release of that time left it.
+#[cfg(test)]
+pub(super) fn migrate_to_for_test(connection: &mut Connection, path: &Path, version: usize) {
+    apply(connection, path, &MIGRATIONS[..version]).unwrap();
 }
 
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {

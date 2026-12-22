@@ -94,6 +94,22 @@ impl Home {
             .unwrap()
     }
 
+    /// Approve `card` as an owner shown the withdrawn rights it names.
+    fn approve_restoring(&self, card: &CardItem) -> CardAnswered {
+        let shown = self.engine.card(&card.id).unwrap().unwrap();
+        let restores = shown.change.unwrap().withdrawn_rights;
+        assert!(!restores.is_empty());
+        self.rt
+            .block_on(self.engine.answer_card_restoring(
+                &card.id,
+                &card.binding,
+                "approve",
+                Surface::Web,
+                restores,
+            ))
+            .unwrap()
+    }
+
     fn count(&self, sql: &'static str) -> i64 {
         self.engine
             .store
@@ -1812,8 +1828,8 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
 // Given a callable workflow allowed and pinned for budget
 // When the owner revokes budget's execute grant, a new version activates, and the original
 //   version is proposed again
-// Then budget stays absent from the catalogue even while pinned, and rollback does not restore
-//   the revoked grant; coordinator remains effective
+// Then budget stays absent from the catalogue even while pinned, and a rollback restores the
+//   revoked grant only when the approval names it; coordinator remains effective
 #[test]
 fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     let home = home();
@@ -1854,26 +1870,36 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
         card3.change.as_ref().unwrap().rights_delta,
         json!({"added": ["execute:budget"], "removed": []})
     );
-    home.answer(&card3, "approve");
+    // Approving without naming the withdrawn right grants nothing and leaves the card pending.
+    assert!(matches!(
+        home.answer(&card3, "approve"),
+        CardAnswered::Changed(_)
+    ));
     let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.allow, ["coordinator", "budget"]);
-    assert_eq!(view.effective, ["coordinator"]);
+    assert_eq!(view.allow, ["coordinator"]);
     assert!(home.engine.callable_workflows("budget").unwrap().is_empty());
+    assert!(matches!(
+        home.approve_restoring(&card3),
+        CardAnswered::Answered(_)
+    ));
+    let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
+    assert_eq!(view.effective, ["coordinator", "budget"]);
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
              WHERE holder_kind='persona' AND holder_id='budget' AND target_id='classeur'
-               AND right_name='execute' AND definition_version=3 AND revoked_at IS NOT NULL"
+               AND right_name='execute' AND definition_version=1 AND revoked_at IS NOT NULL"
         ),
-        1
+        1,
+        "the older version keeps the revocation"
     );
 }
 
 // Given a callable workflow allowed and pinned for coordinator and budget
 // When the owner revokes budget's execute grant, then a new version is approved that still lists
 //   budget in its allowlist
-// Then the new version's budget row keeps the revocation, budget stays absent from the catalogue,
-//   and coordinator remains effective
+// Then an approval that does not name the withdrawn right grants nothing: budget stays absent
+//   from the catalogue and coordinator remains effective
 #[test]
 fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
     let home = home();
@@ -1897,21 +1923,15 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
         &["coordinator"],
     )));
     assert_eq!(version, 2);
-    home.answer(&card2, "approve");
+    assert!(matches!(
+        home.answer(&card2, "approve"),
+        CardAnswered::Changed(_)
+    ));
     let view = home.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.allow, ["coordinator", "budget"]);
     assert_eq!(view.effective, ["coordinator"]);
     assert!(
         home.engine.callable_workflows("budget").unwrap().is_empty(),
-        "a new version listing a revoked persona must not restore its right"
-    );
-    assert_eq!(
-        home.count(
-            "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
-             WHERE holder_kind='persona' AND holder_id='budget' AND target_id='classeur'
-               AND right_name='execute' AND definition_version=2 AND revoked_at IS NOT NULL"
-        ),
-        1
+        "a new version listing a revoked persona must not restore its right unseen"
     );
 }
 
@@ -2009,6 +2029,57 @@ fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
              WHERE target_kind='workflow' AND right_name='execute'"
         ),
+        0
+    );
+}
+
+// Given an approved source whose one reader the owner retired
+// When the source admits an event, then the owner brings the reader back
+// Then the event is stored without a run and none is made up for it afterwards
+#[test]
+fn a_source_event_starts_no_run_of_a_retired_workflow_and_is_not_replayed() {
+    use crate::engine::{WorkflowRetirementAction as Action, WorkflowRetirementOutcome};
+    use assistant_api::web::WorkflowRetirementRequest;
+
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    home.answer(&card, "approve");
+    let Proposal::Proposed { card: reader, .. } = home.propose(bytes(&prices_reader())) else {
+        panic!("the reader workflow was refused");
+    };
+    home.answer(&reader, "approve");
+    let act = |action, state: &str| {
+        home.rt
+            .block_on(home.engine.apply_workflow_retirement(
+                "prices-reader",
+                action,
+                WorkflowRetirementRequest {
+                    state: state.into(),
+                    active_version: Some(1),
+                },
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        act(Action::Retire, "enabled"),
+        WorkflowRetirementOutcome::Applied("disabled".into())
+    );
+    home.rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            1,
+            json!({"id": "item-1", "amount": 2}),
+            "item-1",
+        ))
+        .unwrap();
+    act(Action::Restore, "disabled");
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
+        1
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='prices-reader'"),
         0
     );
 }

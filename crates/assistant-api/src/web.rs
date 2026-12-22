@@ -327,8 +327,12 @@ pub struct CardChange {
     pub proposed_hash: String,
     /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
     /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
-    /// `/`), and `execute:<persona>` for each persona a callable contract allows to execute it.
+    /// `/`), `native:<tool>` for each native one, and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
+    /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
+    /// they stand when the card is read: approving gives them back to this version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn_rights: Vec<WithdrawnRight>,
     /// Other definitions whose behaviour the change alters; empty for a new workflow.
     pub affected_readers: Vec<String>,
     /// The proposed definition in one sentence.
@@ -357,6 +361,10 @@ pub struct CardChange {
 pub struct CardAnswer {
     pub option: String,
     pub binding: String,
+    /// The card's `withdrawn_rights` as the owner was shown them: an approval whose list no
+    /// longer matches is refused as `card_changed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restores: Vec<WithdrawnRight>,
 }
 
 /// `POST /api/v1/cards/{id}/preview` body: the binding of the pending workflow modification card
@@ -747,6 +755,29 @@ pub struct Sources {
     pub sources: Vec<SourceItem>,
 }
 
+/// `POST /api/v1/sources/webhook`: create the source for a new workflow, or, with `replace` and
+/// the generation the owner saw, give it a new token for another new workflow.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookCreate {
+    pub workflow: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub generation: Option<i64>,
+}
+
+/// The one answer that holds the source's token; it cannot be read again. No `Debug`, so it is
+/// never written to a log by formatting it.
+#[derive(Serialize)]
+pub struct WebhookCreated {
+    pub token: String,
+    pub generation: i64,
+    pub workflow: String,
+    /// Where events are posted on this server.
+    pub path: String,
+}
+
 /// `GET /api/v1/sources/webhook`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebhookStatus {
@@ -927,13 +958,44 @@ pub struct WorkflowPauseApplied {
     pub paused: bool,
 }
 
+/// What retiring a workflow, or bringing it back, would act on now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRetirement {
+    /// `enabled`, `disabled` (retired) or `invalid`.
+    pub state: String,
+    /// The version that runs once the workflow is in service; `null` while none is active.
+    pub active_version: Option<u64>,
+    /// One French sentence per consequence of the action this state offers.
+    pub sentences: Vec<String>,
+    /// Why that action would be refused now, as the confirmation's `409` code; `null` when it
+    /// would be accepted.
+    pub refusal: Option<String>,
+    /// The refusal in one French sentence naming what is missing, when the code alone cannot.
+    pub reason: Option<String>,
+}
+
+/// The confirmation of a retirement or of a return to service: the state and version the owner
+/// read. A workflow that no longer matches them is left as it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRetirementRequest {
+    pub state: String,
+    pub active_version: Option<u64>,
+}
+
+/// A committed retirement or return: the workflow's state now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRetirementApplied {
+    pub state: String,
+}
+
 /// The recurring schedule that wakes a workflow, as its approved version names it, and where
 /// it stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CronWake {
     /// The five-field cron expression as written.
     pub expression: String,
-    /// The zone the expression is read in, `Europe/Paris` or `UTC`.
+    /// The IANA zone the expression is read in, or `UTC`.
     pub timezone: String,
     /// What happens to occurrences missed while the host was off: `once` (one run carrying the
     /// latest), `all` (one run each, at most 24; more runs once) or `skip`.
@@ -1108,6 +1170,133 @@ pub struct WorkflowVersions {
     pub active_version: Option<u64>,
 }
 
+/// What one workflow right lets happen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRightKind {
+    /// The workflow's steps call one MCP tool.
+    Tool,
+    /// One persona starts the workflow.
+    Execute,
+}
+
+/// One right an approved workflow version holds beyond its persona's definition, held or
+/// withdrawn by the owner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRightItem {
+    pub workflow: String,
+    /// The persona the workflow acts as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    /// `enabled`, `disabled` or `invalid`.
+    pub state: String,
+    /// The active version.
+    pub version: u64,
+    pub kind: WorkflowRightKind,
+    /// `<server>/<tool>` for an MCP tool, `native:<tool>` for a native one, the allowed persona's
+    /// id for execute.
+    pub target: String,
+    /// When the owner first approved a version asking for it (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+    /// The active version's steps that call the tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// Whether the allowed persona also holds the workflow as a direct tool.
+    pub pinned: bool,
+    /// The workflow's runs not finished, of any version.
+    pub unfinished_runs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_at: Option<i64>,
+    /// For execute, the persona's other active workflows that call this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<WorkflowCaller>,
+}
+
+/// A workflow that calls another, by the steps that do.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowCaller {
+    pub workflow: String,
+    /// Its nested call steps.
+    pub call_steps: Vec<String>,
+    /// Its agent steps that list the called workflow as a tool.
+    pub agent_steps: Vec<String>,
+}
+
+/// The tools one agent step was approved with. They belong to that version's definition, not to
+/// a grant that can be withdrawn.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentStepTools {
+    pub workflow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    /// `enabled`, `disabled` or `invalid`.
+    pub state: String,
+    /// The version holding the step: the active one, or one a run not finished is pinned to.
+    pub version: u64,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<i64>,
+    pub step: String,
+    pub tools: Vec<String>,
+}
+
+/// A right the owner withdrew from a workflow and a pending proposal asks for again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawnRight {
+    pub kind: WorkflowRightKind,
+    /// The right's name, as [`WorkflowRightItem::target`] gives it.
+    pub target: String,
+    /// When the owner withdrew it (Unix milliseconds).
+    pub withdrawn_at: i64,
+}
+
+/// `POST /api/v1/admin/rights/workflows/{id}/withdraw` body.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRightWithdrawal {
+    pub kind: WorkflowRightKind,
+    pub target: String,
+}
+
+/// One saved allow rule.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleGrantItem {
+    pub id: i64,
+    /// The tool's name, or `external_directory` or `doom_loop`.
+    pub action: String,
+    /// The exact stored pattern; `*` alone stands for every use of the tool.
+    pub pattern: String,
+    /// `everyone` (every persona), `folder` (whoever works in `folder`), `agent` or
+    /// `persona_folder` (one persona in its folder).
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The personas served now that the rule reaches.
+    pub personas: Vec<String>,
+    /// `always`, `manual` or `flow`.
+    pub origin: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    /// Active workflows whose tool step this rule may let run.
+    pub affects: Vec<String>,
+    /// Other listed rules that also match this rule's action for a persona it reaches: removing
+    /// this one may leave the call allowed by them.
+    pub covered_by: Vec<i64>,
+}
+
+/// `GET /api/v1/admin/rights`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RightsView {
+    /// Whether the saved rules could be listed: false on a host serving no conversation.
+    pub rules_available: bool,
+    pub rules: Vec<RuleGrantItem>,
+    pub workflows: Vec<WorkflowRightItem>,
+    pub agent_tools: Vec<AgentStepTools>,
+}
+
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
 /// again as a new version. Any other field is malformed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1193,20 +1382,53 @@ pub struct RunItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
     /// `failure`, `timeout`, `revoked` or `outside_service_unavailable` for a failed run.
+    /// `cancelled_by_owner` from the moment the owner asks to cancel the run: a `cancelled` run
+    /// without it was ended by the run that called it or by its workflow's retirement.
+    /// `home_restored` for a run the first start of a restored home stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// An unfinished run asked to stop: the step under way ends first. Absent unless true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancel_requested: bool,
     /// A running run whose claim expired more than five minutes ago, or that has no claim at
     /// all: no worker is advancing it. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stalled: bool,
+    /// When the retention purge erased this run's detail. Its step results and outputs no longer
+    /// exist, which never means it had none. Absent for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_erased_at: Option<String>,
 }
 
-/// One workflow whose daily run cap stopped something on a Paris day, as the notification loop
+/// What cancelling a run would act on now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunCancellation {
+    /// The run's state, as [`RunItem::state`].
+    pub state: String,
+    /// The run was already asked to stop: asking again changes nothing.
+    pub cancel_requested: bool,
+    /// One French sentence per consequence.
+    pub sentences: Vec<String>,
+    /// `run_finished` when the run has ended, the code the cancellation would get; else `null`.
+    pub refusal: Option<String>,
+}
+
+/// An accepted cancellation: the run as it leaves it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunCancelled {
+    /// `cancelled` when the run ended at once.
+    pub state: String,
+    /// The run ends at its next step boundary.
+    pub cancel_requested: bool,
+}
+
+/// One workflow whose daily run cap stopped something on one of the owner's days, as the
+/// notification loop
 /// reports it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CapHit {
     pub workflow_id: String,
-    /// The Europe/Paris day, `YYYY-MM-DD`.
+    /// The day in the owner's zone, `YYYY-MM-DD`.
     pub day: String,
     pub runs_per_day: i64,
 }
@@ -1290,6 +1512,14 @@ pub struct RunEffect {
     /// Read the task by this id to inspect the recovery incident.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incident_task_id: Option<String>,
+    /// The step kept only the beginning of the tool's text, as its definition says; omitted when
+    /// it did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_truncated: bool,
+    /// A `fetch` refused because no written rule lets it reach its address: the pattern of the
+    /// `fetch` rule that would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed_rule: Option<String>,
 }
 
 /// One run with its path, outputs and effects.
@@ -1303,6 +1533,9 @@ pub struct RunDetail {
     pub truncated: bool,
     pub outputs: Vec<RunOutput>,
     pub effects: Vec<RunEffect>,
+    /// The step this run was refused at because the owner had withdrawn the right it needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_withdrawn: Option<String>,
 }
 
 /// `GET /api/v1/workflows` query.
@@ -1327,8 +1560,12 @@ pub struct RunQuery {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Session {
-    /// A paired browser, until `expires_at`.
-    Cookie { expires_at: String },
+    /// A paired browser, until `expires_at`. `timezone` is the owner's zone, in which the page dates
+    /// tasks and reminders as the host does.
+    Cookie {
+        expires_at: String,
+        timezone: String,
+    },
     /// The service's read-only bearer token.
     Bearer,
 }
@@ -1490,6 +1727,8 @@ mod tests {
             class: "non_idempotent".into(),
             state: "sent".into(),
             incident_task_id: None,
+            text_truncated: false,
+            needed_rule: None,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

@@ -172,6 +172,13 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
     Ok(dirs.configured()?)
 }
 
+/// One line per folder or link a backup does not hold.
+fn print_not_included(left_out: &[assistant_api::admin::NotIncluded]) {
+    for entry in left_out {
+        println!("Non inclus : {}", entry.path);
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Serve {
@@ -261,10 +268,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
         Commands::Backup { dir } => {
-            let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;
+            let dirs = dirs(cli.home)?;
+            print_not_included(&assistant::backup::not_included(&dirs));
+            let report = assistant::backup::backup(dirs, &dir)?;
             println!("backup: {}", report.directory.display());
             println!("databases: {}", report.databases);
             println!("files: {}", report.files);
+            print_not_included(&report.not_included);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Restore { dir } => {
@@ -286,6 +296,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "left {} project permission rule(s) outside the old home unchanged",
                 report.unchanged_project_rules
             );
+            println!(
+                "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
+            );
+            print_not_included(&assistant::backup::recorded_not_included(&dir));
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
@@ -300,6 +314,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!(
                 "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
                  store the telegram_bot_token secret"
+            );
+            println!(
+                "  this home holds {} unfinished workflow run(s): the first start stops them and \
+                 sends nothing again, skips the schedules and missions that came due since the \
+                 backup, blocks the tasks a persona would start by itself, and lists all of it in \
+                 one incident",
+                report.unfinished_runs
             );
             println!("  assistant --home {} serve", report.home.display());
             Ok(ExitCode::SUCCESS)
@@ -435,6 +456,12 @@ fn load_provider_credentials(home: Option<&std::path::Path>) -> anyhow::Result<(
 }
 
 fn main() -> ExitCode {
+    // `fetch` starts this same program under a memory limit to convert a page: nothing else runs
+    // first, not even logging.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = withnav_harness::tools::fetch::conversion_child(&args) {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("ASSISTANT_LOG")

@@ -10,8 +10,23 @@ use crate::{
     },
     run::{ClaimToken, clock_ms},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
+
+/// The first call of an agent step that may have acted and whose outcome was never recorded.
+pub(super) fn in_doubt(
+    tx: &Transaction<'_>,
+    run: &str,
+    step: &str,
+    iteration: i64,
+) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3
+           AND read_only=0 AND (outcome IS NULL OR outcome='interrupted')",
+        params![run, step, iteration],
+        |r| r.get(0),
+    )
+}
 
 pub(crate) struct Journal {
     pub store: Store,
@@ -49,7 +64,7 @@ impl Journal {
             let refused = |reason| Ok(Err(reason));
             let Ok(now) = clock_ms(clock.as_ref()) else { return refused(Pinned::Stale) };
             let state: Option<(bool, bool)> = tx.query_row(
-                "SELECT cancel_requested=1, EXISTS (SELECT 1 FROM workflow w JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=r.definition_version WHERE w.id=r.workflow_id AND w.state='enabled' AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')) FROM run r WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node=?5 AND iteration=?6",
+                "SELECT cancel_requested=1, EXISTS (SELECT 1 FROM workflow w JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=r.definition_version WHERE w.id=r.workflow_id AND w.state<>'invalid' AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')) FROM run r WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node=?5 AND iteration=?6",
                 params![token.run_id(), token.owner(), generation, now, step, iteration], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
             match state {
                 None => return refused(Pinned::Stale),

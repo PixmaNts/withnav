@@ -5,6 +5,7 @@
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
+use super::effects::tool::{NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
@@ -75,6 +76,8 @@ pub(crate) struct WorkflowRow {
     /// Whether the workflow's persona is paused, which holds the workflow's occurrences.
     pub(crate) persona_paused: bool,
     pub(crate) cron_skipped_through_ms: Option<i64>,
+    /// Whether its active version's clock instant was marked never to run.
+    pub(crate) clock_skipped: bool,
 }
 
 /// One stored version of a workflow with the card that proposed it.
@@ -169,11 +172,13 @@ const WORKFLOW_COLUMNS: &str = concat!(
        WHERE ch.target_kind='workflow' AND ch.target_id=w.id AND ch.proposed_hash=v.content_hash AND c.state='approved'),
     COALESCE((SELECT p.state='paused' FROM persona p WHERE p.id=w.persona_id), 0),
     (SELECT CAST(k.value AS INTEGER) FROM kv_entry k WHERE k.owner_kind='cron.skip'
+       AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT)),
+    EXISTS(SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
        AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))"
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
-const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry";
+const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN ('held','queued','running','waiting')";
 const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
 
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -214,6 +219,7 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         cron_activated_ms: row.get(15)?,
         persona_paused: row.get(16)?,
         cron_skipped_through_ms: row.get(17)?,
+        clock_skipped: row.get(18)?,
     })
 }
 
@@ -240,7 +246,9 @@ fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
         occurred_at: utc(row.get(7)?),
         finished_at: instant(row, 8)?,
         failure_cause: row.get(9)?,
+        cancel_requested: row.get(13)?,
         stalled,
+        detail_erased_at: instant(row, 12)?,
     })
 }
 
@@ -455,7 +463,7 @@ impl Store {
             ).optional()?;
             let definition = definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
             let nodes = tx
-                .prepare("SELECT node_id,iteration,duration_ms,result FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
+                .prepare("SELECT node_id,iteration,duration_ms,result,input_tokens,output_tokens FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
                 .query_map(params![id, nodes], |row| {
                     let node_id: String = row.get(0)?;
                     let decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).and_then(|s| s.step.get("decide"));
@@ -467,6 +475,15 @@ impl Store {
                         let usage = result.get("usage")?.as_object()?;
                         Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
                     });
+                    // An erased step keeps only its counts, copied out of the result it had.
+                    let usage = match (usage, row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?) {
+                        (None, None, None) => None,
+                        (None, input, output) => Some(ModelUsage {
+                            input_tokens: input.and_then(|n| u64::try_from(n).ok()),
+                            output_tokens: output.and_then(|n| u64::try_from(n).ok()),
+                        }),
+                        (usage, _, _) => usage,
+                    };
                     let decision = decide_result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
                         .filter(|name| decide.and_then(|d| d.get("answers")).and_then(serde_json::Value::as_object).is_some_and(|a| a.contains_key(*name)))
                         .map(str::to_owned);
@@ -505,8 +522,8 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let effects = tx
-                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id FROM effect WHERE run_id=?1 ORDER BY rowid")?
-                .query_map([&id], |row| {
+                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome IS ?2,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
+                .query_map([id.as_str(), TEXT_TRUNCATED], |row| {
                     Ok(RunEffect {
                         node_id: row.get(0)?,
                         iteration: unsigned(row, 1)?,
@@ -514,6 +531,8 @@ impl Store {
                         class: row.get(3)?,
                         state: row.get(4)?,
                         incident_task_id: row.get(5)?,
+                        text_truncated: row.get(6)?,
+                        needed_rule: row.get::<_, Option<String>>(7)?.and_then(|outcome| outcome.strip_prefix(NEEDS_RULE).map(str::to_owned)),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

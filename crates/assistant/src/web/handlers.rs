@@ -80,8 +80,13 @@ pub(super) async fn exchange(
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
+    let name = super::devices::browser_name(&headers);
+    let revocations = state.revocations.clone();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.exchange(&code, now_ms())
+        let paired = store.exchange_named(&code, name.as_deref(), now_ms())?;
+        // A new browser may have taken the place of the oldest one.
+        revocations.send_replace(());
+        Ok(paired)
     })
     .await
     {
@@ -105,11 +110,15 @@ fn cookie(secret: &str, max_age: i64, secure: bool) -> Response {
     response
 }
 
-pub(super) async fn session(Extension(caller): Extension<Caller>) -> Response {
+pub(super) async fn session(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     Json(match caller {
         Caller::Bearer => Session::Bearer,
         Caller::Cookie { expires_at } => Session::Cookie {
             expires_at: rfc3339(expires_at),
+            timezone: state.engine.owner_zone().0.to_owned(),
         },
     })
     .into_response()
@@ -119,10 +128,15 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
-    match browser::browser_operation(state.browser_db.clone(), move |store| store.revoke(&secret))
-        .await
+    let revocations = state.revocations.clone();
+    match browser::browser_operation(state.browser_db.clone(), move |store| {
+        store.revoke(&secret)?;
+        revocations.send_replace(());
+        Ok(())
+    })
+    .await
     {
-        Ok(_) => cookie("", 0, state.secure_cookies),
+        Ok(()) => cookie("", 0, state.secure_cookies),
         Err(_) => problem::internal(),
     }
 }
@@ -830,6 +844,9 @@ pub(super) async fn card(
 /// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
 /// about a hundred.
 const MAX_ANSWER_BYTES: usize = 1024;
+/// An approval that gives withdrawn rights back also names each, in about a hundred and fifty
+/// bytes.
+const MAX_RESTORING_BYTES: usize = 16 * 1024;
 
 /// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
 /// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
@@ -858,7 +875,7 @@ pub(super) async fn answer_card(
     let Ok(body) = body else {
         return problem::malformed();
     };
-    if body.len() > MAX_ANSWER_BYTES {
+    if body.len() > MAX_RESTORING_BYTES {
         return problem::malformed();
     }
     // One JSON object: serde would also fill the struct from a positional array. Unknown and
@@ -867,9 +884,17 @@ pub(super) async fn answer_card(
     if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return problem::malformed();
     }
-    let Ok(CardAnswer { option, binding }) = serde_json::from_slice::<CardAnswer>(&body) else {
+    let Ok(CardAnswer {
+        option,
+        binding,
+        restores,
+    }) = serde_json::from_slice::<CardAnswer>(&body)
+    else {
         return problem::malformed();
     };
+    if restores.is_empty() && body.len() > MAX_ANSWER_BYTES {
+        return problem::malformed();
+    }
     if binding.len() != 64
         || !binding
             .bytes()
@@ -879,7 +904,7 @@ pub(super) async fn answer_card(
     }
     match state
         .engine
-        .answer_card(&id, &binding, &option, Surface::Web)
+        .answer_card_restoring(&id, &binding, &option, Surface::Web, restores)
         .await
     {
         Ok(CardAnswered::Answered(card)) => Json(card).into_response(),

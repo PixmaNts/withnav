@@ -1017,3 +1017,182 @@ async fn revisions_above_two_to_the_53_stay_exact_on_the_wire() {
         json!({"revision": "9007199254740994", "paused": false})
     );
 }
+
+impl Host {
+    async fn retirement(&self) -> Value {
+        let response = self
+            .send(
+                "GET",
+                "/api/v1/workflows/relance/retirement",
+                "",
+                &[("cookie", &self.cookie)],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        body(response).await
+    }
+
+    async fn retire_or_restore(&self, action: &str, seen: &Value) -> Response {
+        let confirmation =
+            json!({"state": seen["state"], "active_version": seen["active_version"]});
+        self.confirm_body("relance", action, &confirmation.to_string())
+            .await
+    }
+
+    async fn webhook_status(&self) -> String {
+        let response = self
+            .send(
+                "GET",
+                "/api/v1/sources/webhook",
+                "",
+                &[("cookie", &self.cookie)],
+            )
+            .await;
+        body(response).await["status"].as_str().unwrap().to_owned()
+    }
+}
+
+// Given an approved webhook workflow
+// When the owner reads what retiring it would do, retires it, and a sender posts an event; then
+//   confirms again from the earlier reading; then brings it back
+// Then the sender gets the refusal of a stopped source and the source status says why, the
+//   earlier reading changes nothing, and the workflow takes events again once back
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_retires_a_workflow_and_brings_it_back() {
+    let host = Host::new().await;
+    provision_and_approve(&host.engine).await;
+    let seen = host.retirement().await;
+    assert_eq!(seen["state"], "enabled");
+    assert_eq!(seen["refusal"], Value::Null);
+    let done = host.retire_or_restore("retire", &seen).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(body(done).await, json!({"state": "disabled"}));
+    assert_eq!(
+        host.post_event("e-1").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(host.webhook_status().await, "workflow_retired");
+    assert_eq!(
+        code(
+            host.retire_or_restore("retire", &seen).await,
+            StatusCode::CONFLICT
+        )
+        .await,
+        "already_retired"
+    );
+    assert_eq!(
+        code(
+            host.retire_or_restore("restore", &seen).await,
+            StatusCode::CONFLICT
+        )
+        .await,
+        "workflow_changed"
+    );
+    let retired = host.retirement().await;
+    let back = host.retire_or_restore("restore", &retired).await;
+    assert_eq!(body(back).await, json!({"state": "enabled"}));
+    assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        code(
+            host.retire_or_restore("restore", &seen).await,
+            StatusCode::CONFLICT
+        )
+        .await,
+        "not_retired"
+    );
+}
+
+// Given an approved workflow
+// When the retirement routes are called without the CSRF header or the owner's cookie, with
+//   another body, or for an unknown workflow
+// Then each is refused and the workflow stays in service
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
+    let host = Host::new().await;
+    provision_and_approve(&host.engine).await;
+    let good = r#"{"state":"enabled","active_version":1}"#;
+    let path = "/api/v1/workflows/relance/retire";
+    let bearer = format!("Bearer {TOKEN}");
+    for headers in [
+        vec![("authorization", bearer.as_str())],
+        vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
+    ] {
+        let response = host.send("POST", path, good, &headers).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    for other in [
+        "",
+        r#"["enabled",1]"#,
+        r#"{"state":"enabled"}{}"#,
+        r#"{"state":"enabled","active_version":1,"force":true}"#,
+    ] {
+        let response = host.confirm_body("relance", "retire", other).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{other}");
+    }
+    let unknown = host.confirm_body("inconnu", "retire", good).await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(host.retirement().await["state"], "enabled");
+}
+
+// Given a run queued behind the host, none driving it
+// When its cancellation is read and asked for by the bearer, without the CSRF header, with a
+//   body, for an unknown run, then by the owner, then again
+// Then only the owner's bodiless request cancels it, the reading says so in French, and a
+//   finished run is refused with its own code
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_alone_cancels_a_run() {
+    let host = Host::new().await;
+    provision_and_approve(&host.engine).await;
+    assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
+    let run = host
+        .engine
+        .runs(&assistant_api::web::RunQuery::default())
+        .unwrap()
+        .items
+        .remove(0)
+        .id;
+    let encoded = run.replace(':', "%3A");
+    let cancel = format!("/api/v1/runs/{encoded}/cancel");
+    let reading = format!("/api/v1/runs/{encoded}/cancellation");
+    let bearer = format!("Bearer {TOKEN}");
+    for (method, path) in [("GET", &reading), ("POST", &cancel)] {
+        let refused = host
+            .send(method, path, "", &[("authorization", &bearer)])
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
+    }
+    let cookie = [("cookie", host.cookie.as_str()), ("origin", ORIGIN)];
+    let refused = host.send("POST", &cancel, "", &cookie).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let owner = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+        ("content-type", "application/json"),
+    ];
+    let refused = host
+        .send("POST", &cancel, r#"{"force":true}"#, &owner)
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    for (method, action) in [("GET", "cancellation"), ("POST", "cancel")] {
+        let path = format!("/api/v1/runs/inconnue/{action}");
+        let missing = host.send(method, &path, "", &owner).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{action}");
+    }
+    let read = body(host.send("GET", &reading, "", &owner).await).await;
+    assert_eq!(
+        (&read["state"], &read["cancel_requested"], &read["refusal"]),
+        (&json!("queued"), &json!(false), &Value::Null)
+    );
+    assert!(read["sentences"][0].as_str().unwrap().contains("s’arrête"));
+    let done = host.send("POST", &cancel, "", &owner).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(
+        body(done).await,
+        json!({"state": "cancelled", "cancel_requested": false})
+    );
+    let again = host.send("POST", &cancel, "", &owner).await;
+    assert_eq!(code(again, StatusCode::CONFLICT).await, "run_finished");
+    let read = body(host.send("GET", &reading, "", &owner).await).await;
+    assert_eq!(read["refusal"], "run_finished");
+}

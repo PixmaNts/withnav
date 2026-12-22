@@ -1,15 +1,18 @@
+import { ownerZone } from "./owner-zone"
+import { nameOf } from "./persona-names"
 import { useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowPreview } from "./workflow-simulation"
 import { WorkflowTestReport } from "./workflow-test-report"
+import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-text"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -20,7 +23,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
 const dateTimeFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /** What a refused answer means to the owner, by the problem's code. */
@@ -123,6 +126,51 @@ export function McpCallFacts({ call }: { call: McpCall }) {
       <dt className="text-muted-foreground">Garde</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
     </dl>
+  )
+}
+
+/** One call whose answer is kept as text: the exact tool, what it sends, how much is kept and what a longer text does. */
+export function TextCallFacts({ call }: { call: TextCall }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      {call.server !== undefined && <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd></>}
+      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code>{call.server === undefined && " (outil natif, lecture seule)"}</dd>
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
+      <dt className="text-muted-foreground">Envoie</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dt className="text-muted-foreground">Garde</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.step}.text</code>, au plus {call.maxBytes} octets ; un texte plus long {call.truncates ? <>est coupé et <code className="font-mono">{call.step}.truncated</code> vaut vrai</> : "fait échouer l’étape"}</dd>
+    </dl>
+  )
+}
+
+/** What a native tool may do in a workflow run, where nobody can answer a question. */
+export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
+
+/** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
+export const FETCH_RULES = "Chaque adresse lue, redirections comprises, doit être autorisée par une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte, sans caractère générique."
+
+/** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
+export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
+
+/** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
+function TextRequest({ card }: { card: EngineCard }) {
+  if (!card.change || card.change.target_kind !== "workflow") return null
+  const calls = textCalls(card.change.definition)
+  if (!calls.length) return null
+  const persona = mcpCalls(card.change.definition)?.persona
+  return (
+    <section data-section="card-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Textes lus par des outils</p>
+      {persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={persona} /></p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {calls.map((call) => <li key={call.step} data-text-call={textRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><TextCallFacts call={call} /></li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.</p>
+      {calls.some((call) => call.server === undefined) && <p className="m-0 text-meta text-muted-foreground">{NATIVE_LIMITS}</p>}
+      {calls.some((call) => call.server === undefined && call.name === "fetch") && <p className="m-0 text-meta text-muted-foreground">{FETCH_LIMITS} {FETCH_RULES}</p>}
+      {calls.some((call) => call.server !== undefined) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+    </section>
   )
 }
 
@@ -244,10 +292,10 @@ function DecisionRequest({ card }: { card: EngineCard }) {
 }
 
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
-export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
+export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une pause du persona ou du workflow reporte le départ. Retirer le workflow annule cette échéance si elle passe pendant le retrait. L’échéance doit être fixée dans les 366 prochains jours."
 
 /** What a recurring start does and does not do, by catch-up policy; shown before activation and on the workflow. */
-export const CRON_LIMITS = "Une exécution à chaque occurrence de la planification, au plus une par minute, dans le fuseau indiqué, à l’heure du passage à l’heure d’été ou d’hiver comprise. Une occurrence est identifiée par son instant UTC : un redémarrage ne la rejoue pas. Une pause du persona ou une désactivation du workflow retient les occurrences sans les annuler. Une fois activée, cette planification ne s’annule pas."
+export const CRON_LIMITS = "Une exécution à chaque occurrence de la planification, au plus une par minute, dans le fuseau indiqué, à l’heure du passage à l’heure d’été ou d’hiver comprise. Une occurrence est identifiée par son instant UTC : un redémarrage ne la rejoue pas. Une pause du persona ou du workflow retient les occurrences. Retirer le workflow arrête la planification : les occurrences manquées ne sont pas rattrapées au retour."
 export const CRON_CATCH_UP: Record<string, string> = {
   once: "Si l’assistant était arrêté, une seule exécution part à son retour, pour l’occurrence la plus récente manquée.",
   all: "Si l’assistant était arrêté, chaque occurrence manquée est rattrapée, jusqu’à 24 ; au-delà, une seule exécution part pour la plus récente.",
@@ -439,6 +487,7 @@ function AgentRequest({ card }: { card: EngineCard }) {
         {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
+      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{FETCH_RULES}</p>}
     </section>
   )
 }
@@ -457,7 +506,7 @@ function WaitsRequest({ card }: { card: EngineCard }) {
         {read.autoStarts.map(({ step, persona }) => (
           <li key={`auto-${step}`} data-auto-start-step={step} className="border-t pt-2 first:border-t-0 first:pt-0">
             <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
-            <p className="m-0">Démarrage automatique demandé : {persona} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
+            <p className="m-0">Démarrage automatique demandé : {nameOf(persona)} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
           </li>
         ))}
         {read.resultRequests.map(({ step }) => (
@@ -542,6 +591,9 @@ function SourceRequest({ card }: { card: EngineCard }) {
   )
 }
 
+const RemovedRights = ({ removed }: { removed: string[] }) =>
+  <p data-rights-removed className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Retire : {removed.join(", ")}</p>
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
   if (!card.change?.rights_delta || card.change.target_kind !== "workflow") return null
@@ -550,6 +602,8 @@ function ToolRequest({ card }: { card: EngineCard }) {
   if (check.kind === "mismatch") {
     return <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette carte.</p>
   }
+  // The calls that keep a text are described by [TextRequest]; only what is dropped is said here for them.
+  if (!check.calls.length && check.texts.length) return check.removed.length ? <RemovedRights removed={check.removed} /> : null
   return (
     <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
@@ -557,7 +611,7 @@ function ToolRequest({ card }: { card: EngineCard }) {
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      {check.removed.length > 0 && <p data-rights-removed className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Retire : {check.removed.join(", ")}</p>}
+      {check.removed.length > 0 && <RemovedRights removed={check.removed} />}
       <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
     </section>
   )
@@ -573,6 +627,25 @@ function runsPerDay(definition: string): number | null {
   } catch {
     return null
   }
+}
+
+/** The rights a change card asks for although the owner withdrew them from this workflow. */
+function WithdrawnRequest({ card }: { card: EngineCard }) {
+  const withdrawn = card.change?.withdrawn_rights
+  if (card.state !== "pending" || !withdrawn?.length) return null
+  return (
+    <section aria-label="Droits retirés redemandés" className="flex flex-col gap-1.5 rounded-lg border border-warn/50 bg-warn/6 p-3">
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {withdrawn.map((right) => (
+          <li key={`${right.kind}:${right.target}`} className="[overflow-wrap:anywhere]">
+            <span className="font-medium">{right.kind === "tool" ? `${card.change!.target_id} : appeler ${toolWords(right.target)}` : `${right.target} : lancer ${card.change!.target_id}`}</span>
+            <br />
+            Vous aviez retiré ce droit le {dateTimeFr(new Date(right.withdrawn_at).toISOString())} ; approuver cette version le redonne.
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }
 
 export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
@@ -606,6 +679,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
             ? <DefinitionDiff before={change.base_definition} after={change.definition} baseVersion={change.base_version} />
             : <Additions text={change.definition} />}
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <WithdrawnRequest card={card} />
           <SourceRequest card={card} />
           <ClockRequest card={card} />
           <CronRequest card={card} />
@@ -614,6 +688,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <LoopRequest card={card} />
           <DecisionRequest card={card} />
            <ToolRequest card={card} />
+           <TextRequest card={card} />
            <CallableRequest card={card} />
            <AgentRequest card={card} />
            <TransformRequest card={card} />
@@ -716,6 +791,10 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
       if (card.change.target_kind === "extension") {
         return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
       }
+      // The engine's sentence says when the workflow is retired: its new version starts nothing.
+      if (card.change.sentence.includes("Ce workflow est retiré")) {
+        return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow: card.change.target_id }
+      }
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)
       const cron = cronSchedule(card.change.definition)
@@ -726,7 +805,7 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
         ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : callableContract(card.change.definition) !== undefined
-        ? `${name} est activé : contrat d’outil enregistré, les personas autorisées le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
+        ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }
     return answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false } : { text: `${name} : ${cardStateFr(answered)}.`, bad: false }

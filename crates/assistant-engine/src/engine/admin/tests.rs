@@ -595,6 +595,83 @@ async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
     assert_eq!(admin.stored_key("omniroute").as_deref(), Some("sk-rotated"));
 }
 
+// Given a connection without any key, whose secret travels in a stored header
+// When a catalogue moves it to another base URL while keeping that header
+// Then the write needs the same confirmation as a key; entering the header again does not
+#[tokio::test]
+async fn a_stored_header_is_never_redirected_by_an_edit_alone() {
+    let (_dir, engine, _admin) = engine();
+    let mut first = catalogue();
+    first["providers"]["omniroute"]["headers"] = json!({"X-Auth": "stored-secret"});
+    engine
+        .write_catalogue(0, first.clone(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let current = engine.admin_state().unwrap();
+    assert_eq!(current.providers[0].credential, "missing");
+    let mut moved = catalogue();
+    moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(current.revision, moved.clone(), CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a stored header was redirected by an edit alone");
+    };
+    assert!(
+        errors.iter().any(|error| {
+            error.code == "redirect_unconfirmed" && error.path == "/providers/omniroute/base_url"
+        }),
+        "{errors:?}"
+    );
+    assert!(!format!("{errors:?}").contains("stored-secret"));
+
+    let mut entered = moved;
+    entered["providers"]["omniroute"]["headers"] = json!({"X-Auth": "new-secret"});
+    assert!(matches!(
+        engine
+            .write_catalogue(current.revision, entered, CatalogueConsent::default())
+            .await
+            .unwrap(),
+        AdminWrite::Applied(_)
+    ));
+}
+
+// Given a connection whose stored header the page keeps by name, as its saves do
+// When the same write moves the connection to another base URL
+// Then it is refused without consent and applied with it, the header still there
+#[tokio::test]
+async fn a_header_kept_by_name_moves_only_with_consent() {
+    let (_dir, engine, _admin) = engine();
+    let mut first = catalogue();
+    first["providers"]["omniroute"]["headers"] = json!({"X-Auth": "stored-secret"});
+    engine
+        .write_catalogue(0, first, CatalogueConsent::default())
+        .await
+        .unwrap();
+    let current = engine.admin_state().unwrap();
+    let mut moved = catalogue();
+    moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
+    moved["providers"]["omniroute"]["keep_headers"] = json!(["X-Auth"]);
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(current.revision, moved.clone(), CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a kept header was redirected by an edit alone");
+    };
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "redirect_unconfirmed");
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(current.revision, moved, CatalogueConsent::REDIRECT)
+        .await
+        .unwrap()
+    else {
+        panic!("a confirmed redirection was refused");
+    };
+    assert_eq!(state.providers[0].header_names, ["X-Auth"]);
+}
+
 // Given a stored catalogue with one connection and a stored key
 // When the connection is discovered and tested
 // Then the announced models are reported with whether they are already declared, and the test
@@ -709,6 +786,41 @@ async fn discovery_and_a_connection_test_report_without_storing() {
         failed.error.as_deref(),
         Some("the model list could not be read: 401")
     );
+}
+
+// Given a declared model its provider answers for but never lists, and one it used to list
+// When the listing is refreshed several times
+// Then only the one that was listed is gone, for as long as it stays absent
+#[tokio::test]
+async fn only_a_model_that_was_once_announced_can_be_gone() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    engine.store_admin_key("omniroute", "sk-value").unwrap();
+    let gone = |engine: &Engine| {
+        let state = engine.admin_state().unwrap();
+        state
+            .gone_models
+            .into_iter()
+            .map(|model| model.model)
+            .collect::<Vec<_>>()
+    };
+    admin.announcing("omniroute", vec![announced("combo/other")]);
+    engine.discover_models("omniroute").await.unwrap();
+    assert!(gone(&engine).is_empty(), "never announced is not gone");
+
+    admin.announcing("omniroute", vec![announced("combo/claude-opus-5-5")]);
+    engine.discover_models("omniroute").await.unwrap();
+    admin.announcing("omniroute", vec![announced("combo/other")]);
+    for _ in 0..3 {
+        engine.discover_models("omniroute").await.unwrap();
+        assert_eq!(gone(&engine), ["combo/claude-opus-5-5"]);
+    }
+    admin.announcing("omniroute", vec![announced("combo/claude-opus-5-5")]);
+    engine.discover_models("omniroute").await.unwrap();
+    assert!(gone(&engine).is_empty(), "it came back");
 }
 
 fn announced(id: &str) -> crate::ports::admin::AnnouncedModel {
@@ -1584,4 +1696,29 @@ async fn replacing_a_model_by_itself_is_refused_and_writes_nothing() {
             .items
             .is_empty()
     );
+}
+
+// Given two approved workflows on a decision model, one retired with a run still queued
+// When the model's uses are listed, then again once that run is over
+// Then the retired workflow protects the model only while its run is unfinished
+#[tokio::test]
+async fn a_retired_workflow_protects_its_model_while_it_has_unfinished_runs() {
+    let (_dir, engine, _admin) = approved_decision_home(&[DECISION]).await;
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE workflow SET state='disabled' WHERE id='tri-a';
+             INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,
+               remaining_allowance_ms) VALUES ('r','tri-a',1,'queued',1,1000);"
+                .into(),
+        )
+        .await;
+    let uses = engine.admin_model_usage(DECISION).unwrap().workflows;
+    assert_eq!(uses, ["tri-a", "tri-b"]);
+    engine
+        .store
+        .execute_batch_for_test("UPDATE run SET state='succeeded';".into())
+        .await;
+    let uses = engine.admin_model_usage(DECISION).unwrap().workflows;
+    assert_eq!(uses, ["tri-b"]);
 }

@@ -1,7 +1,15 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroUsize},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
+use assistant_api::admin::DecisionTestReason;
 use assistant_engine::ports::models::{
-    CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
+    CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models,
+    OutputBounds, Usage,
 };
 use instinct_flow::{
     DecisionClient, DecisionError,
@@ -24,6 +32,51 @@ impl HostModels {
     fn catalog(&self) -> Option<ModelsConfig> {
         ModelsConfig::load(&self.config.join("models.json")).ok()
     }
+}
+
+/// Ask `model` one fixed synthetic question through [`HostModels::decide`], the call a real decision
+/// makes. Returns why it failed (`None` when the known answer came back) and how long it took.
+pub(crate) async fn test_saved_model(
+    config: PathBuf,
+    model: &str,
+    timeout: Duration,
+) -> (Option<DecisionTestReason>, Duration) {
+    let models = HostModels::new(config);
+    // `decide` reports a missing key as an unavailable provider; the owner fixes them differently.
+    let resolved = models.catalog().and_then(|c| c.resolve(model).ok());
+    if let Some(resolved) = resolved
+        && let Err(withnav_harness::provider::error::ProviderError::MissingApiKey) =
+            withnav_harness::provider::auth::resolve_key(
+                &models.config,
+                &resolved.provider_name,
+                resolved.provider.api_key_env.as_deref(),
+            )
+    {
+        return (Some(DecisionTestReason::NoKey), Duration::ZERO);
+    }
+    let call = models
+        .decide(DecideRequest {
+            model: model.to_owned(),
+            question: "Is two plus two equal to four?".into(),
+            state: "{}".into(),
+            answers: vec!["yes".into(), "no".into()],
+            bounds: OutputBounds {
+                max_tokens: NonZeroU32::new(64).expect("not zero"),
+                max_bytes: NonZeroUsize::new(16_384).expect("not zero"),
+            },
+            timeout,
+        })
+        .await;
+    let reason = match call.result {
+        Ok(Decision::Answer(0)) => None,
+        Ok(_) => Some(DecisionTestReason::WrongAnswer),
+        Err(ModelError::Timeout) => Some(DecisionTestReason::Timeout),
+        Err(ModelError::InvalidResponse | ModelError::OutputTooLarge) => {
+            Some(DecisionTestReason::InvalidAnswer)
+        }
+        Err(ModelError::Unavailable) => Some(DecisionTestReason::ProviderUnavailable),
+    };
+    (reason, call.elapsed)
 }
 
 impl Models for HostModels {
@@ -134,9 +187,7 @@ impl Models for HostModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use assistant_engine::ports::models::OutputBounds;
     use serde_json::json;
-    use std::num::{NonZeroU32, NonZeroUsize};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -214,5 +265,27 @@ mod tests {
             );
             assert_eq!(result.usage.output_tokens, None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_decision_test_that_outlives_its_timeout_says_so() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = json!({"providers":{"slow":{"base_url":server.uri()}},"models":{"slow/judge":{"provider":"slow","model":"judge","api":"systemone"}}});
+        std::fs::write(dir.path().join("models.json"), catalog.to_string()).unwrap();
+        withnav_harness::provider::auth::set_key(dir.path(), "slow", "test-key").unwrap();
+        Mock::given(method("POST"))
+            .and(path("/systemone"))
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let (reason, elapsed) = test_saved_model(
+            dir.path().to_owned(),
+            "slow/judge",
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert_eq!(reason, Some(DecisionTestReason::Timeout));
+        assert!(elapsed < std::time::Duration::from_secs(4));
     }
 }

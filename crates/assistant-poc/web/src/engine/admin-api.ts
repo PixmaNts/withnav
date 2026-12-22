@@ -179,9 +179,12 @@ export type ProviderDraft = {
   enabled: boolean
   /**
    * Extra headers. The state exposes only their names, never their values, so the form cannot send
-   * them back: `undefined` means "keep the stored ones", `{}` clears them.
+   * them back: it holds new values only. Without `keep_headers` it means "keep the stored ones" when
+   * `undefined` and clears them when `{}`.
    */
   headers?: Record<string, string>
+  /** Stored headers to keep by name beside `headers`; in a draft, `undefined` means all of them. */
+  keep_headers?: string[]
   /** The header names this connection already has, as the state reports them (read-only). */
   header_names?: string[]
 }
@@ -549,6 +552,21 @@ export async function testConnection(provider: string): Promise<AdminConnectionT
   throw new EngineError(200, "réponse illisible")
 }
 
+/** Why a decision test failed; the service never sends the provider's own words. */
+export type DecisionTestReason =
+  | "unknown_alias" | "not_decision_model" | "disabled" | "no_key" | "timeout" | "invalid_answer" | "wrong_answer" | "provider_unavailable"
+
+export type AdminDecisionTest = { alias: string; ok: boolean; elapsed_ms: number; reason?: DecisionTestReason }
+
+/** Ask one saved decision model the service's fixed test question. */
+export async function testDecisionModel(alias: string): Promise<AdminDecisionTest> {
+  const body = objectValue(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/decision-test`))
+  if (body && typeof body.ok === "boolean") {
+    return { alias, ok: body.ok, elapsed_ms: num(body.elapsed_ms) ?? 0, reason: str(body.reason) as DecisionTestReason | undefined }
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
 /** What would break if `alias` were removed. */
 export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   const usage = adminUsage(await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)))
@@ -695,6 +713,133 @@ export async function writeAdminSettings(
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
+export type AdminZone = { name: string; offset_minutes: number }
+
+/** The owner's zone, the zones he may choose and the enabled workflows whose schedule keeps another one. */
+export type AdminTimeZone = {
+  revision: string
+  timezone: string
+  zones: AdminZone[]
+  differing: { id: string; timezone: string }[]
+}
+
+function adminTimeZone(v: unknown): AdminTimeZone | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "string" || typeof o.timezone !== "string" || !Array.isArray(o.zones) || !Array.isArray(o.differing)) return null
+  return {
+    revision: o.revision,
+    timezone: o.timezone,
+    zones: o.zones.flatMap((entry) => {
+      const zone = objectValue(entry)
+      return zone && typeof zone.name === "string" && typeof zone.offset_minutes === "number" ? [{ name: zone.name, offset_minutes: zone.offset_minutes }] : []
+    }),
+    differing: o.differing.flatMap((entry) => {
+      const workflow = objectValue(entry)
+      return workflow && typeof workflow.id === "string" && typeof workflow.timezone === "string" ? [{ id: workflow.id, timezone: workflow.timezone }] : []
+    }),
+  }
+}
+
+export async function getAdminTimeZone(): Promise<AdminTimeZone> {
+  const state = adminTimeZone(await readAdmin("/api/v1/admin/timezone"))
+  if (state) return state
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save the zone at the revision read; it applies at once. */
+export async function writeAdminTimeZone(revision: string, timezone: string): Promise<AdminTimeZone> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/timezone", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, timezone }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const state = adminTimeZone(body)
+    if (state) return state
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
+export type AdminRetention = {
+  revision: number
+  enabled: boolean
+  days: number
+  last_purge: { at: string; runs: number } | null
+  erased_runs: number
+  /** Set while nothing is erased because the machine's date cannot be believed; `clock_at` is that date now. */
+  suspended: { since: string; trusted_at: string; clock_at: string } | null
+}
+
+/** The saved setting, or the number of runs it would erase at once and that the owner has not agreed to yet. */
+export type RetentionSaved = { saved: AdminRetention } | { unconfirmed: number }
+
+function adminRetention(v: unknown): AdminRetention | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "number" || typeof o.enabled !== "boolean" || typeof o.days !== "number" || typeof o.erased_runs !== "number") return null
+  const last = objectValue(o.last_purge)
+  const suspended = objectValue(o.suspended)
+  return {
+    revision: o.revision, enabled: o.enabled, days: o.days, erased_runs: o.erased_runs,
+    last_purge: last && typeof last.at === "string" && typeof last.runs === "number" ? { at: last.at, runs: last.runs } : null,
+    suspended: suspended && typeof suspended.since === "string" && typeof suspended.trusted_at === "string" && typeof suspended.clock_at === "string"
+      ? { since: suspended.since, trusted_at: suspended.trusted_at, clock_at: suspended.clock_at } : null,
+  }
+}
+
+export async function getRetention(): Promise<AdminRetention> {
+  const retention = adminRetention(await readAdmin("/api/v1/admin/retention"))
+  if (retention) return retention
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save the setting at the revision read; `confirmedRuns` is the number of runs the owner agreed to erase at once. */
+export async function writeRetention(revision: number, enabled: boolean, days: number, confirmedRuns: number): Promise<RetentionSaved> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/retention", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, enabled, days, confirmed_runs: confirmedRuns }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const saved = adminRetention(body)
+    if (saved) return { saved }
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  if (response.status === 409 && problem?.code === "retention_unconfirmed" && Array.isArray(problem.errors)) {
+    const runs = Number(objectValue(problem.errors[0])?.message)
+    if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
+  }
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** Confirm the machine's date the owner was shown: the purge resumes, or `clock_moved` when the clock has left it. */
+export async function resumeRetention(clockAt: string): Promise<AdminRetention> {
+  const retention = adminRetention(await writeRaw("/api/v1/admin/retention/resume", { clock_at: clockAt }))
+  if (retention) return retention
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   let response: Response
   try {
@@ -802,4 +947,250 @@ export async function getUpdateStatus(): Promise<UpdateStatus> {
   const status = updateStatus(await readAdmin("/api/v1/admin/update/status"))
   if (status) return status
   throw new EngineError(200, "réponse illisible")
+}
+
+// The Telegram channel's setup (`/api/v1/admin/telegram`). The bot token is sent once and never read back.
+
+export type TelegramTokenSource = "credential" | "environment" | "secret" | "none"
+export type AdminTelegramTopic = { topic: number; persona: string }
+export type AdminTelegramForum = { chat_id: number; topics: AdminTelegramTopic[] }
+export type AdminTelegramState = {
+  revision: string
+  configured: boolean
+  /** Why the file on disk is refused; the page then does not rewrite it. */
+  problem: string | null
+  enabled: boolean
+  owner_user_id: number | null
+  chat_id: number | null
+  forum: AdminTelegramForum | null
+  token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
+  channel_running: boolean
+  restart_needed: boolean
+  /** Why the channel did not start, when it should have. */
+  start_problem?: string | null
+  personas: string[]
+}
+export type AdminTelegramChannel = {
+  enabled: boolean
+  owner_user_id: number
+  chat_id: number | null
+  forum: AdminTelegramForum | null
+}
+export type TelegramProbeFailure = "no_token" | "token_unreadable" | "unauthorized" | "conflict" | "rate_limited" | "unreachable" | "refused"
+export type AdminTelegramCandidate = {
+  user_id: number
+  name: string
+  username: string | null
+  chat_id: number
+  chat_type: string
+  chat_title: string | null
+  topic: number | null
+  sent_code: boolean
+}
+
+function telegramState(v: unknown): AdminTelegramState {
+  const o = objectValue(v)
+  if (o && typeof o.revision === "string" && objectValue(o.token) && Array.isArray(o.personas)) return o as AdminTelegramState
+  throw new EngineError(200, "réponse illisible")
+}
+
+async function sendTelegram(method: "PUT" | "DELETE" | "POST", path: string, payload?: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin/telegram${path}`, {
+      method, credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return body
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) : undefined
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+export async function getAdminTelegram(): Promise<AdminTelegramState> {
+  return telegramState(await readAdmin("/api/v1/admin/telegram"))
+}
+
+export async function writeAdminTelegram(revision: string, channel: AdminTelegramChannel): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("PUT", "", { revision, ...channel }))
+}
+
+export async function storeTelegramToken(token: string): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("PUT", "/token", { token }))
+}
+
+export async function removeTelegramToken(): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("DELETE", "/token"))
+}
+
+/** `getMe`: nothing is sent to anyone. */
+export async function testTelegram(): Promise<{ ok: boolean; bot?: string; reason?: TelegramProbeFailure }> {
+  const o = objectValue(await sendTelegram("POST", "/test"))
+  if (o && typeof o.ok === "boolean") return o as { ok: boolean; bot?: string; reason?: TelegramProbeFailure }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Who wrote to the bot; only while the channel is stopped. */
+export async function detectTelegram(code: string): Promise<{ ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }> {
+  const o = objectValue(await sendTelegram("POST", "/detect", { code }))
+  if (o && typeof o.ok === "boolean" && Array.isArray(o.candidates)) {
+    return o as { ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** The `config.json` settings each conversation reads when it starts. */
+export type ConversationValues = { review: string; compaction_writer: string; chunk_tokens: number }
+export type ConversationSettingsState = ConversationValues & {
+  revision: string
+  defaults: ConversationValues
+  chunk_tokens_min: number
+  set: string[]
+  problems: { path: string; message: string }[]
+  metacognition_assigned: boolean
+  applies: string
+}
+/** `null` removes the key: the setting returns to its default. */
+export type ConversationSettingsWrite = {
+  revision: string
+  review: string | null
+  compaction_writer: string | null
+  chunk_tokens: number | null
+  confirm_review: boolean
+}
+
+function conversationState(v: unknown): ConversationSettingsState {
+  const o = objectValue(v)
+  if (o && typeof o.revision === "string" && typeof o.review === "string" && typeof o.compaction_writer === "string"
+    && typeof o.chunk_tokens === "number" && typeof o.chunk_tokens_min === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
+    return o as unknown as ConversationSettingsState
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** One call of an administration route: the parsed body, or the problem as an `EngineError`. */
+async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string, payload?: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: method === "GET" ? { accept: "application/json" } : { "content-type": "application/json", "x-assistant-request": "1" },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return body
+  // `null`, not `undefined`: a gateway status without a problem body is a reply that was lost.
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) ?? null : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+export async function getConversationSettings(): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("GET", "/api/v1/admin/conversations"))
+}
+
+export async function writeConversationSettings(write: ConversationSettingsWrite): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("PUT", "/api/v1/admin/conversations", write))
+}
+
+/** The one answer that holds the webhook source's token. */
+export type WebhookCreated = { token: string; generation: number; workflow: string; path: string }
+
+/** Create the webhook source, or (with `generation`) replace its token for another new workflow. */
+export async function createWebhookSource(workflow: string, generation: number | null): Promise<WebhookCreated> {
+  const request = generation === null ? { workflow, replace: false } : { workflow, replace: true, generation }
+  const o = objectValue(await callAdmin("POST", "/api/v1/sources/webhook", request))
+  if (o && typeof o.token === "string" && typeof o.generation === "number" && typeof o.workflow === "string" && typeof o.path === "string") {
+    return o as unknown as WebhookCreated
+  }
+  // The source was written and its token is gone with this reply: the outcome is not a refusal.
+  const lost = new EngineError(201, "réponse illisible")
+  lost.unknown = true
+  throw lost
+}
+
+export type NotIncluded = { kind: string; path: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackups = {
+  directory: string
+  vault_key_file: string | null
+  vault_key_credential: string | null
+  not_included: NotIncluded[]
+  backups: AdminBackup[]
+  /** `null` while `assistant.json` cannot be read. */
+  automatic: AutomaticBackups | null
+}
+export type AutomaticBackupsWrite = { revision: string; enabled: boolean; at: string; keep: number }
+/** The nightly backups: their settings, `at` in the owner's zone, and what the last attempts came to. */
+export type AutomaticBackups = AutomaticBackupsWrite & {
+  running: boolean
+  next: string | null
+  last_success: string | null
+  last_failure: { at: string; reason: string; message: string } | null
+}
+
+export async function listBackups(): Promise<AdminBackups> {
+  const o = objectValue(await callAdmin("GET", "/api/v1/admin/backups"))
+  if (o && typeof o.directory === "string" && Array.isArray(o.backups) && Array.isArray(o.not_included)) return o as unknown as AdminBackups
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save when the nightly backups are written and how many are kept, at the revision read. */
+export async function writeAutomaticBackups({ revision, enabled, at, keep }: AutomaticBackupsWrite): Promise<void> {
+  await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep })
+}
+
+export async function createBackup(): Promise<void> {
+  await callAdmin("POST", "/api/v1/admin/backups")
+}
+
+export async function deleteBackup(name: string): Promise<void> {
+  await callAdmin("DELETE", `/api/v1/admin/backups/${encodeURIComponent(name)}`)
+}
+
+/** One paired browser; `name` is `null` when the service does not know it. */
+export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean }
+export type AdminDevices = { devices: AdminDevice[]; pending_links: { id: string; expires_in_seconds: number }[] }
+/** The one answer that holds a pairing link's code. */
+export type PairingLink = { id: string; code: string; expires_in_seconds: number }
+
+const DEVICES = "/api/v1/admin/devices"
+
+export async function listDevices(): Promise<AdminDevices> {
+  const o = objectValue(await callAdmin("GET", DEVICES))
+  if (o && Array.isArray(o.devices) && Array.isArray(o.pending_links)) return o as unknown as AdminDevices
+  throw new EngineError(200, "réponse illisible")
+}
+
+export async function createPairingLink(): Promise<PairingLink> {
+  const o = objectValue(await callAdmin("POST", `${DEVICES}/links`))
+  if (o && typeof o.id === "string" && typeof o.code === "string" && typeof o.expires_in_seconds === "number") return o as unknown as PairingLink
+  // The link exists and its code is gone with this reply: the outcome is not a refusal.
+  const lost = new EngineError(201, "réponse illisible")
+  lost.unknown = true
+  throw lost
+}
+
+export async function cancelPairingLink(id: string): Promise<void> {
+  await callAdmin("DELETE", `${DEVICES}/links/${encodeURIComponent(id)}`)
+}
+
+export async function disconnectDevice(id: string): Promise<void> {
+  await callAdmin("DELETE", `${DEVICES}/${encodeURIComponent(id)}`)
+}
+
+/** Disconnects every browser but this one and cancels every pending link; returns how many browsers. */
+export async function disconnectOtherDevices(): Promise<number> {
+  const o = objectValue(await callAdmin("POST", `${DEVICES}/disconnect-others`))
+  return typeof o?.disconnected === "number" ? o.disconnected : 0
 }

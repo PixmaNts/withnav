@@ -331,11 +331,14 @@ pub(crate) enum DelegationStart {
     Refused(CreateResult),
     /// The lock lease could not be taken; nothing was written.
     NotStarted,
+    /// The persona it is assigned to is paused; nothing was written.
+    PersonaPaused,
 }
 
 /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock from
 /// `now` for `lease_ms`, in `tx`: the dispatcher's transition, taken for one turn the host runs
-/// now. Returns the lock's generation, or `None` when the task is not a persona's task to do.
+/// now. Returns the lock's generation, or `None` when the task is not a persona's task to do, or
+/// its persona is paused.
 pub(in crate::store) fn start_locked(
     tx: &Transaction<'_>,
     task_id: &str,
@@ -368,7 +371,8 @@ fn start_from_locked(
     }
     let row: Option<(i64, i64)> = tx
         .query_row(
-            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'",
+            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'
+             AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=task.assignee_id AND p.state='paused')",
             params![task_id, state_name(from)],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -433,6 +437,41 @@ fn claim_owner_task_from(
         return Ok(None);
     }
     start_from_locked(tx, id, from, lock, now, lease_ms)
+}
+
+/// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
+/// aside.
+const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
+    AND t.required_rights='[]' AND t.assignee_kind='persona'
+    AND (t.creator_kind IN ('owner','persona')
+         OR (t.creator_kind='workflow'
+             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))";
+
+/// Blocks, for `reason`, the tasks to do that the automatic loop would start for `personas`, now
+/// or once their predecessors are done: the owner puts back to do those he still wants. Their
+/// titles, oldest first.
+pub(in crate::store) fn block_auto_tasks(
+    tx: &Transaction<'_>,
+    personas: &[String],
+    reason: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let personas = serde_json::json!(personas).to_string();
+    let tasks: Vec<(String, String)> = tx
+        .prepare(&format!(
+            "SELECT t.id, t.title FROM task t WHERE {STARTS_ALONE}
+               AND t.assignee_id IN (SELECT value FROM json_each(?1)) ORDER BY t.rowid"
+        ))?
+        .query_map([&personas], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut titles = Vec::with_capacity(tasks.len());
+    for (id, title) in tasks {
+        tx.execute(
+            "UPDATE task SET state='blocked', block_reason=?2, revision=revision+1 WHERE id=?1",
+            params![id, reason],
+        )?;
+        titles.push(title);
+    }
+    Ok(titles)
 }
 
 impl Store {
@@ -645,13 +684,9 @@ impl Store {
                 "WITH bounds(persona_id, concurrent_limit, per_hour_limit) AS (VALUES {bounds_values})
                  SELECT t.id, t.assignee_id FROM task t
                  JOIN bounds b ON b.persona_id=t.assignee_id
-                 WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
-                   AND t.required_rights='[]' AND t.assignee_kind='persona'
+                 WHERE {STARTS_ALONE}
                    AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
                                   WHERE d.task_id=t.id AND p.state<>'done')
-                   AND (t.creator_kind IN ('owner','persona')
-                        OR (t.creator_kind='workflow'
-                            AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
                    AND NOT EXISTS(SELECT 1 FROM persona p
                                   WHERE p.id=t.assignee_id AND p.state='paused')
                    AND (SELECT count(*) FROM task r
@@ -788,11 +823,20 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
+        let assignee = match &input.task.assignee {
+            Assignee::Persona(id) => Some(id.clone()),
+            _ => None,
+        };
         let checked = match check_task(input, false, false) {
             Ok(checked) => checked,
             Err(result) => return Ok(DelegationStart::Refused(result)),
         };
         self.write(move |tx| {
+            if let Some(assignee) = &assignee
+                && crate::store::persona::paused(tx, assignee)?
+            {
+                return Ok(DelegationStart::PersonaPaused);
+            }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if lease_ms <= 0 || session_id.is_empty() || now.checked_add(lease_ms).is_none() {
                 return Ok(DelegationStart::NotStarted);

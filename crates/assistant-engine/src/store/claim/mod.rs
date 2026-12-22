@@ -69,8 +69,11 @@ pub(crate) trait Limits: Send + Sync {
 // A queued run of a workflow with a pause control row is not started while the workflow is
 // paused, nor while its persona is paused or missing, whatever source started it: a paused
 // workflow keeps its new events as queued pinned runs, so this barrier is what keeps them from
-// starting. Without a row selection is unchanged. Claims already taken, their renewal and
-// expired-claim recovery are not affected.
+// starting. A paused persona keeps every queued run of its workflows the same way, row or not:
+// it goes on from where it stands at the resume, its allowance untouched since only a step's own
+// time is taken from it. A run asked to stop is claimed whatever holds its workflow, and ahead of
+// its turn: the claim only ends it, and nothing else would. Claims already taken, their renewal
+// and expired-claim recovery are not affected.
 const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
     (SELECT count(*) FROM run busy WHERE busy.workflow_id=r.workflow_id
      AND busy.id<>r.id AND busy.state='running'),
@@ -79,11 +82,11 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
      AND (prior.admission_sequence < r.admission_sequence OR
           (prior.admission_sequence = r.admission_sequence AND prior.id < r.id))),
     EXISTS(SELECT 1 FROM run waiting WHERE waiting.workflow_id=r.workflow_id AND waiting.state='waiting'),
-    e.source_id
+    e.source_id, r.cancel_requested<>0
     FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
     WHERE r.state='queued' AND r.claim_owner IS NULL
-    AND ((r.wait_reason='schedule' AND r.cancel_requested<>0) OR (w.state='enabled'
-    AND (r.wait_reason IS NOT 'schedule' OR NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state<>'enabled'))
+    AND (r.cancel_requested<>0 OR (w.state<>'invalid'
+    AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')
     AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
       WHERE c.workflow_id=r.workflow_id AND (c.paused=1 OR (w.persona_id IS NOT NULL AND
          NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))))
@@ -214,7 +217,8 @@ impl Store {
                 let waiting: bool = row.get(7)?;
                 let source: Option<String> = row.get(8)?;
                 if !limits.claims_source(source.as_deref()) { continue; }
-                let eligible = if mode == "queued" { active == 0 && !prior && !waiting } else {
+                let stopping: bool = row.get(9)?;
+                let eligible = if stopping { true } else if mode == "queued" { active == 0 && !prior && !waiting } else {
                     let Some(limit) = limits.parallel_limit(&workflow) else { tracing::error!(workflow_id=%workflow, "parallel limit unavailable; skipping run"); continue; };
                     active < i64::from(limit)
                 };
@@ -233,6 +237,25 @@ impl Store {
                 return Ok(Ok(Some(ClaimedRun { token, expires_at: expiry, remaining_ms: remaining })));
             }
             if exhausted { Ok(Err(RunError::GenerationExhausted)) } else { Ok(Ok(None)) }
+        }).await.map_err(map_store_error)?
+    }
+
+    /// Put a claimed run back in the queue between two steps, its position and allowance kept,
+    /// because its persona was paused. False when the claim no longer holds.
+    pub(crate) async fn release_claim(
+        &self,
+        token: ClaimToken,
+        clock: Arc<dyn Clock>,
+    ) -> Result<bool, RunError> {
+        let generation = token.stored_generation()?;
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            Ok(Ok(tx.execute(
+                "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL
+                 WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4
+                   AND NOT EXISTS(SELECT 1 FROM effect e WHERE e.run_id=run.id AND e.state='dispatching')",
+                params![token.run_id(), token.owner(), generation, now],
+            )? == 1))
         }).await.map_err(map_store_error)?
     }
 

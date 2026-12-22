@@ -1,5 +1,5 @@
 //! PROTOTYPE mail reading for `assistant-poc`: several Thunderbird (account, folder) sources read
-//! through the existing assistant's read-only [`ThunderbirdSource`], merged into one list with one
+//! through the read-only [`ThunderbirdSource`], merged into one list with one
 //! entry per message.
 //!
 //! Every source goes through `ThunderbirdSource::recent_read_only`, which only ever calls
@@ -7,9 +7,12 @@
 //! again through `ThunderbirdSource::message_read_only` (`listAccounts`, `listFolders`,
 //! `getMessage`); this crate dispatches no MCP tool of its own.
 
+pub mod mail;
+pub mod mailbox;
+
 use std::collections::HashSet;
 
-use assistant::mail::{LocatedMail, Mail, MailError, ThunderbirdConfig, ThunderbirdSource};
+use mail::{LocatedMail, Mail, MailError, ThunderbirdConfig, ThunderbirdSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;

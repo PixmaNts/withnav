@@ -58,6 +58,12 @@ pub async fn serve(
     let quiet =
         crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
+    // assistant.json is what the owner chose; engine.db follows it before anything reads a day.
+    let (zone, _) =
+        crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    engine.set_owner_zone(zone).await?;
+    // Before anything that acts: a home just restored does nothing its source may have done since.
+    crate::restored::settle(&dirs, &engine).await?;
     // engine.db is this process's alone, and a delegation lives only inside the tool call of
     // the host that ran it: one still running now was cut off when a previous server stopped.
     // It is failed with that reason, never run again. Before the personas start, so no
@@ -79,6 +85,11 @@ pub async fn serve(
         crate::personas::Roster::builtin(),
         Default::default(),
     ))?;
+    // The personas the owner deleted since the last start: their databases are open in no service
+    // now, so what they hold is erased before any other persona is served.
+    for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
+        eprintln!("personas: {line}");
+    }
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and
@@ -102,27 +113,31 @@ pub async fn serve(
     // The engine is given to it only to read failures from, when the file turns notifications on.
     // A channel that names a secret refuses only its own start (for example a locked vault);
     // the host keeps serving so the owner can diagnose it from the screen and health.
-    let telegram_token = crate::credentials::credential_or_env(
-        crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL,
-        crate::telegram::TOKEN_ENV,
-    );
-    let telegram = match telegram_token {
-        Ok(token) => match personas.telegram(token, std::env::var_os(crate::telegram::API_ENV)) {
-            Ok(channel) => channel.map(|channel| channel.with_engine(engine.clone())),
-            Err(error) => {
-                eprintln!("Telegram: not started: {error}");
-                None
-            }
-        },
+    let outer = crate::telegram::outer_token();
+    let api = std::env::var_os(crate::telegram::API_ENV);
+    let started = match &outer {
+        Ok(token) => personas.telegram(token.as_ref().map(|(_, token)| token.clone()), api.clone()),
+        Err(error) => Err(error.clone()),
+    };
+    let (telegram, start_problem) = match started {
+        Ok(channel) => (
+            channel.map(|channel| channel.with_engine(engine.clone())),
+            None,
+        ),
         Err(error) => {
             eprintln!("Telegram: not started: {error}");
-            None
+            (None, Some(error))
         }
     };
-    // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
-    // now, its first poll once the listener is bound.
-    let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)
-        .map_err(anyhow::Error::msg)?;
+    // What Administration shows and compares with to say whether a restart is needed.
+    let telegram_runtime =
+        crate::telegram::TelegramRuntime::new(&dirs.config_dir, outer, api, telegram.is_some())
+            .with_start_problem(start_problem);
+    // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
+    // who upgrades is told why that mail stopped arriving.
+    if dirs.config_dir.join("mail-intake.json").exists() {
+        eprintln!("config/mail-intake.json is ignored; mail now goes through workflows");
+    }
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
@@ -140,14 +155,12 @@ pub async fn serve(
     if updates.channel() == &crate::update::check::Channel::Enabled {
         updates.recover_interrupted();
     }
-    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+    let state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
+        .with_telegram(telegram_runtime)
         .with_updates(updates.clone());
-    if let Some(intake) = &intake {
-        state = state.with_mail_intake(intake.info());
-    }
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
@@ -169,6 +182,17 @@ pub async fn serve(
             }
         }
     });
+    let stop_drain = startup_drain.abort_handle();
+    // Erases the detail of runs finished longer ago than the owner keeps it, once the runs a
+    // previous server left were recovered, then once a day and when the setting is saved.
+    let retention = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            let _ = startup_drain.await;
+            engine.run_retention().await;
+        }
+    });
+    let stop_retention = retention.abort_handle();
     // The clock's workflows, each woken once at its approved instant, caught up from engine.db
     // after a stop; its own task, so a slow run never delays a reminder or a mission.
     let clock = tokio::spawn(engine.clone().run_clock());
@@ -192,17 +216,25 @@ pub async fn serve(
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
+    // The nightly backup, written off the runtime when one is due.
+    let automatic_backups = state.automatic_backups();
+    let backups = automatic_backups
+        .clone()
+        .map(|backups| tokio::spawn(backups.run()));
     // Once a day, only when this host may update itself; a failed check is logged, never fatal.
     let update_check = tokio::spawn(updates.run_daily());
-    let intake = intake.map(|intake| {
-        eprintln!("mail intake: polling the configured folder (read only)");
-        tokio::spawn(intake.run())
-    });
     let telegram = telegram.map(|channel| {
+        let channel = channel.with_backups(automatic_backups);
         eprintln!("Telegram: {}", channel.summary());
-        tokio::spawn(channel.run())
+        // Held as long as the channel runs, for health in this or another process.
+        let mark = crate::health::mark_telegram_running(&dirs.data_dir)
+            .inspect_err(|error| tracing::warn!(%error, "the Telegram channel is not marked"))
+            .ok();
+        tokio::spawn(async move {
+            let _mark = mark;
+            channel.run().await;
+        })
     });
-    let stop_drain = startup_drain.abort_handle();
     let stop_clock = clock.abort_handle();
     let stop_cron = cron.abort_handle();
     let stop_source_schedule = source_schedule.abort_handle();
@@ -225,6 +257,7 @@ pub async fn serve(
         shutdown().await;
         // Before the personas close: a drain still running would otherwise find their tools
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
+        stop_retention.abort();
         stop_drain.abort();
         stop_clock.abort();
         stop_cron.abort();
@@ -242,11 +275,11 @@ pub async fn serve(
     timers.abort();
     missions.abort();
     update_check.abort();
+    if let Some(backups) = backups {
+        backups.abort();
+    }
     if let Some(telegram) = telegram {
         telegram.abort();
-    }
-    if let Some(intake) = intake {
-        intake.abort();
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
 import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlayIcon, PlusIcon, QuotesIcon, StopIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -13,12 +14,11 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
-import { EngineError, canStopTask, createTask, editTask, editable, getTask, stopTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
-import { listPersonas } from "./conversation-client"
+import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
-import { nameOf } from "./persona"
+import { nameOf, usePersonaIds } from "./persona-names"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskStopDialog } from "./task-stop"
 import { TaskWaitDialog } from "./task-wait"
@@ -57,19 +57,6 @@ function backTarget(): { href: string; label: string } {
   if (from.startsWith("#conversation")) return { href: from, label: "la conversation" }
   if (from.startsWith("#personas")) return { href: from, label: "Personas" }
   return { href: "#taches", label: "Travail" }
-}
-
-/** The personas a task can be given to, read once per page. */
-let rosterRead: Promise<string[]> | null = null
-function usePersonaIds(onSignedOut: () => void): string[] {
-  const [ids, setIds] = useState<string[]>([])
-  useEffect(() => {
-    rosterRead ??= listPersonas(onSignedOut).then((l) => l.map((p) => p.id), () => { rosterRead = null; return [] })
-    let live = true
-    void rosterRead.then((l) => { if (live) setIds(l) })
-    return () => { live = false }
-  }, [onSignedOut])
-  return ids
 }
 
 /** Travail: the task board, as columns or as a list with tabs and filters (`#taches`), or one task's detail (`#taches/<id>`). */
@@ -119,7 +106,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           {viewButton("board", "Tableau", <KanbanIcon aria-hidden className="size-4" />)}
           {viewButton("list", "Liste", <ListBulletsIcon aria-hidden className="size-4" />)}
         </div>
-        <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</time></span>
+        <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</time></span>
         <button type="button" data-action="work-timers" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
           className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
           <AlarmIcon aria-hidden className="size-4" />Rappels et missions
@@ -409,6 +396,8 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   )
   const task = detail.task
   const can = editable(task)
+  // The host edits ordinary tasks only, but the owner may close an incident addressed to him.
+  const closable = task.kind === "incident" && task.assignee.kind === "owner" && finishable(task)
   const held = manualWait(task)
   const pairs = waitingPairs(task)
   const unavailable = busy || !!notice?.stale
@@ -418,13 +407,13 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const patch = patchOf(task, edits)
   const dirty = Object.keys(patch).length > 0
 
-  const write = async (body: TaskPatch, done: (t: EngineTaskDetail) => string): Promise<EngineTaskDetail | null> => {
+  const write = async (body: TaskPatch, done: (t: EngineTaskDetail) => string, send = () => editTask(task, body)): Promise<EngineTaskDetail | null> => {
     if (inFlight.current || notice?.stale) return null
     inFlight.current = true
     setBusy(true)
     setErrors({})
     try {
-      const saved = await editTask(task, body)
+      const saved = await send()
       setDetail({ status: "ready", task: saved })
       setNotice({ tone: "ok", text: done(saved) })
       reread()
@@ -444,6 +433,15 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     if (ok) { setEdits({}); setEditing(false) }
   }
   const move = (state: "todo" | "done" | "cancelled") => write({ state }, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`)
+  const finishIncident = () => write({}, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`, async () => {
+    await finishTask(task).catch((e: unknown) => {
+      // No answer at all: the host may have closed it.
+      if (e instanceof EngineError && e.status === null) e.unknown = true
+      throw e
+    })
+    // Closed: a reading that fails now must not say otherwise.
+    return (await getTask(task.id).catch(() => null)) ?? { ...task, state: "done", revision: task.revision + 1 }
+  })
   const reload = async () => {
     if (inFlight.current) return
     inFlight.current = true
@@ -588,6 +586,10 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
                 {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
                 {can && !editing && <Button variant="ghost" className="ml-auto" disabled={unavailable} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}
+              </div>
+            ) : closable ? (
+              <div className="flex flex-wrap gap-2 border-t pt-3">
+                <Button disabled={unavailable} data-action="task-finish" onClick={() => void finishIncident()}><CheckIcon aria-hidden />Terminer</Button>
               </div>
             ) : stopReady ? (
               <div className="flex flex-wrap gap-2 border-t pt-3">

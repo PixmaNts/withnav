@@ -12,20 +12,26 @@ import { AdminSkeleton, Banner, ReadError, SaveBar, Toaster, useToast } from "./
 import { ModelsScreen } from "./admin/models"
 import { ReceiptBanner, ReplaceDialog, replacementRefusal, usagesOf, type Receipt } from "./admin/replace"
 import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/providers"
+import { RightsScreen } from "./admin/rights"
 import { RolesScreen } from "./admin/roles"
+import type { DecisionUse } from "./admin/decisions"
 import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
+import { McpScreen } from "./admin/mcp"
+import { DevicesScreen } from "./admin/devices"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
   aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
-  type Screen,
+  type Screen as ModelScreen,
 } from "./admin/shared"
+
+type Screen = ModelScreen | "mcp"
 
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Six screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Réglages, Mises à jour.
+ * Nine screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Appareils, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -34,17 +40,25 @@ import {
 
 type Load = { status: "loading" } | { status: "ready"; state: AdminState } | { status: "error"; error: string }
 
-const NAV: { id: Screen; label: string }[] = [
+/** The screens of the sub-navigation: the settings documents' screens, and the rights and the devices, which read their own. */
+type Tab = Screen | "rights" | "devices"
+
+const NAV: { id: Tab; label: string }[] = [
   { id: "providers", label: "Fournisseurs" },
   { id: "models", label: "Modèles" },
   { id: "roles", label: "Rôles" },
   { id: "secrets", label: "Secrets" },
+  { id: "rights", label: "Droits" },
+  { id: "mcp", label: "Serveurs MCP" },
+  { id: "devices", label: "Appareils" },
   { id: "settings", label: "Réglages" },
   { id: "updates", label: "Mises à jour" },
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Screen>> = { "mises-a-jour": "updates" }
+const SCREEN_OF_ARG: Partial<Record<string, Tab>> = {
+  fournisseurs: "providers", modeles: "models", roles: "roles", secrets: "secrets", droits: "rights", "serveurs-mcp": "mcp", appareils: "devices", "mises-a-jour": "updates",
+}
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
@@ -55,10 +69,10 @@ type Doc = "catalogue" | "assignments"
 export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const { toast, notify } = useToast()
-  const [screen, setScreen] = useState<Screen>("providers")
+  const [screen, setScreen] = useState<Tab>("providers")
   // Secrets and Réglages read their own documents: they are mounted on first visit and then kept, so a half-typed
   // setting survives a look at another screen.
-  const [visited, setVisited] = useState<ReadonlySet<Screen>>(new Set<Screen>(["providers"]))
+  const [visited, setVisited] = useState<ReadonlySet<Tab>>(new Set<Tab>(["providers"]))
   const [providers, setProviders] = useState<ProviderDraft[]>([])
   const [models, setModels] = useState<ModelDraft[]>([])
   const [agents, setAgents] = useState<AdminAssignment[]>([])
@@ -157,16 +171,20 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       || defaultAgent !== state.default_agent || workflowDecision !== (state.workflow_decision ?? "")),
   [state, agents, layers, defaultAgent, workflowDecision])
 
-  const go = useCallback((next: Screen) => {
+  const go = useCallback((next: Tab) => {
     setScreen(next)
     setVisited((current) => (current.has(next) ? current : new Set([...current, next])))
   }, [])
   const arg = useHashArg()
   useEffect(() => {
-    const target = SCREEN_OF_ARG[arg]
+    // `#administration/reglages/<part>` opens Réglages on that part.
+    const target = arg === "reglages" || arg.startsWith("reglages/") ? "settings" : SCREEN_OF_ARG[arg]
     if (target) go(target)
   }, [arg, go])
   const update = useUpdateOffer(onSignedOut)
+  // On a phone the sub-navigation scrolls sideways: a screen opened by its address still shows its own entry.
+  const current = useRef<HTMLButtonElement>(null)
+  useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) }, [screen, load.status])
 
   // The toast's « Annuler » outlives the render that created it: it reads the latest flags, never the ones it closed over.
   const latest = useRef({ busy, assignmentsDirty })
@@ -346,6 +364,59 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     }
   }
 
+  /**
+   * Declare a decision model and assign it from Rôles: the catalogue first, then the assignment, each through its own
+   * route. The first write can succeed and the second fail, so the message says which of the two is stored.
+   */
+  const declareDecision = async (use: DecisionUse, provider: string, model: string) => {
+    if (!state || busy) return
+    if (conflict) {
+      notify({ tone: "bad", text: conflictRefusal })
+      return
+    }
+    if (catalogueDirty || assignmentsDirty) return
+    const alias = aliasFor(provider, model)
+    const what = use === "instinct" ? "la couche Décision" : "la décision des workflows"
+    const saved = state.models.map(modelDraftOf)
+    const at = saved.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
+    const declared = at >= 0 && saved[at].api === "systemone" && saved[at].enabled !== false
+    let current = state
+    let written = false
+    setBusy(true)
+    notify(null)
+    try {
+      if (!declared) {
+        const entry: ModelDraft = { ...(at >= 0 ? saved[at] : { provider, model }), api: "systemone", enabled: true }
+        const models = at >= 0 ? saved.map((other, index) => (index === at ? entry : other)) : [...saved, entry]
+        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), models), false, importConfirmed)
+        written = true
+        adopt(current, "catalogue")
+      }
+      const layers = use === "instinct" ? [...current.layers.filter((layer) => layer.role !== "instinct"), { role: "instinct", model: alias }] : current.layers
+      const workflow = use === "workflow" ? alias : current.workflow_decision ?? ""
+      adopt(await writeAssignments(current.revision, assignmentsOf(current.agents, layers, current.default_agent, workflow)), "assignments")
+      notify({ tone: "ok", text: `Enregistré : ${alias} ${written ? "est déclaré et affecté" : "est affecté"} à ${what}.` })
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) {
+        onSignedOut()
+        return
+      }
+      const unknown = error instanceof EngineError && error.unknown
+      if (unknown || (error instanceof EngineError && error.status === 409 && error.code === "settings_changed")) await read("none")
+      if (!written) notify({ tone: "bad", text: explain(error).text })
+      else {
+        notify({
+          tone: "bad",
+          text: `Enregistré : ${alias} est déclaré comme modèle de décision. ` + (unknown
+            ? `Réponse perdue pour son affectation à ${what} : vérifiez le choix ci-dessus avant de réessayer.`
+            : `Non enregistré : son affectation à ${what} (${describe(error)}). Choisissez-le dans la liste puis « Enregistrer les rôles ».`),
+        })
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const recordTest = useCallback((id: string, result: AdminConnectionTest) => setTests((current) => ({ ...current, [id]: { result, at: Date.now() } })), [])
   const runTest = useCallback(async (id: string) => {
     setTesting((current) => ({ ...current, [id]: true }))
@@ -377,15 +448,15 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
     + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
   const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
-  const badges: Partial<Record<Screen, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
+  const badges: Partial<Record<Tab, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
     models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
     roles: unusable > 0 ? { count: unusable, tone: "bad", what: "modèle indisponible" } : undefined,
     updates: update.version ? { count: 1, tone: "acc", what: "version disponible" } : undefined,
   }
-  const edited: Partial<Record<Screen, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
+  const edited: Partial<Record<Tab, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
 
-  const panel = (id: Screen, content: ReactNode) => (visited.has(id) ? <div key={id} hidden={screen !== id} data-admin-panel={id}>{content}</div> : null)
+  const panel = (id: Tab, content: ReactNode) => (visited.has(id) ? <div key={id} hidden={screen !== id} data-admin-panel={id}>{content}</div> : null)
 
   return (
     <div className="@container mx-auto w-full min-w-0 max-w-7xl [overflow-wrap:anywhere]" data-screen="admin">
@@ -395,13 +466,20 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           <ul className="m-0 flex list-none gap-1 overflow-x-auto p-0 pb-1 @3xl:flex-col @3xl:overflow-visible @3xl:pb-0">
             {NAV.map(({ id, label }) => {
               const badge = badges[id]
-              const current = screen === id
+              const here = screen === id
               return (
                 <li key={id} className="shrink-0">
-                  <button type="button" aria-current={current ? "page" : undefined} data-admin-nav={id} onClick={() => go(id)}
+                  <button type="button" ref={here ? current : undefined} aria-current={here ? "page" : undefined} data-admin-nav={id} onClick={() => {
+                    go(id)
+                    // Leaving a part's address behind, so that the same link opens it again.
+                    if (id !== "settings" && arg.startsWith("reglages/")) {
+                      history.replaceState(null, "", "#administration")
+                      window.dispatchEvent(new HashChangeEvent("hashchange"))
+                    }
+                  }}
                     title={badge ? `${badge.count} ${badge.what}` : undefined}
                     className={cn("flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md border-0 px-2.5 py-1.5 text-left text-foreground hover:bg-foreground/6 pointer-coarse:min-h-11",
-                      current ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
+                      here ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
                     <span className="min-w-0 flex-1 whitespace-nowrap">{label}</span>
                     {badge && (
                       <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : badge.tone === "acc" ? "bg-primary text-primary-foreground" : "bg-warn/18 text-warn")}>{badge.count}</span>
@@ -477,9 +555,20 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             <RolesScreen
               state={state} agents={agents} layers={layers} defaultAgent={defaultAgent} workflowDecision={workflowDecision}
               replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent} replaceWorkflowDecision={editWorkflowDecision}
+              goModels={() => go("models")}
+              busy={busy} onReplace={setReplacing} goRoles={() => go("roles")} onSignedOut={onSignedOut}
+              declareDecision={(use, provider, model) => void declareDecision(use, provider, model)}
+              declareBlocked={catalogueDirty
+                ? "Des modifications non enregistrées dans Fournisseurs ou Modèles : enregistrez-les ou annulez-les d’abord."
+                : assignmentsDirty ? "Des modifications non enregistrées dans Rôles : enregistrez-les ou annulez-les d’abord." : null}
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
+          {/* Read again at each visit: a card answered meanwhile may have saved a rule. */}
+          {screen === "rights" && <RightsScreen onSignedOut={onSignedOut} notify={notify} />}
+          {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
+          {/* Mounted only while shown: leaving the screen forgets the link it displays. */}
+          {screen === "devices" && <DevicesScreen onSignedOut={onSignedOut} />}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 

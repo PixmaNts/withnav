@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 assistant-api = { path = "../assistant-api" }
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde_json_canonicalizer = "0.3"

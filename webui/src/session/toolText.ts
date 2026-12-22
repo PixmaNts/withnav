@@ -1,4 +1,5 @@
 import type { ToolCall } from "./reducer";
+import { NAV_WORDS, type ChatWords } from "./words";
 
 /** What a tool row says: the verb, what it touched, and a short result count. */
 export interface ToolLine {
@@ -9,9 +10,8 @@ export interface ToolLine {
 
 const s = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 const n = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-export function toolLine(call: ToolCall): ToolLine {
+export function toolLine(call: ToolCall, words: ChatWords["tools"] = NAV_WORDS.tools): ToolLine {
   const a = call.args && typeof call.args === "object" ? call.args : {};
   const m = call.metadata && typeof call.metadata === "object" ? call.metadata : {};
   let target = "";
@@ -21,18 +21,18 @@ export function toolLine(call: ToolCall): ToolLine {
     case "write":
     case "edit":
       target = s(a.path) ?? "";
-      if (call.name === "read" && call.output && call.status === "ok") meta = plural(call.output.split("\n").length, "line");
+      if (call.name === "read" && call.output && call.status === "ok") meta = words.lines(call.output.split("\n").length);
       break;
     case "grep":
       target = s(a.pattern) ? `"${a.pattern}"` : "";
       if (call.output !== undefined && call.status === "ok") {
         const lines = call.output.split("\n").filter((line) => line && !line.startsWith("["));
-        meta = plural(lines.length, "match", "matches");
+        meta = words.matches(lines.length);
       }
       break;
     case "glob":
       target = s(a.pattern) ?? "";
-      if (n(m.total_matches) !== undefined) meta = plural(m.total_matches, "file");
+      if (n(m.total_matches) !== undefined) meta = words.files(m.total_matches);
       break;
     case "bash":
       target = (s(a.command) ?? "").replace(/\s+/g, " ").trim();
@@ -52,16 +52,16 @@ export function toolLine(call: ToolCall): ToolLine {
       target = typeof first === "string" ? first : "";
     }
   }
-  if (call.status === "running") meta = "running";
-  else if (call.status === "denied") meta = "denied";
-  else if (call.status === "interrupted") meta = "interrupted";
-  else if (call.status === "error" && !meta) meta = "failed";
+  if (call.status === "running") meta = words.running;
+  else if (call.status === "denied") meta = words.denied;
+  else if (call.status === "interrupted") meta = words.interrupted;
+  else if (call.status === "error" && !meta) meta = words.failed;
   const gate = m.permission_gate;
   if (gate && typeof gate === "object" && gate.policy_version === 1) {
     const source = gate.source;
-    const approval = source === "instinct" ? "auto · instinct"
-      : source === "metacognition" ? "auto · metacognition"
-      : source === "captain" || source === "driver" ? "approved · Captain" : "";
+    const approval = source === "instinct" ? words.instinct
+      : source === "metacognition" ? words.metacognition
+      : source === "captain" || source === "driver" ? words.captain : "";
     if (approval) meta = meta ? `${meta} · ${approval}` : approval;
   }
   return { verb: call.name, target: target.length > 160 ? `${target.slice(0, 157)}…` : target, meta };

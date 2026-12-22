@@ -438,7 +438,8 @@ impl Engine {
     /// it under `session_id`'s lock for `lease`, in one store transaction.
     ///
     /// # Errors
-    /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses; nothing written.
+    /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses, or an assignee the
+    /// owner paused; nothing written.
     pub async fn start_delegated_task(
         &self,
         creator: &str,
@@ -476,6 +477,12 @@ impl Engine {
                     return Err(EngineError::Store(format!(
                         "the task store refused a checked task: {result:?}"
                     )));
+                }
+                DelegationStart::PersonaPaused => {
+                    return Err(EngineError::Invalid(vec![super::tasks::invalid(
+                        "assignee",
+                        "this persona is paused by the owner: nothing starts for it until it is resumed",
+                    )]));
                 }
                 DelegationStart::NotStarted => {
                     return Err(EngineError::Store(

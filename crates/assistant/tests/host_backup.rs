@@ -472,3 +472,103 @@ fn backup_carries_the_vault_ciphertext_and_never_the_key() {
         "the key file was copied into the backup"
     );
 }
+
+// Given a persona working folder the owner pointed elsewhere, and a link inside a copied folder
+// When a backup is written and restored from the command line
+// Then neither is copied, and both are named before and after writing, in the manifest and by
+//   the restore
+#[cfg(unix)]
+#[test]
+fn what_a_backup_leaves_out_is_named_by_backup_manifest_and_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let project = root.path().join("project");
+    write_file(&project.join("code.rs"), b"fn main() {}", 0o600);
+    write_file(
+        &home.join("config/personas/ops.md"),
+        format!(
+            "---\ndescription: Ops\nroot: {}\n---\nPlan.\n",
+            project.display()
+        )
+        .as_bytes(),
+        0o600,
+    );
+    write_file(&home.join("personas/budget/kept.txt"), b"kept", 0o600);
+    let link = home.join("personas/budget/elsewhere");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let target = root.path().join("backup");
+    let output = backup(&home, &target);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8(output.stdout).unwrap();
+    for left_out in [&project, &link] {
+        let line = format!("Non inclus : {}", left_out.display());
+        assert_eq!(printed.matches(&line).count(), 2, "{printed}");
+    }
+    assert!(printed.find("Non inclus : ").unwrap() < printed.find("backup: ").unwrap());
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["not_included"],
+        json!([
+            {"kind": "persona_root", "path": project},
+            {"kind": "link", "path": link},
+        ])
+    );
+    assert!(!target.join("personas/budget/elsewhere").exists());
+    let restored = assistant(&root.path().join("restored"))
+        .arg("restore")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let printed = String::from_utf8(restored.stdout).unwrap();
+    for left_out in [&project, &link] {
+        assert!(
+            printed.contains(&format!("Non inclus : {}", left_out.display())),
+            "{printed}"
+        );
+    }
+}
+
+// Given a disk that refuses further bytes part way through a copy
+// When a backup is written
+// Then the command fails and leaves no partial backup
+#[cfg(unix)]
+#[test]
+fn a_copy_that_runs_out_of_room_leaves_no_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    write_file(
+        &home.join("data/big.bin"),
+        &vec![7_u8; 8 * 1024 * 1024],
+        0o600,
+    );
+    let target = root.path().join("backup");
+    // A file size limit with its signal ignored makes the write fail as on a full disk.
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"trap "" XFSZ; ulimit -f 1024; exec "$0" --home "$1" backup "$2""#)
+        .arg(BIN)
+        .arg(&home)
+        .arg(&target)
+        .env_remove(assistant::vault::KEY_FILE_ENV)
+        .env_remove(assistant::vault::CREDENTIALS_ENV)
+        .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("big.bin"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!target.exists());
+}

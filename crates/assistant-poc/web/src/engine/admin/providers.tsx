@@ -11,7 +11,8 @@ import {
   clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection,
   type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminProvider, type AdminState, type ModelDraft, type ProviderDraft,
 } from "../admin-api"
-import { EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
+import { HeadersEditor } from "./headers"
+import { FoldSummary, EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
 import { CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
@@ -91,7 +92,9 @@ export function ProvidersScreen(props: ProvidersProps) {
   }
   const add = (draft: ProviderDraft) => {
     setPicker(null)
-    props.onAdd(draft)
+    // A connection added here starts with no header. Saying so keeps one removed and added again under the
+    // same identifier from getting its old headers back, unseen.
+    props.onAdd({ ...draft, headers: {} })
   }
   return (
     <div className="flex flex-col gap-4" data-screen-panel="providers">
@@ -390,25 +393,33 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
         <Callout tone="warn" title="Une clé utilisable serait envoyée ailleurs">
           <p className="m-0">
             {saved
-              ? "Cette connexion a une clé utilisable (enregistrée ou dans sa variable d’environnement) et son adresse ou sa variable change : la clé servirait la nouvelle configuration."
+              ? "Cette connexion a une clé utilisable (enregistrée ou dans sa variable d’environnement) ou un en-tête enregistré, et son adresse ou sa variable change : ils serviraient la nouvelle configuration."
               : "Cette nouvelle connexion nomme une variable d’environnement : si elle est définie, sa clé serait envoyée à cette adresse."}{" "}
             L’enregistrement sera refusé tant que vous ne consentez pas explicitement à ce changement.
           </p>
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" data-confirm-redirect checked={redirectConfirmed}
               onChange={(event) => confirmRedirect(event.target.checked)} />
-            Je consens à ce que cette clé serve cette connexion telle que modifiée.
+            Je consens à ce que cette clé et ces en-têtes servent cette connexion telle que modifiée.
           </label>
         </Callout>
       )}
-      {saved && saved.header_names.length > 0 && (
-        <p className="m-0 text-meta text-muted-foreground" data-header-names>
-          En-têtes supplémentaires de cette connexion : {saved.header_names.join(", ")}. Leurs valeurs ne sont
-          jamais affichées ; un enregistrement les conserve.
+      <HeadersEditor id={`provider-header-${index}`} provider={provider} renamed={!saved} update={update} />
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-11">
+          <input type="checkbox" checked={provider.proxy === true || provider.catalog_format === "omniroute"}
+            disabled={provider.catalog_format === "omniroute"} aria-describedby={`provider-proxy-help-${index}`}
+            onChange={(event) => update({ proxy: event.target.checked ? true : undefined })} />
+          Cette connexion est un proxy
+        </label>
+        <p id={`provider-proxy-help-${index}`} className="m-0 text-meta text-muted-foreground">
+          {provider.catalog_format === "omniroute"
+            ? "Un catalogue OmniRoute est toujours un proxy. Changez le format sous « Avancé » pour modifier ce choix."
+            : "Ses identifiants sont des alias : aucune capacité n’est devinée pour ses modèles."}
         </p>
-      )}
+      </div>
       <details className="border-t pt-3" data-section="provider-advanced" open={envError ? true : undefined}>
-        <summary className="inline-flex min-h-7 items-center gap-1 text-sm font-medium pointer-coarse:min-h-11">Avancé</summary>
+        <FoldSummary>Avancé</FoldSummary>
         <div className="flex flex-wrap items-start gap-2.5 pt-3">
           <Field className="min-w-40 flex-1">
             <FieldLabel htmlFor={`provider-env-${index}`}>Variable de repli</FieldLabel>

@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
@@ -26,6 +26,8 @@ pub struct RestoreReport {
     pub files: usize,
     pub rewritten_rules: usize,
     pub unchanged_project_rules: usize,
+    /// The workflow runs the backup holds unfinished, which the first start stops.
+    pub unfinished_runs: u64,
 }
 
 struct VerifiedFile {
@@ -69,7 +71,11 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     let files = verify_files(backup_dir, &manifest)?;
     let count = files.len();
     ensure_home(home, home_existed)?;
-    let rules = write_files(home, files).and_then(|()| rewrite_project_rules(home, &manifest));
+    // Marked first: a home that holds restored data is never without its mark.
+    let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
+        .and_then(|()| write_files(home, files))
+        .and_then(|()| move_conversations(home, &manifest))
+        .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
         Ok(rules) => rules,
         Err(error) => {
@@ -86,7 +92,26 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         files: count,
         rewritten_rules,
         unchanged_project_rules,
+        unfinished_runs: unfinished_runs(home),
     })
+}
+
+/// The unfinished runs of the restored home; 0 without an engine database or its run table.
+fn unfinished_runs(home: &Path) -> u64 {
+    Connection::open_with_flags(
+        home.join("data/engine.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .and_then(|connection| {
+        connection.query_row(
+            "SELECT count(*) FROM run WHERE state IN ('held','queued','running','waiting')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+    })
+    .ok()
+    .and_then(|count| u64::try_from(count).ok())
+    .unwrap_or(0)
 }
 
 /// Rewrites every `scope='project'` rule under the recorded source persona roots or source home
@@ -143,6 +168,54 @@ fn rewrite_project_rules(home: &Path, manifest: &Manifest) -> anyhow::Result<(us
     }
     transaction.commit()?;
     Ok((rewritten, unchanged))
+}
+
+/// Attaches the restored conversations to their persona's folder in the new home. A conversation
+/// is listed by the folder it was held in, so one left on the old path would be kept but never
+/// shown. What is outside the recorded paths is left as it is, and so is the history itself.
+fn move_conversations(home: &Path, manifest: &Manifest) -> anyhow::Result<()> {
+    let folder = home.join("data").join("personas");
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let source_home = manifest.source_home.as_deref().map(Path::new);
+    let persona_roots = manifest.persona_roots.as_deref().map(Path::new);
+    for entry in fs::read_dir(&folder)? {
+        let path = entry?.path();
+        if !path.is_file() || path.extension().is_none_or(|extension| extension != "db") {
+            continue;
+        }
+        let mut connection = Connection::open(&path)
+            .with_context(|| format!("open conversation database {}", path.display()))?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, column) in [("sessions", "workspace"), ("hidden_workspaces", "path")] {
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                continue;
+            }
+            let recorded: Vec<String> = transaction
+                .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for old in recorded {
+                let mapped = map_project_path(&old, source_home, persona_roots, &new_home);
+                let Some(new) = mapped.as_deref().and_then(Path::to_str) else {
+                    continue;
+                };
+                transaction.execute(
+                    &format!("UPDATE {table} SET {column}=?1 WHERE {column}=?2"),
+                    params![new, old],
+                )?;
+            }
+        }
+        transaction.commit()?;
+    }
+    Ok(())
 }
 
 fn map_project_path(
@@ -298,6 +371,10 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
         } else {
             backup_mode(&backup_path)?
         };
+        // Another home's mark, left there by a release that copied it.
+        if entry.path == crate::restored::MARK_IN_BACKUP {
+            continue;
+        }
         verified.push(VerifiedFile {
             relative: entry.path.clone(),
             relative_path,

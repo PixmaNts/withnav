@@ -297,13 +297,42 @@ fn invalid_fields_are_refused_without_a_row() {
 }
 
 // Given an instant
-// Then today's local date in Paris is given with its weekday
+// Then today's local date in the owner's zone is given with its weekday
 #[test]
-fn today_is_the_local_date_in_paris() {
-    assert_eq!(local_today(morning()).unwrap(), "2026-12-09 (Wednesday)");
-    // 23:30 UTC on 2026-12-09 is already the 10th in Paris.
+fn today_is_the_local_date_in_the_owners_zone() {
+    let paris = assistant_core::time::zone::OwnerZone::default();
+    assert_eq!(
+        local_today(morning(), &paris).unwrap(),
+        "2026-12-09 (Wednesday)"
+    );
+    // 23:30 UTC on 2026-12-09 is already the 10th in Paris, still the 9th in New York.
     let late = morning() + Duration::from_secs(14 * 3600 + 30 * 60);
-    assert_eq!(local_today(late).unwrap(), "2026-12-10 (Thursday)");
+    assert_eq!(local_today(late, &paris).unwrap(), "2026-12-10 (Thursday)");
+    assert!(paris.set("America/New_York"));
+    assert_eq!(local_today(late, &paris).unwrap(), "2026-12-09 (Wednesday)");
+}
+
+// Given an owner in Pacific/Auckland, where it is already the 9th at 22:00
+// When tasks are created due on a date, then on the day before in that zone
+// Then a date is that day's 23:59 there, and yesterday there is refused as past
+#[test]
+fn a_due_date_is_read_in_the_owners_zone() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    rt.block_on(engine.set_owner_zone("Pacific/Auckland"))
+        .unwrap();
+    let due = |date: &str| NewTask {
+        due_at: Some(date.into()),
+        ..edf()
+    };
+    let task = rt
+        .block_on(engine.create_task("coordinator", due("2026-12-09"), morning()))
+        .unwrap();
+    assert_eq!(task.item.due_at.as_deref(), Some("2026-12-09T10:59:00Z"));
+    assert!(
+        rt.block_on(engine.create_task("coordinator", due("2026-12-08"), morning()))
+            .is_err()
+    );
 }
 
 // Given a task the coordinator created for the owner

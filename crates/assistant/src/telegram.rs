@@ -42,12 +42,17 @@
 //! incident, with one reminder after six hours and nothing when they are resolved; a workflow
 //! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
 //! source is told once per stop, a running run whose claim expired long ago with no taker is told
-//! once, and terminal task notices are told too: a board-started task's ending line, and the
+//! once, a home just restored is told once with the runs it stopped, nightly backups that failed twice in a row or gave nothing for three days are told once
+//! until the next success, and terminal task notices are told too: a board-started task's ending line, and the
 //! result of any task whose creation asked for it on Telegram, sent as its own message when the
 //! task ends done with a text answer (its ending line is omitted then). Lines carry no message
 //! text and no data, only ids, counts and causes; events are grouped into one message, and at most
 //! `max_per_hour` messages go out per hour (the rest wait for the next one). What already existed
 //! when notifications were first switched on is never announced.
+
+mod admin;
+
+pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -60,7 +65,7 @@ use assistant_api::web::{
     WorkflowItem, WorkflowQuery,
 };
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
-use assistant_core::time::zone::{PARIS, to_local};
+use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -173,7 +178,7 @@ const RESULT_CHARS: usize = 1500;
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
-/// The default quiet hours and morning digest time, on the Europe/Paris wall clock.
+/// The default quiet hours and morning digest time, on the owner's wall clock.
 const DEFAULT_QUIET_START: &str = "22:00";
 const DEFAULT_QUIET_END: &str = "08:00";
 const DEFAULT_DIGEST_AT: &str = "08:00";
@@ -209,13 +214,15 @@ const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
     \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
     \"web_url\": \"<http(s) URL>\", \"quiet_start\": \"HH:MM\", \"quiet_end\": \"HH:MM\", \
-    \"digest_at\": \"HH:MM\" | null}; chat_id, forum, notify, web_url, quiet_start, quiet_end and \
-    digest_at are optional";
+    \"digest_at\": \"HH:MM\" | null, \"enabled\": <true|false>}; chat_id, forum, notify, web_url, \
+    quiet_start, quiet_end, digest_at and enabled are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    #[serde(default = "default_enabled")]
+    enabled: bool,
     owner_user_id: i64,
     #[serde(default)]
     chat_id: Option<i64>,
@@ -231,6 +238,10 @@ struct RawConfig {
     quiet_end: String,
     #[serde(default = "default_digest_at")]
     digest_at: Option<String>,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_quiet_start() -> String {
@@ -269,6 +280,8 @@ fn default_per_hour() -> u32 {
 /// `config/telegram.json`: who the owner is and where they talk to the assistant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramConfig {
+    /// Whether the channel runs; off, the file is kept and Telegram is never contacted.
+    pub enabled: bool,
     /// The owner's numeric Telegram user id.
     pub owner_user_id: i64,
     /// The private chat with the bot, the Coordinator's (its id is the owner's user id).
@@ -278,7 +291,7 @@ pub struct TelegramConfig {
     pub notify: NotifyConfig,
     /// The web app's address, for task links in notifications; absent keeps the generic hint.
     pub web_url: Option<String>,
-    /// Quiet hours on the Europe/Paris wall clock, start included and end excluded.
+    /// Quiet hours on the owner's wall clock, start included and end excluded.
     pub quiet_start: String,
     pub quiet_end: String,
     /// The morning digest time, or `None` when the digest is off.
@@ -328,17 +341,19 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let shown = path.display();
+    parse(&path.display().to_string(), &text).map(Some)
+}
+
+/// Checks the text of the opt-in file; `shown` names it in an error. Every writer of the file
+/// goes through this, so nothing is written that reading it would refuse.
+fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
     // A file still carrying the removed notify.results switch is refused by name: a task's
     // result is requested per task now, never by a global switch.
-    if serde_json::from_str::<Value>(&text)
-        .ok()
-        .is_some_and(|raw| {
-            raw.get("notify")
-                .and_then(|notify| notify.get("results"))
-                .is_some()
-        })
-    {
+    if serde_json::from_str::<Value>(text).ok().is_some_and(|raw| {
+        raw.get("notify")
+            .and_then(|notify| notify.get("results"))
+            .is_some()
+    }) {
         return Err(format!(
             "{shown}: notify.results has been removed: a task's result is sent to the owner on \
              Telegram only when the task's creation asked for it (send_result); remove \
@@ -347,7 +362,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     }
     // The parse error names where it stopped, never what it read: a misplaced token must not
     // come back out in a message.
-    let raw: RawConfig = serde_json::from_str(&text).map_err(|error| {
+    let raw: RawConfig = serde_json::from_str(text).map_err(|error| {
         format!(
             "{shown}: {SHAPE} (line {}, column {})",
             error.line(),
@@ -421,7 +436,8 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         .web_url
         .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
         .transpose()?;
-    Ok(Some(TelegramConfig {
+    Ok(TelegramConfig {
+        enabled: raw.enabled,
         owner_user_id: raw.owner_user_id,
         private_chat: raw.chat_id,
         forum,
@@ -430,7 +446,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         quiet_start: raw.quiet_start,
         quiet_end: raw.quiet_end,
         digest_at: raw.digest_at,
-    }))
+    })
 }
 
 /// The quiet hours of `config/telegram.json`, or the default 22:00-08:00 when it is absent.
@@ -443,17 +459,17 @@ pub fn configured_quiet_hours(config_dir: &Path) -> Result<QuietHours, String> {
     }
 }
 
-/// Whether `now` falls inside the configured quiet hours on the Europe/Paris wall clock.
-pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime) -> bool {
+/// Whether `now` falls inside the configured quiet hours on the wall clock of `zone`.
+pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime, zone: &dyn Zone) -> bool {
     QuietHours::parse(&config.quiet_start, &config.quiet_end)
         .unwrap_or(QUIET_DEFAULT)
-        .is_quiet(OffsetDateTime::from(now), &PARIS)
+        .is_quiet(OffsetDateTime::from(now), zone)
         .unwrap_or(false)
 }
 
-/// One `HH:MM` wall-clock time on the Europe/Paris clock.
+/// One `HH:MM` wall-clock time on the owner's clock.
 pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
-    let invalid = || format!("{field} is HH:MM (Europe/Paris), from 00:00 to 23:59");
+    let invalid = || format!("{field} is HH:MM in your time zone, from 00:00 to 23:59");
     let bytes = value.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {
         return Err(invalid());
@@ -531,6 +547,10 @@ struct Thread {
 struct State {
     /// The next update id to read; `None` before the first start.
     offset: Option<i64>,
+    /// The bot `offset` counts for (the digits before `:` of its token): update ids are each
+    /// bot's own, so another bot starts as a first start does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
     /// The Coordinator's active thread in the private chat, as the first version stored it
     /// (before places had threads of their own); moved into `threads` when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,7 +583,7 @@ struct State {
     /// pending, so it never grows with the card history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
-    /// Paris `YYYY-MM-DD` of the last digest marked, so a day sends at most once.
+    /// The owner's date `YYYY-MM-DD` of the last digest marked, so a date sends at most once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_digest_day: Option<String>,
     /// When (unix seconds) the last digest was marked, the previous digest's instant.
@@ -735,6 +755,8 @@ struct Inner {
     host: Weak<HostCore>,
     /// Where failures are read for notifications; set by [`TelegramChannel::with_engine`].
     engine: OnceLock<Engine>,
+    /// The nightly backups, whose repeated failures are announced like the engine's.
+    backups: OnceLock<Arc<crate::auto_backup::AutoBackups>>,
     /// Held while the state is read, changed and written, so concurrent turns never lose each
     /// other's change.
     io: Mutex<()>,
@@ -742,6 +764,49 @@ struct Inner {
     busy: Mutex<HashSet<String>>,
     /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+}
+
+/// Why one Bot API call failed; never holding the token.
+enum BotError {
+    Request(String),
+    RateLimited(Duration),
+    Refused { code: u64, description: String },
+}
+
+/// One Bot API call, for the channel and for the setup page's probes.
+async fn bot_call(
+    client: &reqwest::Client,
+    api: &str,
+    token: &str,
+    method: &str,
+    body: &Value,
+) -> Result<Value, BotError> {
+    let url = format!("{api}/bot{token}/{method}");
+    let response = client
+        .post(url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    let status = response.status();
+    let answer: Value = response
+        .json()
+        .await
+        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    if answer["ok"] != true {
+        if status.as_u16() == 429 || answer["error_code"] == 429 {
+            let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
+            return Err(BotError::RateLimited(Duration::from_secs(wait)));
+        }
+        let description = answer["description"].as_str().unwrap_or("not ok");
+        return Err(BotError::Refused {
+            code: answer["error_code"]
+                .as_u64()
+                .unwrap_or_else(|| status.as_u16().into()),
+            description: description.replace(token, "[token]"),
+        });
+    }
+    Ok(answer["result"].clone())
 }
 
 /// The owner's Telegram channel to the personas.
@@ -757,10 +822,37 @@ impl std::fmt::Debug for TelegramChannel {
     }
 }
 
+/// Whether `message` was not written there by its sender: forwarded, sent through a bot or on
+/// behalf of a chat.
+fn relayed(message: &Value) -> bool {
+    [
+        "forward_origin",
+        "forward_from",
+        "forward_from_chat",
+        "forward_date",
+        "is_automatic_forward",
+        "via_bot",
+        "sender_chat",
+    ]
+    .iter()
+    .any(|field| message.get(field).is_some())
+}
+
+/// A forum topic naming a persona the host does not run.
+fn unknown_persona<'a>(topic: i64, id: &str, known: impl Iterator<Item = &'a str>) -> String {
+    let known: Vec<&str> = known.collect();
+    format!(
+        "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host does not run \
+         (it runs: {})",
+        clip(id, 40),
+        known.join(", ")
+    )
+}
+
 impl PersonaHost {
     /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
-    /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
-    /// from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
+    /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` without the file or when
+    /// it says `"enabled": false`, nothing read from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
     ///
     /// # Errors
     /// A malformed opt-in file, a topic naming a persona this host does not run, a refused or
@@ -771,7 +863,7 @@ impl PersonaHost {
         api: Option<OsString>,
     ) -> Result<Option<TelegramChannel>, String> {
         let core = self.core();
-        if config(&core.dirs.config_dir)?.is_none() {
+        if !config(&core.dirs.config_dir)?.is_some_and(|config| config.enabled) {
             return Ok(None);
         }
         let api = bot_api(api_override(api)?)?;
@@ -788,18 +880,16 @@ impl PersonaHost {
         poll: Duration,
     ) -> Result<Option<TelegramChannel>, String> {
         let core = self.core();
-        let Some(config) = config(&core.dirs.config_dir)? else {
+        let Some(config) = config(&core.dirs.config_dir)?.filter(|config| config.enabled) else {
             return Ok(None);
         };
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
             let Some(persona) = core.services.keys().find(|p| p.id() == id) else {
-                let known: Vec<&str> = core.services.keys().map(Persona::id).collect();
-                return Err(format!(
-                    "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host \
-                     does not run (it runs: {})",
-                    clip(id, 40),
-                    known.join(", ")
+                return Err(unknown_persona(
+                    *topic,
+                    id,
+                    core.services.keys().map(Persona::id),
                 ));
             };
             topics.insert(*topic, persona.clone());
@@ -834,6 +924,7 @@ impl PersonaHost {
                 state: core.dirs.data_dir.join(STATE_FILE),
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
+                backups: OnceLock::new(),
                 io: Mutex::new(()),
                 busy: Mutex::default(),
                 now: Arc::new(SystemTime::now),
@@ -849,6 +940,15 @@ impl TelegramChannel {
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
+        self
+    }
+
+    /// Gives the channel the nightly backups, whose repeated failures it announces.
+    #[must_use]
+    pub fn with_backups(self, backups: Option<Arc<crate::auto_backup::AutoBackups>>) -> Self {
+        if let Some(backups) = backups {
+            let _ = self.inner.backups.set(backups);
+        }
         self
     }
 
@@ -934,9 +1034,16 @@ impl TelegramChannel {
 }
 
 impl Inner {
+    /// The owner's zone as the engine holds it now; the default one without an engine.
+    fn zone(&self) -> (&'static str, &'static dyn Zone) {
+        self.engine
+            .get()
+            .map_or_else(|| OwnerZone::default().get(), Engine::owner_zone)
+    }
+
     /// Whether the channel's clock now falls inside the configured quiet hours.
     fn quiet_now(&self) -> bool {
-        is_quiet_now(&self.config, (self.now)())
+        is_quiet_now(&self.config, (self.now)(), self.zone().1)
     }
 
     /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
@@ -945,7 +1052,7 @@ impl Inner {
         if self.host.strong_count() == 0 {
             return Err(ChannelError::Stopped);
         }
-        let Some(offset) = self.load()?.offset else {
+        let Some(offset) = self.offset()? else {
             // First start: whatever waited before it is skipped, never answered. Offset -1 asks
             // for the latest update alone (the Bot API counts a negative offset from the end of
             // the queue); confirming past it drops every earlier one, however many there are,
@@ -996,6 +1103,26 @@ impl Inner {
         Ok(handled)
     }
 
+    /// The saved offset, when it counts for this token's bot. A state that names no bot yet
+    /// keeps its offset and records this one, so an upgrade replays nothing.
+    fn offset(&self) -> Result<Option<i64>, ChannelError> {
+        let state = self.load()?;
+        let bot = self
+            .token
+            .split_once(':')
+            .map(|(id, _)| id)
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+        match bot {
+            Some(bot) if state.bot.as_deref() != Some(bot) => self.update_state(|state| {
+                if state.bot.replace(bot.to_owned()).is_some() {
+                    state.offset = None;
+                }
+                state.offset
+            }),
+            _ => Ok(state.offset),
+        }
+    }
+
     /// The owner's text in `update` and the place it was written in, if the update is the
     /// owner's own message in the private chat or in one of the forum's declared topics (or its
     /// General topic).
@@ -1003,20 +1130,9 @@ impl Inner {
         let message = update.get("message")?;
         let chat = message.get("chat")?;
         let from = message.get("from")?;
-        let relayed = [
-            "forward_origin",
-            "forward_from",
-            "forward_from_chat",
-            "forward_date",
-            "is_automatic_forward",
-            "via_bot",
-            "sender_chat",
-        ]
-        .iter()
-        .any(|field| message.get(field).is_some());
         let person =
             from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !person || relayed {
+        if !person || relayed(message) {
             return None;
         }
         let chat_id = chat["id"].as_i64()?;
@@ -1104,7 +1220,10 @@ impl Inner {
         let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
         let host = PersonaHost::from_core(core);
         let persona = &place.persona;
-        let Some(service) = host.service(persona) else {
+        // The channel keeps the topics it started with: one may name a persona deleted since,
+        // whose service only ends with the process.
+        let served = host.roster().persona(persona.id()).is_some();
+        let Some(service) = host.service(persona).filter(|_| served) else {
             return self
                 .send(&place.target, "Not delivered: this persona is not running.")
                 .await;
@@ -1131,6 +1250,13 @@ impl Inner {
                     "Conversation closed. It stays in the web app, where it can continue. Your \
                      next message here starts a new one.",
                 )
+                .await;
+        }
+        if matches!(host.core().engine.paused_personas(), Ok(paused) if paused.contains(persona.id()))
+        {
+            let why = crate::persona_lifecycle::PAUSED;
+            return self
+                .send(&place.target, &format!("Not delivered: {why}."))
                 .await;
         }
         if let Some(id) = thread
@@ -1215,8 +1341,12 @@ impl Inner {
         let snapshot = self.snapshot_state()?;
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
+        let backups = self.backups.get().cloned();
         let (found, latest, runs) = tokio::task::spawn_blocking(move || {
-            let found = alerts(&engine, web_url.as_deref())?;
+            let mut found = alerts(&engine, web_url.as_deref())?;
+            if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
+                found.lines.push(Alert { key, line });
+            }
             let latest = if first_time {
                 engine
                     .latest_finished_sequence()
@@ -1291,6 +1421,7 @@ impl Inner {
             // opening or a reminder. They come from state, not from `seen`, so a new episode
             // whose key repeats an earlier one still goes out.
             let mut owed: Vec<Alert> = Vec::new();
+            let zone = self.zone().1;
             let mut recovery_keys: Vec<String> = Vec::new();
             for recovery in &state.recoveries {
                 let key = recovery_key(recovery);
@@ -1305,7 +1436,7 @@ impl Inner {
                 if episode.announced_at.is_none() {
                     owed.push(Alert {
                         key: opening_key(episode),
-                        line: episode_line(episode),
+                        line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
                 } else if episode
@@ -1314,7 +1445,7 @@ impl Inner {
                 {
                     owed.push(Alert {
                         key: reminder_key(episode),
-                        line: episode_line(episode),
+                        line: episode_line(episode, zone),
                     });
                     due_episodes.push(index);
                 }
@@ -1324,7 +1455,7 @@ impl Inner {
                 if group.announced_at.is_none() {
                     owed.push(Alert {
                         key: unknown_key(group),
-                        line: unknown_line(group, link_base.as_deref()),
+                        line: unknown_line(group, link_base.as_deref(), zone),
                     });
                     due_unknown.push(index);
                 } else if group
@@ -1333,7 +1464,7 @@ impl Inner {
                 {
                     owed.push(Alert {
                         key: unknown_reminder_key(group),
-                        line: unknown_line(group, link_base.as_deref()),
+                        line: unknown_line(group, link_base.as_deref(), zone),
                     });
                     due_unknown.push(index);
                 }
@@ -1448,8 +1579,11 @@ impl Inner {
         Ok(())
     }
 
-    /// Sends the morning digest when its configured time has passed on the Paris day and the
-    /// day has not been recorded yet. Nothing is sent before the time or twice in one day; a
+    /// Sends the morning digest when its configured time has passed on the owner's local date
+    /// and that date has not been served. A date gets at most one digest, and nothing before the
+    /// time: after a zone change to the west, a date already served is not served again, and
+    /// after one to the east, a date already past the time is served at once. A digest reports
+    /// what changed since the one before, so a date a change jumps over loses nothing. A
     /// failure here is logged and the channel keeps polling.
     async fn digest(&self) {
         if let Err(error) = self.digest_once().await {
@@ -1471,12 +1605,13 @@ impl Inner {
             return Ok(());
         };
         let now = (self.now)();
-        let (day, minute) = paris_day_and_minute(now);
+        let (date, minute) = local_date_and_minute(now, self.zone().1);
+        let day = date_text(date);
         if minute < at_minute {
             return Ok(());
         }
         let snapshot = self.snapshot_state()?;
-        if snapshot.last_digest_day.as_deref() == Some(day.as_str()) {
+        if date_served(snapshot.last_digest_day.as_deref(), date) {
             return Ok(());
         }
         let web_url = self.config.web_url.clone();
@@ -1507,7 +1642,7 @@ impl Inner {
         } = built;
         let day_mark = day.clone();
         let message = self.update_state(move |state| {
-            if state.last_digest_day.as_deref() == Some(day_mark.as_str()) {
+            if date_served(state.last_digest_day.as_deref(), date) {
                 return None;
             }
             state.last_digest_day = Some(day_mark);
@@ -1563,7 +1698,7 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let text = format_ask(&card);
+            let text = format_ask(&card, self.zone());
             let keyboard = ask_keyboard(&card);
             let silent = !card.urgent && self.quiet_now();
             if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
@@ -1851,31 +1986,15 @@ impl Inner {
 
     /// One Bot API call; its errors never hold the URL, which holds the token.
     async fn call(&self, method: &str, body: &Value) -> Result<Value, ChannelError> {
-        let url = format!("{}/bot{}/{method}", self.api, self.token);
-        let response = self
-            .client
-            .post(url)
-            .json(body)
-            .send()
+        bot_call(&self.client, &self.api, &self.token, method, body)
             .await
-            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
-        let status = response.status();
-        let answer: Value = response
-            .json()
-            .await
-            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
-        if answer["ok"] != true {
-            if status.as_u16() == 429 || answer["error_code"] == 429 {
-                let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
-                return Err(ChannelError::RateLimited(Duration::from_secs(wait)));
-            }
-            let description = answer["description"].as_str().unwrap_or("not ok");
-            return Err(ChannelError::Api(format!(
-                "{method}: {}",
-                description.replace(&self.token, "[token]")
-            )));
-        }
-        Ok(answer["result"].clone())
+            .map_err(|error| match error {
+                BotError::Request(error) => ChannelError::Request(error),
+                BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
+                BotError::Refused { description, .. } => {
+                    ChannelError::Api(format!("{method}: {description}"))
+                }
+            })
     }
 
     fn load(&self) -> Result<State, ChannelError> {
@@ -2000,10 +2119,40 @@ fn workflow_failure_line(
     format!("{subject} désactivé après trois échecs ; {reference}")
 }
 
+/// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
+/// skipped as at a first start, since the source home may have answered them, and a morning
+/// summary whose hour has passed today counts as sent. Nothing to do without a state.
+pub(crate) fn skip_replayed(
+    dirs: &crate::AssistantDirs,
+    now: OffsetDateTime,
+    zone: &dyn Zone,
+) -> Result<(), String> {
+    let path = dirs.data_dir.join(STATE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut state: State = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    state.offset = None;
+    let digest_at = config(&dirs.config_dir)
+        .ok()
+        .flatten()
+        .and_then(|config| hh_mm_minutes(config.digest_at.as_deref()?));
+    let (date, minute) = local_date_and_minute(now.into(), zone);
+    if digest_at.is_some_and(|at| minute >= at)
+        && !date_served(state.last_digest_day.as_deref(), date)
+    {
+        state.last_digest_day = Some(date_text(date));
+    }
+    let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
+    crate::persona_editor::write_atomically(&path, &bytes).map_err(|error| error.to_string())
+}
+
 /// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
 /// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
 /// workflows disabled after three failures, a webhook source the owner stopped, each workflow
-/// whose daily cap stopped something on a Paris day, running runs whose claim expired long ago
+/// whose daily cap stopped something on one of the owner's days, running runs whose claim expired long ago
 /// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
 /// tasks whose last attempt the board started.
 /// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
@@ -2037,6 +2186,23 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
                 "{}; check outside before relaunching by hand; {reference}.",
                 clip(&task.title, 140)
             ),
+        });
+    }
+    let restored = engine
+        .tasks(&TaskQuery {
+            category: Some("home_restored".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in restored.items.into_iter().filter(|t| t.kind == "incident") {
+        let reference = match web_url {
+            Some(base) => task_link(base, &task.id),
+            None => format!("voir la fiche dans l'application ({})", task.id),
+        };
+        found.lines.push(Alert {
+            key: format!("home-restored:{}", task.id),
+            line: format!("{} ; {reference}", clip(&task.title, 120)),
         });
     }
     let page = engine
@@ -2120,7 +2286,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             line: format!(
                 "{} : une exécution n'avance plus depuis {}",
                 clip(&run.workflow_id, 60),
-                paris_minute_of_ms(since)
+                local_minute_of_ms(since, engine.owner_zone().1)
             ),
         });
     }
@@ -2199,6 +2365,7 @@ fn build_digest(
     now_secs: u64,
 ) -> Result<DigestBuilt, ChannelError> {
     let has_snapshot = previous.has_snapshot;
+    let zone = engine.owner_zone().1;
     let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
     let mut tasks = all_tasks(engine).map_err(&failed)?;
     tasks.reverse();
@@ -2251,7 +2418,8 @@ fn build_digest(
     for workflow in workflows {
         let state = workflow.state;
         if has_snapshot
-            && matches!(state.as_str(), "disabled" | "invalid")
+            // Invalidated after failures; a retirement (`disabled`) is the owner's own choice.
+            && state == "invalid"
             && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
         {
             disabled.push(workflow.id.clone());
@@ -2262,21 +2430,21 @@ fn build_digest(
     if has_snapshot {
         if previous.episodes.is_empty() {
             for episode in open_episodes(engine, now_secs)? {
-                problems.push(episode_line(&episode));
+                problems.push(episode_line(&episode, zone));
             }
         } else {
             for episode in &previous.episodes {
-                problems.push(episode_line(episode));
+                problems.push(episode_line(episode, zone));
             }
         }
         for group in &previous.unknown {
-            problems.push(unknown_line(group, None));
+            problems.push(unknown_line(group, None, zone));
         }
         for run in engine.stalled_runs().map_err(&failed)? {
             let since = run
                 .claim_expiry
                 .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
-            problems.push(stalled_run_line(&run.workflow_id, since));
+            problems.push(stalled_run_line(&run.workflow_id, since, zone));
         }
         for workflow in &disabled {
             problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
@@ -2470,29 +2638,41 @@ fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError
     Ok(episodes)
 }
 
-fn stalled_run_line(workflow: &str, since_ms: i64) -> String {
+fn stalled_run_line(workflow: &str, since_ms: i64, zone: &dyn Zone) -> String {
     format!(
         "{} : une exécution n'avance plus depuis {}",
         clip(workflow, 60),
-        paris_minute_of_ms(since_ms)
+        local_minute_of_ms(since_ms, zone)
     )
 }
 
-/// The Paris day (`YYYY-MM-DD`) and minute of the day at `now`.
-fn paris_day_and_minute(now: SystemTime) -> (String, u32) {
+/// The local date and minute of the day at `now` in `zone`.
+fn local_date_and_minute(now: SystemTime, zone: &dyn Zone) -> (time::Date, u32) {
     let local =
-        to_local(OffsetDateTime::from(now), &PARIS).unwrap_or_else(|_| OffsetDateTime::from(now));
-    let day = format!(
-        "{:04}-{:02}-{:02}",
-        local.year(),
-        u8::from(local.month()),
-        local.day()
-    );
+        to_local(OffsetDateTime::from(now), zone).unwrap_or_else(|_| OffsetDateTime::from(now));
     let minute = u32::from(local.hour()) * 60 + u32::from(local.minute());
-    (day, minute)
+    (local.date(), minute)
 }
 
-fn hh_mm_minutes(text: &str) -> Option<u32> {
+fn date_text(date: time::Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// Whether the digest marked `last` already covers `today`: the same date, or one a zone change
+/// left ahead of it, at most two days since two zones are never further apart. A date further
+/// ahead comes from a wrong clock and silences nothing.
+fn date_served(last: Option<&str>, today: time::Date) -> bool {
+    std::iter::successors(Some(today), |date| date.next_day())
+        .take(3)
+        .any(|date| last == Some(date_text(date).as_str()))
+}
+
+pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
     let (hour, minute) = text.split_once(':')?;
     Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
 }
@@ -2654,22 +2834,22 @@ fn apply_finished_runs(
     }
 }
 
-/// `HH:MM` in Europe/Paris at `seconds` since the Unix epoch.
-fn paris_minute(seconds: u64) -> String {
+/// `HH:MM` in `zone` at `seconds` since the Unix epoch.
+fn local_minute(seconds: u64, zone: &dyn Zone) -> String {
     let Ok(seconds) = i64::try_from(seconds) else {
         return "--:--".to_owned();
     };
     let Ok(instant) = OffsetDateTime::from_unix_timestamp(seconds) else {
         return "--:--".to_owned();
     };
-    let local = to_local(instant, &PARIS).unwrap_or(instant);
+    let local = to_local(instant, zone).unwrap_or(instant);
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
-/// `HH:MM` in Europe/Paris at `ms` milliseconds since the Unix epoch.
-fn paris_minute_of_ms(ms: i64) -> String {
+/// `HH:MM` in `zone` at `ms` milliseconds since the Unix epoch.
+fn local_minute_of_ms(ms: i64, zone: &dyn Zone) -> String {
     let seconds = u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
-    paris_minute(seconds)
+    local_minute(seconds, zone)
 }
 
 /// The French name of an episode's cause.
@@ -2699,14 +2879,14 @@ fn recovery_key(recovery: &Recovery) -> String {
     format!("recovered:{}:{}", recovery.workflow, recovery.since)
 }
 
-/// The opening or reminder line of an episode: the workflow, its count, the Paris minute of the
+/// The opening or reminder line of an episode: the workflow, its count, the owner's local minute of the
 /// first failure and its cause in French.
-fn episode_line(episode: &Episode) -> String {
+fn episode_line(episode: &Episode, zone: &dyn Zone) -> String {
     format!(
         "{} : {} exécution(s) en échec depuis {} ({})",
         clip(&episode.workflow, 60),
         episode.count,
-        paris_minute(episode.since),
+        local_minute(episode.since, zone),
         cause_french(&episode.cause)
     )
 }
@@ -2728,14 +2908,14 @@ fn unknown_reminder_key(group: &UnknownIncidentGroup) -> String {
 }
 
 /// The opening or reminder line of a workflow with unresolved unknown-outcome tool calls: the
-/// workflow, the count, the Paris minute the group was first seen, then the oldest incident's
+/// workflow, the count, the owner's local minute the group was first seen, then the oldest incident's
 /// page when `web_url` is set or the hint to check the app.
-fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>) -> String {
+fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>, zone: &dyn Zone) -> String {
     let head = format!(
         "{} : {} appel(s) d'outil à l'issue inconnue depuis {}",
         clip(&group.workflow, 60),
         group.count,
-        paris_minute(group.since)
+        local_minute(group.since, zone)
     );
     match web_url {
         Some(base) => format!("{head} ; {}", task_link(base, &group.oldest_incident)),
@@ -2782,7 +2962,7 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
 
 /// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
 /// to one Telegram message. The choices live in the buttons, never in the text.
-fn format_ask(card: &CardItem) -> String {
+fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> String {
     let mut parts = Vec::new();
     match &card.subject {
         CardSubject::Step {
@@ -2812,7 +2992,7 @@ fn format_ask(card: &CardItem) -> String {
     parts.push(context);
     parts.push(format!(
         "Répondez avant {}. Choisissez un bouton.",
-        deadline_text(&card.expires_at)
+        deadline_text(&card.expires_at, zone)
     ));
     bound(&parts.join("\n"), CHUNK)
 }
@@ -2823,15 +3003,21 @@ fn format_context(value: &Value) -> String {
     bound(&pretty, ASK_CONTEXT_BUDGET)
 }
 
-/// `YYYY-MM-DDTHH:MM` from an RFC 3339 instant, shown as UTC.
-fn deadline_text(iso: &str) -> String {
-    let minute = iso.chars().take(16).collect::<String>();
-    let minute = if minute.is_empty() {
-        iso.to_owned()
-    } else {
-        minute
-    };
-    format!("{minute} UTC")
+/// `YYYY-MM-DDTHH:MM` of an RFC 3339 instant in the owner's `zone`, which is named; text that
+/// is no instant is written as it is.
+fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> String {
+    let local = OffsetDateTime::parse(iso, &Rfc3339)
+        .ok()
+        .and_then(|instant| to_local(instant, zone).ok());
+    match local {
+        Some(local) => format!(
+            "{}T{:02}:{:02} ({name})",
+            date_text(local.date()),
+            local.hour(),
+            local.minute()
+        ),
+        None => iso.to_owned(),
+    }
 }
 
 /// One button per option, then the refusal; `callback_data` is short, so it never approaches
@@ -2902,6 +3088,7 @@ fn bound(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assistant_core::time::zone::named_zone;
 
     fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
         let dir = tempfile::tempdir().unwrap();
@@ -3077,6 +3264,7 @@ mod tests {
         std::fs::write(&path, r#"{"offset": 4, "thread": "ses_old"}"#).unwrap();
         let inner = Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
@@ -3094,6 +3282,7 @@ mod tests {
             state: path,
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),
@@ -3140,11 +3329,11 @@ mod tests {
     #[test]
     fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
         let card = ask_card();
-        let text = format_ask(&card);
+        let text = format_ask(&card, OwnerZone::default().get());
         assert!(text.contains("étape which"), "{text}");
         assert!(text.contains("Urgent."), "{text}");
         assert!(text.contains("\"montant\": 42"), "{text}");
-        assert!(text.contains("2026-12-16T10:00 UTC"), "{text}");
+        assert!(text.contains("2026-12-16T11:00 (Europe/Paris)"), "{text}");
         assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
 
         let keyboard = ask_keyboard(&card);
@@ -3189,7 +3378,7 @@ mod tests {
     fn ask_context_is_bounded_in_the_message() {
         let mut card = ask_card();
         card.request["context"] = json!("x".repeat(9000));
-        let text = format_ask(&card);
+        let text = format_ask(&card, OwnerZone::default().get());
         assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
         assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
     }
@@ -3199,6 +3388,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inner = Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
@@ -3216,6 +3406,7 @@ mod tests {
             state: dir.path().join(STATE_FILE),
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),
@@ -3322,6 +3513,7 @@ mod tests {
     fn test_inner(state: PathBuf) -> Inner {
         Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
@@ -3339,6 +3531,7 @@ mod tests {
             state,
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),
@@ -3371,6 +3564,102 @@ mod tests {
         assert!(after.episodes.is_empty());
     }
 
+    // Given a channel with a morning summary at 08:00 and an owner who changes zone
+    // When the clock passes midnight and the summary hour, moving west after a summary and east
+    //   before and after one
+    // Then a local date gets one summary at most, never before the hour, and never a date
+    //   earlier than one already served
+    #[tokio::test]
+    async fn one_summary_per_local_date_whatever_the_zone_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        let now = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+        let mut inner = test_inner(dir.path().join(STATE_FILE));
+        let read = Arc::clone(&now);
+        inner.now = Arc::new(move || *read.lock().unwrap());
+        assert!(inner.engine.set(engine.clone()).is_ok());
+        for (zone, instant, sent) in [
+            ("Europe/Paris", "2026-12-09T06:59:00Z", None),
+            ("Europe/Paris", "2026-12-09T07:00:00Z", Some("2026-12-09")),
+            ("Europe/Paris", "2026-12-09T22:59:00Z", Some("2026-12-09")),
+            ("Europe/Paris", "2026-12-09T23:01:00Z", Some("2026-12-09")),
+            // 08:00 on the 10th in Tokyo.
+            ("Asia/Tokyo", "2026-12-09T23:00:00Z", Some("2026-12-10")),
+            // Moving west: New York is still on the 9th, then lives the 10th, already served.
+            (
+                "America/New_York",
+                "2026-12-09T23:30:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-10T13:30:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-11T12:59:00Z",
+                Some("2026-12-10"),
+            ),
+            (
+                "America/New_York",
+                "2026-12-11T13:00:00Z",
+                Some("2026-12-11"),
+            ),
+            // Moving east into the 12th before the hour, then at the hour.
+            (
+                "Pacific/Kiritimati",
+                "2026-12-11T13:05:00Z",
+                Some("2026-12-11"),
+            ),
+            (
+                "Pacific/Kiritimati",
+                "2026-12-11T18:00:00Z",
+                Some("2026-12-12"),
+            ),
+            // Moving east past the hour of a date not served yet: sent at once.
+            ("Europe/Paris", "2026-12-13T06:00:00Z", Some("2026-12-12")),
+            ("Asia/Tokyo", "2026-12-13T06:00:00Z", Some("2026-12-13")),
+            ("Europe/Paris", "2026-12-13T07:05:00Z", Some("2026-12-13")),
+            // A state dated far ahead, left by a wrong clock, does not silence the summaries.
+            ("Europe/Paris", "2026-11-01T08:00:00Z", Some("2026-11-01")),
+        ] {
+            engine.set_owner_zone(zone).await.unwrap();
+            let instant = OffsetDateTime::parse(instant, &Rfc3339).unwrap();
+            *now.lock().unwrap() = SystemTime::from(instant);
+            // The send itself fails (there is no Bot API here); the date is marked before it.
+            let _ = inner.digest_once().await;
+            assert_eq!(
+                inner.load().unwrap().last_digest_day.as_deref(),
+                sent,
+                "{zone} {instant}"
+            );
+        }
+    }
+
+    // Quiet hours, the times of a line and a card's deadline are read on the owner's clock.
+    #[test]
+    fn quiet_hours_and_written_times_follow_the_owners_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = test_inner(dir.path().join(STATE_FILE));
+        // 2026-12-09T09:00:00Z: 10:00 in Paris, 18:00 in Tokyo, 23:00 in Kiritimati.
+        let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_806_800);
+        let zone = |name| named_zone(name).unwrap();
+        assert!(!is_quiet_now(
+            &inner.config,
+            instant,
+            zone("Europe/Paris").1
+        ));
+        assert!(is_quiet_now(
+            &inner.config,
+            instant,
+            zone("Pacific/Kiritimati").1
+        ));
+        assert_eq!(local_minute(1_796_806_800, zone("Asia/Tokyo").1), "18:00");
+        let text = format_ask(&ask_card(), zone("Asia/Tokyo"));
+        assert!(text.contains("2026-12-16T19:00 (Asia/Tokyo)"), "{text}");
+    }
+
     fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {
         Episode {
             workflow: workflow.to_owned(),
@@ -3383,20 +3672,27 @@ mod tests {
     }
 
     #[test]
-    fn episode_lines_use_paris_time_and_french_causes() {
-        assert_eq!(paris_minute(1_796_806_800), "10:00");
+    fn episode_lines_use_the_owners_time_and_french_causes() {
+        let paris = OwnerZone::default();
+        assert_eq!(local_minute(1_796_806_800, &paris), "10:00");
         let outside =
             episode_line_fixture("tri", "outside_service_unavailable", 1_796_806_800, 200);
         assert_eq!(
-            episode_line(&outside),
+            episode_line(&outside, &paris),
             "tri : 200 exécution(s) en échec depuis 10:00 (service extérieur indisponible)"
         );
         assert_eq!(
-            episode_line(&episode_line_fixture("tri", "timeout", 1_796_806_800, 1)),
+            episode_line(
+                &episode_line_fixture("tri", "timeout", 1_796_806_800, 1),
+                &paris
+            ),
             "tri : 1 exécution(s) en échec depuis 10:00 (délai dépassé)"
         );
         for cause in ["failure", "invalid_response", "revoked", "anything_else"] {
-            let line = episode_line(&episode_line_fixture("tri", cause, 1_796_806_800, 1));
+            let line = episode_line(
+                &episode_line_fixture("tri", cause, 1_796_806_800, 1),
+                &paris,
+            );
             assert!(line.ends_with(" (échec)"), "{cause}: {line}");
         }
         assert_eq!(
@@ -3638,6 +3934,29 @@ mod tests {
     // Given sixty problem lines longer than a screenful
     // When the digest is rendered
     // Then it fits in one Telegram message
+    #[test]
+    fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("engine.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch(
+            "INSERT INTO workflow(id,mode,state) VALUES ('casse','parallel','invalid');
+             INSERT INTO workflow(id,mode,state) VALUES ('retraite','parallel','disabled');",
+        )
+        .unwrap();
+        let previous = DigestPrevious {
+            has_snapshot: true,
+            tasks: BTreeMap::new(),
+            workflows: BTreeMap::new(),
+            episodes: Vec::new(),
+            unknown: Vec::new(),
+        };
+        let digest = build_digest(&engine, &previous, None, "2026-12-09", 0).unwrap();
+        assert!(digest.message.contains("casse"), "{}", digest.message);
+        assert!(!digest.message.contains("retraite"), "{}", digest.message);
+    }
+
     #[test]
     fn a_digest_with_many_problems_fits_in_one_message() {
         let rows = (0..60)

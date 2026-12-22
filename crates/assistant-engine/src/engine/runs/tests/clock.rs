@@ -352,14 +352,14 @@ async fn the_worker_wakes_a_workflow_approved_while_it_sleeps() {
 // Then nothing is admitted while they do not take it (the view says due), and the same instant
 //   of the same version runs once they do
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_paused_or_disabled_workflow_keeps_its_instant_until_it_takes_it() {
+async fn a_paused_or_invalid_workflow_keeps_its_instant_until_it_takes_it() {
     for (hold, release) in [
         (
             "UPDATE persona SET state='paused' WHERE id='budget';",
             "UPDATE persona SET state='enabled' WHERE id='budget';",
         ),
         (
-            "UPDATE workflow SET state='disabled' WHERE id='matin';",
+            "UPDATE workflow SET state='invalid' WHERE id='matin';",
             "UPDATE workflow SET state='enabled' WHERE id='matin';",
         ),
     ] {
@@ -586,8 +586,8 @@ async fn an_instant_reached_during_a_slow_run_is_not_put_off() {
 // Given a clock workflow calling the catalogue tool, its instant admitted
 // When the owner cancels the run, or its persona is paused, after the driver's last look and
 //   just before the call is recorded
-// Then the call's own record refuses it: the run ends cancelled, or failed as revoked, with no
-//   effect recorded and nothing sent
+// Then the call's own record refuses it: the run ends cancelled, or waits in the queue for the
+//   resume, with no effect recorded and nothing sent
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() {
     for (sql, state, cause) in [
@@ -598,8 +598,8 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
         ),
         (
             "UPDATE persona SET state='paused' WHERE id='budget'",
-            "failed",
-            "revoked",
+            "queued",
+            "",
         ),
     ] {
         let (dir, clock, engine) = fresh();
@@ -634,6 +634,12 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
             "{sql}"
         );
         assert!(tools.calls.lock().unwrap().is_empty(), "{sql}");
+        if state == "queued" {
+            engine.resume_persona("budget").await.unwrap();
+            assert_eq!(engine.drain_runs().await.unwrap(), 1);
+            assert_eq!(runs_of(&engine, "stock-a")[0].1, "succeeded");
+            assert_eq!(tools.calls.lock().unwrap().len(), 1, "sent once");
+        }
     }
 }
 

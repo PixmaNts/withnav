@@ -168,7 +168,7 @@ impl Engine {
             .filter(|model| {
                 snapshots
                     .get(&model.provider)
-                    .is_some_and(|snapshot| !snapshot.ids.contains(&model.model))
+                    .is_some_and(|snapshot| snapshot.lost.contains(&model.model))
             })
             .map(|model| assistant_api::admin::GoneModel {
                 alias: model.alias.clone(),
@@ -295,7 +295,7 @@ impl Engine {
                             &format!("/providers/{provider}/{field}"),
                             format!(
                                 "{provider} has a usable key (stored, or in its environment \
-                                 variable) and this edit would send it somewhere it was not sent \
+                                 variable) or a stored header, and this edit would send it somewhere it was not sent \
                                  before; confirm that this connection may use it"
                             ),
                         )
@@ -363,6 +363,39 @@ impl Engine {
             None,
         )
         .await
+    }
+
+    /// Take the model assigned to `role` out of the stored assignments, as an owner's write of the
+    /// whole document. `false` when the document names none, and nothing is then written.
+    ///
+    /// # Errors
+    /// Why the write was not accepted.
+    pub async fn remove_agent_assignment(&self, role: &str) -> Result<bool, EngineError> {
+        // Another save may come in between; each try reads the document again.
+        for _ in 0..3 {
+            let stored = self.store.read_admin()?;
+            let Some(Checked::Ok(mut assignments)) = stored.assignments.map(Assignments::check)
+            else {
+                return Ok(false);
+            };
+            if assignments.agents.remove(role).is_none() {
+                return Ok(false);
+            }
+            let document = serde_json::to_value(&assignments)
+                .map_err(|error| EngineError::Store(error.to_string()))?;
+            match self.write_assignments(stored.revision, document).await? {
+                AdminWrite::Applied(_) => return Ok(true),
+                AdminWrite::Stale(_) => {}
+                AdminWrite::Refused(errors) => {
+                    let reasons: Vec<_> = errors.into_iter().map(|e| e.message).collect();
+                    return Err(EngineError::Store(reasons.join("; ")));
+                }
+                AdminWrite::Unavailable => {
+                    return Err(EngineError::Store("no administration is available".into()));
+                }
+            }
+        }
+        Err(EngineError::Store("the assignments keep changing".into()))
     }
 
     /// Import the files already on disk as the first revision, once. A home whose documents exist
@@ -944,8 +977,23 @@ fn redirected_providers(
                 Some(previous) if previous.api_key_env != provider.api_key_env => "api_key_env",
                 Some(_) => return None,
             };
-            (environment.credential(name, provider.api_key_env.as_deref())
-                != assistant_api::admin::CredentialState::Missing)
+            // A stored header can hold a secret as well as the key does, and it follows the address.
+            let carries_header = changed == "base_url"
+                && before
+                    .providers
+                    .get(name)
+                    .and_then(|previous| previous.headers.as_ref())
+                    .zip(provider.headers.as_ref())
+                    .is_some_and(|(stored, kept)| {
+                        kept.iter().any(|(header, value)| {
+                            stored.iter().any(|(name, old)| {
+                                name.eq_ignore_ascii_case(header) && old == value
+                            })
+                        })
+                    });
+            (carries_header
+                || environment.credential(name, provider.api_key_env.as_deref())
+                    != assistant_api::admin::CredentialState::Missing)
                 .then(|| (name.clone(), changed))
         })
         .collect()

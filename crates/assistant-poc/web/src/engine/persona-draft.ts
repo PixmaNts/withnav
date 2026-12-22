@@ -16,7 +16,15 @@ export type GroupDraft = { whole: boolean; granted: string[] }
 export type ServerDraft = { whole: boolean; tools: string[] }
 /** One optional numeric limit as the input holds it: blank inherits, invalid is distinct from blank. */
 export type LimitDraft = { text: string; invalid: boolean }
+/** A definition's fields, the displayed name among them (absent from an older host). */
+export type DraftField = DefinitionField | "name"
+/** The displayed name a definition or an edit holds; `null` shows the id. */
+export type Named = { name?: string | null }
+/** The most characters of a displayed name. */
+export const MAX_NAME_CHARS = 60
+
 export type Draft = {
+  name: string
   description: string
   role: string
   model: string | null
@@ -60,7 +68,7 @@ export function readLimitInput(input: HTMLInputElement): LimitDraft {
 
 const available = (g: DefinitionGroup) => g.tools.filter((t) => t.available).map((t) => t.name)
 
-export function draftOf(view: DefinitionView): Draft {
+export function draftOf(view: DefinitionView & Named): Draft {
   const groups: Record<string, GroupDraft> = {}
   for (const g of view.tools) {
     // A whole group's members are its grant: written as the available ones so a later narrowing starts from them.
@@ -69,6 +77,7 @@ export function draftOf(view: DefinitionView): Draft {
   const mcp: Record<string, ServerDraft> = {}
   for (const s of view.mcp.servers) mcp[s.id] = s.whole ? { whole: true, tools: [] } : { whole: false, tools: [...s.granted] }
   return {
+    name: view.name ?? "",
     description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp,
     memory: view.memory === true, autoTasks: view.auto_tasks === true,
     autoConcurrent: limitOf(view.auto_tasks_concurrent), autoPerHour: limitOf(view.auto_tasks_per_hour),
@@ -169,8 +178,9 @@ const serverChanged = (a: ServerDraft | undefined, b: ServerDraft | undefined) =
 }
 
 /** The fields the draft changes, in the server's order. */
-export function changed(base: Draft, d: Draft): DefinitionField[] {
-  const out: DefinitionField[] = []
+export function changed(base: Draft, d: Draft): DraftField[] {
+  const out: DraftField[] = []
+  if (d.name.trim() !== base.name) out.push("name")
   if (d.description !== base.description) out.push("description")
   if (d.role !== base.role) out.push("role")
   if ((d.model ?? null) !== (base.model ?? null)) out.push("model")
@@ -198,12 +208,14 @@ export function mcpAdds(base: Draft, d: Draft): boolean {
 }
 
 /** The whole edit the server wants: every group once, in its order, and each server granted whole or by name. */
-export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
+export function editOf(view: DefinitionView & Named, d: Draft): DefinitionEdit & Named {
   const concurrent = limitValue(d.autoConcurrent)
   const perHour = limitValue(d.autoPerHour)
   if (concurrent === undefined || perHour === undefined) throw new Error("invalid automatic task limit")
   return {
     revision: view.revision,
+    // Sent only when the owner changed it, as the switches below; blank shows the id.
+    ...(d.name.trim() !== (view.name ?? "") ? { name: d.name.trim() || null } : {}),
     description: d.description,
     role: d.role,
     model: d.model,
@@ -228,8 +240,9 @@ export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
 }
 
 /** The field names as the owner reads them. */
-export const FIELD_FR: Record<DefinitionField, string> = {
+export const FIELD_FR: Record<DraftField, string> = {
+  name: "nom affiché",
   description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire", auto_tasks: "tâches automatiques",
   auto_tasks_concurrent: "tâches simultanées", auto_tasks_per_hour: "tâches par heure",
 }
-export const fieldsFr = (fields: DefinitionField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")
+export const fieldsFr = (fields: DraftField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")

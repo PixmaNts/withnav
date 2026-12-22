@@ -24,6 +24,20 @@ function render(agents: AgentsBody | null, variants: string[]) {
   return host.querySelector(".variant-desc")?.textContent ?? null;
 }
 
+it("leaves the keyboard closed on a touch screen, and can be closed there", () => {
+  for (const touch of [true, false]) {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: touch && query.includes("coarse") }));
+    render(null, []);
+    const dialog = document.querySelector<HTMLElement>(".picker")!;
+    expect(document.activeElement).toBe(touch ? dialog : dialog.querySelector("input"));
+    expect(dialog.querySelector('.picker-close[aria-label="Close"]')).toBeTruthy();
+    act(() => root!.unmount());
+    root = null;
+    document.body.replaceChildren();
+  }
+  vi.unstubAllGlobals();
+});
+
 it("names no config.json without agents", () => {
   expect(render(null, [])).toBe("No variants for this model.");
   expect(render(null, ["high"])).toBeNull();

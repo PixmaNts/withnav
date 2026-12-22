@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { Admin } from "../admin"
+
+/** Réglages is long: its parts are ordered from everyday to rare and each one has an address of its own. */
+const STATE = {
+  revision: 7, providers: [], models: [], agents: [], layers: [], default_agent: "assistant",
+  last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" }, files_in_sync: true,
+}
+const SETTINGS = {
+  revision: "sha256:one", telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: false, max_per_hour: 6, web_url: null, digest_at: "08:00" },
+  auto_tasks: { per_persona: 1, total: 4, per_hour: 6 }, applies: "restart",
+}
+const ZONES = { revision: "sha256:one", timezone: "Europe/Paris", zones: [{ name: "Europe/Paris", offset_minutes: 60 }, { name: "Asia/Tokyo", offset_minutes: 540 }], differing: [] }
+const TELEGRAM = {
+  revision: "sha256:one", configured: true, problem: null, enabled: true, owner_user_id: 4242, chat_id: 4242, forum: null,
+  token: { source: "secret", editable: true, stored: true, vault: "unlocked", problem: null },
+  channel_running: true, restart_needed: false, start_problem: null, personas: ["coordinator"],
+}
+const BODIES: Record<string, unknown> = { "/api/v1/admin": STATE, "/api/v1/admin/settings": SETTINGS, "/api/v1/admin/timezone": ZONES, "/api/v1/admin/telegram": TELEGRAM }
+
+function serve(configured = true) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://127.0.0.1:8711").pathname
+    const body = path === "/api/v1/admin/telegram" && !configured ? { ...TELEGRAM, configured: false, owner_user_id: null, chat_id: null } : BODIES[path]
+    return new Response(JSON.stringify(body ?? { code: "not_found" }), { status: body ? 200 : 404, headers: { "content-type": body ? "application/json" : "application/problem+json" } })
+  }))
+}
+
+const PARTS = [["fuseau", "Fuseau horaire"], ["notifications", "Notifications Telegram"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
+  ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
+const follow = async (hash: string) => act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+const focused = () => document.activeElement?.textContent ?? ""
+
+beforeEach(() => {
+  location.hash = ""
+  Element.prototype.getAnimations ??= () => []
+  Element.prototype.scrollIntoView ??= () => {}
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
+
+describe("finding a setting", () => {
+  it("opens every screen of the administration by its own address", async () => {
+    serve()
+    render(<Admin onSignedOut={() => {}} />)
+    const nav = await screen.findByRole("navigation", { name: "Administration" })
+    for (const [arg, label] of [["modeles", "Modèles"], ["fournisseurs", "Fournisseurs"], ["secrets", "Secrets"], ["roles", "Rôles"], ["reglages", "Réglages"]]) {
+      await follow(`#administration/${arg}`)
+      expect(within(nav).getByRole("button", { name: label }).getAttribute("aria-current")).toBe("page")
+    }
+  })
+
+  it("lists the parts from everyday to rare, each with a real link, and draws them in that order", async () => {
+    serve()
+    location.hash = "#administration/reglages"
+    render(<Admin onSignedOut={() => {}} />)
+    const menu = within(await screen.findByRole("navigation", { name: "Sur cette page" }))
+    expect(menu.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(PARTS.map(([id]) => `#administration/reglages/${id}`))
+    expect([...document.querySelectorAll<HTMLElement>("[data-part]")].map((part) => part.dataset.part)).toEqual(PARTS.map(([id]) => id))
+  })
+
+  it("opens a part's address on its heading and keeps an unsaved edit while moving between parts", async () => {
+    serve()
+    location.hash = "#administration/reglages/telegram"
+    render(<Admin onSignedOut={() => {}} />)
+    await waitFor(() => expect(focused()).toBe("Configurer Telegram"))
+    const zone = await screen.findByLabelText("Fuseau horaire", { selector: "select" }) as HTMLSelectElement
+    fireEvent.change(zone, { target: { value: "Asia/Tokyo" } })
+    await follow("#administration/reglages/taches")
+    await waitFor(() => expect(focused()).toBe("Tâches automatiques"))
+    await follow("#administration/reglages/fuseau")
+    await waitFor(() => expect(focused()).toBe("Fuseau horaire"))
+    expect(zone.value).toBe("Asia/Tokyo")
+    expect(screen.getByRole("button", { name: "Enregistrer le fuseau" })).toBeTruthy()
+    // The same link again, after the owner scrolled elsewhere: the address does not change, the heading still takes the focus.
+    zone.focus()
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Sur cette page" })).getByRole("link", { name: "Fuseau horaire" }))
+    await waitFor(() => expect(focused()).toBe("Fuseau horaire"))
+  })
+
+  it("folds the Telegram set-up steps only once a channel is configured", async () => {
+    serve()
+    location.hash = "#administration/reglages"
+    render(<Admin onSignedOut={() => {}} />)
+    const steps = (await screen.findByText(/BotFather, envoyez/)).closest("details")
+    expect(steps).toBeTruthy()
+    expect(steps!.open).toBe(false)
+    cleanup()
+    serve(false)
+    render(<Admin onSignedOut={() => {}} />)
+    expect((await screen.findByText(/BotFather, envoyez/)).closest("details")).toBeNull()
+  })
+})

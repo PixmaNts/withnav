@@ -22,7 +22,7 @@ use assistant_api::web::{
 use assistant_core::execution::RunState;
 use assistant_core::time::{
     quiet::{DEFAULT, QuietHours},
-    zone::PARIS,
+    zone::{OwnerZone, Zone},
 };
 
 use crate::cards::CardRules;
@@ -36,13 +36,18 @@ use crate::store::{
 
 mod admin;
 mod calls;
+mod cancel;
 mod clock_wake;
 mod cron_wake;
 mod definitions;
 mod delegation;
-mod mail_intake;
 mod missions;
 mod owner_done_wake;
+mod persona;
+mod restored;
+mod retention;
+mod retire;
+mod rights;
 mod runs;
 pub(crate) mod simulation;
 mod source;
@@ -54,6 +59,7 @@ mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome, ReplacementWrite};
 pub use calls::{WorkflowCall, WorkflowCallState};
+pub use cancel::RunCancelOutcome;
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };
@@ -61,10 +67,11 @@ pub use delegation::{
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, DelegatedTask,
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
-pub use mail_intake::{
-    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
-};
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
+pub use restored::{RestoreSettled, RestoredHome, restored_position};
+pub use retention::{ClockConfirmed, RetentionSaved};
+pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
@@ -142,8 +149,10 @@ pub struct Engine {
     store: Store,
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
-    /// Card deadlines: one hour, later when created in quiet hours on the Europe/Paris clock.
+    /// Card deadlines: one hour, later when created in quiet hours on the owner's clock.
     rules: CardRules,
+    /// The owner's zone, shared with `rules` and every clone ([`Engine::set_owner_zone`]).
+    owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
     /// Woken when a timer is created or cancelled, so the timer worker waits for the right one.
@@ -198,6 +207,10 @@ pub struct Engine {
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
+    /// Woken when the retention setting is saved, so a shorter duration is applied at once.
+    retention: Arc<tokio::sync::Notify>,
+    /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
+    clock_watch: Arc<crate::store::retention::ClockWatch>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -255,13 +268,20 @@ impl Engine {
         if pause_key.is_none() {
             tracing::error!("no random source: workflow pause is unavailable until a restart");
         }
+        let store = Store::open(path)?;
+        let owner_zone = OwnerZone::default();
+        if let Some(name) = store.owner_zone_name()? {
+            owner_zone.set(&name);
+        }
         Ok(Self {
-            store: Store::open(path)?,
+            store,
+            clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
             rules: CardRules {
                 quiet,
-                zone: Arc::new(PARIS),
+                zone: Arc::new(owner_zone.clone()),
             },
+            owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
             missions: Arc::new(tokio::sync::Notify::new()),
@@ -284,8 +304,32 @@ impl Engine {
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
+            retention: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
+    }
+
+    /// The zone the owner is in: its name and rules. What the host computes for the owner
+    /// reads it; an approved schedule keeps the zone written in it.
+    #[must_use]
+    pub fn owner_zone(&self) -> (&'static str, &'static dyn Zone) {
+        self.owner_zone.get()
+    }
+
+    /// Change the owner's zone, at once for every clone. It is also kept in `engine.db`, where
+    /// the transactions that count a day's runs read it.
+    pub async fn set_owner_zone(&self, name: &str) -> Result<(), EngineError> {
+        let Some((name, _)) = assistant_core::time::zone::named_zone(name) else {
+            return Err(EngineError::Invalid(vec![Diagnostic {
+                code: "invalid".into(),
+                path: "/timezone".into(),
+                step_id: None,
+                message: assistant_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
+            }]));
+        };
+        self.store.save_owner_zone(name).await?;
+        self.owner_zone.set(name);
+        Ok(())
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked
@@ -485,22 +529,26 @@ impl Engine {
             after,
             limit,
         })?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for record in page.items {
+            let mut card = self.with_test_report(definitions::render(record));
+            self.name_withdrawn(&mut card)?;
+            items.push(card);
+        }
         Ok(Page {
-            items: page
-                .items
-                .into_iter()
-                .map(|record| self.with_test_report(definitions::render(record)))
-                .collect(),
+            items,
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
     }
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self
-            .store
-            .card_detail(id.to_owned())?
-            .map(|record| self.with_test_report(definitions::render(record))))
+        let Some(record) = self.store.card_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let mut card = self.with_test_report(definitions::render(record));
+        self.name_withdrawn(&mut card)?;
+        Ok(Some(card))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.
@@ -613,7 +661,7 @@ impl Engine {
         Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
     }
 
-    /// Workflows whose daily cap stopped something, by workflow then Paris day.
+    /// Workflows whose daily cap stopped something, by workflow then day.
     pub fn cap_hits(&self) -> Result<Vec<CapHit>, EngineError> {
         Ok(self.store.cap_hits()?)
     }
@@ -657,7 +705,9 @@ impl Engine {
             .map(|(_, state)| *state)
             .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
         let history = projection::project(state, record.nodes, PATH_LIMIT);
+        let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;
         Ok(Some(RunDetail {
+            right_withdrawn,
             item: record.item,
             path: history
                 .nodes
@@ -694,6 +744,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
         .into_iter()
         .map(|(kind, version)| KindRef { kind, version })
         .collect();
+    let retired = row.state == "disabled";
     WorkflowDetail {
         item: WorkflowItem {
             id: row.id,
@@ -713,8 +764,12 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                 })
                 .map(|(at, at_ms)| {
                     let (run_id, run_state) = row.clock_run.clone().unzip();
+                    // A passed instant never runs once skipped, nor on a retired workflow's
+                    // return.
+                    let skipped = row.clock_skipped || retired;
                     let state = match (&run_id, at_ms <= now_ms) {
                         (Some(_), _) => "started",
+                        (None, true) if skipped => "skipped",
                         (None, true) => "due",
                         (None, false) => "scheduled",
                     };
@@ -780,7 +835,9 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
     .into_iter()
     .flatten()
     .max();
-    let held = row.state != "enabled" || row.persona_paused;
+    // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
+    let retired = row.state == "disabled";
+    let held = !retired && (row.state != "enabled" || row.persona_paused);
     let waiting = match since_ms.and_then(at) {
         Some(since) if held => schedule
             .cron
@@ -802,6 +859,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
             .next_after(now, schedule.zone)
             .ok()
             .flatten()
+            .filter(|_| !retired)
             .map(occurrence_text),
         state: if waiting > 0 { "due" } else { "scheduled" }.into(),
         waiting,

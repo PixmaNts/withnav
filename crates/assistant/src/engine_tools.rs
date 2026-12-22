@@ -165,7 +165,7 @@ impl Kind {
                 })),
             ),
             Self::WorkflowsRead => (
-                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id).",
+                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id). `state` `disabled` means the owner retired the workflow: no trigger starts it and no persona can call it. You cannot retire a workflow or bring it back; the owner does that on the workflow's page, under Workflows.",
                 page(json!({})),
             ),
             Self::RunsRead => (

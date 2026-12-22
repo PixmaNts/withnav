@@ -75,6 +75,8 @@ pub(crate) struct WorkflowRow {
     /// Whether the workflow's persona is paused, which holds the workflow's occurrences.
     pub(crate) persona_paused: bool,
     pub(crate) cron_skipped_through_ms: Option<i64>,
+    /// Whether its active version's clock instant was marked never to run.
+    pub(crate) clock_skipped: bool,
 }
 
 /// One stored version of a workflow with the card that proposed it.
@@ -169,6 +171,8 @@ const WORKFLOW_COLUMNS: &str = concat!(
        WHERE ch.target_kind='workflow' AND ch.target_id=w.id AND ch.proposed_hash=v.content_hash AND c.state='approved'),
     COALESCE((SELECT p.state='paused' FROM persona p WHERE p.id=w.persona_id), 0),
     (SELECT CAST(k.value AS INTEGER) FROM kv_entry k WHERE k.owner_kind='cron.skip'
+       AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT)),
+    EXISTS(SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
        AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))"
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
@@ -214,6 +218,7 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         cron_activated_ms: row.get(15)?,
         persona_paused: row.get(16)?,
         cron_skipped_through_ms: row.get(17)?,
+        clock_skipped: row.get(18)?,
     })
 }
 

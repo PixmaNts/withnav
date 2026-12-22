@@ -170,10 +170,12 @@ fn accepted(admission_id: i64, duplicate: bool) -> Response {
 fn status_of(
     state: &HostState,
     webhook: Option<assistant_api::web::WebhookSource>,
+    retired: bool,
 ) -> WebhookStatus {
     let status = match &webhook {
         None => "unprovisioned",
         Some(source) if source.state != "active" => "stopped",
+        Some(_) if retired => "workflow_retired",
         Some(source) if !source.approved => "awaiting_approval",
         Some(_) if !state.events_eligible => "listener_ineligible",
         Some(_) => "accepting",
@@ -203,11 +205,21 @@ pub(super) async fn sources(State(state): State<HostState>) -> Response {
 /// verifier.
 pub(super) async fn status(State(state): State<HostState>) -> Response {
     let engine = state.engine.clone();
-    let read = tokio::task::spawn_blocking(move || engine.webhook_source())
-        .await
-        .unwrap_or_else(|_| Err(EngineError::Store("the read stopped".into())));
+    let read = tokio::task::spawn_blocking(move || {
+        let webhook = engine.webhook_source()?;
+        // A retired workflow refuses its source's sender.
+        let retired = match &webhook {
+            Some(source) => engine
+                .workflow(&source.workflow)?
+                .is_some_and(|workflow| workflow.item.state == "disabled"),
+            None => false,
+        };
+        Ok((webhook, retired))
+    })
+    .await
+    .unwrap_or_else(|_| Err(EngineError::Store("the read stopped".into())));
     match read {
-        Ok(webhook) => Json(status_of(&state, webhook)).into_response(),
+        Ok((webhook, retired)) => Json(status_of(&state, webhook, retired)).into_response(),
         Err(error) => {
             tracing::error!(%error, "reading the webhook source failed");
             problem::internal()
@@ -268,7 +280,9 @@ pub(super) async fn stop(
         return problem::malformed();
     };
     match state.engine.stop_webhook(generation).await {
-        Ok(WebhookStop::Stopped(source)) => Json(status_of(&state, Some(source))).into_response(),
+        Ok(WebhookStop::Stopped(source)) => {
+            Json(status_of(&state, Some(source), false)).into_response()
+        }
         Ok(WebhookStop::GenerationChanged(_)) => {
             problem::problem(StatusCode::CONFLICT, "generation_changed", vec![])
         }

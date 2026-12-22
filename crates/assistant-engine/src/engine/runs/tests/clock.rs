@@ -352,14 +352,14 @@ async fn the_worker_wakes_a_workflow_approved_while_it_sleeps() {
 // Then nothing is admitted while they do not take it (the view says due), and the same instant
 //   of the same version runs once they do
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_paused_or_disabled_workflow_keeps_its_instant_until_it_takes_it() {
+async fn a_paused_or_invalid_workflow_keeps_its_instant_until_it_takes_it() {
     for (hold, release) in [
         (
             "UPDATE persona SET state='paused' WHERE id='budget';",
             "UPDATE persona SET state='enabled' WHERE id='budget';",
         ),
         (
-            "UPDATE workflow SET state='disabled' WHERE id='matin';",
+            "UPDATE workflow SET state='invalid' WHERE id='matin';",
             "UPDATE workflow SET state='enabled' WHERE id='matin';",
         ),
     ] {

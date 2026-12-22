@@ -376,7 +376,7 @@ async fn a_failure_after_a_paused_write_rolls_back_event_run_and_watermark() {
 }
 
 // Given a paused workflow
-// When the workflow is disabled, then the source is stopped, then replaced
+// When the workflow is invalidated, then the source is stopped, then replaced
 // Then a new event is refused for now while the workflow cannot pin a run, and unauthorized
 //   once the source is stopped or replaced: nothing is stored and the watermark never moves
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -385,7 +385,7 @@ async fn a_pause_never_bypasses_the_workflow_source_or_generation_checks() {
     set_control(&engine, true).await;
     engine
         .store
-        .execute_batch_for_test("UPDATE workflow SET state='disabled' WHERE id='relance';".into())
+        .execute_batch_for_test("UPDATE workflow SET state='invalid' WHERE id='relance';".into())
         .await;
     assert_eq!(
         send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await,

@@ -208,7 +208,14 @@ impl Policy for WebhookPolicy {
         let Some(configuration) = configuration(tx)? else {
             return Ok(false);
         };
-        Ok(proof.source_id == SOURCE
+        // A retired workflow answers its sender as a stopped source does.
+        let retired: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='disabled')",
+            [&self.workflow],
+            |r| r.get(0),
+        )?;
+        Ok(!retired
+            && proof.source_id == SOURCE
             && proof.credential_id == SOURCE
             && configuration.state == SourceState::Active
             && configuration.generation == proof.credential_version

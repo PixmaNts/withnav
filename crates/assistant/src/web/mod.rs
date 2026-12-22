@@ -29,6 +29,7 @@ mod pause;
 mod persona_definition;
 mod persona_memory;
 mod problem;
+mod retire;
 mod rights;
 mod rollback;
 mod serve;
@@ -97,6 +98,9 @@ const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
+const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
+const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
+const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
 const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
 const ADMIN: &str = "/api/v1/admin";
@@ -175,6 +179,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_RESUME, Class::Owner),
+    route("GET", WORKFLOW_RETIREMENT, Class::Owner),
+    route("POST", WORKFLOW_RETIRE, Class::Owner),
+    route("POST", WORKFLOW_RESTORE, Class::Owner),
     route("GET", WORKFLOW_VERSIONS, Class::Read),
     route("GET", ADMIN, Class::Read),
     route("POST", ADMIN_CATALOGUE, Class::Owner),
@@ -452,6 +459,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", WORKFLOW_PAUSE) => get(pause::preview),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
+        ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
+        ("POST", WORKFLOW_RETIRE) => post(retire::retire),
+        ("POST", WORKFLOW_RESTORE) => post(retire::restore),
         ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
         ("GET", ADMIN) => get(admin::state),
         ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),

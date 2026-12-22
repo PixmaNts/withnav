@@ -43,6 +43,7 @@ mod delegation;
 mod missions;
 mod owner_done_wake;
 mod retention;
+mod retire;
 mod rights;
 mod runs;
 pub(crate) mod simulation;
@@ -64,6 +65,7 @@ pub use delegation::{
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use retention::{ClockConfirmed, RetentionSaved};
+pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
@@ -705,6 +707,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
         .into_iter()
         .map(|(kind, version)| KindRef { kind, version })
         .collect();
+    let retired = row.state == "disabled";
     WorkflowDetail {
         item: WorkflowItem {
             id: row.id,
@@ -724,8 +727,12 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                 })
                 .map(|(at, at_ms)| {
                     let (run_id, run_state) = row.clock_run.clone().unzip();
+                    // A passed instant never runs once skipped, nor on a retired workflow's
+                    // return.
+                    let skipped = row.clock_skipped || retired;
                     let state = match (&run_id, at_ms <= now_ms) {
                         (Some(_), _) => "started",
+                        (None, true) if skipped => "skipped",
                         (None, true) => "due",
                         (None, false) => "scheduled",
                     };
@@ -791,7 +798,9 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
     .into_iter()
     .flatten()
     .max();
-    let held = row.state != "enabled" || row.persona_paused;
+    // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
+    let retired = row.state == "disabled";
+    let held = !retired && (row.state != "enabled" || row.persona_paused);
     let waiting = match since_ms.and_then(at) {
         Some(since) if held => schedule
             .cron
@@ -813,6 +822,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
             .next_after(now, schedule.zone)
             .ok()
             .flatten()
+            .filter(|_| !retired)
             .map(occurrence_text),
         state: if waiting > 0 { "due" } else { "scheduled" }.into(),
         waiting,

@@ -72,6 +72,9 @@ fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Stri
             "no approved workflow {workflow}: it is unknown, or its card waits for the owner"
         )),
         Some((_, None, _, _)) => Some(format!("{workflow} has no active version")),
+        Some((state, _, _, _)) if state == "disabled" => {
+            Some(format!("{workflow} is retired by its owner"))
+        }
         Some((state, _, _, _)) if state != "enabled" => {
             Some(format!("{workflow} is {state}, not enabled"))
         }

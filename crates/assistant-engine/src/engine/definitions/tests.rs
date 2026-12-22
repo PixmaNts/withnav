@@ -2032,3 +2032,54 @@ fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
         0
     );
 }
+
+// Given an approved source whose one reader the owner retired
+// When the source admits an event, then the owner brings the reader back
+// Then the event is stored without a run and none is made up for it afterwards
+#[test]
+fn a_source_event_starts_no_run_of_a_retired_workflow_and_is_not_replayed() {
+    use crate::engine::{WorkflowRetirementAction as Action, WorkflowRetirementOutcome};
+    use assistant_api::web::WorkflowRetirementRequest;
+
+    let home = home();
+    let document = source_definition("prices", "https://example.org/feed.json");
+    let (card, _) = proposed_source(&home, &document);
+    home.answer(&card, "approve");
+    let Proposal::Proposed { card: reader, .. } = home.propose(bytes(&prices_reader())) else {
+        panic!("the reader workflow was refused");
+    };
+    home.answer(&reader, "approve");
+    let act = |action, state: &str| {
+        home.rt
+            .block_on(home.engine.apply_workflow_retirement(
+                "prices-reader",
+                action,
+                WorkflowRetirementRequest {
+                    state: state.into(),
+                    active_version: Some(1),
+                },
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        act(Action::Retire, "enabled"),
+        WorkflowRetirementOutcome::Applied("disabled".into())
+    );
+    home.rt
+        .block_on(home.engine.admit_source_event(
+            "source.prices",
+            1,
+            json!({"id": "item-1", "amount": 2}),
+            "item-1",
+        ))
+        .unwrap();
+    act(Action::Restore, "disabled");
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
+        1
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='prices-reader'"),
+        0
+    );
+}

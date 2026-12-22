@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
+  starts no new run from any trigger and no persona can call it; runs already admitted finish; its
+  history, versions and settings stay. Events received meanwhile are not replayed (unlike a
+  pause), and coming back catches up on nothing. Retired workflows are folded under « Retirés ».
 - Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
   may call and the personas allowed to execute them are listed and can be withdrawn, with a
   confirmation that says what will stop working. A withdrawal applies at the next call. A

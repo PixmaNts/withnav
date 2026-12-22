@@ -418,7 +418,7 @@ async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
     for (sql, state, cause) in [
         ("UPDATE run SET cancel_requested=1", "cancelled", None),
         (
-            "UPDATE workflow SET state='disabled' WHERE id='tri'",
+            "UPDATE workflow SET state='invalid' WHERE id='tri'",
             "failed",
             Some("revoked"),
         ),

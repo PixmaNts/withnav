@@ -646,6 +646,7 @@ mod modify;
 mod owner_done;
 mod result_request;
 mod retention;
+mod retire;
 mod schedule;
 mod seen;
 mod tool;

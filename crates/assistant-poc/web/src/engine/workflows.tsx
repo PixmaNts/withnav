@@ -19,6 +19,8 @@ import { ErasedNotice, ErasedPill } from "./runs"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
+import { WorkflowRetire } from "./workflow-retire"
+import { FoldSummary } from "./admin/parts"
 import { WorkflowVersions } from "./workflow-versions"
 import "./workflows.css"
 
@@ -69,7 +71,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const [sources, readSources] = useRead(listSources, onSignedOut)
   const all = load.status === "ready" ? load.data : []
-  const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
+  const selected = id || (all.find((w) => w.state === "enabled") ?? all.find((w) => w.state !== "disabled") ?? all[0])?.id
   // Bumped once the owner's stop of the source has answered, whatever the status re-read then says (it may fail): the
   // pause panel reads its own preview again rather than keep showing the source as it was. No polling.
   const [sourceTurn, setSourceTurn] = useState(0)
@@ -97,7 +99,8 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
           </details>}
         </div>
-        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} /> : (
+        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey}
+          onChanged={() => { void retry(true); void readWebhook(true); setSourceTurn((n) => n + 1) }} /> : (
           <section className="wf-empty">
             <h1 className="font-heading text-title font-semibold">Workflows</h1>
             {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
@@ -120,6 +123,7 @@ const WEBHOOK_STATE: Record<string, string> = {
   awaiting_approval: "Source préparée ; le workflow associé n’a pas encore été approuvé.",
   listener_ineligible: "Workflow approuvé, mais l’adresse d’écoute ne permet pas de recevoir ces événements.",
   accepting: "La source accepte les événements.",
+  workflow_retired: "Le workflow associé est retiré : les événements sont refusés, comme pour une source arrêtée.",
 }
 
 /** `retry` reads the status afresh, not quietly: after a stop answers, the old status is void until the new one arrives. */
@@ -201,9 +205,9 @@ function HttpSources({ load, retry, onSignedOut, onStopAnswered }: { load: Load<
   </section>
 }
 
-const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Désactivé", invalid: "Invalide" }
+const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Retiré", invalid: "Invalide" }
 const STATE_TONE = (s: string) => (s === "enabled" ? "ok" : s === "invalid" ? "bad" : "warn")
-const GROUPS: [string, string][] = [["invalid", "À vérifier"], ["enabled", "Actifs"], ["disabled", "Désactivés"]]
+const GROUPS: [string, string][] = [["invalid", "À vérifier"], ["enabled", "Actifs"]]
 const workflowHref = (id: string) => `#workflows/${encodeURIComponent(id)}`
 const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${encodeURIComponent(id)}`
 
@@ -221,30 +225,31 @@ function WorkflowList({ load, retry, cards, selected, onNavigate }: {
   onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
 }) {
   const proposals = cards.filter((c) => c.state === "pending" && c.change?.target_kind === "workflow")
+  const listed = load.status === "ready" ? load.data.filter((w) => w.state !== "disabled") : []
+  const retired = load.status === "ready" ? load.data.filter((w) => w.state === "disabled") : []
+  const row = (w: WorkflowItem) => <li key={w.id}>
+    <a href={workflowHref(w.id)} data-workflow-id={w.id} aria-current={w.id === selected ? "page" : undefined} onClick={onNavigate} className="wf-row">
+      <span className="truncate font-mono text-[10.5px] text-muted-foreground" title={triggerFr(w)}>{triggerFr(w)}</span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", w.state === "enabled" ? "bg-ok" : w.state === "invalid" ? "bg-destructive" : "bg-muted-foreground/50")} />
+        <span className="min-w-0 flex-1 truncate font-medium" title={w.id}>{w.id}</span>
+        {w.persona && <PersonaMark persona={w.persona} dotOnly />}
+      </span>
+    </a>
+  </li>
   return (
     <nav className="wf-roster" aria-label="Liste des workflows">
       <a className="wf-new" href="#conversation/coordinator"><PlusIcon aria-hidden className="size-3.5" />Nouveau workflow</a>
       {load.status === "loading" && <p className="wf-cap">Lecture des workflows…</p>}
       {load.status === "error" && selected && <Failed error={load.error} retry={() => void retry()} />}
-      {load.status === "ready" && [...GROUPS, ...[...new Set(load.data.map((w) => w.state))]
+      {load.status === "ready" && [...GROUPS, ...[...new Set(listed.map((w) => w.state))]
         .filter((s) => !GROUPS.some(([g]) => g === s)).map((s): [string, string] => [s, s])].map(([state, label]) => {
-          const rows = load.data.filter((w) => w.state === state)
+          const rows = listed.filter((w) => w.state === state)
           if (rows.length === 0) return null
           return (
             <section key={state}>
               <h2 className="wf-cap">{label}<span className="ml-auto num">{rows.length}</span></h2>
-              <ul aria-label={`Workflows ${label.toLowerCase()}`} className="m-0 list-none p-0">
-                {rows.map((w) => <li key={w.id}>
-                  <a href={workflowHref(w.id)} data-workflow-id={w.id} aria-current={w.id === selected ? "page" : undefined} onClick={onNavigate} className="wf-row">
-                    <span className="truncate font-mono text-[10.5px] text-muted-foreground" title={triggerFr(w)}>{triggerFr(w)}</span>
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", w.state === "enabled" ? "bg-ok" : w.state === "invalid" ? "bg-destructive" : "bg-muted-foreground/50")} />
-                      <span className="min-w-0 flex-1 truncate font-medium" title={w.id}>{w.id}</span>
-                      {w.persona && <PersonaMark persona={w.persona} dotOnly />}
-                    </span>
-                  </a>
-                </li>)}
-              </ul>
+              <ul aria-label={`Workflows ${label.toLowerCase()}`} className="m-0 list-none p-0">{rows.map(row)}</ul>
             </section>
           )
         })}
@@ -257,6 +262,10 @@ function WorkflowList({ load, retry, cards, selected, onNavigate }: {
           </a>
         </li>)}</ul>
       </section>}
+      {retired.length > 0 && <details data-section="workflows-retired" className="mt-2 px-2" open={retired.some((w) => w.id === selected) || undefined}>
+        <FoldSummary>Retirés <span className="num text-muted-foreground">{retired.length}</span></FoldSummary>
+        <ul aria-label="Workflows retirés" className="m-0 mt-1 list-none p-0">{retired.map(row)}</ul>
+      </details>}
     </nav>
   )
 }
@@ -282,7 +291,8 @@ export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; sho
             <span>Parti une fois, pour l’instant {at}</span>
             {clock.run_state && <Pill tone={runTone(clock.run_state)}>{RUN_STATE[clock.run_state] ?? clock.run_state}</Pill>}
             {clock.run_id && <button type="button" data-action="clock-run" data-run-id={clock.run_id} className="text-info underline underline-offset-2" onClick={() => show(clock.run_id!)}>Afficher l’exécution</button>}
-          </> : <span>{clock.state} · {at}</span>}
+          </> : clock.state === "skipped" ? <span>Instant passé ({at}) : il ne partira pas.</span>
+          : <span>{clock.state} · {at}</span>}
     </p>
   )
 }
@@ -361,7 +371,7 @@ export function clipSeenKey(key: string): string {
   return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
 }
 
-function WorkflowPage({ id, wide, onSignedOut, sourceKey }: { id: string; wide: boolean; onSignedOut: () => void; sourceKey?: string }) {
+function WorkflowPage({ id, wide, onSignedOut, sourceKey, onChanged }: { id: string; wide: boolean; onSignedOut: () => void; sourceKey?: string; onChanged: () => void }) {
   const loadOne = useCallback(() => getWorkflow(id), [id])
   const [load, read] = useRead(loadOne, onSignedOut)
   useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
@@ -369,10 +379,10 @@ function WorkflowPage({ id, wide, onSignedOut, sourceKey }: { id: string; wide: 
   if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
   if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
   const layoutKey = positionKey(id, load.data.active_version, load.data.definition_hash)
-  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} refresh={() => void read(true)} />
+  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
 }
 
-function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, refresh }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; sourceKey?: string; refresh: () => void }) {
+function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, refresh, onChanged }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; sourceKey?: string; refresh: () => void; onChanged: () => void }) {
   const [view, setView] = useState<Tab>()
   const tab = view ?? (wide ? "canvas" : "steps")
   const [zoom, setZoom] = useState(INITIAL_ZOOM)
@@ -431,11 +441,12 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
     canvas.current.scrollTo?.({ top: 0, left: 0 })
   }
   const invoices = takesInvoices(w)
+  const retired = w.state === "disabled"
   const showRun = (id: string) => { setRunId(id); setView("canvas") }
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
   // A workflow waiting for the owner to finish a task changes the same way, until it is stale or its run has ended.
   const wake = w.clock ?? (w.owner_done?.state === "stale" ? undefined : w.owner_done)
-  const live = !!w.cron || !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
+  const live = !retired && !!w.cron || !retired && !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
   // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
   // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
   const reread = useRef(() => {})
@@ -457,9 +468,11 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               {persona && <span className="inline-flex text-meta text-muted-foreground"><PersonaMark persona={persona} /></span>}
             </div>
             <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
-            {w.clock && <ClockStatus workflow={w} show={showRun} />}
-            {w.cron && <CronStatus workflow={w} show={showRun} />}
-            {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
+            {retired ? <p data-retired-note className="m-0 text-meta text-warn [overflow-wrap:anywhere]">Retiré : aucun déclencheur ne le lance. Les événements reçus pendant le retrait ne sont pas rejoués, contrairement à une pause. L’historique, les versions et les réglages sont conservés.</p> : <>
+              {w.clock && <ClockStatus workflow={w} show={showRun} />}
+              {w.cron && <CronStatus workflow={w} show={showRun} />}
+              {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
+            </>}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
           <ChangeLink id={w.id} />
@@ -533,7 +546,8 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} />
-        <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />
+        {!retired && <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />}
+        <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} onSignedOut={onSignedOut} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
     </>

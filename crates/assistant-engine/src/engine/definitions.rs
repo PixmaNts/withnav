@@ -458,6 +458,14 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         ),
         _ => return None,
     };
+    // Approving a version does not bring a retired workflow back.
+    let sentence = if change.target_retired && item.state == "pending" {
+        format!(
+            "{sentence} Ce workflow est retiré : approuver cette version ne le remet pas en service."
+        )
+    } else {
+        sentence
+    };
     Some(CardChange {
         target_kind: change.target_kind,
         target_id: change.target_id,

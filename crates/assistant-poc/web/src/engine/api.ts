@@ -192,6 +192,33 @@ export async function stopWebhook(generation: number): Promise<void> {
     throw error
   }
 }
+/** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
+export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null }
+
+export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
+  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
+  if (!body || typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
+  return {
+    state: body.state, active_version: typeof body.active_version === "number" ? body.active_version : null,
+    sentences: body.sentences.filter((s): s is string => typeof s === "string"), refusal: str(body.refusal) ?? null,
+  }
+}
+
+/** Confirm with the state and version read; never sent again after an unclear answer. */
+export async function confirmWorkflowRetirement(id: string, action: "retire" | "restore", read: WorkflowRetirement): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ state: read.state, active_version: read.active_version }) })
+  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    error.unknown = response.status >= 500
+    throw error
+  }
+}
+
 export type EngineSource = {
   id: string
   active_version: number

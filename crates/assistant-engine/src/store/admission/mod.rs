@@ -111,6 +111,10 @@ pub(super) fn persist_new(
             continue;
         }
         let state: String = row.get(1)?;
+        // Retired by its owner: no run, and nothing kept to be replayed for it.
+        if state == "disabled" {
+            continue;
+        }
         let version: Option<i64> = row.get(2)?;
         let persona: Option<String> = row.get(3)?;
         let held = state != "enabled"

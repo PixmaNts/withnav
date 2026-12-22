@@ -544,6 +544,17 @@ resume. The pause preview says this for the workflow's own trigger before confir
 preview lists what will start, computed as the workers compute it and within the daily cap, and a
 confirmation refused as `preview_changed` means it changed since.
 
+## Retiring a workflow
+
+The owner retires a workflow and brings it back from its page under Workflows; no tool does it, so
+the Coordinator cannot. A retired workflow (`disabled`) starts no new run from any trigger and no
+persona can call it, while runs already admitted finish and its history, versions and settings
+stay. Unlike a pause, events received meanwhile are not kept to be replayed; its webhook sender
+gets the refusal of a stopped source. Coming back uses the active version and catches up on no
+past occurrence. It is refused when the workflow's persona no longer exists, and retiring a paused
+workflow with runs waiting is refused until it is resumed. Approving a new version of a retired
+workflow leaves it retired.
+
 ## Sources: a public feed read on a schedule
 
 A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator

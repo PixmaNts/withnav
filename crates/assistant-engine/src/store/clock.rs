@@ -92,6 +92,8 @@ impl Policy for ClockPolicy {
                LEFT JOIN persona p ON p.id=w.persona_id
              WHERE w.id=?1 AND w.state='enabled' AND w.active_version=?4
                AND (p.state IS NULL OR p.state<>'paused')
+               AND NOT EXISTS(SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
+                 AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))
                AND json_extract(v.definition,'$.subscribe[0].at')=?5)",
             params![self.workflow, KIND, KIND_VERSION, self.version, self.at],
             |r| r.get(0),

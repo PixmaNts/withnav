@@ -85,14 +85,24 @@ pub(super) fn withdrawn_rights(
 
 /// Records one owner decision on a right in the engine's journal, in the caller's transaction.
 pub(super) fn journal(tx: &Transaction<'_>, entry: &Value) -> rusqlite::Result<()> {
+    journal_as(tx, "grant", entry)
+}
+
+/// Appends one owner decision to the engine's journal under `entity_type`, with that type's next
+/// revision.
+pub(super) fn journal_as(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entry: &Value,
+) -> rusqlite::Result<()> {
     let previous: Option<i64> = tx.query_row(
-        "SELECT MAX(revision) FROM change_log WHERE entity_type='grant'",
-        [],
+        "SELECT MAX(revision) FROM change_log WHERE entity_type=?1",
+        [entity_type],
         |row| row.get(0),
     )?;
     tx.execute(
-        "INSERT INTO change_log(entity_type,revision,projection) VALUES('grant',?1,?2)",
-        params![previous.unwrap_or(0) + 1, entry.to_string()],
+        "INSERT INTO change_log(entity_type,revision,projection) VALUES(?1,?2,?3)",
+        params![entity_type, previous.unwrap_or(0) + 1, entry.to_string()],
     )?;
     Ok(())
 }

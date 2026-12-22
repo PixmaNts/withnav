@@ -40,6 +40,7 @@ pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
 pub(crate) mod retention;
+pub(crate) mod retire;
 pub(crate) mod runs;
 pub(crate) mod seen;
 pub(crate) mod settings;

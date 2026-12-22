@@ -49,7 +49,7 @@ impl Journal {
             let refused = |reason| Ok(Err(reason));
             let Ok(now) = clock_ms(clock.as_ref()) else { return refused(Pinned::Stale) };
             let state: Option<(bool, bool)> = tx.query_row(
-                "SELECT cancel_requested=1, EXISTS (SELECT 1 FROM workflow w JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=r.definition_version WHERE w.id=r.workflow_id AND w.state='enabled' AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')) FROM run r WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node=?5 AND iteration=?6",
+                "SELECT cancel_requested=1, EXISTS (SELECT 1 FROM workflow w JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=r.definition_version WHERE w.id=r.workflow_id AND w.state<>'invalid' AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')) FROM run r WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node=?5 AND iteration=?6",
                 params![token.run_id(), token.owner(), generation, now, step, iteration], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
             match state {
                 None => return refused(Pinned::Stale),

@@ -958,6 +958,35 @@ pub struct WorkflowPauseApplied {
     pub paused: bool,
 }
 
+/// What retiring a workflow, or bringing it back, would act on now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRetirement {
+    /// `enabled`, `disabled` (retired) or `invalid`.
+    pub state: String,
+    /// The version that runs once the workflow is in service; `null` while none is active.
+    pub active_version: Option<u64>,
+    /// One French sentence per consequence of the action this state offers.
+    pub sentences: Vec<String>,
+    /// Why that action would be refused now, as the confirmation's `409` code; `null` when it
+    /// would be accepted.
+    pub refusal: Option<String>,
+}
+
+/// The confirmation of a retirement or of a return to service: the state and version the owner
+/// read. A workflow that no longer matches them is left as it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRetirementRequest {
+    pub state: String,
+    pub active_version: Option<u64>,
+}
+
+/// A committed retirement or return: the workflow's state now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowRetirementApplied {
+    pub state: String,
+}
+
 /// The recurring schedule that wakes a workflow, as its approved version names it, and where
 /// it stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

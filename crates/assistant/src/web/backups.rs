@@ -1,5 +1,5 @@
 //! Backups from the owner's page: `GET`, `POST` and `DELETE` under `/api/v1/admin/backups`, all
-//! Owner routes (`PUT`, the nightly ones' settings, is in [`super::settings`]). A backup is written by the same code as `assistant backup`, beside the data,
+//! Owner routes (`PUT`, the nightly ones' settings, is in [`super::settings`]). A backup is written by the same code as `bosco backup`, beside the data,
 //! one at a time; no route sends an archive to the browser.
 
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ fn busy() -> Response {
 /// The command restoring `directory`, quoted for a shell.
 fn restore_command(directory: &Path) -> String {
     let quoted = directory.to_string_lossy().replace('\'', r"'\''");
-    format!("assistant --home NOUVEAU_DOSSIER restore '{quoted}'")
+    format!("bosco --home NOUVEAU_DOSSIER restore '{quoted}'")
 }
 
 fn wire(backup: PageBackup) -> AdminBackup {

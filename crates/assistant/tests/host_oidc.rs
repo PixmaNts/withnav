@@ -1000,10 +1000,10 @@ async fn the_password_can_go_while_the_provider_stays() {
 async fn it_exists_only_where_a_password_may_travel() {
     let provider = Provider::start().await;
     let (home, owner) = Home::linked(&provider).await;
-    let public = config("0.0.0.0:8711", Some("https://assistant.example"));
+    let public = config("0.0.0.0:8711", Some("https://bosco.example"));
     let home = home.restarted(&public);
     assert_eq!(home.ways().await, link_and_oidc());
-    let callback = format!("https://assistant.example{CALLBACK}");
+    let callback = format!("https://bosco.example{CALLBACK}");
     let nobody = Browser::default();
     let answer = home.page(&nobody, "POST", START, Value::Null).await;
     let bound = answer.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -1012,15 +1012,11 @@ async fn it_exists_only_where_a_password_may_travel() {
     let location = answer["location"].as_str().unwrap();
     assert_eq!(query(location)["redirect_uri"], callback);
     let session = owner.session.clone().unwrap();
-    for host in [
-        "192.168.1.5:8711",
-        "assistant.example:8711",
-        "other.example",
-    ] {
+    for host in ["192.168.1.5:8711", "bosco.example:8711", "other.example"] {
         let host = ("host", host);
         let ways = home.send(HERE, "GET", WAYS, "", &[host]).await;
         assert_eq!(json_of(ways).await["ways"], link_only());
-        let origin = ("origin", "https://assistant.example");
+        let origin = ("origin", "https://bosco.example");
         let start = home.send(HERE, "POST", START, "", &[host, origin]).await;
         assert_code(start, StatusCode::NOT_FOUND, "not_found").await;
         let back = home.send(HERE, "GET", CALLBACK, "", &[host]).await;
@@ -1222,9 +1218,9 @@ async fn a_restored_home_keeps_the_linked_identity() {
     let restored = target.path().join("home");
     let key = home.key();
     let run = |arguments: [&OsStr; 4]| {
-        let done = Command::new(env!("CARGO_BIN_EXE_assistant"))
+        let done = Command::new(env!("CARGO_BIN_EXE_bosco"))
             .args(arguments)
-            .env_remove("ASSISTANT_HOME")
+            .env_remove("BOSCO_HOME")
             .env_remove(vault::CREDENTIALS_ENV)
             .env(vault::KEY_FILE_ENV, &key)
             .output()
@@ -1474,14 +1470,14 @@ async fn an_mcp_server_cannot_take_the_clients_secret() {
 async fn a_callback_counts_only_at_the_address_it_was_made_for() {
     let provider = Provider::start().await;
     let (home, _) = Home::linked(&provider).await;
-    let public = config("0.0.0.0:8711", Some("https://assistant.example"));
+    let public = config("0.0.0.0:8711", Some("https://bosco.example"));
     let home = home.behind_the_proxy(&public);
     let from = ("x-forwarded-for", "203.0.113.7");
     let (https, http) = (
         ("x-forwarded-proto", "https"),
         ("x-forwarded-proto", "http"),
     );
-    let page = [("origin", "https://assistant.example"), from];
+    let page = [("origin", "https://bosco.example"), from];
     let clear = home
         .send(PROXY, "POST", START, "", &[page[0], from, http])
         .await;

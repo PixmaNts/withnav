@@ -1,4 +1,4 @@
-//! `assistant update-apply`: the detached helper that installs one release.
+//! `bosco update-apply`: the detached helper that installs one release.
 //!
 //! The host starts it in a transient systemd unit of its own, so it survives the restart of the
 //! assistant's unit, and it reports every step in the status file the host serves:
@@ -38,7 +38,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long the restarted host has to answer its health route from the new binary.
 pub const HEALTH_DEADLINE: Duration = Duration::from_secs(60);
 /// The binaries a release archive carries and the helper installs.
-const BINARIES: [&str; 2] = ["assistant", "assistant-n1-worker"];
+const BINARIES: [&str; 2] = ["bosco", "bosco-n1-worker"];
 
 /// The release to install.
 #[derive(Clone, Debug)]
@@ -286,7 +286,7 @@ pub(crate) struct TrustedComment {
 
 /// Reads exactly `version:<v> target:<t> file:<archive>`: single spaces, that order, each value
 /// non-empty. Any other comment is refused rather than searched for the three fields: the release
-/// workflow and `scripts/sign-assistant-release.sh` write only this form, so anything else was not
+/// workflow and `scripts/sign-bosco-release.sh` write only this form, so anything else was not
 /// signed for this updater.
 pub(crate) fn parse_trusted_comment(text: &str) -> Result<TrustedComment, String> {
     let refused = || {
@@ -353,7 +353,7 @@ fn install(archive: &[u8], plan: &Plan, bin_dir: &Path, release_dir: &Path) -> R
     let staging = bin_dir.join(format!(".staging-{}-{}", plan.version, std::process::id()));
     fs::create_dir(&staging)
         .map_err(|error| format!("creating {} failed: {error}", staging.display()))?;
-    let prefix = format!("assistant-{}-{}", plan.version, plan.target);
+    let prefix = format!("bosco-{}-{}", plan.version, plan.target);
     let moved = extract(archive, &prefix, &staging).and_then(|()| {
         if fs::symlink_metadata(release_dir).is_ok() {
             return Err(format!(
@@ -384,7 +384,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// Takes `<prefix>/assistant` and `<prefix>/assistant-n1-worker` out of the gzip tar archive, as
+/// Takes `<prefix>/bosco` and `<prefix>/bosco-n1-worker` out of the gzip tar archive, as
 /// regular files only, and nothing else: no path from the archive is ever joined to the disk.
 fn extract(archive: &[u8], prefix: &str, into: &Path) -> Result<(), String> {
     let mut found = BTreeSet::new();
@@ -537,7 +537,7 @@ impl SystemOperations {
             .https_only(!cfg!(debug_assertions))
             .timeout(DOWNLOAD_TIMEOUT)
             .connect_timeout(Duration::from_secs(15))
-            .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("bosco/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         // The health probe asks this host's own listener; a redirect would send it elsewhere.

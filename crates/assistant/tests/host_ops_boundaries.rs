@@ -10,11 +10,11 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_assistant"))
+    std::process::Command::new(env!("CARGO_BIN_EXE_bosco"))
         .current_dir(root)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("xdg"))
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .args(args)
         .output()
         .unwrap()
@@ -162,7 +162,7 @@ fn install_service_stays_inside_xdg_config_and_escapes_the_unit() {
     let refused = run(root.path(), &["--home", "a", "install-service"]);
     assert!(!refused.status.success());
     assert!(!p("outside/user").exists());
-    assert!(!p("outside/withnav-assistant").exists());
+    assert!(!p("outside/bosco").exists());
 
     fs::remove_file(p("xdg/systemd")).unwrap();
     fs::create_dir_all(p("home $USER")).unwrap();
@@ -172,17 +172,17 @@ fn install_service_stays_inside_xdg_config_and_escapes_the_unit() {
         "{}",
         String::from_utf8_lossy(&installed.stderr)
     );
-    let env_path = p("xdg/withnav-assistant/env");
-    let unit = fs::read_to_string(p("xdg/systemd/user/withnav-assistant.service")).unwrap();
+    let env_path = p("xdg/bosco/env");
+    let unit = fs::read_to_string(p("xdg/systemd/user/bosco.service")).unwrap();
     assert!(
         unit.contains(&format!("EnvironmentFile={}\n", env_path.display())),
         "{unit}"
     );
-    assert!(!unit.contains("%h/.config/withnav-assistant/env"), "{unit}");
+    assert!(!unit.contains("%h/.config/bosco/env"), "{unit}");
     // The unit starts the home's launch pointer, quoted and escaped like the home itself.
     let escaped_home = p("home $USER").display().to_string().replace('$', "$$");
     let expected = format!(
-        "ExecStart=\"{escaped_home}/bin/current/assistant\" --home \"{escaped_home}\" serve --listen 127.0.0.1:8711\n"
+        "ExecStart=\"{escaped_home}/bin/current/bosco\" --home \"{escaped_home}\" serve --listen 127.0.0.1:8711\n"
     );
     assert!(
         !p("a/bin").exists(),

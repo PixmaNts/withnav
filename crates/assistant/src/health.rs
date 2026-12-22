@@ -129,7 +129,7 @@ fn held(mark: &Path) -> bool {
         .is_ok_and(|mark| matches!(mark.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
-/// The facts shown by `GET /api/v1/health/detail` and `assistant health`.
+/// The facts shown by `GET /api/v1/health/detail` and `bosco health`.
 pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64) -> HealthDetail {
     let latest_schema = latest_schema_version();
     let migration_marker = sidecar(engine_db, ".migration-in-progress")
@@ -266,7 +266,7 @@ pub fn report(dirs: &AssistantDirs, detail: &HealthDetail) -> Value {
     let host = crate::profile::composition();
     let config = dirs.session_config();
     let mut report = json!({
-        "product": "assistant",
+        "product": "bosco",
         "version": env!("CARGO_PKG_VERSION"),
         "status": if healthy(detail) { "ok" } else { "degraded" },
         "config_dir": config.config_dir,

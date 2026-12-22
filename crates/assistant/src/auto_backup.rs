@@ -493,7 +493,7 @@ fn reason_french(reason: &str) -> &'static str {
     match reason {
         "insufficient_space" => "espace disque insuffisant",
         "backup_location" => "dossier des sauvegardes inutilisable",
-        "interrupted" => "l’assistant s’est arrêté pendant l’écriture",
+        "interrupted" => "Bosco s’est arrêté pendant l’écriture",
         _ => "erreur pendant la copie",
     }
 }

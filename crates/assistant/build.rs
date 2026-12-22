@@ -23,12 +23,12 @@ fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
 fn main() -> std::io::Result<()> {
     // The updater installs the release archive built for this binary's own target.
     println!(
-        "cargo:rustc-env=ASSISTANT_TARGET={}",
+        "cargo:rustc-env=BOSCO_TARGET={}",
         std::env::var("TARGET").expect("cargo sets TARGET")
     );
     // The shared assistant web app; its committed bundle is rebuilt by `npm run build` there.
-    let source = Path::new("../assistant-poc/web/dist-single");
-    println!("cargo:rerun-if-changed=../assistant-poc/web/dist-single");
+    let source = Path::new("web/dist-single");
+    println!("cargo:rerun-if-changed=web/dist-single");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
         .join("web-dist");
     // Cargo owns OUT_DIR; replacing its staging copy prevents removed assets from surviving.
@@ -42,7 +42,7 @@ fn main() -> std::io::Result<()> {
     if !output.join("index.html").is_file() {
         std::fs::write(
             output.join("index.html"),
-            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assistant</title><body><p>Assistant web app is not built.</p></body></html>",
+            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Bosco</title><body><p>Bosco's web app is not built.</p></body></html>",
         )?;
     }
     Ok(())

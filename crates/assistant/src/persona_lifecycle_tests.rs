@@ -92,7 +92,7 @@ fn a_linked_folder_is_kept() {
     assert_eq!(home.kept(&[], &[]), "link");
 }
 
-// Given an assistant.json that moves the personas' folders, one that does not, and one unreadable
+// Given a bosco.json that moves the personas' folders, one that does not, and one unreadable
 // When the folder is looked at
 // Then it is kept when the owner chose the place, or when that is unknown
 #[test]

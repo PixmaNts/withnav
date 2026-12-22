@@ -314,7 +314,7 @@ pub struct AdminTelegramSettings {
 pub enum TelegramTokenSource {
     /// The systemd credential `telegram-bot-token`.
     Credential,
-    /// The variable `ASSISTANT_TELEGRAM_BOT_TOKEN`.
+    /// The variable `BOSCO_TELEGRAM_BOT_TOKEN`.
     Environment,
     /// The named secret `telegram_bot_token`.
     Secret,
@@ -611,7 +611,7 @@ pub struct AdminBackups {
     /// What a backup written now would leave out.
     pub not_included: Vec<NotIncluded>,
     pub backups: Vec<AdminBackup>,
-    /// The nightly backups; absent while `assistant.json` cannot be read.
+    /// The nightly backups; absent while `bosco.json` cannot be read.
     pub automatic: Option<AdminAutomaticBackups>,
 }
 
@@ -619,7 +619,7 @@ pub struct AdminBackups {
 /// RFC 3339 in UTC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdminAutomaticBackups {
-    /// The revision of `assistant.json` a write must name.
+    /// The revision of `bosco.json` a write must name.
     pub revision: String,
     pub enabled: bool,
     /// `HH:MM` in the owner's time zone.

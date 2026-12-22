@@ -15,7 +15,7 @@ Please do **not** open a public issue, pull request or discussion for a vulnerab
 Include as much of this as you can:
 
 - the affected version and your operating system;
-- how you installed it (VSIX, `nav` or `assistant` binary, built from source, Nix);
+- how you installed it (VSIX, `nav` or `bosco` binary, built from source, Nix);
 - a description of the problem;
 - steps to reproduce it;
 - the impact, if you know it.
@@ -34,7 +34,7 @@ In scope:
 - the Rust core (`nav`, `nav lsp`);
 - the VS Code extension;
 - the web client (`webui/`);
-- the personal assistant (`crates/assistant`): its server and web page, browser pairing, the encrypted
+- Bosco, the personal assistant (`crates/assistant`): its server and web page, browser pairing, the encrypted
   vault, Telegram, the webhook source, the N1 worker and the updater;
 - the website and documentation;
 - CI and release infrastructure.
@@ -66,10 +66,10 @@ Facts that matter when you assess impact:
 - `nav web` puts a single-use code in the address, valid 60 seconds. The page trades it for its own
   credential, valid 12 hours, which cannot stop the server or pair another browser.
 - Secrets that nav keeps for a workspace are stored in plain text, in a file only your user can read.
-- The assistant is a separate server with its own data. It listens on `127.0.0.1:8711` by default;
+- Bosco is a separate server with its own data. It listens on `127.0.0.1:8711` by default;
   `--listen` can choose another address. It speaks plain HTTP: do not expose it on an untrusted
   network, and put a trusted HTTPS proxy in front of it for remote use. Browsers must be paired. Its
   named secrets are in an encrypted vault, whose key is kept outside its data.
 - WithNav has no telemetry. It contacts the model providers and MCP servers you configure, and the
-  addresses an agent fetches. The assistant also contacts Telegram when you set it up, the sources you
+  addresses an agent fetches. Bosco also contacts Telegram when you set it up, the sources you
   approve, and GitHub to look for its own updates.

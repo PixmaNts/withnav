@@ -32,7 +32,7 @@ fn catalogue() -> serde_json::Value {
         "providers": {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
-                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "api_key_env": "BOSCO_OMNIROUTE_KEY",
                 "catalog_format": "omniroute"
             }
         },
@@ -1177,7 +1177,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
         "providers": {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
-                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "api_key_env": "BOSCO_OMNIROUTE_KEY",
                 "headers": {"X-Title": "assistant", "HTTP-Referer": "https://example.test"}
             }
         },
@@ -1197,7 +1197,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
         "providers": {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
-                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "api_key_env": "BOSCO_OMNIROUTE_KEY",
                 "label": "OmniRoute du homelab"
             }
         },
@@ -1372,7 +1372,7 @@ async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
         .write_catalogue(0, catalogue(), CatalogueConsent::default())
         .await
         .unwrap();
-    admin.with_environment_key("omniroute", "ASSISTANT_OMNIROUTE_KEY");
+    admin.with_environment_key("omniroute", "BOSCO_OMNIROUTE_KEY");
     let revision = engine.admin_state().unwrap().revision;
     let refused = |errors: &[assistant_api::web::Diagnostic], path: &str| {
         errors
@@ -1408,10 +1408,10 @@ async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
         "{errors:?}"
     );
 
-    admin.with_environment_key("borrowed", "ASSISTANT_OMNIROUTE_KEY");
+    admin.with_environment_key("borrowed", "BOSCO_OMNIROUTE_KEY");
     let mut added = catalogue();
     added["providers"]["borrowed"] = json!({"base_url": "https://new.example/v1",
-                                            "api_key_env": "ASSISTANT_OMNIROUTE_KEY"});
+                                            "api_key_env": "BOSCO_OMNIROUTE_KEY"});
     let AdminWrite::Refused(errors) = engine
         .write_catalogue(revision, added.clone(), CatalogueConsent::default())
         .await

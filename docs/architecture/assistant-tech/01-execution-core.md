@@ -3,7 +3,7 @@
 Status: **in service in part**. Planned: retries, a branch taken on failure, and calls in the background.
 Product specification: [assistant-engine.md](../assistant-engine.md) (sections 2.3, 4, 6.5).
 
-What happens between "an event is admitted" and "a call has left the assistant": how a run is created,
+What happens between "an event is admitted" and "a call has left Bosco": how a run is created,
 claimed, advanced, saved, cancelled and resumed after a restart.
 
 ## 1. Vocabulary
@@ -109,7 +109,7 @@ that could say afterwards whether it acted. A class like that needs a **reliable
 a mail found in the Sent folder proves it was sent; a mail not found proves nothing, since a copy can be
 missing, deleted or unreadable.
 
-The assistant's own Telegram messages are not effects of a run: the channel sends each at most once.
+Bosco's own Telegram messages are not effects of a run: the channel sends each at most once.
 
 ### 6.3 Restart rules by step
 

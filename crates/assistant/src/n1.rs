@@ -1,5 +1,5 @@
 //! The host's N1 transform worker: the boundary between the engine's `transform` step and the
-//! supervised worker binary (`assistant-n1-worker`), one process per run. The engine never links
+//! supervised worker binary (`bosco-n1-worker`), one process per run. The engine never links
 //! the worker crate, so Monty never runs in the engine's process; and this crate never falls back
 //! to an in-process interpreter or to CPython when the binary is absent.
 
@@ -10,12 +10,12 @@ use assistant_engine::ports::transform::{
 };
 use assistant_n1_worker::{ErrorCode, Limits, Reply, Task, supervisor::Supervisor};
 
-/// The binary name the worker is installed under, next to the `assistant` executable.
-const WORKER_BIN: &str = "assistant-n1-worker";
+/// The binary name the worker is installed under, next to the `bosco` executable.
+const WORKER_BIN: &str = "bosco-n1-worker";
 
 /// The refusal when the executable's own path cannot be read: no worker is looked for in
 /// an ancestor folder, the working directory or `PATH`.
-const UNLOCATED: &str = "the N1 worker binary cannot be located beside the assistant executable: the executable's own path is unavailable";
+const UNLOCATED: &str = "the N1 worker binary cannot be located beside the bosco executable: the executable's own path is unavailable";
 
 /// A worker at a path the host chose.
 #[derive(Clone, Debug)]
@@ -33,7 +33,7 @@ impl HostTransform {
         }
     }
 
-    /// The worker installed beside the `assistant` executable, and only there. The worker is
+    /// The worker installed beside the `bosco` executable, and only there. The worker is
     /// the confinement boundary for user programs: no ancestor folder, working directory,
     /// `PATH` entry or environment variable can choose another binary, and an absent sibling
     /// is reported by [`available`](Self::available) without searching anywhere else.
@@ -66,11 +66,11 @@ impl TransformRunner for HostTransform {
         match std::fs::metadata(path) {
             Ok(metadata) if metadata.is_file() => Ok(()),
             Ok(_) => Err(format!(
-                "{} is not a file; install the N1 worker binary as a regular file next to `assistant`",
+                "{} is not a file; install the N1 worker binary as a regular file next to `bosco`",
                 path.display()
             )),
             Err(error) => Err(format!(
-                "the N1 worker binary is missing from {} ({error}); install it next to `assistant`",
+                "the N1 worker binary is missing from {} ({error}); install it next to `bosco`",
                 path.display()
             )),
         }
@@ -110,7 +110,7 @@ impl TransformRunner for HostTransform {
 
 /// The built worker located from the test executable's own build folder. Test code uses this
 /// instead of [`HostTransform::next_to_exe`], whose production lookup only accepts the sibling
-/// beside the `assistant` executable.
+/// beside the `bosco` executable.
 #[cfg(test)]
 pub(crate) fn test_worker() -> HostTransform {
     let exe = std::env::current_exe().expect("the test executable path");
@@ -173,7 +173,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let bin = root.join("relocated/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let exe = bin.join("assistant");
+        let exe = bin.join("bosco");
         std::fs::write(&exe, "").unwrap();
         std::fs::write(root.join(WORKER_BIN), "").unwrap();
         let beside = HostTransform::beside(&exe);

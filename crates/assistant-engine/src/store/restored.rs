@@ -26,7 +26,7 @@ const CATEGORY: &str = "home_restored";
 /// How many runs, schedules, missions or tasks the summary names before counting the rest.
 const NAMED: usize = 10;
 const NAME_CHARS: usize = 120;
-const BLOCKED: &str = "L’assistant a été restauré depuis une sauvegarde : ce persona a peut-être déjà fait cette tâche. Remettez-la à faire pour qu’il la prenne.";
+const BLOCKED: &str = "Bosco a été restauré depuis une sauvegarde : ce persona a peut-être déjà fait cette tâche. Remettez-la à faire pour qu’il la prenne.";
 
 /// What was used of an engine database, as counters every worker or owner's action moves: compared
 /// between the backup and the first start. It leaves out what a start or an offline command writes
@@ -211,9 +211,9 @@ fn paragraph(out: &mut String, heading: &str, items: &[String]) {
 
 fn title(runs: usize) -> String {
     match runs {
-        0 => "Assistant restauré : aucune exécution à arrêter, rien n’a été renvoyé".to_owned(),
-        1 => "Assistant restauré : 1 exécution arrêtée, rien n’a été renvoyé".to_owned(),
-        _ => format!("Assistant restauré : {runs} exécutions arrêtées, rien n’a été renvoyé"),
+        0 => "Bosco restauré : aucune exécution à arrêter, rien n’a été renvoyé".to_owned(),
+        1 => "Bosco restauré : 1 exécution arrêtée, rien n’a été renvoyé".to_owned(),
+        _ => format!("Bosco restauré : {runs} exécutions arrêtées, rien n’a été renvoyé"),
     }
 }
 
@@ -241,12 +241,12 @@ impl Store {
                 return Ok(RestoreSettled::InUse);
             }
             if position(tx)? != home.position {
-                let text = "Cet assistant a été restauré depuis une sauvegarde, et il a déjà servi depuis, avec une version plus ancienne qui n’arrête rien au premier démarrage. Cette version n’a donc rien arrêté, rien sauté et rien bloqué.\n\nCe qui était en cours dans la sauvegarde a pu continuer dès ce premier démarrage, et refaire ce que l’assistant d’origine avait déjà fait. Vérifiez-le si l’assistant d’origine a fonctionné après la sauvegarde.";
+                let text = "Bosco a été restauré depuis une sauvegarde, et il a déjà servi depuis, avec une version plus ancienne qui n’arrête rien au premier démarrage. Cette version n’a donc rien arrêté, rien sauté et rien bloqué.\n\nCe qui était en cours dans la sauvegarde a pu continuer dès ce premier démarrage, et refaire ce que le Bosco d’origine avait déjà fait. Vérifiez-le si le Bosco d’origine a fonctionné après la sauvegarde.";
                 super::kanban::insert_owner_incident(
                     tx,
                     &in_use,
                     CATEGORY,
-                    "Assistant restauré : rien n’a été arrêté",
+                    "Bosco restauré : rien n’a été arrêté",
                     text,
                 )?;
                 return Ok(RestoreSettled::InUse);
@@ -268,7 +268,7 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            let mut text = "Cet assistant repart d’une sauvegarde. Rien n’a été renvoyé : ce qui était en cours est arrêté, car l’assistant d’origine a pu le terminer après la sauvegarde.".to_owned();
+            let mut text = "Bosco repart d’une sauvegarde. Rien n’a été renvoyé : ce qui était en cours est arrêté, car le Bosco d’origine a pu le terminer après la sauvegarde.".to_owned();
             paragraph(&mut text, "Exécutions arrêtées", &runs);
             paragraph(&mut text, "Workflows dont un horaire est passé sans être rattrapé", &schedules);
             paragraph(&mut text, "Sources HTTP dont un relevé est passé sans être rattrapé", &sources);
@@ -277,8 +277,8 @@ impl Store {
             if running > 0 {
                 text.push_str(&format!("\n\nTâches en cours d’un persona, mises en échec sans être reprises : {running}."));
             }
-            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que l’assistant d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une mission d’une seule fois se recrée. Les prochains horaires partent normalement.");
-            text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de cet assistant : un workflow qui le relit le traitera comme nouveau.");
+            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que le Bosco d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une mission d’une seule fois se recrée. Les prochains horaires partent normalement.");
+            text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de celui-ci : un workflow qui le relit le traitera comme nouveau.");
             super::kanban::insert_owner_incident(tx, &incident, CATEGORY, &title(runs.len()), &text)?;
             Ok(RestoreSettled::Stopped(runs.len()))
         })

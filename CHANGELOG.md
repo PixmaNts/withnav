@@ -8,7 +8,7 @@ requests land in `develop`.
 
 ### Added
 
-- Assistant, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS
+- Bosco, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS
   proxy and the proxies you trust are settings, read at the next start. The page asks for a
   confirmation before an address other than its own, and says how to come back. `serve` and
   `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
@@ -16,59 +16,62 @@ requests land in `develop`.
   going back to `127.0.0.1:8711`; `--from-settings` drops the two settings. The guide has a page for
   Caddy, Nginx and Traefik. Before going back to an older release, empty both settings and run
   `install-service --force --from-settings`: it knows neither.
-- Assistant: behind a trusted proxy, the request limit counts each browser at its own address,
+- Bosco: behind a trusted proxy, the request limit counts each browser at its own address,
   read from `X-Forwarded-For`. From anyone else this header is ignored, `Forwarded` always is, and no
   header ever signs anyone in.
-- Assistant, Administration › Appareils: the address each browser was opened from and the last one it
+- Bosco, Administration › Appareils: the address each browser was opened from and the last one it
   was seen at. Nothing is shown for a browser already connected before this version.
-- Assistant, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
+- Bosco, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
   new browser without asking for a link. **Off by default**, and links work as before. Changing the
   password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
-  link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
-  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host`. Appareils says which
-  browsers signed in with it, and health says only whether it is on (`password_sign_in`).
-- Assistant, Administration › Connexion: you can sign in with your account at an OpenID Connect provider,
+  link printed by `bosco pair`. It is refused over plain HTTP at a public address, and a direct
+  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
+  trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
+  says only whether it is on (`password_sign_in`).
+- Bosco, Administration › Connexion: you can sign in with your account at an OpenID Connect provider,
   such as Authelia. **Off by default**, with or without the password, and links work as before. The page
   shows the callback address to register and checks the provider's address; you then link one identity, the
   only one that gets in. The client's secret is in the vault (`oidc_client_secret`). A provider that is
   down holds up neither the start, the link nor the password. Health gives `oidc_sign_in` and, when the
   secret cannot be read, `oidc_problem`. The guide has the Authelia client to copy.
-  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
-  trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
-  says only whether it is on (`password_sign_in`).
-- Assistant: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
-  controls the assistant, its tools, its files and its secrets.** Only for a home behind something that
+- Bosco: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
+  controls Bosco, its tools, its files and its secrets.** Only for a home behind something that
   already asks for a login, or on a private network of one person. Set
-  `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, or pass
+  `"authentication": "off-anyone-can-take-control"` in `config/bosco.json`, or pass
   `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
-  warning, the page shows it on every screen and `assistant health` says it. The assistant then answers
+  warning, the page shows it on every screen and `bosco health` says it. Bosco then answers
   only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
   and the password are kept for the day you turn it back on. An older release refuses a file that holds
   the key: remove it before going back.
 
 ### Changed
 
-- Assistant: **a restored home keeps no signed-in browser and no pending link**. A browser
+- **The assistant is now called Bosco**, on its page, in Telegram, in the terminal and in its guide. The
+  Coordinator keeps its name. Its technical names follow: the programs `bosco` and `bosco-n1-worker`, the
+  archives `bosco-…`, the service `bosco.service`, the folders `~/.config/bosco`, `~/.local/share/bosco`
+  and `~/.bosco`, the variables `BOSCO_*` and the file `config/bosco.json`. **A 0.11 installation is not
+  carried over**: it sees no update, and nothing under an old name is read.
+- Bosco: **a restored home keeps no signed-in browser and no pending link**. A browser
   disconnected since the backup was accepted again until now. Pair yours after a restore. `pair` makes
   no link until that home has finished its first start, which would cancel it.
-- Assistant: a change refused because of the address of the page says which setting to correct, in
+- Bosco: a change refused because of the address of the page says which setting to correct, in
   the page and in the answer of the API. `serve` prints the public address and the trusted proxies,
   and warns when the first is set without the second.
-- Assistant: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
+- Bosco: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
   path. Any other value never accepted a change.
-- Assistant API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
+- Bosco API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
   as a change does: `/api/v1/admin/providers/{id}/models`, `/api/v1/admin/update` and
   `/api/v1/personas/{persona}/definition`. A script that reads them with the browser's cookie must send it.
 
 ### Fixed
 
-- Assistant: Nginx with its default configuration held a conversation back until its end; the
+- Bosco: Nginx with its default configuration held a conversation back until its end; the
   stream now tells it to pass each event on.
-- Assistant: the log of a service or in a file no longer holds colour codes.
+- Bosco: the log of a service or in a file no longer holds colour codes.
 
 ### Removed
 
-- Assistant: `assistant health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.
+- Bosco: `bosco health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.
 
 ## [0.11.1] - 2026-12-22
 

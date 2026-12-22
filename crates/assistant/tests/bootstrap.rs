@@ -12,7 +12,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use assistant::{Assistant, AssistantDirs, profile};
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 /// A fake user home: the binary's `HOME` and XDG directories point inside it, so WithNav's
 /// default directories resolve here too and can be checked for absence.
@@ -79,7 +79,7 @@ fn create_engine(path: &Path) {
 }
 
 // Given a fresh machine with an engine database
-// When `assistant --home <dir> health` runs
+// When `bosco --home <dir> health` runs
 // Then it reports the schema and counts without starting the service, and no WithNav directory
 //   exists
 #[test]
@@ -90,7 +90,7 @@ fn health_reports_the_engine_in_its_own_home() {
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(report["status"], "ok");
-    assert_eq!(report["product"], "assistant");
+    assert_eq!(report["product"], "bosco");
     assert_eq!(
         report["engine_schema"],
         assistant_engine::latest_schema_version()
@@ -118,30 +118,48 @@ fn health_reports_the_engine_in_its_own_home() {
 #[test]
 fn default_directories_are_the_assistants_own() {
     let user = FakeUser::new();
-    create_engine(&user.home.join(".local/share/assistant/engine.db"));
+    create_engine(&user.home.join(".local/share/bosco/engine.db"));
     let (output, report) = health(&user, None);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         report["config_dir"],
-        json!(user.home.join(".config/assistant"))
+        json!(user.home.join(".config/bosco/config"))
     );
     assert_eq!(
         report["personas_dir"],
-        json!(user.home.join(".config/assistant/personas"))
+        json!(user.home.join(".config/bosco/config/personas"))
     );
-    assert_eq!(report["persona_roots"], json!(user.home.join(".assistant")));
+    assert_eq!(report["persona_roots"], json!(user.home.join(".bosco")));
     assert_eq!(
         report["data_dir"],
-        json!(user.home.join(".local/share/assistant"))
+        json!(user.home.join(".local/share/bosco"))
     );
     assert!(
-        !user
-            .home
-            .join(".local/share/assistant/assistant.db")
-            .exists(),
+        !user.home.join(".local/share/bosco/assistant.db").exists(),
         "health does not start the session service"
     );
     user.assert_no_withnav_dir();
+}
+
+// Given no --home
+// When a vault is made, then a backup
+// Then the key is in `~/.config/bosco`, beside the configuration, and the backup does not hold it
+#[cfg(target_os = "linux")]
+#[test]
+fn the_default_vault_key_is_beside_the_configuration_and_in_no_backup() {
+    let user = FakeUser::new();
+    let run = |arguments: &[&str]| {
+        let output = user.command().args(arguments).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(run(&["vault", "init"]).contains("state: unlocked"));
+    let folder = user.home.join(".config/bosco");
+    assert!(folder.join("vault.key").is_file() && folder.join("config/secrets.vault").is_file());
+    let copy = user.home.join("copy");
+    run(&["backup", copy.to_str().unwrap()]);
+    assert!(copy.join("config/secrets.vault").is_file());
+    assert!(!copy.join("config/vault.key").exists());
 }
 
 // Given a --home inside WithNav's data directory
@@ -167,7 +185,7 @@ fn configure_provider(dirs: &AssistantDirs, server: &MockServer) {
         json!({
             "providers": {"mock": {
                 "base_url": format!("{}/v1", server.uri()),
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
                 "headers": {},
                 "connect_timeout_ms": 2000,
                 "request_timeout_ms": 20000
@@ -364,17 +382,17 @@ fn health_does_not_start_personas_or_seed_definitions() {
     assert!(!home.join("config/personas").exists());
 }
 
-// Given an assistant.json moving the definitions and the working folders
+// Given a bosco.json moving the definitions and the working folders
 // When `health` runs
 // Then the report keeps the moved folders, and health still seeds nothing there
 #[test]
-fn assistant_json_moves_the_reported_folders_without_starting_personas() {
+fn bosco_json_moves_the_reported_folders_without_starting_personas() {
     let user = FakeUser::new();
     let home = user.home.join("assistant-home");
     let moved = user.home.join("moved");
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(
-        home.join("config/assistant.json"),
+        home.join("config/bosco.json"),
         json!({"personas_dir": moved.join("defs"), "persona_roots": moved.join("work")})
             .to_string(),
     )
@@ -397,14 +415,14 @@ fn assistant_json_moves_the_reported_folders_without_starting_personas() {
     assert!(!home.join("personas").exists());
 }
 
-// Given an assistant.json with an unknown field
+// Given a bosco.json with an unknown field
 // When `health` runs
 // Then it refuses naming the file
 #[test]
-fn invalid_assistant_json_refuses_health_naming_the_file() {
+fn invalid_bosco_json_refuses_health_naming_the_file() {
     let user = FakeUser::new();
     let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("config/assistant.json");
+    let path = home.path().join("config/bosco.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, json!({"personas": "/elsewhere"}).to_string()).unwrap();
     let (output, _) = health(&user, Some(home.path()));

@@ -60,7 +60,7 @@ impl Host {
         let models = json!({
             "providers": {"mock": {
                 "base_url": format!("{}/v1", provider.uri()),
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {},
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {},
                 "connect_timeout_ms": 2000, "request_timeout_ms": 20000
             }},
             "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
@@ -97,7 +97,7 @@ impl Host {
         self.cookie = cookie.split_once("; ").unwrap().0.to_owned();
     }
 
-    /// Starts as `assistant serve` does: the deletions a previous host confirmed are finished
+    /// Starts as `bosco serve` does: the deletions a previous host confirmed are finished
     /// once the engine is open and before any persona is served.
     async fn start(
         root: tempfile::TempDir,

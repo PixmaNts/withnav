@@ -4,8 +4,8 @@
 //! temporary home; the worker's clock and entropy are configured away, so `now` and unseeded
 //! `random` are unavailable inside the sandbox.
 //!
-//! The `assistant-n1-worker` binary must be built before these tests run: production resolves
-//! it only beside the `assistant` executable, never from an in-process interpreter, so these
+//! The `bosco-n1-worker` binary must be built before these tests run: production resolves
+//! it only beside the `bosco` executable, never from an in-process interpreter, so these
 //! tests locate the built binary from the test executable's own build folder and pass it to
 //! `HostTransform::at`.
 
@@ -202,7 +202,7 @@ async fn a_missing_worker_refuses_the_proposal_as_transform_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_home(&dir.path().join("engine.db"));
     engine.set_transform_runner(Arc::new(assistant::n1::HostTransform::at(
-        "/nonexistent/assistant-n1-worker",
+        "/nonexistent/bosco-n1-worker",
     )));
     let refused = engine
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())

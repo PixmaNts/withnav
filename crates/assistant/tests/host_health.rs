@@ -17,7 +17,7 @@ use tower::ServiceExt;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const SECRET_TITLE: &str = "Tâche secrète 987";
 
@@ -124,7 +124,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    // Test builds never carry ASSISTANT_RELEASE_VERSION, so they identify as a dev build.
+    // Test builds never carry BOSCO_RELEASE_VERSION, so they identify as a dev build.
     assert_eq!(body["release"], "dev");
     assert_eq!(
         body["engine_schema"],
@@ -173,7 +173,7 @@ fn health_command(home: &Path, user_home: &Path) -> Output {
         .env("HOME", user_home)
         .env("XDG_CONFIG_HOME", user_home.join(".config"))
         .env("XDG_DATA_HOME", user_home.join(".local/share"))
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .env_remove(vault::KEY_FILE_ENV)
         .env_remove(vault::CREDENTIALS_ENV)
         .output()
@@ -196,7 +196,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["product"], "assistant");
+    assert_eq!(report["product"], "bosco");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(report["release"], "dev");
     assert_eq!(report["status"], "ok");
@@ -248,7 +248,7 @@ fn assistant_health_reports_a_migration_marker_and_exits_non_zero() {
 }
 
 // Given a home whose vault holds a secret and a key file outside it
-// When `assistant health` runs with the right key, with another key and without a key
+// When `bosco health` runs with the right key, with another key and without a key
 // Then the report shows unlocked, locked:key_wrong and locked:key_missing, and never the value
 #[test]
 fn assistant_health_reports_the_vault_state_and_never_a_secret() {
@@ -274,7 +274,7 @@ fn assistant_health_reports_the_vault_state_and_never_a_secret() {
             .env("XDG_CONFIG_HOME", user_home.join(".config"))
             .env("XDG_DATA_HOME", user_home.join(".local/share"))
             .env(vault::KEY_FILE_ENV, key)
-            .env_remove("ASSISTANT_HOME")
+            .env_remove("BOSCO_HOME")
             .env_remove(vault::CREDENTIALS_ENV)
             .output()
             .unwrap();
@@ -300,17 +300,17 @@ fn assistant_health_reports_the_vault_state_and_never_a_secret() {
 }
 
 #[test]
-fn assistant_version_names_a_dev_build_without_a_release_version() {
+fn the_version_names_a_dev_build_without_a_release_version() {
     let output = Command::new(BIN)
         .arg("--version")
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap();
     assert!(output.status.success());
     // The crate version keeps two dev builds apart; `(dev)` says it is no release.
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        concat!("assistant ", env!("CARGO_PKG_VERSION"), " (dev)\n")
+        concat!("bosco ", env!("CARGO_PKG_VERSION"), " (dev)\n")
     );
     assert!(output.stderr.is_empty());
 }

@@ -1,4 +1,4 @@
-//! Embedded static files: the shared assistant web app built in `crates/assistant-poc/web`,
+//! Embedded static files: the shared assistant web app built in `crates/assistant/web`,
 //! or a placeholder page when its bundle is missing.
 
 use include_dir::{Dir, include_dir};

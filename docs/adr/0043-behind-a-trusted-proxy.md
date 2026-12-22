@@ -13,7 +13,7 @@ bare `403 origin`. With Nginx's defaults, a conversation stream did not even beg
 ## Decision
 
 - **Two settings**, `public_origin` and `trusted_proxies`, under `public_access` in
-  `config/assistant.json`, written by the page and read at start. That file refuses unknown keys, so
+  `config/bosco.json`, written by the page and read at start. That file refuses unknown keys, so
   the key exists only while something is set, as for the backups ([0040](0040-automatic-backups.md)).
 - **The command line wins, each option on its own.** A wrong public address locks the page out, so the
   way back cannot depend on the page. For the same reason a wrong value in the file is refused by

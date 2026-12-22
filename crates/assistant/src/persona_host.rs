@@ -15,7 +15,7 @@
 //! permission rules and skill validations of `data/withnav.db`, secrets and memory.
 //!
 //! A conversation is reached in its persona's root: moving a persona's root (its definition's
-//! `root`, or `persona_roots` in `assistant.json`) leaves its earlier conversations in its
+//! `root`, or `persona_roots` in `bosco.json`) leaves its earlier conversations in its
 //! database, but neither listed nor resumable, since a resumed session would work in the old
 //! folder.
 //!
@@ -398,7 +398,7 @@ impl PersonaHost {
         engine.set_models(crate::decision_models::HostModels::new(
             dirs.config_dir.clone(),
         ));
-        // The N1 worker sits next to the `assistant` executable; `available` refuses a transform
+        // The N1 worker sits next to the `bosco` executable; `available` refuses a transform
         // workflow until it is there. No in-process fallback is ever installed.
         engine.set_transform_runner(std::sync::Arc::new(crate::n1::HostTransform::next_to_exe()));
         // No session runs yet: each service starts with its persona's remembered facts.
@@ -439,7 +439,7 @@ impl PersonaHost {
     }
 
     /// Fires the owner's scheduled missions as they come due on `engine`, until the host is
-    /// dropped: the loop `assistant serve` runs ([`crate::missions`]).
+    /// dropped: the loop `bosco serve` runs ([`crate::missions`]).
     pub fn run_missions(
         &self,
         engine: Engine,

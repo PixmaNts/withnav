@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::session::SessionConfig;
 
-/// The folder name of the assistant's per-user directories (`~/.config/assistant`,
-/// `~/.local/share/assistant` on Linux).
-pub const APP_NAME: &str = "assistant";
+/// The folder name of the assistant's per-user directories. On Linux: `~/.config/bosco`, which holds
+/// the service's variables and credentials and the vault's key, and the default configuration in its
+/// `config`; `~/.local/share/bosco` for the default data.
+pub const APP_NAME: &str = "bosco";
 
 /// The optional file, in the configuration directory, that moves the persona folders.
-pub const SETTINGS_FILE: &str = "assistant.json";
+pub const SETTINGS_FILE: &str = "bosco.json";
 
 /// The conversation database, in the data directory.
 pub const HISTORY_DB: &str = "assistant.db";
@@ -25,7 +26,7 @@ pub const HISTORY_DB: &str = "assistant.db";
 pub enum DirsError {
     #[error("cannot resolve the user's directories; pass --home")]
     NoHome,
-    #[error("the assistant's directories must be absolute: {0}")]
+    #[error("Bosco's directories must be absolute: {0}")]
     Relative(PathBuf),
     #[error("{path} overlaps WithNav's own directory {withnav}; choose another --home")]
     WithNavOverlap { path: PathBuf, withnav: PathBuf },
@@ -44,7 +45,7 @@ pub enum DirsError {
 /// accept integers from 1 to this value.
 pub(crate) const AUTO_TASK_BOUND_MAX: usize = 100;
 
-/// The limits on automatic task starts, from `assistant.json`'s optional `auto_tasks` object.
+/// The limits on automatic task starts, from `bosco.json`'s optional `auto_tasks` object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AutoTaskSettings {
     /// Automatic tasks running at once per persona.
@@ -69,7 +70,7 @@ impl Default for AutoTaskSettings {
 /// where each of them works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssistantDirs {
-    /// `models.json`, `auth.json`, `config.json`, `assistant.json`, `secrets.json`.
+    /// `models.json`, `auth.json`, `config.json`, `bosco.json`, `secrets.json`.
     pub config_dir: PathBuf,
     /// The conversation databases, secrets, permission rules, captures and logs.
     pub data_dir: PathBuf,
@@ -81,13 +82,13 @@ pub struct AssistantDirs {
     pub personas_dir: PathBuf,
     /// Where a persona works when its definition names no `root`: `<persona_roots>/<id>`.
     pub persona_roots: PathBuf,
-    /// Automatic task bounds read once from `assistant.json`, or their defaults.
+    /// Automatic task bounds read once from `bosco.json`, or their defaults.
     pub auto_tasks: AutoTaskSettings,
-    /// Whoever reaches the web host is the owner: `assistant.json` says so, or the flag of `serve`.
+    /// Whoever reaches the web host is the owner: `bosco.json` says so, or the flag of `serve`.
     pub authentication_off: bool,
 }
 
-/// Automatic task bounds read from the optional `auto_tasks` object of `assistant.json`,
+/// Automatic task bounds read from the optional `auto_tasks` object of `bosco.json`,
 /// defaulting each key when absent; any other key or value refuses the start.
 fn auto_task_settings(
     value: Option<serde_json::Value>,
@@ -158,15 +159,16 @@ impl AssistantDirs {
     }
 
     /// The current user's directories for [`APP_NAME`], the definitions in
-    /// `<config>/personas` and the working folders in `~/.assistant`.
+    /// `<config>/personas` and the working folders in `~/.bosco`. The configuration is one folder
+    /// down, because backups copy it whole and the vault's key, beside it, must stay out of them.
     pub fn user() -> Result<Self, DirsError> {
         let dirs = directories::ProjectDirs::from("", "", APP_NAME).ok_or(DirsError::NoHome)?;
         let home = directories::BaseDirs::new().ok_or(DirsError::NoHome)?;
-        let config_dir = dirs.config_dir().to_path_buf();
+        let config_dir = dirs.config_dir().join("config");
         let data_dir = dirs.data_dir().to_path_buf();
         Ok(Self {
             personas_dir: config_dir.join("personas"),
-            persona_roots: home.home_dir().join(".assistant"),
+            persona_roots: home.home_dir().join(".bosco"),
             workspace: data_dir.join("workspace"),
             config_dir,
             data_dir,
@@ -175,7 +177,7 @@ impl AssistantDirs {
         })
     }
 
-    /// These directories with the persona folders `<config>/assistant.json` sets, when it
+    /// These directories with the persona folders `<config>/bosco.json` sets, when it
     /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
     /// optional, beside `auto_tasks`, `timezone`, `backups`, `public_access` and `authentication`, no other field. An
     /// unreadable or invalid file refuses the start.
@@ -244,6 +246,20 @@ impl AssistantDirs {
                     return Err(invalid(format!(
                         "{field} must be an absolute path without '..'"
                     )));
+                }
+                // A backup copies these folders whole.
+                let resolved = resolve(&value)?;
+                for secret in service_secrets() {
+                    let real = resolve(&secret)?;
+                    if [(&value, &secret), (&resolved, &real)]
+                        .iter()
+                        .any(|(ours, secret)| secret.starts_with(ours) || ours.starts_with(secret))
+                    {
+                        return Err(invalid(format!(
+                            "{field} must not hold the service's secrets, such as {}",
+                            secret.display()
+                        )));
+                    }
                 }
                 *slot = value;
             }
@@ -320,8 +336,8 @@ impl AssistantDirs {
         let resolved = resolve(root)?;
         let mut taken: Vec<(PathBuf, String)> = Vec::new();
         for (path, what) in [
-            (&self.config_dir, "the assistant's configuration"),
-            (&self.data_dir, "the assistant's data"),
+            (&self.config_dir, "Bosco's configuration"),
+            (&self.data_dir, "Bosco's data"),
             (&self.personas_dir, "the persona definitions"),
         ] {
             taken.push((path.clone(), format!("{what} {}", path.display())));
@@ -391,7 +407,7 @@ impl AssistantDirs {
         self.data_dir.join("browser.db")
     }
 
-    /// Present only in a home `assistant seed-demo` made for demonstration data; the engine
+    /// Present only in a home `bosco seed-demo` made for demonstration data; the engine
     /// refuses demonstration writes without it.
     pub fn demo_marker(&self) -> PathBuf {
         assistant_engine::demo::marker(&self.engine_db())
@@ -418,12 +434,32 @@ impl AssistantDirs {
 
 /// The application names the assistant had before [`APP_NAME`]: their per-user folders may
 /// still hold an earlier configuration, database or model key on this machine.
-pub const EARLIER_APP_NAMES: [&str; 2] = ["withnav-assistant", "withnav-assistant-poc"];
+pub const EARLIER_APP_NAMES: [&str; 3] =
+    ["assistant", "withnav-assistant", "withnav-assistant-poc"];
+
+/// `~/.config/bosco`, where the service's variables, credentials and vault key are, whatever the
+/// home. `None` without a user's home directory.
+fn service_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", APP_NAME).map(|dirs| dirs.config_dir().to_path_buf())
+}
+
+/// What [`service_dir`] holds that no backup may copy and no persona may read.
+fn service_secrets() -> Vec<PathBuf> {
+    let names = [
+        crate::service::ENV_FILE,
+        crate::service::CREDENTIALS_DIR,
+        crate::vault::DEFAULT_KEY_FILE,
+    ];
+    service_dir().map_or_else(Vec::new, |dir| names.map(|name| dir.join(name)).to_vec())
+}
 
 impl AssistantDirs {
     /// The folders no persona's file tool may touch: the assistant's configuration, its persona
-    /// definitions (wherever `assistant.json` puts them), its data and the tool-less profile's
-    /// workspace, `withnav`'s directories, and the per-user folders of [`EARLIER_APP_NAMES`].
+    /// definitions (wherever `bosco.json` puts them), its data and the tool-less profile's
+    /// workspace, `withnav`'s directories, and the per-user folders of [`APP_NAME`], where the
+    /// vault's key and the service's variables are whatever the home, and of
+    /// [`EARLIER_APP_NAMES`]. One that holds the personas' folders is left out: a home may be
+    /// there, and its own configuration, its data and the service's secrets are listed apart.
     pub fn protected(&self, withnav: &[PathBuf]) -> Vec<PathBuf> {
         let mut dirs = vec![
             self.config_dir.clone(),
@@ -432,10 +468,15 @@ impl AssistantDirs {
             self.workspace.clone(),
         ];
         dirs.extend(withnav.iter().cloned());
-        for name in EARLIER_APP_NAMES {
-            if let Some(earlier) = directories::ProjectDirs::from("", "", name) {
-                dirs.push(earlier.config_dir().to_path_buf());
-                dirs.push(earlier.data_dir().to_path_buf());
+        dirs.extend(service_secrets());
+        for name in [APP_NAME].iter().chain(&EARLIER_APP_NAMES) {
+            if let Some(user) = directories::ProjectDirs::from("", "", name) {
+                dirs.extend(
+                    [user.config_dir(), user.data_dir()]
+                        .into_iter()
+                        .filter(|folder| !self.persona_roots.starts_with(folder))
+                        .map(Path::to_path_buf),
+                );
             }
         }
         dirs
@@ -575,7 +616,7 @@ mod tests {
         let (_root, base, withnav) = fake_withnav();
         for home in [
             base.join("home/elsewhere/../.local/share/withnav/assistant"),
-            base.join("home/.local/share/assistant/../withnav"),
+            base.join("home/.local/share/bosco/../withnav"),
             base.join("apart/../also-apart"),
         ] {
             assert!(
@@ -593,7 +634,7 @@ mod tests {
     #[test]
     fn a_plain_home_apart_is_accepted_and_private() {
         let (_root, base, withnav) = fake_withnav();
-        let dirs = AssistantDirs::under(&base.join("home/.local/share/assistant")).unwrap();
+        let dirs = AssistantDirs::under(&base.join("home/.local/share/bosco")).unwrap();
         dirs.check_apart_from(&withnav).unwrap();
         dirs.create().unwrap();
         dirs.check_apart_from(&withnav).unwrap();
@@ -607,6 +648,55 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", path.display());
+        }
+    }
+
+    // Given a home of its own, then one in a per-user folder of an earlier name
+    // When the folders no persona may touch are listed
+    // Then the per-user folders are there under the present name and the old ones, but the one that
+    //   holds the personas' own folders
+    #[test]
+    fn personas_are_kept_out_of_the_folders_of_every_name() {
+        let user = |name| directories::ProjectDirs::from("", "", name).unwrap();
+        let apart = AssistantDirs::under(&std::env::temp_dir().join("my-home")).unwrap();
+        let old_data = user("assistant").data_dir().to_path_buf();
+        let inside = AssistantDirs::under(&old_data).unwrap();
+        for name in ["bosco", "assistant", "withnav-assistant"] {
+            let dirs = user(name);
+            for folder in [dirs.config_dir(), dirs.data_dir()] {
+                let folder = folder.to_path_buf();
+                assert!(apart.protected(&[]).contains(&folder), "{folder:?}");
+                assert_eq!(inside.protected(&[]).contains(&folder), folder != old_data);
+            }
+        }
+        assert!(inside.protected(&[]).contains(&old_data.join("data")));
+    }
+
+    // Given the folder that holds the service's token, credentials and vault key
+    // When the personas' folders are set to it, around it or among them, or a home is put there
+    // Then the setting is refused, since a backup copies those folders whole; and no persona of
+    //   such a home may touch those files
+    #[test]
+    fn the_services_secrets_stay_out_of_the_personas_folders() {
+        let service = service_dir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let home = AssistantDirs::under(root.path()).unwrap();
+        std::fs::create_dir_all(&home.config_dir).unwrap();
+        for field in ["personas_dir", "persona_roots"] {
+            for path in [
+                service.clone(),
+                service.parent().unwrap().to_path_buf(),
+                service.join("credentials/mine"),
+            ] {
+                let settings = json!({field: path}).to_string();
+                std::fs::write(home.config_dir.join(SETTINGS_FILE), settings).unwrap();
+                let refused = home.clone().configured().unwrap_err().to_string();
+                assert!(refused.contains(field), "{path:?}: {refused}");
+            }
+        }
+        let protected = AssistantDirs::under(&service).unwrap().protected(&[]);
+        for name in ["env", "credentials", "vault.key"] {
+            assert!(protected.contains(&service.join(name)), "{name}");
         }
     }
 
@@ -654,17 +744,17 @@ mod tests {
                 home.display()
             );
         }
-        let apart = AssistantDirs::under(&root.join(".local/share/assistant")).unwrap();
+        let apart = AssistantDirs::under(&root.join(".local/share/bosco")).unwrap();
         apart.check_apart_from(&withnav).unwrap();
     }
 
-    // Given an assistant.json moving the definitions and the working folders, one with an
+    // Given a bosco.json moving the definitions and the working folders, one with an
     //   unknown field, one with a relative path, and none
     // When the directories are configured
     // Then the valid file moves both, the invalid ones refuse naming the file, and no file
     //   keeps the defaults
     #[test]
-    fn assistant_json_moves_the_persona_folders() {
+    fn bosco_json_moves_the_persona_folders() {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();
@@ -693,13 +783,13 @@ mod tests {
         }
     }
 
-    // Given assistant.json with no auto_tasks, each bound set alone, and each bound with a
+    // Given bosco.json with no auto_tasks, each bound set alone, and each bound with a
     //   non-integer or out-of-range value
     // When the directories are configured
     // Then absent keys keep their defaults, each set key is read, and each bad value refuses
     //   naming the file and the key
     #[test]
-    fn assistant_json_auto_tasks_bounds_defaults_and_validation() {
+    fn bosco_json_auto_tasks_bounds_defaults_and_validation() {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();
@@ -741,11 +831,11 @@ mod tests {
         }
     }
 
-    // Given an assistant.json naming a time zone
+    // Given a bosco.json naming a time zone
     // When the directories are configured
     // Then a zone a schedule would accept starts, and any other value refuses naming the key
     #[test]
-    fn assistant_json_timezone_is_checked_at_start() {
+    fn bosco_json_timezone_is_checked_at_start() {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();

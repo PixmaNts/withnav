@@ -55,14 +55,14 @@ fn trusted(version: &str, target: &str) -> String {
 
 /// A release archive as the release workflow tars it: one folder with both binaries and a licence.
 fn archive(version: &str) -> Vec<u8> {
-    let prefix = format!("assistant-{version}-{TARGET}");
+    let prefix = format!("bosco-{version}-{TARGET}");
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::fast(),
     ));
     for (name, body) in [
-        ("assistant", format!("assistant {version}")),
-        ("assistant-n1-worker", format!("worker {version}")),
+        ("bosco", format!("bosco {version}")),
+        ("bosco-n1-worker", format!("worker {version}")),
         ("LICENSE-MIT", "licence".to_owned()),
     ] {
         let mut header = tar::Header::new_gnu();
@@ -89,7 +89,7 @@ impl Home {
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         fs::create_dir_all(bin_dir.join("0.1.0")).unwrap();
-        fs::write(bin_dir.join("0.1.0/assistant"), "assistant 0.1.0").unwrap();
+        fs::write(bin_dir.join("0.1.0/bosco"), "bosco 0.1.0").unwrap();
         std::os::unix::fs::symlink("0.1.0", bin_dir.join("current")).unwrap();
         let data = dir.path().join("data");
         fs::create_dir_all(&data).unwrap();
@@ -207,11 +207,11 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
     );
     assert_eq!(home.pointer(), Path::new("0.2.0"));
     assert_eq!(
-        fs::read_to_string(release.join("assistant")).unwrap(),
-        "assistant 0.2.0"
+        fs::read_to_string(release.join("bosco")).unwrap(),
+        "bosco 0.2.0"
     );
     assert_eq!(
-        fs::read_to_string(release.join("assistant-n1-worker")).unwrap(),
+        fs::read_to_string(release.join("bosco-n1-worker")).unwrap(),
         "worker 0.2.0"
     );
     assert!(
@@ -220,7 +220,7 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
     );
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(release.join("assistant"))
+        let mode = fs::metadata(release.join("bosco"))
             .unwrap()
             .permissions()
             .mode();
@@ -236,7 +236,7 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
         ]
     );
     assert!(
-        home.layout.bin_dir.join("0.1.0/assistant").is_file(),
+        home.layout.bin_dir.join("0.1.0/bosco").is_file(),
         "the previous release is kept"
     );
     assert_eq!(
@@ -344,7 +344,7 @@ async fn an_existing_release_folder_is_never_overwritten() {
     let home = Home::new();
     let existing = home.layout.bin_dir.join("0.2.0");
     fs::create_dir(&existing).unwrap();
-    fs::write(existing.join("assistant"), "hand-made").unwrap();
+    fs::write(existing.join("bosco"), "hand-made").unwrap();
     let key = signing_key();
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
@@ -366,7 +366,7 @@ async fn an_existing_release_folder_is_never_overwritten() {
             .contains("already exists and is never overwritten")
     );
     assert_eq!(
-        fs::read_to_string(existing.join("assistant")).unwrap(),
+        fs::read_to_string(existing.join("bosco")).unwrap(),
         "hand-made"
     );
     assert_eq!(home.pointer(), Path::new("0.1.0"));
@@ -497,7 +497,7 @@ async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder()
     builder
         .append_data(
             &mut header,
-            format!("assistant-0.2.0-{TARGET}/assistant"),
+            format!("bosco-0.2.0-{TARGET}/bosco"),
             &b"bin"[..],
         )
         .unwrap();
@@ -516,7 +516,7 @@ async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder()
     assert_eq!(status.failed_step, Some(Step::Install));
     assert_eq!(
         status.reason.as_deref(),
-        Some("the archive has no assistant-0.2.0-x86_64-unknown-linux-musl/assistant-n1-worker")
+        Some("the archive has no bosco-0.2.0-x86_64-unknown-linux-musl/bosco-n1-worker")
     );
     assert!(!home.layout.bin_dir.join("0.2.0").exists());
     assert_eq!(home.pointer(), Path::new("0.1.0"));
@@ -575,12 +575,12 @@ async fn a_download_beyond_its_limit_is_refused() {
 fn the_trusted_comment_is_read_field_by_field_and_exactly() {
     assert_eq!(
         parse_trusted_comment(
-            "version:0.2.0 target:x86_64-unknown-linux-musl file:assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz"
+            "version:0.2.0 target:x86_64-unknown-linux-musl file:bosco-0.2.0-x86_64-unknown-linux-musl.tar.gz"
         ),
         Ok(TrustedComment {
             version: "0.2.0".to_owned(),
             target: "x86_64-unknown-linux-musl".to_owned(),
-            file: "assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz".to_owned(),
+            file: "bosco-0.2.0-x86_64-unknown-linux-musl.tar.gz".to_owned(),
         })
     );
     for refused in [

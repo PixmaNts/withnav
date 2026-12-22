@@ -202,7 +202,7 @@ pub(crate) struct Deleted {
 /// A refused deletion. Nothing changed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DeleteError {
-    #[error("the Coordinator cannot be deleted: the assistant does not work without it")]
+    #[error("the Coordinator cannot be deleted: Bosco does not work without it")]
     Protected,
     #[error("type the persona's id to confirm")]
     Unconfirmed,
@@ -237,7 +237,7 @@ pub(crate) struct Change {
 pub(crate) enum RestoreError {
     #[error("no built-in persona with this id was deleted")]
     NotDeleted,
-    #[error("its data is not erased yet; restart the assistant first")]
+    #[error("its data is not erased yet; restart Bosco first")]
     Pending,
     #[error("{0}")]
     Failed(String),
@@ -248,9 +248,9 @@ pub(crate) enum RestoreError {
 pub(crate) enum DismissError {
     #[error("no deletion of this persona is recorded")]
     NotDeleted,
-    #[error("this deletion is confirmed; it finishes at the assistant's next start")]
+    #[error("this deletion is confirmed; it finishes at Bosco's next start")]
     Pending,
-    #[error("{0} is not a file the assistant wrote; move it away by hand first")]
+    #[error("{0} is not a file Bosco wrote; move it away by hand first")]
     ByHand(PathBuf),
     #[error("{0}")]
     Failed(String),
@@ -275,7 +275,7 @@ pub(crate) struct Surroundings<'a> {
 /// `persona`'s own folder, `<persona_roots>/<id>`, when it may be erased: `Ok(None)` when it does
 /// not exist, and why it is kept otherwise. `roots` are the working folders its definitions name.
 ///
-/// Kept unless all of this holds: the assistant chose the place (`assistant.json` does not move
+/// Kept unless all of this holds: the assistant chose the place (`bosco.json` does not move
 /// `persona_roots`, which could then name any folder of the owner's); neither it nor its parent is
 /// a symbolic link; it is a folder, apart from the assistant's and WithNav's own folders, from
 /// every other persona's and from a working folder the owner named; it is in no Git checkout and
@@ -295,16 +295,16 @@ pub(crate) fn own_folder(
     };
     match std::fs::read(around.dirs.config_dir.join(crate::dirs::SETTINGS_FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return keep("unreadable", format!("assistant.json: {error}")),
+        Err(error) => return keep("unreadable", format!("bosco.json: {error}")),
         Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(settings) if settings.get("persona_roots").is_none_or(|v| v.is_null()) => {}
             Ok(_) => {
                 return keep(
                     "moved",
-                    "assistant.json moves the personas' folders to a place of yours".into(),
+                    "bosco.json moves the personas' folders to a place of yours".into(),
                 );
             }
-            Err(error) => return keep("unreadable", format!("assistant.json: {error}")),
+            Err(error) => return keep("unreadable", format!("bosco.json: {error}")),
         },
     }
     for path in [parent, &own] {

@@ -18,7 +18,7 @@ use assistant_n1_worker::{
 use serde_json::{Value, json};
 
 fn worker() -> Supervisor {
-    Supervisor::new(env!("CARGO_BIN_EXE_assistant-n1-worker"))
+    Supervisor::new(env!("CARGO_BIN_EXE_bosco-n1-worker"))
 }
 
 fn task(source: Value, program: &str) -> Task {

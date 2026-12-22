@@ -19,7 +19,7 @@ because a browser never sends it under another name.
 ## Decision
 
 - **Two ways to turn it off**: `"authentication": "off-anyone-can-take-control"` in
-  `config/assistant.json`, for every run, or `serve --dangerously-disable-authentication`, for one. The
+  `config/bosco.json`, for every run, or `serve --dangerously-disable-authentication`, for one. The
   names say what they do. Any other value of the key refuses to start.
 - **Never from the page.** No route reads or changes the key; a save of the other settings keeps it.
 - **Every start warns** in a block of several lines on the terminal, which no log level silences, and in
@@ -37,7 +37,7 @@ because a browser never sends it under another name.
 - **What exists is frozen for the page.** Sessions, links, the password and the identity
   provider ([ADR 0045](0045-oidc-login.md)) are neither used nor changed by it: their routes answer
   `409 authentication_off`. All of it works again once authentication is back.
-  The terminal is the owner's own: `assistant pair` still makes a link and says that it is of no use
+  The terminal is the owner's own: `bosco pair` still makes a link and says that it is of no use
   meanwhile, and `pair --revoke-all` signs every browser out for good.
 - **A `GET` that acts asks for the request header too**, with authentication on or off: any website can
   make the browser send a plain `GET`. Three do more than read: the models of a provider, the release

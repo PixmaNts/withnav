@@ -353,8 +353,8 @@ fn generation_boundaries_do_not_wrap() {
 #[test]
 fn checkpoint_survives_process_stop_before_and_after_commit() {
     use std::process::Command;
-    const CHILD_PATH: &str = "ASSISTANT_CHECKPOINT_STOP_PATH";
-    const CHILD_STAGE: &str = "ASSISTANT_CHECKPOINT_STOP_STAGE";
+    const CHILD_PATH: &str = "BOSCO_CHECKPOINT_STOP_PATH";
+    const CHILD_STAGE: &str = "BOSCO_CHECKPOINT_STOP_STAGE";
 
     if let Some(path) = std::env::var_os(CHILD_PATH) {
         let path = std::path::PathBuf::from(path);

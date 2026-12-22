@@ -46,13 +46,13 @@ cd webui && npm ci && npm run dev
 
 After a change, run `npm run build` there and commit `webui/dist/` with the source.
 
-**Assistant** (`crates/assistant`, Linux only). The personal assistant is a second product on the same
+**Bosco** (`crates/assistant`, Linux only). The personal assistant is a second product on the same
 engine; its [README](https://github.com/PixmaNts/withnav/blob/develop/crates/assistant/README.md) says how to run it. Its web page is in
-`crates/assistant-poc/web`, and its build output `dist-single/` is committed and embedded in the same way.
+`crates/assistant/web`, and its build output `dist-single/` is committed and embedded in the same way.
 
 ```sh
 cargo build -p assistant -p assistant-n1-worker
-cd crates/assistant-poc/web && npm ci && npm run build
+cd crates/assistant/web && npm ci && npm run build
 ```
 
 **VS Code extension** (`vscode-withnav/`).
@@ -108,10 +108,10 @@ If you changed the web client:
 cd webui && npm run typecheck && npm test
 ```
 
-If you changed the assistant's page:
+If you changed Bosco's page:
 
 ```sh
-cd crates/assistant-poc/web && npm run typecheck && npm test
+cd crates/assistant/web && npm run typecheck && npm test
 ```
 
 [`docs/testing.md`](https://github.com/PixmaNts/withnav/blob/develop/docs/testing.md) says what each
@@ -124,11 +124,11 @@ In the description, say what changed for the user and how you verified it.
 
 ### Known traps of the test suite
 
-- **Build the N1 worker before testing the assistant alone.** Its tests start the
-  `assistant-n1-worker` binary, which `cargo test -p assistant` does not build. Run
-  `cargo build -p assistant-n1-worker` first; without it they stop with "the built assistant-n1-worker
+- **Build the N1 worker before testing Bosco alone.** Its tests start the
+  `bosco-n1-worker` binary, which `cargo test -p assistant` does not build. Run
+  `cargo build -p assistant-n1-worker` first; without it they stop with "the built bosco-n1-worker
   was not found".
-- **Use umask 022.** A test of the assistant's update expects an installed binary with mode 0755. A
+- **Use umask 022.** A test of Bosco's update expects an installed binary with mode 0755. A
   stricter umask, such as 077, removes those bits and the test fails.
 - **Test from a clean clone or worktree.** Some Navigator tests run without a workspace root, so they
   read the `.withnav/` folder of the checkout itself. That folder is ignored by git: what you keep

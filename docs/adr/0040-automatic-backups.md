@@ -36,7 +36,7 @@ outside `engine.db`, so a copy of that file alone does not bring an assistant ba
   nothing is deleted.
 - **State** (`data/automatic-backups.json`): no migration, readable by health without the host, and
   left out of backups, since it describes a folder a restored home does not have.
-- **Settings** (`backups` in `config/assistant.json`): that file refuses unknown keys at start, so
+- **Settings** (`backups` in `config/bosco.json`): that file refuses unknown keys at start, so
   the key exists only while a value differs from its default. An owner who changed nothing can go
   back to an older release.
 - **Telling.** One line through the channel's existing problem notices, keyed by the last success,

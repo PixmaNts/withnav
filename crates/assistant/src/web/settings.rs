@@ -1,5 +1,5 @@
 //! `GET` and `PUT /api/v1/admin/settings`: the owner's Telegram and automatic-task settings,
-//! read from and written to `config/telegram.json` and `config/assistant.json` under a file
+//! read from and written to `config/telegram.json` and `config/bosco.json` under a file
 //! revision. Both are Owner routes: the cookie, the CSRF header and the origin are checked like
 //! the other administration routes.
 //!
@@ -154,7 +154,7 @@ pub(super) async fn get_time_zone(State(state): State<HostState>) -> Response {
 }
 
 /// `PUT /api/v1/admin/timezone`: applies at once. `400 invalid` for a name no schedule would
-/// accept, `409 settings_changed` when `assistant.json` moved.
+/// accept, `409 settings_changed` when `bosco.json` moved.
 pub(super) async fn put_time_zone(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
@@ -183,7 +183,7 @@ pub(super) async fn put_time_zone(
         Ok(TimeZoneWriteOutcome::Stale { current }) => conflict(
             "settings_changed",
             "",
-            format!("assistant.json is at revision {current}; read it again before writing"),
+            format!("bosco.json is at revision {current}; read it again before writing"),
         ),
         Ok(TimeZoneWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
@@ -197,7 +197,7 @@ pub(super) async fn put_time_zone(
 
 /// `PUT /api/v1/admin/backups`: when the nightly backups are written and how many are kept,
 /// followed at the host's next look. `400 invalid` naming the field, `409 settings_changed` when
-/// `assistant.json` moved.
+/// `bosco.json` moved.
 pub(super) async fn put_backups(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
@@ -226,7 +226,7 @@ pub(super) async fn put_backups(
         Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => conflict(
             "settings_changed",
             "",
-            format!("assistant.json is at revision {current}; read it again before writing"),
+            format!("bosco.json is at revision {current}; read it again before writing"),
         ),
         Ok(Ok((BackupsWriteOutcome::Refused(errors), _))) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
@@ -306,7 +306,7 @@ pub(super) async fn get_public_access(State(state): State<HostState>) -> Respons
 }
 
 /// `PUT /api/v1/admin/public-access`: the public address and the trusted proxies, read at the next
-/// start. `400 invalid` naming each wrong value, `409 settings_changed` when `assistant.json`
+/// start. `400 invalid` naming each wrong value, `409 settings_changed` when `bosco.json`
 /// moved.
 pub(super) async fn put_public_access(
     State(state): State<HostState>,
@@ -330,7 +330,7 @@ pub(super) async fn put_public_access(
         Ok(AccessWriteOutcome::Stale { current }) => conflict(
             "settings_changed",
             "",
-            format!("assistant.json is at revision {current}; read it again before writing"),
+            format!("bosco.json is at revision {current}; read it again before writing"),
         ),
         Ok(AccessWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)

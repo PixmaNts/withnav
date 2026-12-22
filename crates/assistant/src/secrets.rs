@@ -4,7 +4,7 @@
 //! as `{secret:NAME}`. No API answer, log line or error carries a value.
 //!
 //! The plaintext `secrets.json` of earlier homes is only read to migrate it into the vault at
-//! start or by `assistant vault init`; after migration no code path reads values from it.
+//! start or by `bosco vault init`; after migration no code path reads values from it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

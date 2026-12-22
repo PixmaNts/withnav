@@ -82,7 +82,7 @@ def run(report, world):
 def behind_a_proxy(report, world, model):
     reason = proxy.missing()
     if reason:
-        report.skip("the assistant works behind an HTTPS proxy", reason)
+        report.skip("Bosco works behind an HTTPS proxy", reason)
         return
     front = world.fake(proxy.Proxy(world.folder))
     assistant = home(world, "proxied", model)
@@ -144,7 +144,7 @@ def without_authentication(report, world, assistant, connected):
     report.check(
         "started with the flag, the terminal warns that whoever reaches the address is in control",
         "WARNING: AUTHENTICATION IS OFF" in said
-        and f"Whoever can reach {assistant.url} controls this assistant" in said,
+        and f"Whoever can reach {assistant.url} controls Bosco" in said,
         said,
     )
     report.equal(

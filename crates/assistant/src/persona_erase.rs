@@ -317,7 +317,7 @@ pub(crate) fn settle_skills(
         Some(Kept::new(
             folder,
             "foreign",
-            "it holds more than the skills the assistant installed",
+            "it holds more than the skills Bosco installed",
         ))
     };
     let skills = folder.join(".agents").join("skills");

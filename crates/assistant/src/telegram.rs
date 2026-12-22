@@ -83,13 +83,13 @@ use crate::personas::Persona;
 /// The opt-in file, in the assistant's configuration directory.
 pub const CONFIG_FILE: &str = "telegram.json";
 /// The environment variable `serve` reads the bot token from.
-pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
+pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
 
 /// The named secret read when [`TOKEN_ENV`] is not set.
 pub const TOKEN_SECRET: &str = "telegram_bot_token";
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.
-pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
+pub const API_ENV: &str = "BOSCO_TELEGRAM_API";
 /// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
 /// keeps the same form the app's own router produces.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -669,7 +669,7 @@ pub enum ChannelError {
     Alerts(String),
     #[error("reading the digest's data: {0}")]
     Digest(String),
-    #[error("the assistant is stopping")]
+    #[error("Bosco is stopping")]
     Stopped,
 }
 
@@ -1310,7 +1310,7 @@ impl Inner {
             }
             Err(error) => {
                 tracing::warn!(%error, "a Telegram message was not delivered");
-                "Not delivered: the assistant could not start the turn.".to_owned()
+                "Not delivered: Bosco could not start the turn.".to_owned()
             }
         };
         self.send(&place.target, &answer).await
@@ -3178,8 +3178,8 @@ mod tests {
     #[test]
     fn a_web_url_is_an_http_or_https_address_without_query_or_fragment() {
         for (given, expected) in [
-            ("https://assistant.example/", "https://assistant.example"),
-            ("https://assistant.example", "https://assistant.example"),
+            ("https://bosco.example/", "https://bosco.example"),
+            ("https://bosco.example", "https://bosco.example"),
             (
                 "http://127.0.0.1:8711/assistant/",
                 "http://127.0.0.1:8711/assistant",
@@ -3213,10 +3213,10 @@ mod tests {
             "Pay the invoice",
             "done",
             id,
-            Some("https://assistant.example"),
+            Some("https://bosco.example"),
         );
         assert!(
-            line.ends_with("https://assistant.example/#taches/t%C3%A2che%2F1%20a-_.!~*'()"),
+            line.ends_with("https://bosco.example/#taches/t%C3%A2che%2F1%20a-_.!~*'()"),
             "{line}"
         );
         assert!(
@@ -3975,16 +3975,10 @@ mod tests {
             &[],
             &rows,
             0,
-            Some("https://assistant.example"),
+            Some("https://bosco.example"),
         );
         assert_eq!(message.chars().count(), DIGEST_MAX_CHARS);
-        assert!(
-            message.ends_with("\n\nhttps://assistant.example"),
-            "{message}"
-        );
-        assert!(
-            message.contains("…\n\nhttps://assistant.example"),
-            "{message}"
-        );
+        assert!(message.ends_with("\n\nhttps://bosco.example"), "{message}");
+        assert!(message.contains("…\n\nhttps://bosco.example"), "{message}");
     }
 }

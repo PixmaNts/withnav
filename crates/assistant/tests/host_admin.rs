@@ -1391,10 +1391,10 @@ async fn a_malformed_secret_name_or_value_names_the_field_without_echoing_it() {
 
 // Given an imported home with no settings files
 // When the owner reads the settings, then saves new automatic-task bounds and no Telegram settings
-// Then defaults are returned, the write creates only assistant.json, the bounds round-trip in a
+// Then defaults are returned, the write creates only bosco.json, the bounds round-trip in a
 //   fresh read, and the revision moves
 #[tokio::test]
-async fn settings_round_trip_writes_assistant_json_without_creating_telegram_json() {
+async fn settings_round_trip_writes_bosco_json_without_creating_telegram_json() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let first = home.read(&cookie, "/api/v1/admin/settings").await;
@@ -1437,12 +1437,11 @@ async fn settings_round_trip_writes_assistant_json_without_creating_telegram_jso
         !home.dirs().config_dir.join("telegram.json").exists(),
         "telegram.json is never created when absent"
     );
-    let assistant: Value = serde_json::from_slice(
-        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
-    )
-    .unwrap();
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap())
+            .unwrap();
     assert_eq!(
-        assistant["auto_tasks"],
+        written["auto_tasks"],
         json!({"per_persona": 2, "total": 5, "per_hour": 9})
     );
     assert_eq!(
@@ -1459,17 +1458,17 @@ async fn settings_round_trip_writes_assistant_json_without_creating_telegram_jso
 }
 
 // Given a home whose telegram.json sets notify and a web_url, and whose
-//   assistant.json moves the persona roots
+//   bosco.json moves the persona roots
 // When the owner reads the settings, then writes new Telegram settings and bounds
 // Then the defaults show first, the write updates only the fields it owns, keeps the other
 //   fields, the files parse for the next start, and the result carries the new values
 #[tokio::test]
-async fn settings_update_telegram_json_and_assistant_json_preserving_other_fields() {
+async fn settings_update_telegram_json_and_bosco_json_preserving_other_fields() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let roots = home.root.path().join("persona-roots");
     std::fs::write(
-        home.dirs().config_dir.join("assistant.json"),
+        home.dirs().config_dir.join("bosco.json"),
         serde_json::to_vec_pretty(&json!({"persona_roots": roots})).unwrap(),
     )
     .unwrap();
@@ -1513,7 +1512,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
                     "quiet_end": "07:15",
                     "notify_enabled": true,
                     "max_per_hour": 12,
-                    "web_url": "https://assistant.example/",
+                    "web_url": "https://bosco.example/",
                     "digest_at": null
                 },
                 "auto_tasks": {"per_persona": 3, "total": 6, "per_hour": 10}
@@ -1529,7 +1528,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
             "quiet_end": "07:15",
             "notify_enabled": true,
             "max_per_hour": 12,
-            "web_url": "https://assistant.example",
+            "web_url": "https://bosco.example",
             "digest_at": null
         })
     );
@@ -1542,17 +1541,16 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
     assert_eq!(telegram["chat_id"], json!(7));
     assert_eq!(telegram["notify"]["enabled"], json!(true));
     assert_eq!(telegram["notify"]["max_per_hour"], json!(12));
-    assert_eq!(telegram["web_url"], json!("https://assistant.example"));
+    assert_eq!(telegram["web_url"], json!("https://bosco.example"));
     assert_eq!(telegram["quiet_start"], json!("21:30"));
     assert_eq!(telegram["quiet_end"], json!("07:15"));
     assert_eq!(telegram["digest_at"], json!(null));
-    let assistant: Value = serde_json::from_slice(
-        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(assistant["persona_roots"], json!(roots));
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["persona_roots"], json!(roots));
     assert_eq!(
-        assistant["auto_tasks"],
+        written["auto_tasks"],
         json!({"per_persona": 3, "total": 6, "per_hour": 10})
     );
     let parsed = assistant::telegram::config(&home.dirs().config_dir)
@@ -1560,7 +1558,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
         .unwrap();
     assert!(parsed.notify.enabled);
     assert_eq!(parsed.notify.max_per_hour, 12);
-    assert_eq!(parsed.web_url.as_deref(), Some("https://assistant.example"));
+    assert_eq!(parsed.web_url.as_deref(), Some("https://bosco.example"));
     let configured = home.dirs().configured().unwrap();
     assert_eq!(configured.persona_roots, roots);
     assert_eq!(
@@ -1659,7 +1657,7 @@ async fn settings_refuse_an_invalid_value_naming_its_field() {
             "{path}: {finding}"
         );
     }
-    assert!(!home.dirs().config_dir.join("assistant.json").exists());
+    assert!(!home.dirs().config_dir.join("bosco.json").exists());
     let telegram: Value = serde_json::from_slice(
         &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
     )
@@ -1728,7 +1726,7 @@ async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_sta
         )
         .await;
     assert_eq!(written.status(), StatusCode::OK);
-    let before = std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap();
+    let before = std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap();
     let stale = home
         .owner(
             &cookie,
@@ -1744,7 +1742,7 @@ async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_sta
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     assert_eq!(body(stale).await["code"], json!("settings_changed"));
     assert_eq!(
-        std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+        std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap(),
         before
     );
 }
@@ -2626,7 +2624,7 @@ fn daily_workflow(id: &str, timezone: &str) -> Value {
 // Given a home whose owner chose no zone, with active schedules in Europe/Paris and Asia/Tokyo
 // When the owner reads the setting, chooses Asia/Tokyo, then writes at a moved revision, an
 //   unknown name, and the other settings
-// Then Europe/Paris shows first; the choice applies at once, is written in assistant.json and
+// Then Europe/Paris shows first; the choice applies at once, is written in bosco.json and
 //   names the workflows that keep another zone; refused writes change nothing; saving the other
 //   settings keeps the zone
 #[tokio::test]
@@ -2676,7 +2674,7 @@ async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
     );
     assert_ne!(saved["revision"], first["revision"]);
     assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
-    let file = home.dirs().config_dir.join("assistant.json");
+    let file = home.dirs().config_dir.join("bosco.json");
     let written = std::fs::read(&file).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&written).unwrap()["timezone"],

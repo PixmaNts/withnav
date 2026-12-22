@@ -51,7 +51,7 @@ class World:
         return child
 
     def run(self, *arguments, env=None):
-        """Runs `assistant <arguments>` to its end: `(exit code, stdout, stderr)`."""
+        """Runs `bosco <arguments>` to its end: `(exit code, stdout, stderr)`."""
         child = self.spawn(
             [self.binary, *arguments],
             env,
@@ -101,12 +101,12 @@ def write_json(path, value):
 
 
 class Assistant:
-    """`assistant serve` on one home, and the owner's paired browser as an HTTP client."""
+    """`bosco serve` on one home, and the owner's paired browser as an HTTP client."""
 
     def __init__(self, world, home, env=None):
         self.world = world
         self.home = world.folder / home
-        self.env = {"ASSISTANT_TOKEN": BEARER, **(env or {})}
+        self.env = {"BOSCO_TOKEN": BEARER, **(env or {})}
         self.log = world.folder / f"{home}.log"
         self.child = None
         self.url = None
@@ -305,7 +305,7 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
         "layers": {"instinct": "fake/decision"},
     }
     write_json(config / "config.json", roles)
-    write_json(config / "assistant.json", {"timezone": zone})
+    write_json(config / "bosco.json", {"timezone": zone})
     env = {"ACCEPTANCE_KEY": model.KEY}
     if mcp:
         servers = {name: {"type": "http", "url": f"{f.url}/mcp"} for name, f in mcp.items()}
@@ -315,11 +315,11 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
             "owner_user_id": telegram.OWNER,
             "chat_id": telegram.OWNER,
             "notify": {"enabled": True, "max_per_hour": 60},
-            "web_url": "https://assistant.example",
+            "web_url": "https://bosco.example",
             # The morning summary would arrive or not depending on the time of the test.
             "digest_at": None,
         }
         write_json(config / "telegram.json", channel)
-        env["ASSISTANT_TELEGRAM_BOT_TOKEN"] = telegram.TOKEN
-        env["ASSISTANT_TELEGRAM_API"] = telegram.url
+        env["BOSCO_TELEGRAM_BOT_TOKEN"] = telegram.TOKEN
+        env["BOSCO_TELEGRAM_API"] = telegram.url
     return env

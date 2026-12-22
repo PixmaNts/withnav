@@ -15,7 +15,7 @@
 //!   request budget per client address; served only on a loopback listener without a public
 //!   origin ([`events`]).
 //!
-//! Pairing codes are minted by the local `assistant pair` command and, for a browser already
+//! Pairing codes are minted by the local `bosco pair` command and, for a browser already
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
 //! sign in with the owner's e-mail and password, or at the owner's identity provider, once the owner
 //! turned that on ([`sign_in`]).
@@ -356,7 +356,7 @@ pub const PUBLIC_WINDOW: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug)]
 pub struct HostConfig {
     pub listen: SocketAddr,
-    /// The public origin behind a trusted HTTPS proxy (`https://assistant.example`). Without
+    /// The public origin behind a trusted HTTPS proxy (`https://bosco.example`). Without
     /// it, the allowed origin is derived from the listen address.
     pub public_origin: Option<String>,
 }
@@ -1059,9 +1059,9 @@ mod tests {
         assert_eq!(lan.allowed_origins(), ["http://192.168.1.4:9000"]);
         let proxied = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
-            public_origin: Some("https://assistant.example/".into()),
+            public_origin: Some("https://bosco.example/".into()),
         };
-        assert_eq!(proxied.allowed_origins(), ["https://assistant.example"]);
+        assert_eq!(proxied.allowed_origins(), ["https://bosco.example"]);
         assert!(proxied.secure_cookies());
     }
 }

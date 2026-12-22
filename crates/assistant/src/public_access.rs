@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, HeaderName};
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
-/// The two settings, from the command line or from `config/assistant.json`.
+/// The two settings, from the command line or from `config/bosco.json`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PublicAccess {
     /// As a browser writes it in `Origin`: no path, no default port, lowercase host.
@@ -23,7 +23,7 @@ pub struct PublicAccess {
 pub fn parse_origin(text: &str) -> Result<String, String> {
     let wrong = || {
         "the public address must be https:// or http:// and a host, without a path, such as \
-         https://assistant.example"
+         https://bosco.example"
             .to_owned()
     };
     // The URL parser forgives a missing `//`, blanks and backslashes.

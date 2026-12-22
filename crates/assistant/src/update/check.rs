@@ -81,7 +81,7 @@ impl ServiceProbe {
             .and_then(|path| std::fs::read_to_string(path).ok());
         let binary = std::env::current_exe()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| "assistant".to_owned());
+            .unwrap_or_else(|_| "bosco".to_owned());
         Self {
             under_unit: home.is_some() && under_unit(&cgroup),
             unit_uses_pointer: match (home, unit) {
@@ -96,7 +96,7 @@ impl ServiceProbe {
 }
 
 /// Whether one line of `/proc/self/cgroup` puts this process in the unit's cgroup
-/// (`0::/user.slice/user-1000.slice/user@1000.service/app.slice/withnav-assistant.service`).
+/// (`0::/user.slice/user-1000.slice/user@1000.service/app.slice/bosco.service`).
 /// A process started from a terminal or tmux sits in a session scope instead.
 pub fn under_unit(cgroup: &str) -> bool {
     cgroup.lines().any(|line| {
@@ -110,7 +110,7 @@ pub fn under_unit(cgroup: &str) -> bool {
 /// The commands that rewrite the unit through the launch pointer, keeping the listen address.
 pub fn reinstall_command(binary: &str, home: &Path, listen: SocketAddr) -> String {
     format!(
-        "{} --home {} install-service --force --listen {listen} && systemctl --user daemon-reload && systemctl --user restart withnav-assistant",
+        "{} --home {} install-service --force --listen {listen} && systemctl --user daemon-reload && systemctl --user restart bosco",
         shell_word(binary),
         shell_word(&home.display().to_string())
     )
@@ -159,7 +159,7 @@ pub fn channel(current: &str, key_present: bool, service: &ServiceProbe) -> Chan
     if !service.unit_uses_pointer {
         return disabled(
             DisabledReason::ServiceOutdated,
-            "the unit does not start the assistant through bin/current: reinstall it once",
+            "the unit does not start Bosco through bin/current: reinstall it once",
             Some(service.reinstall_command.clone()),
         );
     }
@@ -335,7 +335,7 @@ impl Updater {
             .https_only(!cfg!(debug_assertions))
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
-            .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("bosco/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         Self {
@@ -435,7 +435,7 @@ impl Updater {
             .await
             .map(|releases| newest_offer(&releases, &self.config.current, &self.config.target));
         if let Err(error) = &result {
-            tracing::warn!(%error, "checking for an assistant release failed");
+            tracing::warn!(%error, "checking for a Bosco release failed");
         }
         let checked = Checked {
             at: Instant::now(),
@@ -614,12 +614,12 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
 pub struct SystemdLauncher;
 
 /// The transient unit the helper runs in.
-pub const HELPER_UNIT: &str = "withnav-assistant-update";
+pub const HELPER_UNIT: &str = "bosco-update";
 
 impl Launcher for SystemdLauncher {
     fn launch(&self, request: &LaunchRequest) -> Result<(), String> {
         let binary = std::env::current_exe()
-            .map_err(|error| format!("cannot resolve the assistant binary: {error}"))?;
+            .map_err(|error| format!("cannot resolve the bosco binary: {error}"))?;
         let output = std::process::Command::new("systemd-run")
             .args(["--user", "--collect", "--quiet"])
             .arg(format!("--unit={HELPER_UNIT}"))

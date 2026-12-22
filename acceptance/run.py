@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the acceptance journeys of the assistant on a built binary. See README.md."""
+"""Runs the acceptance journeys of Bosco on a built binary. See README.md."""
 
 import argparse
 import importlib
@@ -48,7 +48,7 @@ def run(name, binary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--assistant", required=True, type=Path, help="the binary to test")
+    parser.add_argument("--assistant", required=True, type=Path, help="the bosco binary to test")
     parser.add_argument("journeys", nargs="*", metavar="journey", help=", ".join(JOURNEYS))
     parser.add_argument(
         "--no-skip", action="store_true", help="fail when a check was skipped (before a release)"
@@ -58,7 +58,7 @@ def main():
     if unknown:
         parser.error(f"unknown journey: {', '.join(unknown)} (known: {', '.join(JOURNEYS)})")
     binary = arguments.assistant.resolve()
-    for needed in (binary, binary.with_name("assistant-n1-worker")):
+    for needed in (binary, binary.with_name("bosco-n1-worker")):
         if not executable(needed):
             parser.error(f"missing or not executable: {needed}")
 

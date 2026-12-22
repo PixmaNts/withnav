@@ -271,7 +271,7 @@ impl Confinement {
             }
             if let Some(dir) = confinement::protected_by(path, &self.protected) {
                 return Some(format!(
-                    "{} belongs to the assistant or WithNav and no file tool may touch it",
+                    "{} belongs to Bosco or WithNav and no file tool may touch it",
                     dir.display()
                 ));
             }
@@ -498,7 +498,7 @@ impl GrantGate {
             files,
         }) = &self.persona
         else {
-            return GateVerdict::Refuse("this assistant profile has no tool".into());
+            return GateVerdict::Refuse("this profile has no tool".into());
         };
         // The workflow tools are in no persona definition: the engine's execute grant, read at
         // each call, decides, and a session registers them only for a persona holding one. The

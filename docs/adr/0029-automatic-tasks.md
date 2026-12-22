@@ -40,7 +40,7 @@ delegation created its task in one write and started it in a second one.
   see below).
 - **Bounds in one transaction.** At most `per_persona` (default 1) automatic tasks running per
   persona, `total` (default 4) across personas, `per_hour` (default 6) automatic starts per persona
-  per UTC hour, read from `assistant.json` (`auto_tasks`, each 1 to 100). Eligibility, the bounds,
+  per UTC hour, read from `bosco.json` (`auto_tasks`, each 1 to 100). Eligibility, the bounds,
   the hourly count and the move to `running` are one store write, so two wake-ups never start one
   task twice or exceed a bound. A committed start counts, even if its session then fails to open.
   Manual starts, delegations and missions are neither counted nor held back.

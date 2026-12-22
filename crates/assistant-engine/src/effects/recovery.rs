@@ -122,8 +122,8 @@ mod tests {
     #[ignore = "only invoked as a subprocess by the restart test"]
     fn restart_receiver_child() {
         use crate::test_support::ports::RestartReceiver;
-        const CHILD: &str = "ASSISTANT_FAKE_RECEIVER_DIR";
-        const CLASS: &str = "ASSISTANT_FAKE_RECEIVER_CLASS";
+        const CHILD: &str = "BOSCO_FAKE_RECEIVER_DIR";
+        const CLASS: &str = "BOSCO_FAKE_RECEIVER_CLASS";
         let class = match std::env::var(CLASS).unwrap().as_str() {
             "read" => EffectClass::Read,
             "idempotent" => EffectClass::Idempotent,
@@ -153,8 +153,8 @@ mod tests {
     fn fake_receiver_counts_survive_process_restart() {
         use crate::test_support::{crash_points::kill_at_marker, ports::RestartReceiver};
         use std::process::Command;
-        const CHILD: &str = "ASSISTANT_FAKE_RECEIVER_DIR";
-        const CLASS: &str = "ASSISTANT_FAKE_RECEIVER_CLASS";
+        const CHILD: &str = "BOSCO_FAKE_RECEIVER_DIR";
+        const CLASS: &str = "BOSCO_FAKE_RECEIVER_CLASS";
         let parse = |name: &str| match name {
             "read" => EffectClass::Read,
             "idempotent" => EffectClass::Idempotent,

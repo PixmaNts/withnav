@@ -13,13 +13,13 @@ fn enabled_service() -> ServiceProbe {
     ServiceProbe {
         under_unit: true,
         unit_uses_pointer: true,
-        reinstall_command: "assistant --home /h install-service --force".to_owned(),
+        reinstall_command: "bosco --home /h install-service --force".to_owned(),
     }
 }
 
 fn release(tag: &str, prerelease: bool, draft: bool) -> Value {
     let version = tag.trim_start_matches('v');
-    let archive = format!("assistant-{version}-{TARGET}.tar.gz");
+    let archive = format!("bosco-{version}-{TARGET}.tar.gz");
     json!({
         "tag_name": tag,
         "draft": draft,
@@ -29,7 +29,7 @@ fn release(tag: &str, prerelease: bool, draft: bool) -> Value {
         "assets": [
             {"name": archive, "browser_download_url": format!("https://example/{archive}"), "size": 14_200_000},
             {"name": format!("{archive}.minisig"), "browser_download_url": format!("https://example/{archive}.minisig"), "size": 300},
-            {"name": format!("assistant-{version}-aarch64-unknown-linux-musl.tar.gz"), "browser_download_url": "https://example/other", "size": 1}
+            {"name": format!("bosco-{version}-aarch64-unknown-linux-musl.tar.gz"), "browser_download_url": "https://example/other", "size": 1}
         ]
     })
 }
@@ -48,7 +48,7 @@ impl Launcher for RecordingLauncher {
             return Err("systemd-run failed: no user manager".to_owned());
         }
         if self.active.load(Ordering::SeqCst) {
-            return Err("Unit withnav-assistant-update.service was already loaded".to_owned());
+            return Err("Unit bosco-update.service was already loaded".to_owned());
         }
         self.launched.lock().unwrap().push(request.clone());
         self.active.store(true, Ordering::SeqCst);
@@ -151,9 +151,9 @@ fn a_unit_without_the_pointer_asks_for_the_reinstall_command() {
         channel("0.1.0", true, &service),
         Channel::Disabled {
             reason: DisabledReason::ServiceOutdated,
-            detail: "the unit does not start the assistant through bin/current: reinstall it once"
+            detail: "the unit does not start Bosco through bin/current: reinstall it once"
                 .to_owned(),
-            command: Some("assistant --home /h install-service --force".to_owned()),
+            command: Some("bosco --home /h install-service --force".to_owned()),
         }
     );
     assert_eq!(channel("0.1.0", true, &enabled_service()), Channel::Enabled);
@@ -162,13 +162,13 @@ fn a_unit_without_the_pointer_asks_for_the_reinstall_command() {
 #[test]
 fn the_unit_is_recognised_from_the_cgroup_and_a_terminal_is_not() {
     assert!(under_unit(
-        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/withnav-assistant.service\n"
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/bosco.service\n"
     ));
     assert!(!under_unit(
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux-spawn-1.scope\n"
     ));
     assert!(!under_unit(
-        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/withnav-assistant-update.service\n"
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/bosco-update.service\n"
     ));
     assert!(!under_unit(""));
 }
@@ -177,11 +177,11 @@ fn the_unit_is_recognised_from_the_cgroup_and_a_terminal_is_not() {
 fn the_reinstall_command_keeps_the_home_and_the_listen_address() {
     assert_eq!(
         reinstall_command(
-            "/h/bin/0.1.0/assistant",
+            "/h/bin/0.1.0/bosco",
             Path::new("/srv/my home"),
             "127.0.0.1:9000".parse().unwrap()
         ),
-        "/h/bin/0.1.0/assistant --home '/srv/my home' install-service --force --listen 127.0.0.1:9000 && systemctl --user daemon-reload && systemctl --user restart withnav-assistant"
+        "/h/bin/0.1.0/bosco --home '/srv/my home' install-service --force --listen 127.0.0.1:9000 && systemctl --user daemon-reload && systemctl --user restart bosco"
     );
 }
 
@@ -326,8 +326,8 @@ async fn installing_the_offered_release_launches_the_helper_once() {
             home: setup.dir.path().to_path_buf(),
             version: "0.2.0".to_owned(),
             from: "0.1.0".to_owned(),
-            archive_url: format!("https://example/assistant-0.2.0-{TARGET}.tar.gz"),
-            signature_url: format!("https://example/assistant-0.2.0-{TARGET}.tar.gz.minisig"),
+            archive_url: format!("https://example/bosco-0.2.0-{TARGET}.tar.gz"),
+            signature_url: format!("https://example/bosco-0.2.0-{TARGET}.tar.gz.minisig"),
             health_url: "http://127.0.0.1:8711/api/v1/health".to_owned(),
         }]
     );

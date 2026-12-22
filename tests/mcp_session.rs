@@ -341,7 +341,7 @@ async fn the_mcp_app_call_route_refuses_oversized_and_deep_arguments() {
 
 fn tools_file(dir: &Path, names: &[&str]) -> std::path::PathBuf {
     let path = dir.join("tools.json");
-    std::fs::write(&path, json!(names).to_string()).unwrap();
+    common::replace_file(&path, &json!(names).to_string());
     path
 }
 

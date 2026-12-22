@@ -75,3 +75,11 @@ impl TestEnv {
         }
     }
 }
+
+/// Writes a file a running fixture reads, whole or not at all: `fs::write` empties it first, and a
+/// fixture that reads it at that moment stops.
+pub fn replace_file(path: &std::path::Path, text: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, text).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}

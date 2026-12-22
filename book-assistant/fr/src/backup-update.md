@@ -48,14 +48,28 @@ Gardez deux choses en tête :
 
    **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
 
-5. Démarrez, puis appairez votre navigateur. **Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là.** Faites donc l’étape 6 tout de suite.
+5. Si vous utilisez des serveurs MCP, débranchez-les le temps de vérifier les droits :
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
+   ```
+
+   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle, les sources HTTP et les outils `bash` et `fetch` restent actifs.
+
+6. Démarrez, puis appairez votre navigateur :
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-6. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus.
+7. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus. Ne modifiez pas « Serveurs MCP » pour l’instant.
+8. Rebranchez vos serveurs MCP :
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json
+   systemctl --user restart withnav-assistant
+   ```
 
 L’assistant ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
@@ -81,13 +95,14 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/withnav-assistant/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs :
+5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs, puis débranchez vos serveurs MCP comme à l’étape 5 [ci-dessus](#restaurer-sur-la-même-machine) :
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
 
-6. Finissez l’installation. Dès le premier démarrage, ouvrez « Administration », puis « Droits », et retirez ceux que vous aviez retirés depuis la sauvegarde : ils sont revenus, et les workflows s’en servent déjà.
+6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur).
+7. Vérifiez les droits, puis rebranchez vos serveurs MCP, comme aux étapes 7 et 8 ci-dessus.
 
 ## Mettre à jour
 

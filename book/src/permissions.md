@@ -22,7 +22,8 @@ order" states for the code, which is the single authoritative statement):
    given the path) is judged by the same question, which also lets a pure read run: a query that
    reads your rules runs, one that deletes them asks.
 4. **Loop check**: from the third identical call in a row, the call asks, unless a rule about loops
-   allows or denies it, or the session is in bypass.
+   allows or denies it, or the session is in bypass and
+   your rules can be read.
 5. **Reads inside the project** (`read`, `grep`, `glob`) run without asking. Your rules are not
    read for them, so a written rule does not apply to these reads. So do **writes to a temporary folder**: a `write` or `edit` whose file is in the
    system temp directory (such as `/tmp`) or a scratch folder, unless a rule of yours asks about it.

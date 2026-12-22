@@ -48,14 +48,28 @@ Keep two things in mind:
 
    **Do not skip this step.** The backup also contains the list of browsers. A device disconnected since then would be accepted again.
 
-5. Start, then pair your browser. **As soon as it starts, the workflows that were active in the backup run again, with the permissions of that day.** So do step 6 right away.
+5. If you use MCP servers, unplug them while you check the permissions:
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
+   ```
+
+   As soon as the assistant starts, the workflows that were active in the backup run again, with the permissions of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
+
+6. Start, then pair your browser:
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-6. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back.
+7. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back. Do not change **« Serveurs MCP »** (MCP servers) for now.
+8. Plug your MCP servers back in:
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json
+   systemctl --user restart withnav-assistant
+   ```
 
 The assistant does not redo what it had started. It stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in **« Travail »** (work) lists them.
 
@@ -81,13 +95,14 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
    install -m 600 KEY_PATH ~/.config/withnav-assistant/vault.key
    ```
 
-5. Before step 7, which starts the assistant, disconnect the old browsers:
+5. Before step 7, which starts the assistant, disconnect the old browsers, then unplug your MCP servers as in step 5 [above](#restore-on-the-same-machine):
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
 
-6. Finish the installation. As soon as it starts, open **« Administration »**, then **« Droits »**, and remove the permissions you had removed since the backup: they have come back, and the workflows already use them.
+6. Finish the installation, then [pair your browser](devices.md#the-first-browser).
+7. Check the permissions, then plug your MCP servers back in, as in steps 7 and 8 above.
 
 ## Update
 

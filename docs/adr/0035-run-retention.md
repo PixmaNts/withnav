@@ -73,3 +73,12 @@ it ended (`run_end_seen`), so it is kept longer rather than less.
 - Copies are not reached: backups, and the copy an upgrade makes of the database before it.
 - Not covered: declared outputs and card texts have no age limit yet, a workflow cannot ask for a
   shorter duration, and an event that started no run keeps its content.
+
+## Accepted limit: small jumps
+
+Each absence of up to three days is believed, because a machine switched off for a weekend and a
+clock that jumped by a weekend look the same without an outside time source. A clock that ran ahead
+at many successive starts could therefore bring an erasure forward by the sum of those jumps, and
+with a duration shorter than three days a single one is enough. A budget on the cumulated drift
+would suspend the purge of any machine that is often switched off, so it was not added (review of
+2026-12-22). The failure this protection is for, one large jump at boot, is refused.

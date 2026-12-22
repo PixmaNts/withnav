@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
+pub(crate) mod cancel;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod card_fixture;
 pub(crate) mod cards;

@@ -26,6 +26,10 @@ requests land in `develop`.
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a
   pause), and coming back catches up on nothing. Retired workflows are folded under « Retirés ».
+- Assistant, Workflows: you can cancel one run from its page, even when its workflow is paused,
+  retired or invalidated. A waiting run ends at once and its question is withdrawn; a running one
+  ends after its current step, without undoing what a tool already did. It does not count as a
+  failure, and the history says that you cancelled it.
 - Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
   the workflow's persona. The right is granted to the approved version, files stay in the persona's
   folder, and what would ask the owner is refused. Tools that write or run commands are refused.

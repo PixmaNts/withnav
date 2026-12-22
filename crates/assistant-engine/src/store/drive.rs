@@ -105,13 +105,15 @@ impl Store {
              AND {SCHEDULE_ENABLED}"), [], |r| r.get(0)))
     }
 
-    /// Rediscover queued continuations even if the host stopped after the wake committed.
+    /// The sources of the runs no worker of theirs may come back to: queued continuations of a
+    /// schedule, even if the host stopped after the wake committed, and runs asked to stop that
+    /// are queued or whose claim expired.
     pub(crate) fn scheduled_sources(&self, now: i64) -> Result<Vec<String>, StoreError> {
         self.read(move |tx| {
             let mut query = tx.prepare(&format!(
                 "SELECT DISTINCT e.source_id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
-                 WHERE r.state='queued' AND ({SCHEDULE_DUE}) IS NOT NULL AND
-                 (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})) ORDER BY e.source_id"
+                 WHERE (r.state='queued' AND (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})))
+                 OR (r.state='running' AND r.cancel_requested<>0 AND r.claim_expiry<=?1) ORDER BY e.source_id"
             ))?;
             query.query_map([now], |row| row.get(0))?.collect()
         })

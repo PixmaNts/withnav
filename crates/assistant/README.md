@@ -607,6 +607,24 @@ exists, or a model, tool, agent or N1 worker its version needs is unavailable. R
 workflow with unfinished runs is refused until it is resumed. Approving a new version of a retired
 workflow leaves it retired.
 
+## Cancelling one run
+
+The owner cancels one run from its page (Workflows, « Annuler cette exécution… »); no tool does it.
+The confirmation is built from the same facts as the action.
+
+- A run nobody is executing (held, queued, waiting for an answer, an instant or another run) ends at
+  once. Its questions are withdrawn, the run it called is stopped too, and the run that called it
+  fails at its call step; that failure counts for the calling workflow.
+- A run being executed is asked to stop and ends at its next step boundary. A call already sent (MCP
+  tool, persona's turn, model, transform) is **not** cut: it goes on until its answer or its time
+  limit. A persona's turn is refused any further tool call. What an outside tool did is not undone.
+- When the outcome of an outside call stays unknown, the run keeps its incident and is never shown
+  as cancelled.
+
+It works on a paused, retired or invalidated workflow and under a paused persona. The cancelled run
+counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
+created stay. Its history says that the owner cancelled it and when it ended.
+
 ## Sources: a public feed read on a schedule
 
 A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator

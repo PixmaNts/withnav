@@ -1382,8 +1382,13 @@ pub struct RunItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
     /// `failure`, `timeout`, `revoked` or `outside_service_unavailable` for a failed run.
+    /// `cancelled_by_owner` from the moment the owner asks to cancel the run: a `cancelled` run
+    /// without it was ended by the run that called it or by its workflow's retirement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// An unfinished run asked to stop: the step under way ends first. Absent unless true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancel_requested: bool,
     /// A running run whose claim expired more than five minutes ago, or that has no claim at
     /// all: no worker is advancing it. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1392,6 +1397,28 @@ pub struct RunItem {
     /// exist, which never means it had none. Absent for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_erased_at: Option<String>,
+}
+
+/// What cancelling a run would act on now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunCancellation {
+    /// The run's state, as [`RunItem::state`].
+    pub state: String,
+    /// The run was already asked to stop: asking again changes nothing.
+    pub cancel_requested: bool,
+    /// One French sentence per consequence.
+    pub sentences: Vec<String>,
+    /// `run_finished` when the run has ended, the code the cancellation would get; else `null`.
+    pub refusal: Option<String>,
+}
+
+/// An accepted cancellation: the run as it leaves it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunCancelled {
+    /// `cancelled` when the run ended at once.
+    pub state: String,
+    /// The run ends at its next step boundary.
+    pub cancel_requested: bool,
 }
 
 /// One workflow whose daily run cap stopped something on one of the owner's days, as the

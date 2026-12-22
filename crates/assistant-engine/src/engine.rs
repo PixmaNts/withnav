@@ -36,6 +36,7 @@ use crate::store::{
 
 mod admin;
 mod calls;
+mod cancel;
 mod clock_wake;
 mod cron_wake;
 mod definitions;
@@ -57,6 +58,7 @@ mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome, ReplacementWrite};
 pub use calls::{WorkflowCall, WorkflowCallState};
+pub use cancel::RunCancelOutcome;
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };

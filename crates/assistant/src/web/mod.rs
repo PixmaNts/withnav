@@ -18,6 +18,7 @@ mod admin;
 mod auto_tasks;
 mod backups;
 mod browser;
+mod cancel;
 mod conversation_attachments;
 mod conversation_search;
 mod conversations;
@@ -117,6 +118,8 @@ const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
 const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
 const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
+const RUN_CANCELLATION: &str = "/api/v1/runs/{id}/cancellation";
+const RUN_CANCEL: &str = "/api/v1/runs/{id}/cancel";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
 const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
 const ADMIN: &str = "/api/v1/admin";
@@ -249,6 +252,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("GET", RUN_CANCELLATION, Class::Owner),
+    route("POST", RUN_CANCEL, Class::Owner),
     route("POST", "/api/v1/events", Class::Source),
     route("GET", "/api/v1/sources", Class::Read),
     route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
@@ -544,6 +549,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("GET", RUN_CANCELLATION) => get(cancel::read),
+        ("POST", RUN_CANCEL) => post(cancel::cancel),
         ("POST", "/api/v1/events") => post(events::submit),
         ("GET", "/api/v1/sources") => get(events::sources),
         ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),

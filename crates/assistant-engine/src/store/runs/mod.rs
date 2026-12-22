@@ -105,13 +105,19 @@ impl Store {
                 let live: Option<(Option<String>,i64,bool)> = tx.query_row("SELECT next_node,iteration,EXISTS(SELECT 1 FROM effect WHERE run_id=run.id AND state='dispatching') FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",params![token.run_id(),token.owner(),generation,now],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
                 return Ok(Err(match live { None => RunError::StaleClaim, Some((node,current,_)) if node.as_deref()!=Some(expected_node.as_str()) || current!=iteration => RunError::IterationMismatch, Some(_) => RunError::InvalidTransition }));
             };
-            let unknown_call: Option<i64> = tx.query_row("SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3 AND read_only=0 AND (outcome IS NULL OR outcome='interrupted')", params![token.run_id(), expected_node, iteration], |r| r.get(0))?;
-            let outcome = unknown_call.map_or(outcome, FinishOutcome::AgentEffectUnknown);
+            // Read in the transaction that ends the run: one asked to stop while its last step
+            // ran is cancelled, whether that step failed or was the end. A call whose outcome is
+            // unknown, or still being sent after a timeout, is never hidden behind it.
+            let sending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM effect WHERE run_id=?1 AND state='dispatching')", [token.run_id()], |r| r.get(0))?;
+            let outcome = match super::agent_calls::in_doubt(tx, token.run_id(), &expected_node, iteration)? {
+                Some(seq) => FinishOutcome::AgentEffectUnknown(seq),
+                None if cancel_requested != 0 && !sending => FinishOutcome::Cancelled,
+                None if outcome == FinishOutcome::Cancelled => return Ok(Err(RunError::InvalidTransition)),
+                None => outcome,
+            };
             let result = if matches!(outcome, FinishOutcome::AgentEffectUnknown(_)) {
                 Some((serde_json::json!({"error":"effect_unknown"}).to_string(), 0, result.as_ref().map_or_else(|| tx.query_row("SELECT remaining_allowance_ms FROM run WHERE id=?1", [token.run_id()], |r| r.get(0)), |r| Ok(r.2))?, None))
-            } else { result };
-            if outcome == FinishOutcome::Cancelled && cancel_requested == 0 { return Ok(Err(RunError::InvalidTransition)); }
-            if result.is_some() && cancel_requested != 0 && !matches!(outcome, FinishOutcome::AgentEffectUnknown(_)) { return Ok(Err(RunError::InvalidTransition)); }
+            } else if outcome == FinishOutcome::Cancelled { None } else { result };
             if let FinishOutcome::AgentEffectUnknown(seq) = outcome {
                 super::effects::insert_unknown_incident(tx, token.run_id(), &format!("agent:{}:{expected_node}:{seq}", token.run_id()), &coordinator, "an agent tool may have acted before its outcome was recorded")?;
             }
@@ -122,22 +128,26 @@ impl Store {
                 if detail.is_some() { failure_cause = detail; }
             }
             let streak = if state == "invalid" || streak >= 3 { Streak::Invalid } else { match streak { 0 => Streak::Zero, 1 => Streak::One, 2 => Streak::Two, _ => return Err(rusqlite::Error::InvalidQuery) } };
-            let decision = failure_streak::finish(streak, outcome.category());
+            let decision = failure_streak::finish(streak, if cancel_requested != 0 { CompletedRun::Cancelled } else { outcome.category() });
             let next = match decision.streak { Streak::Zero => 0, Streak::One => 1, Streak::Two => 2, Streak::Invalid => 3 };
             let seq: i64 = tx.query_row("SELECT COALESCE(MAX(finished_sequence),0) + 1 FROM run", [], |r| r.get(0))?;
-            if tx.execute("UPDATE run SET state=?1,claim_owner=NULL,claim_expiry=NULL,finished_at=?2,finished_sequence=?3,failure_cause=?4 WHERE id=?5 AND state='running' AND claim_owner=?6 AND claim_generation=?7 AND claim_expiry>?2", params![outcome.state(),now,seq,failure_cause,token.run_id(),token.owner(),generation])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            if tx.execute("UPDATE run SET state=?1,claim_owner=NULL,claim_expiry=NULL,finished_at=?2,finished_sequence=?3,failure_cause=COALESCE(?4,failure_cause) WHERE id=?5 AND state='running' AND claim_owner=?6 AND claim_generation=?7 AND claim_expiry>?2", params![outcome.state(),now,seq,failure_cause,token.run_id(),token.owner(),generation])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
             if matches!(outcome, FinishOutcome::Cancelled | FinishOutcome::TimedOut) {
                 super::calls::cancel_linked_child(tx, token.run_id(), &expected_node)?;
             }
+            if outcome == FinishOutcome::Cancelled { super::cancel::withdraw_cards(tx, token.run_id())?; }
             if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 AND state<>'disabled' THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
             if decision.invalidate_and_create_incident && state == "disabled" { super::retire::end_invalidated(tx, &workflow, now)?; }
             if decision.invalidate_and_create_incident { insert_incident(tx, &format!("workflow-failure:{}:{}",workflow,token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
-            Ok(Ok(()))
+            Ok(Ok(outcome))
         }).await.map_err(map_store_error)?;
-        if result.is_ok() && matches!(outcome, FinishOutcome::Cancelled | FinishOutcome::TimedOut) {
+        if matches!(
+            result,
+            Ok(FinishOutcome::Cancelled | FinishOutcome::TimedOut)
+        ) {
             self.schedule_changed.notify_one();
         }
-        result
+        result.map(|_| ())
     }
 }
 

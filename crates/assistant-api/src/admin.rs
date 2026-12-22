@@ -691,6 +691,10 @@ pub struct AdminDevice {
     /// `terminal_link`, `browser_link` or `password`; `null` for a session opened by a release that
     /// did not keep it.
     pub opened_with: Option<String>,
+    /// The IP address the browser was opened from and the one last seen, the latter written with
+    /// `last_used_at`; `null` for a session opened by a release that did not keep them.
+    pub opened_from: Option<String>,
+    pub last_from: Option<String>,
 }
 
 /// A pairing link not used yet; its code is only in the answer that minted it.

@@ -25,7 +25,7 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use super::devices::{as_owner, browser_name};
+use super::devices::{as_owner, newcomer};
 use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
 use super::{HostState, browser, client_address, origin_allowed, problem};
@@ -108,6 +108,9 @@ impl PasswordGate {
 /// Whether a password may travel the way `request` came: its `Host` is the authority of an allowed
 /// origin, and that origin a safe transport. The settings alone do not tell: a host that listens on
 /// every address is also reached directly, over plain HTTP, whatever its public address says.
+///
+/// Once proxies are declared, an `https://` origin counts only for a request one of them says came
+/// over HTTPS: a proxy often serves the same name in clear on port 80. Without any, nobody can say.
 fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> bool {
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let host = match (hosts.next(), hosts.next()) {
@@ -124,9 +127,21 @@ fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> b
             let named = host_and_port(scheme, authority);
             named.is_some()
                 && named == host_and_port(scheme, host)
-                && (scheme == "https" || private_host(authority))
+                && if scheme == "https" {
+                    state.access.running.trusted_proxies.is_empty() || through_https(request)
+                } else {
+                    private_host(authority)
+                }
         })
     })
+}
+
+/// Whether a trusted proxy says that the browser used HTTPS.
+fn through_https<B>(request: &axum::http::Request<B>) -> bool {
+    request
+        .extensions()
+        .get::<Client>()
+        .is_some_and(|client| client.https)
 }
 
 /// `authority` in lowercase with its port, the one of `scheme` when it names none.
@@ -229,11 +244,8 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
         return Err(Box::new(problem::forbidden("origin")));
     }
     let client = client_address(&request);
-    let https = request
-        .extensions()
-        .get::<Client>()
-        .is_some_and(|client| client.https);
-    let name = browser_name(request.headers());
+    let https = through_https(&request);
+    let browser = newcomer(request.headers(), client);
     let PasswordSignIn { email, password } = read_body(request).await?;
     // The hash is computed whatever the e-mail, so that a wrong one takes as long.
     let password = state.passwords.check(client, &account, password).await?;
@@ -246,7 +258,7 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
     }
     let revocations = state.revocations.clone();
     let opened = browser::browser_operation(state.browser_db.clone(), move |store| {
-        let opened = store.open_with_password(&account, name.as_deref(), now_ms())?;
+        let opened = store.open_with_password(&account, &browser, now_ms())?;
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(opened)

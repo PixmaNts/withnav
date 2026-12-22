@@ -58,6 +58,7 @@ pub async fn settle(dirs: &AssistantDirs, engine: &Engine) -> anyhow::Result<()>
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).with_context(|| advice(&path)),
     };
+    sign_browsers_out(&dirs.browser_db())?;
     settle_marked(dirs, engine, &path, &bytes)
         .await
         .with_context(|| advice(&path))
@@ -67,10 +68,32 @@ fn advice(path: &Path) -> String {
     format!(
         "this home was restored from a backup and its first start could not be settled, so \
          nothing was started; fix the cause and start again. The mark {} asks for it: removing it \
-         starts the host without settling, and the unfinished runs of the backup would then \
-         continue and may repeat a call the original home already made",
+         starts the host without settling, the browsers of the backup would then stay signed in, \
+         and its unfinished runs would continue and may repeat a call the original home already made",
         path.display()
     )
+}
+
+/// Removes every browser session and pending link of a restored home: the backup still holds those
+/// of the browsers disconnected since it was made. The rest of that database, the password account
+/// included, is kept. `restore` does it at its end, and the first start again while the mark is
+/// there: a restore killed in between leaves the database as it was copied.
+pub(crate) fn sign_browsers_out(browser_db: &Path) -> anyhow::Result<()> {
+    if !browser_db.is_file() {
+        return Ok(());
+    }
+    crate::pairing::PairingStore::open(browser_db)
+        .and_then(|mut store| store.clear())
+        .map(|_| ())
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "the browsers of the backup could not be signed out, so this restored home is not \
+                 served: {}: {error:#}. Fix the cause and start again; if the file is damaged, \
+                 remove it first and sign in again with a link: it holds the browsers, the links and \
+                 the password account",
+                browser_db.display()
+            )
+        })
 }
 
 async fn settle_marked(

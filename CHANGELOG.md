@@ -12,12 +12,22 @@ requests land in `develop`.
   proxy and the proxies you trust are settings, read at the next start. The page asks for a
   confirmation before an address other than its own, and says how to come back. `serve` and
   `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
-  page; `install-service --force` keeps those of the unit it replaces, and `--from-settings` drops
-  them. The guide has a page for Caddy, Nginx and Traefik. Before going back to an older release,
-  empty both settings and run `install-service --force --from-settings`: it knows neither.
+  page; `install-service --force` keeps those of the unit it replaces, and its `--listen` instead of
+  going back to `127.0.0.1:8711`; `--from-settings` drops the two settings. The guide has a page for
+  Caddy, Nginx and Traefik. Before going back to an older release, empty both settings and run
+  `install-service --force --from-settings`: it knows neither.
 - Assistant: behind a trusted proxy, the request limit counts each browser at its own address,
-  read from `X-Forwarded-For` or `Forwarded`. From anyone else these headers are ignored, and no
+  read from `X-Forwarded-For`. From anyone else this header is ignored, `Forwarded` always is, and no
   header ever signs anyone in.
+- Assistant, Administration › Appareils: the address each browser was opened from and the last one it
+  was seen at. Nothing is shown for a browser already connected before this version.
+- Assistant, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
+  new browser without asking for a link. **Off by default**, and links work as before. Changing the
+  password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
+  link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
+  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
+  trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
+  says only whether it is on (`password_sign_in`).
 
 ### Changed
 
@@ -33,12 +43,6 @@ requests land in `develop`.
 
 - Assistant: Nginx with its default configuration held a conversation back until its end; the
   stream now tells it to pass each event on.
-- Assistant, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
-  new browser without asking for a link. **Off by default**, and links work as before. Changing the
-  password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
-  link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
-  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host`. Appareils says which
-  browsers signed in with it, and health says only whether it is on (`password_sign_in`).
 
 ## [0.11.0] - 2026-12-22
 

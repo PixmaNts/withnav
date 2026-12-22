@@ -483,15 +483,21 @@ fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
     );
 }
 
-/// The unit's `serve` options after the listen address.
-fn serve_options(config_home: &Path) -> String {
+/// The unit's `ExecStart` after `serve`.
+fn serve_line(config_home: &Path) -> String {
     let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
         .unwrap();
     let line = unit
         .lines()
         .find(|line| line.starts_with("ExecStart="))
         .unwrap();
-    let options = line.split_once(" --listen ").unwrap().1;
+    line.split_once(" serve ").unwrap().1.to_owned()
+}
+
+/// The unit's `serve` options after the listen address.
+fn serve_options(config_home: &Path) -> String {
+    let line = serve_line(config_home);
+    let options = line.strip_prefix("--listen ").unwrap();
     options
         .split_once(' ')
         .map_or(String::new(), |(_, options)| options.to_owned())
@@ -600,6 +606,150 @@ fn install_service_refuses_a_wrong_public_address_or_proxy() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(option));
         assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+        // The right one on the command line replaces it.
+        let right = if option == "--public-origin" {
+            "https://assistant.example"
+        } else {
+            "127.0.0.1"
+        };
+        let output = install(&home, &config_home, &["--force", option, right]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(serve_options(&config_home), format!("{option} {right}"));
         std::fs::remove_file(&unit).unwrap();
+    }
+}
+
+/// What systemd says of `unit`, whose program must not exist.
+fn systemd_says(unit: &Path) -> Option<String> {
+    let output = Command::new("systemd-analyze")
+        .args(["--user", "verify"])
+        .arg(unit)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+// Given units whose `ExecStart` is written in the forms systemd accepts
+// When `install-service --force` is run without options, then with some
+// Then the address, the public address and the proxies are kept as systemd reads them, each one
+//   given on the command line replacing its own
+#[test]
+fn reinstall_reads_the_unit_as_systemd_does() {
+    let root = tempfile::tempdir().unwrap();
+    let config = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config.join("systemd/user/withnav-assistant.service");
+    let kept = "--listen 100.64.0.10:9000 --public-origin https://site.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    let plain = "--trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    for line in [
+        format!(
+            r#"ExecStart = /x/assistant serve "--public-origin=https://site.example" --listen=100.64.0.10:9000 {plain}"#
+        ),
+        format!(
+            r"  ExecStart=/x/assistant --home=/y serve --listen 100.64.0.10:9\x3000 --public-origin https://site\x2eexample {plain}"
+        ),
+        format!(
+            r#"ExecStart=-/x/assistant --home '/a "b' serve --public-ori"gin" https://site\056exampl\u0065 --listen 100.64.0.10:9000 {plain}"#
+        ),
+        format!(
+            "ExecStart=/x/assistant --home %h/assistant serve \\\n# a comment\n; another\n  --listen 100.64.0.10:9000 \\\n  --public-origin https://site.example {plain}"
+        ),
+        format!(
+            "ExecStart=/x/other serve --listen 1.2.3.4:5\nExecStart=\n[Install]\nExecStart=/x/none\n[Service]\nExecStart=@/x/assistant name serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain}"
+        ),
+        format!(
+            "Environment=A=b\\\\\nExecStart=/x/assistant serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain} --home ${{HOME}}/y\r"
+        ),
+    ] {
+        write_file(&unit, format!("[Service]\n{line}\n").as_bytes(), 0o644);
+        if let Some(said) = systemd_says(&unit) {
+            // It names the program it does not find, and has nothing else to say of the line.
+            assert!(
+                said.contains("Command /x/assistant is not executable") || line.contains("=-"),
+                "{said}"
+            );
+            assert!(
+                !said.contains("escape") && !said.contains("quoting"),
+                "{said}"
+            );
+        }
+        let output = install(&home, &config, &["--force"]);
+        assert!(output.status.success(), "{line}\n{output:?}");
+        assert_eq!(serve_line(&config), kept, "{line}");
+    }
+    let run = |options: &[&str]| {
+        let output = install(&home, &config, &[&["--force"], options].concat());
+        assert!(output.status.success(), "{output:?}");
+        serve_line(&config)
+    };
+    assert_eq!(
+        run(&["--listen", "127.0.0.1:8000"]),
+        kept.replace("100.64.0.10:9000", "127.0.0.1:8000")
+    );
+    assert_eq!(run(&["--from-settings"]), "--listen 127.0.0.1:8000");
+}
+
+// Given units systemd starts with options that cannot be known from the unit, or that it refuses
+// When `install-service --force` is run
+// Then nothing is written, and the message quotes the line and names the options to give; giving
+//   them all is enough
+#[test]
+fn reinstall_refuses_a_unit_it_cannot_read_with_certainty() {
+    let root = tempfile::tempdir().unwrap();
+    let config = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config.join("systemd/user/withnav-assistant.service");
+    for line in [
+        "ExecStart=/x/assistant serve $OPTIONS",
+        "ExecStart=/x/assistant serve --public-origin ${ORIGIN}",
+        "ExecStart=/x/assistant serve --public-origin https://%H.example",
+        "ExecStart=/x/assistant $HOME_OPTION serve",
+        r"ExecStart=/x/assistant serve --public-origin https://a\qb.example",
+        r"ExecStart=/x/assistant serve --public-origin https://a\x2",
+        "ExecStart=/x/assistant serve \"--public-origin https://site.example",
+        "ExecStart=/bin/sh -c 'exec /x/assistant serve --public-origin https://site.example'",
+        "ExecStart=/x/assistant serve --public-origin",
+        "ExecStart=/x/assistant serve --public-origin https://a.example --public-origin https://b.example",
+        "ExecStart=/x/assistant serve --a-later-option",
+        "ExecStart=/x/assistant serve\nExecStart=/x/assistant serve --listen 127.0.0.1:9000",
+        "ExecStart=/x/assistant serve ; /x/other",
+        "ExecStart=|/x/assistant serve",
+    ] {
+        let text = format!("[Service]\n{line}\n");
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config, &["--force"]);
+        assert!(!output.status.success(), "{line}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        for part in [
+            "--listen",
+            "--public-origin",
+            "--trusted-proxy",
+            "--from-settings",
+        ] {
+            assert!(said.contains(part), "{line}: {said}");
+        }
+        let shown = line.lines().last().unwrap().split_once('=').unwrap().1;
+        assert!(said.contains(shown), "{line}: {said}");
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+    }
+    for options in [
+        &["--listen", "127.0.0.1:9000", "--from-settings"][..],
+        &[
+            "--listen",
+            "127.0.0.1:9000",
+            "--public-origin",
+            "https://site.example",
+            "--trusted-proxy",
+            "127.0.0.1",
+        ],
+    ] {
+        write_file(
+            &unit,
+            b"[Service]\nExecStart=/x/assistant serve $OPTIONS\n",
+            0o644,
+        );
+        let output = install(&home, &config, &[&["--force"], options].concat());
+        assert!(output.status.success(), "{output:?}");
     }
 }

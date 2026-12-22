@@ -1,13 +1,13 @@
 # Mettre l’assistant derrière un proxy HTTPS
 
-Un proxy HTTPS reçoit les navigateurs sur une adresse comme `https://assistant.example.com` et transmet à l’assistant. L’assistant reste sur `127.0.0.1` : personne ne le joint sans passer par le proxy.
+Un proxy HTTPS reçoit les navigateurs sur une adresse comme `https://assistant.example.com` et transmet à l’assistant. L’assistant reste sur `127.0.0.1` : personne ne le joint sans passer par le proxy.
 
-L’assistant doit savoir deux choses :
+L’assistant doit savoir deux choses :
 
-- son **adresse publique**, celle que vous tapez dans le navigateur. Il n’accepte de changement que depuis elle ;
+- son **adresse publique**, celle que vous tapez dans le navigateur. Il n’accepte de changement que depuis elle ;
 - l’adresse de son **proxy de confiance**. Il croit ce que ce proxy lui dit du navigateur, et personne d’autre.
 
-Le proxy ne remplace pas l’appairage : un navigateur doit toujours être reconnu par l’assistant. Même ainsi, un proxy ouvert à Internet expose la page d’appairage à tout le monde. Un réseau privé reste plus sûr.
+Le proxy ne remplace pas la connexion : un navigateur doit toujours passer par [un lien](devices.md) ou par [le mot de passe](sign-in.md). Même ainsi, un proxy ouvert à Internet expose cet écran à tout le monde. Un réseau privé reste plus sûr.
 
 ## Configurer le proxy
 
@@ -39,9 +39,9 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8711;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Forwarded "";
     }
 }
 ```
@@ -50,7 +50,7 @@ Sans `client_max_body_size`, Nginx refuse les fichiers de plus de 1 Mo que vous 
 
 ### Traefik
 
-Dans un fichier lu par le fournisseur `file`. `websecure` est votre entrée HTTPS et `letsencrypt` votre résolveur de certificats : reprenez vos propres noms.
+Dans un fichier lu par le fournisseur `file`. `websecure` est votre entrée HTTPS et `letsencrypt` votre résolveur de certificats : reprenez vos propres noms.
 
 ```yaml
 http:
@@ -68,13 +68,25 @@ http:
           - url: "http://127.0.0.1:8711"
 ```
 
+### Un autre proxy
+
+Il doit envoyer trois en-têtes à l’assistant :
+
+- `Host`, celui que le navigateur a demandé. Sans lui, le mot de passe n’est pas proposé ;
+- `X-Forwarded-For`, l’adresse du navigateur, seule ou ajoutée à la fin de la liste reçue ;
+- `X-Forwarded-Proto`, `https` quand le navigateur est venu en HTTPS. Il doit remplacer la valeur envoyée par le navigateur. Sans lui, le mot de passe n’est pas proposé.
+
+Caddy et Traefik les envoient d’eux-mêmes. L’assistant ne lit pas l’en-tête `Forwarded`.
+
+Le proxy ne doit pas non plus garder les réponses en mémoire, ni couper une réponse silencieuse pendant 15 secondes.
+
 ### Le proxy est ailleurs
 
-Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. Faites écouter l’assistant sur une adresse privée que le proxy atteint, avec `--listen`, et mettez cette adresse dans la configuration du proxy. Le proxy de confiance est alors l’adresse d’où il se connecte : celle de l’autre machine, ou la plage du réseau de conteneurs, par exemple `172.18.0.0/16`.
+Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. Faites écouter l’assistant sur une adresse privée que le proxy atteint, avec `--listen`, et mettez cette adresse dans la configuration du proxy. Le proxy de confiance est alors l’adresse d’où il se connecte : celle de l’autre machine, ou la plage du réseau de conteneurs, par exemple `172.18.0.0/16`.
 
 ## Donner l’adresse à l’assistant
 
-1. Sur la machine de l’assistant, écrivez l’adresse publique et le proxy dans le service :
+1. Sur la machine de l’assistant, écrivez l’adresse publique et le proxy dans le service :
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home install-service --public-origin https://assistant.example.com --trusted-proxy 127.0.0.1 --force
@@ -82,15 +94,13 @@ Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. F
    systemctl --user restart withnav-assistant
    ```
 
-   Si l’assistant écoute ailleurs que sur `127.0.0.1:8711`, ajoutez aussi `--listen` avec son adresse.
-
-2. Appairez votre navigateur à la nouvelle adresse :
+2. Appairez votre navigateur à la nouvelle adresse :
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --url https://assistant.example.com
    ```
 
-3. Vérifiez ce que l’assistant utilise :
+3. Vérifiez ce que l’assistant utilise :
 
    ```sh
    journalctl --user -u withnav-assistant -n 20
@@ -98,11 +108,11 @@ Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. F
 
    Vous devez lire `public address: https://assistant.example.com` et `trusted proxies: 127.0.0.1`.
 
-Une mise à jour garde ces options, et `install-service --force` aussi.
+Une mise à jour garde ces options et l’adresse d’écoute, et `install-service --force` aussi.
 
 ### Depuis la page
 
-« Administration », « Réglages », « Adresse publique » règle la même chose, au prochain démarrage. Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
+« Administration », « Réglages », « Adresse publique » règle la même chose, au prochain démarrage. Ce qui est écrit dans le service l’emporte sur la page. Pour que la page décide à nouveau :
 
 ```sh
 ~/assistant-home/bin/current/assistant --home ~/assistant-home install-service --from-settings --force
@@ -113,13 +123,14 @@ systemctl --user restart withnav-assistant
 ## Ce qui change
 
 - L’ancienne adresse, par exemple `http://127.0.0.1:8711`, n’accepte plus de changement.
+- « Appareils » montre l’adresse d’où chaque navigateur a été ouvert et la dernière d’où il a été vu. L’assistant garde ces deux adresses tant que l’appareil est connecté ; elles sont donc aussi dans les sauvegardes.
 - L’assistant ne reçoit plus les [appels webhook](triggers.md#un-programme-de-la-machine).
 
 ## Si ça ne marche pas
 
-**« Cette adresse n’est pas acceptée ».** L’adresse publique n’est pas celle du navigateur. Comparez-les : `https`, le nom et le port doivent être les mêmes. Le message donne l’adresse reçue.
+**« Cette adresse n’est pas acceptée ».** L’adresse publique n’est pas celle du navigateur. Comparez-les : `https`, le nom et le port doivent être les mêmes. Le message donne l’adresse reçue.
 
-**Vous n’arrivez plus à ouvrir la page.** Revenez à l’adresse de la machine, puis corrigez le réglage :
+**Vous n’arrivez plus à ouvrir la page.** Revenez à l’adresse de la machine, puis corrigez le réglage :
 
 ```sh
 ~/assistant-home/bin/current/assistant --home ~/assistant-home install-service --public-origin http://127.0.0.1:8711 --force
@@ -128,10 +139,14 @@ systemctl --user restart withnav-assistant
 ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
 ```
 
-**« warning: a public address is set without a trusted proxy ».** Tous les navigateurs comptent comme un seul dans la limite de demandes. Ajoutez `--trusted-proxy`.
+**La page ne propose pas le mot de passe.** Le proxy n’envoie pas `Host` ou `X-Forwarded-Proto`, ou la page est ouverte en `http`. Voyez [ce qu’il doit envoyer](#un-autre-proxy).
+
+**« warning: a public address is set without a trusted proxy ».** Tous les navigateurs comptent comme un seul dans la limite de demandes. Ajoutez `--trusted-proxy`.
 
 **Les réponses arrivent d’un seul coup.** Un proxy garde la réponse jusqu’à la fin. Vérifiez que votre configuration n’ignore pas `X-Accel-Buffering` et ne met pas les réponses en mémoire.
 
+**`install-service` répond « cannot be kept for certain ».** Le fichier du service a été modifié à la main d’une façon que la commande ne sait pas lire. Elle n’a rien changé et affiche la ligne : relancez-la avec les options demandées.
+
 **Vous revenez à une version plus ancienne.** La 0.11 ne connaît pas ces réglages et ne démarrerait pas. Videz-les d’abord dans la page, puis lancez `install-service --from-settings --force`.
 
-Suite : [connecter un modèle](first-start.md).
+Suite : [connecter un modèle](first-start.md).

@@ -1,214 +1,14 @@
 //! `serve` behind a reverse proxy: the public address and the trusted proxies, from the settings
 //! file and from the command line, seen from the outside of the running binary.
 
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
-
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-const PUBLIC: &str = "https://assistant.example";
-const ACCESS: &str = "/api/v1/admin/public-access";
-/// Requests to public routes one client may make in a minute.
-const BUDGET: usize = 120;
-
-struct Server {
-    child: Child,
-    home: PathBuf,
-    base: String,
-    /// What `serve` printed until « pair a browser », which comes last.
-    printed: Vec<String>,
-    _lines: Receiver<String>,
-    client: reqwest::Client,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn command(home: &Path) -> Command {
-    let mut command = Command::new(BIN);
-    command
-        .arg("--home")
-        .arg(home)
-        .env_remove("ASSISTANT_HOME")
-        .env_remove(assistant::vault::KEY_FILE_ENV)
-        .env_remove(assistant::vault::CREDENTIALS_ENV)
-        .env("XDG_CONFIG_HOME", home.parent().unwrap().join("xdg"))
-        .env("ASSISTANT_TOKEN", TOKEN);
-    command
-}
-
-fn settings(home: &Path, value: &Value) {
-    std::fs::create_dir_all(home.join("config")).unwrap();
-    std::fs::write(home.join("config/assistant.json"), value.to_string()).unwrap();
-}
-
-fn stored(home: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(home.join("config/assistant.json")).unwrap()).unwrap()
-}
-
-/// Starts `serve` with `flags` on `home`.
-fn serve(home: &Path, flags: &[&str]) -> Server {
-    let mut child = command(home)
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .args(flags)
-        .stderr(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (sender, lines) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let mut printed = Vec::new();
-    let mut base = String::new();
-    loop {
-        let line = lines
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("serve did not start: {printed:?}"));
-        if let Some(address) = line.strip_prefix("assistant listening on ") {
-            base = address.trim().to_owned();
-        }
-        let last = line.starts_with("pair a browser");
-        printed.push(line);
-        if last {
-            break;
-        }
-    }
-    Server {
-        child,
-        home: home.to_owned(),
-        base,
-        printed,
-        _lines: lines,
-        client: reqwest::Client::builder().no_proxy().build().unwrap(),
-    }
-}
-
-/// `serve` that must refuse to start: what it says.
-fn refused(home: &Path, flags: &[&str]) -> String {
-    let output = command(home)
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .args(flags)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    String::from_utf8(output.stderr).unwrap()
-}
-
-impl Server {
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<&Value>,
-    ) -> Response {
-        let mut request = self.client.request(method, format!("{}{path}", self.base));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        if let Some(body) = body {
-            request = request
-                .header("content-type", "application/json")
-                .body(body.to_string());
-        }
-        request.send().await.unwrap()
-    }
-
-    /// The status of a public request sent with `headers`.
-    async fn public(&self, headers: &[(&str, &str)]) -> StatusCode {
-        self.send(Method::GET, "/api/v1/health", headers, None)
-            .await
-            .status()
-    }
-
-    /// Uses the whole budget of the client that `headers` name.
-    async fn exhaust(&self, headers: &[(&str, &str)]) {
-        for _ in 0..BUDGET {
-            assert_eq!(self.public(headers).await, StatusCode::OK);
-        }
-        assert_eq!(
-            self.public(headers).await,
-            StatusCode::TOO_MANY_REQUESTS,
-            "{headers:?}"
-        );
-    }
-
-    /// The answer to the exchange of a fresh pairing code.
-    async fn exchange(&self, headers: &[(&str, &str)]) -> Response {
-        let output = command(&self.home).arg("pair").output().unwrap();
-        let printed = String::from_utf8(output.stdout).unwrap();
-        let code = printed
-            .lines()
-            .find_map(|line| line.split_once("#pair="))
-            .unwrap()
-            .1;
-        self.send(
-            Method::POST,
-            "/api/v1/pair/exchange",
-            headers,
-            Some(&json!({ "code": code })),
-        )
-        .await
-    }
-
-    /// Pairs a browser open at `origin` and returns its cookie.
-    async fn pair(&self, origin: &str) -> String {
-        let paired = self.exchange(&[("origin", origin)]).await;
-        assert_eq!(paired.status(), StatusCode::NO_CONTENT);
-        set_cookie(&paired).split_once("; ").unwrap().0.to_owned()
-    }
-
-    async fn access(&self, cookie: &str) -> Value {
-        let response = self
-            .send(Method::GET, ACCESS, &[("cookie", cookie)], None)
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        response.json().await.unwrap()
-    }
-
-    async fn save(&self, cookie: &str, origin: &str, body: &Value) -> Response {
-        self.send(
-            Method::PUT,
-            ACCESS,
-            &[
-                ("cookie", cookie),
-                ("origin", origin),
-                ("x-assistant-request", "1"),
-            ],
-            Some(body),
-        )
-        .await
-    }
-}
-
-fn set_cookie(response: &Response) -> String {
-    response.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .to_owned()
-}
-
-fn home() -> (tempfile::TempDir, PathBuf) {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    (root, home)
-}
+#[path = "support/serve.rs"]
+mod serve_support;
+use serve_support::*;
+#[path = "support/webhook.rs"]
+mod webhook_support;
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -253,43 +53,42 @@ async fn clients_behind_a_trusted_proxy_are_counted_apart() {
             .await,
         StatusCode::TOO_MANY_REQUESTS
     );
-    for same in [
-        "for=203.0.113.7",
-        "for=198.51.100.1;proto=http, For=\"203.0.113.7:4711\";proto=https;by=10.9.0.4",
-    ] {
-        assert_eq!(
-            server.public(&[("forwarded", same)]).await,
-            StatusCode::TOO_MANY_REQUESTS,
-            "{same}"
-        );
-    }
-    let v6 = [("forwarded", "for=\"[2001:db8::7]:4711\"")];
+    let v6 = [(FORWARDED_FOR, "2001:db8::7")];
     server.exhaust(&v6).await;
     assert_eq!(
-        server.public(&[(FORWARDED_FOR, "2001:db8::7")]).await,
+        server
+            .public(&[(FORWARDED_FOR, "[2001:db8::7]:4711")])
+            .await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // What a client wrote before the proxy's own address is not even read, text or not, in one line
+    // or in several.
+    let mut raw = b"\xff\xfe, 203.0.113.7".to_vec();
+    assert_eq!(
+        server.public_raw(&[&raw]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    raw = b"\xff\xfe".to_vec();
+    assert_eq!(
+        server.public_raw(&[&raw, b"203.0.113.7, 10.9.0.4"]).await,
         StatusCode::TOO_MANY_REQUESTS
     );
 }
 
-// Given a trusted proxy that writes one of the two headers and passes the other as the client
-//   sent it, or a header nothing can be read from
-// When such requests come
-// Then they are counted at the proxy's address: no client takes another one's place
+// Given a trusted proxy whose own piece of the header cannot be read, or that writes none
+// When such requests come, with a `Forwarded` header that names someone
+// Then they are counted at the proxy's address: `Forwarded` is never read, alone or beside the other
 #[tokio::test]
-async fn a_forged_or_unreadable_header_is_counted_at_the_proxy() {
+async fn an_unreadable_address_is_counted_at_the_proxy() {
     let (_root, home) = home();
     let server = serve(&home, &["--trusted-proxy", "127.0.0.1"]);
     server.exhaust(&[]).await;
     for headers in [
-        &[
-            (FORWARDED_FOR, "203.0.113.7"),
-            ("forwarded", "for=203.0.113.9"),
-        ][..],
-        &[(FORWARDED_FOR, "unknown")],
+        &[(FORWARDED_FOR, "unknown")][..],
         &[(FORWARDED_FOR, "203.0.113.9,")],
-        &[("forwarded", "for=_hidden")],
-        &[("forwarded", "for=\", for=203.0.113.9")],
-        &[("forwarded", "proto=https")],
+        &[(FORWARDED_FOR, "203.0.113.9, _hidden")],
+        &[("forwarded", "for=203.0.113.9;proto=https")],
+        &[(FORWARDED_FOR, ""), ("forwarded", "for=203.0.113.9")],
     ] {
         assert_eq!(
             server.public(headers).await,
@@ -297,15 +96,10 @@ async fn a_forged_or_unreadable_header_is_counted_at_the_proxy() {
             "{headers:?}"
         );
     }
-    assert_eq!(
-        server
-            .public(&[
-                (FORWARDED_FOR, "203.0.113.7"),
-                ("forwarded", "for=203.0.113.7")
-            ])
-            .await,
-        StatusCode::OK
-    );
+    let real = [(FORWARDED_FOR, "203.0.113.7")];
+    server.exhaust(&real).await;
+    let both = [real[0], ("forwarded", "for=203.0.113.9")];
+    assert_eq!(server.public(&both).await, StatusCode::TOO_MANY_REQUESTS);
 }
 
 // Given a server that trusts no proxy, then one that trusts another address
@@ -322,12 +116,10 @@ async fn forwarded_headers_from_anyone_else_are_ignored() {
             .await;
         assert_eq!(paired.status(), StatusCode::NO_CONTENT);
         assert!(!set_cookie(&paired).contains("Secure"));
-        for n in 1..BUDGET {
+        for n in 0..BUDGET {
             let client = format!("203.0.113.{n}");
             assert_eq!(
-                server
-                    .public(&[(FORWARDED_FOR, &client), ("forwarded", "for=192.0.2.9")])
-                    .await,
+                server.public(&[(FORWARDED_FOR, &client)]).await,
                 StatusCode::OK
             );
         }
@@ -346,7 +138,15 @@ async fn the_scheme_a_trusted_proxy_gives_marks_the_cookie() {
         (&[("x-forwarded-proto", "https")][..], true),
         (&[("x-forwarded-proto", "http")], false),
         (&[("x-forwarded-proto", "https, http")], false),
-        (&[("forwarded", "for=203.0.113.7;proto=https")], true),
+        (&[("x-forwarded-proto", "http, https")], true),
+        (
+            &[
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-proto", "http"),
+            ],
+            false,
+        ),
+        (&[("forwarded", "for=203.0.113.7;proto=https")], false),
         (&[], false),
     ] {
         let paired = server.exchange(headers).await;
@@ -359,27 +159,37 @@ async fn the_scheme_a_trusted_proxy_gives_marks_the_cookie() {
     }
 }
 
-// Given a trusted proxy that says who is signed in, by the usual headers
-// When a request comes without a session
-// Then nobody is signed in
+// Given a trusted proxy whose word is taken for the browser's address and scheme
+// When it also says who is signed in, by the usual headers
+// Then nobody is without a session, and the very same request passes with one
 #[tokio::test]
 async fn no_header_signs_anyone_in() {
     let (_root, home) = home();
     let server = serve(&home, &["--trusted-proxy", "127.0.0.1"]);
-    let response = server
-        .send(
-            Method::GET,
-            "/api/v1/session",
-            &[
-                ("remote-user", "owner"),
-                ("x-forwarded-user", "owner"),
-                ("x-auth-request-email", "owner@example.test"),
-                (FORWARDED_FOR, "127.0.0.1"),
-            ],
-            None,
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let mut said = vec![
+        ("remote-user", "owner"),
+        ("x-forwarded-user", "owner"),
+        ("x-auth-request-email", "owner@example.test"),
+        ("x-forwarded-proto", "https"),
+        (FORWARDED_FOR, "203.0.113.7"),
+    ];
+    let paired = server.exchange(&said).await;
+    let cookie = set_cookie(&paired);
+    assert!(
+        cookie.contains("; Secure"),
+        "the proxy is believed: {cookie}"
+    );
+    let cookie = cookie.split_once("; ").unwrap().0.to_owned();
+    let session = async |headers: &[(&str, &str)]| {
+        let answer = server.send(Method::GET, "/api/v1/session", headers, None);
+        answer.await.status()
+    };
+    assert_eq!(session(&said).await, StatusCode::UNAUTHORIZED);
+    said.push(("cookie", &cookie));
+    assert_eq!(session(&said).await, StatusCode::OK);
+    let devices = server.devices(&cookie).await;
+    assert_eq!(devices.as_array().unwrap().len(), 1);
+    assert_eq!(devices[0]["opened_from"], "203.0.113.7");
 }
 
 // Given a public address in the settings file
@@ -673,23 +483,255 @@ async fn the_page_repairs_a_wrong_file_while_the_command_line_holds() {
     assert_eq!(saved["restart_needed"], false);
 }
 
-// Given a public address set in the file, on a loopback listener
-// When the webhook route and its status are asked
-// Then the route is closed
+// Given an approved webhook source on a loopback listener: without a public address, with one from
+//   the file, with one from the command line
+// When an event is sent to the listen address, under the public name, and as a proxy forwards it
+// Then it is admitted without a public address only; with one the route does not exist
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_public_address_closes_the_webhook_whatever_way_an_event_comes() {
+    let from_file = json!({"public_access": {"public_origin": PUBLIC}});
+    for (file, flags, open) in [
+        (None, &["--trusted-proxy", "127.0.0.1"][..], true),
+        (Some(&from_file), &["--trusted-proxy", "127.0.0.1"], false),
+        (None, &["--public-origin", PUBLIC], false),
+    ] {
+        let (_root, home) = home();
+        if let Some(file) = file {
+            settings(&home, file);
+        }
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        let engine = assistant_engine::Engine::open(home.join("data/engine.db")).unwrap();
+        engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+        webhook_support::provision_and_approve(&engine, "relance", webhook_support::SOURCE_TOKEN)
+            .await;
+        engine.close();
+        let server = serve(&home, flags);
+        let own = server.base.trim_start_matches("http://").to_owned();
+        let bearer = format!("Bearer {}", webhook_support::SOURCE_TOKEN);
+        for (at, extra) in [
+            &[("host", own.as_str())][..],
+            &[("host", "assistant.example")],
+            &[
+                ("host", "assistant.example"),
+                (FORWARDED_FOR, "203.0.113.7"),
+                ("x-forwarded-proto", "https"),
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let headers = [&[("authorization", bearer.as_str())], extra].concat();
+            let event: Value =
+                serde_json::from_str(&webhook_support::event(&format!("e-{at}"))).unwrap();
+            let sent = server
+                .send(Method::POST, "/api/v1/events", &headers, Some(&event))
+                .await;
+            let expected = if open {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(sent.status(), expected, "{flags:?} {extra:?}");
+        }
+        let cookie = server.pair(if open { &server.base } else { PUBLIC }).await;
+        let status = server
+            .send(
+                Method::GET,
+                "/api/v1/sources/webhook",
+                &[("cookie", &cookie)],
+                None,
+            )
+            .await;
+        let status: Value = status.json().await.unwrap();
+        assert_eq!(status["listener_eligible"], open);
+        assert_eq!(status["webhook"]["events"], if open { 3 } else { 0 });
+    }
+}
+
+// Given browsers opened through a trusted proxy by a link and by the password, and one session an
+//   older release opened
+// When they are used from other addresses, at once then once their last use is old enough to be
+//   written again
+// Then the list gives the address each was opened from and the one last seen, written with the
+//   date; nothing for the older one, and nothing is left of a browser disconnected
 #[tokio::test]
-async fn the_webhook_stays_closed_behind_a_public_address_from_the_file() {
+async fn the_list_of_devices_gives_the_clients_addresses() {
     let (_root, home) = home();
-    settings(&home, &json!({"public_access": {"public_origin": PUBLIC}}));
-    let server = serve(&home, &[]);
-    let cookie = server.pair(PUBLIC).await;
-    let status = server
+    let server = serve(
+        &home,
+        &["--public-origin", PUBLIC, "--trusted-proxy", "127.0.0.1"],
+    );
+    let at = |address: &'static str| {
+        [
+            ("host", "assistant.example"),
+            ("origin", PUBLIC),
+            ("x-assistant-request", "1"),
+            ("x-forwarded-proto", "https"),
+            (FORWARDED_FOR, address),
+        ]
+    };
+    let owner = set_cookie(&server.exchange(&at("203.0.113.7")).await);
+    let owner = owner.split_once("; ").unwrap().0.to_owned();
+    let account = json!({"email": "owner@example.test", "password": "four words of mine"});
+    let on = [&at("203.0.113.7")[..], &[("cookie", &owner)]].concat();
+    let on = server
         .send(
-            Method::GET,
-            "/api/v1/sources/webhook",
-            &[("cookie", &cookie)],
+            Method::PUT,
+            "/api/v1/admin/sign-in/password",
+            &on,
+            Some(&account),
+        )
+        .await;
+    assert_eq!(on.status(), StatusCode::OK);
+    let phone = server
+        .send(
+            Method::POST,
+            "/api/v1/sign-in/password",
+            &at("::ffff:198.51.100.9"),
+            Some(&account),
+        )
+        .await;
+    assert_eq!(phone.status(), StatusCode::NO_CONTENT);
+    let phone = set_cookie(&phone);
+    let phone = phone.split_once("; ").unwrap().0;
+
+    let database = || rusqlite::Connection::open(home.join("data/browser.db")).unwrap();
+    database()
+        .execute(
+            "INSERT INTO browser_sessions VALUES ('0110', 1, 4102444800000)",
+            [],
+        )
+        .unwrap();
+    let addresses = async || {
+        let devices = server.devices(&owner).await;
+        let pair = |way: Value| {
+            let listed = devices.as_array().unwrap();
+            let device = listed.iter().find(|d| d["opened_with"] == way).unwrap();
+            (device["opened_from"].clone(), device["last_from"].clone())
+        };
+        (
+            pair(json!("terminal_link")),
+            pair(json!("password")),
+            pair(Value::Null),
+        )
+    };
+    let use_phone = async |address: &'static str| {
+        let headers = [&at(address)[..], &[("cookie", phone)]].concat();
+        let used = server.send(Method::GET, "/api/v1/session", &headers, None);
+        assert_eq!(used.await.status(), StatusCode::OK);
+    };
+    use_phone("2001:db8::5").await;
+    let nothing = (Value::Null, Value::Null);
+    let first = (json!("203.0.113.7"), json!("203.0.113.7"));
+    let same = (json!("198.51.100.9"), json!("198.51.100.9"));
+    assert_eq!(addresses().await, (first.clone(), same, nothing.clone()));
+    database()
+        .execute(
+            "UPDATE browser_devices SET last_used_at = last_used_at - 600000
+             WHERE hash IN (SELECT hash FROM browser_openings WHERE way = 'password')",
+            [],
+        )
+        .unwrap();
+    use_phone("2001:db8::5").await;
+    let moved = (json!("198.51.100.9"), json!("2001:db8::5"));
+    assert_eq!(addresses().await, (first, moved, nothing));
+
+    let others = server
+        .send(
+            Method::POST,
+            "/api/v1/admin/devices/disconnect-others",
+            &[&at("203.0.113.7")[..], &[("cookie", &owner)]].concat(),
             None,
         )
         .await;
-    let status: Value = status.json().await.unwrap();
-    assert_eq!(status["listener_eligible"], false);
+    assert_eq!(others.status(), StatusCode::OK);
+    let left: i64 = database()
+        .query_row("SELECT count(*) FROM browser_openings", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, 1);
+}
+
+// Given a public HTTPS address, with a trusted proxy or none declared, and the password on
+// When a request comes under the public name: through the proxy over HTTPS, over HTTP or without
+//   saying, and from an address that is not the proxy's
+// Then with a declared proxy only the first is offered the password, may use it, set it or give it
+//   to turn it off; without one the public name is enough, as before
+#[tokio::test]
+async fn a_declared_proxy_must_say_https_for_the_password() {
+    let account = json!({"email": "owner@example.test", "password": "four words of mine"});
+    let change =
+        json!({"password": "four words of mine", "current_password": "four words of mine"});
+    let https = [("x-forwarded-proto", "https")];
+    let http = [("x-forwarded-proto", "http")];
+    for (proxy, first, cases) in [
+        (
+            Some("127.0.0.1"),
+            &https[..],
+            &[(&https[..], true), (&http, false), (&[], false)][..],
+        ),
+        (Some("192.0.2.1"), &[], &[(&https, false), (&[], false)]),
+        (None, &[], &[(&https, true), (&http, true), (&[], true)]),
+    ] {
+        let (_root, home) = home();
+        let mut flags = vec!["--public-origin", PUBLIC];
+        flags.extend(proxy.iter().flat_map(|proxy| ["--trusted-proxy", proxy]));
+        let server = serve(&home, &flags);
+        let cookie = server.pair(PUBLIC).await;
+        let page = [
+            ("host", "assistant.example"),
+            ("origin", PUBLIC),
+            ("x-assistant-request", "1"),
+            ("cookie", &cookie),
+        ];
+        const ACCOUNT: &str = "/api/v1/admin/sign-in/password";
+        let on = [&page[..], first].concat();
+        let on = server.send(Method::PUT, ACCOUNT, &on, Some(&account)).await;
+        assert_eq!(on.status().is_success(), cases[0].1, "{proxy:?}");
+        for (said, allowed) in cases {
+            let label = format!("{proxy:?} {said:?}");
+            let headers = [&page[..], said].concat();
+            let read = async |path| {
+                let answer = server.send(Method::GET, path, &headers, None).await;
+                answer.json::<Value>().await.unwrap()
+            };
+            let state = read("/api/v1/admin/sign-in").await;
+            assert_eq!(state["password"]["allowed_here"], *allowed, "{label}");
+            let ways = read("/api/v1/sign-in").await;
+            assert_eq!(
+                ways["ways"].as_array().unwrap().len() == 2,
+                *allowed,
+                "{label}"
+            );
+            let signed = server
+                .send(
+                    Method::POST,
+                    "/api/v1/sign-in/password",
+                    &headers,
+                    Some(&account),
+                )
+                .await;
+            let changed = server
+                .send(Method::PUT, ACCOUNT, &headers, Some(&change))
+                .await;
+            if *allowed {
+                assert_eq!(signed.status(), StatusCode::NO_CONTENT, "{label}");
+                assert_eq!(changed.status(), StatusCode::OK, "{label}");
+            } else {
+                assert_eq!(signed.status(), StatusCode::NOT_FOUND, "{label}");
+                assert_eq!(changed.status(), StatusCode::CONFLICT, "{label}");
+                let off = json!({"current_password": "four words of mine"});
+                let off = server
+                    .send(
+                        Method::POST,
+                        &format!("{ACCOUNT}/off"),
+                        &headers,
+                        Some(&off),
+                    )
+                    .await;
+                assert_eq!(off.status(), StatusCode::CONFLICT, "{label}");
+            }
+        }
+    }
 }

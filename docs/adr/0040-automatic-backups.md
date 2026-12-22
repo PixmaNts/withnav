@@ -62,10 +62,11 @@ and sent its external call a second time (2026-12-22).
 - **Automatic tasks** are blocked, not failed: putting one back to do is the owner's agreement. Only
   those of a persona whose switch is on are, the others start by hand anyway.
 - **Telegram** forgets its position in the message queue, which is what a first start does.
-- **Browsers** *(added 2026-12-22 with [0043](0043-behind-a-trusted-proxy.md))*: `restore` itself
-  removes every browser session and pending link from the copy, before the mark is ever read. The
-  backup still held those of the browsers disconnected since, which were then accepted again. The
-  rest of `browser.db` is kept.
+- **Browsers** *(added 2026-12-22 with [0043](0043-behind-a-trusted-proxy.md))*: `restore` removes
+  every browser session and pending link from the copy, and the first `serve` does it again while the
+  mark is there: a restore killed in between leaves the database as it was copied. The backup still
+  held those of the browsers disconnected since, which were then accepted again. A file they cannot be
+  removed from refuses the start. The rest of `browser.db`, the password account included, is kept.
 - A failure to settle refuses the start: serving would do what the mark is there to prevent. The
   error names the mark and what removing it means.
 - **A clock earlier than the backup** refuses the start too. The skips count up to the present: with

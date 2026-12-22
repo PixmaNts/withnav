@@ -73,9 +73,10 @@ enum Commands {
     /// printing the sealing command for each missing credential. Never runs `systemctl`; refuses
     /// to replace an existing unit unless `--force`.
     InstallService {
-        /// Listen address for the unit's `serve --listen`.
-        #[arg(long, default_value = "127.0.0.1:8711")]
-        listen: std::net::SocketAddr,
+        /// Listen address for the unit's `serve --listen`. Without it, the one of an existing unit
+        /// is kept, else 127.0.0.1:8711.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
         #[command(flatten)]
         access: AccessArgs,
         /// Write neither --public-origin nor --trusted-proxy in the unit, so that the settings of

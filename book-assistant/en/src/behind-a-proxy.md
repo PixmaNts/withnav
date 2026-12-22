@@ -7,7 +7,7 @@ The assistant must know two things:
 - its **public address**, the one you type in the browser. It accepts changes only from there;
 - the address of its **trusted proxy**. It believes what this proxy says about the browser, and nobody else.
 
-The proxy does not replace pairing: the assistant must still recognise each browser. Even so, a proxy open to the Internet shows the pairing page to everyone. A private network remains safer.
+The proxy does not replace signing in: each browser still needs [a link](devices.md) or [the password](sign-in.md). Even so, a proxy open to the Internet shows that screen to everyone. A private network remains safer.
 
 ## Set up the proxy
 
@@ -39,9 +39,9 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8711;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Forwarded "";
     }
 }
 ```
@@ -68,6 +68,18 @@ http:
           - url: "http://127.0.0.1:8711"
 ```
 
+### Another proxy
+
+It must send three headers to the assistant:
+
+- `Host`, the one the browser asked for. Without it, the password is not offered;
+- `X-Forwarded-For`, the browser’s address, alone or added at the end of the list received;
+- `X-Forwarded-Proto`, `https` when the browser came over HTTPS. It must replace the value the browser sent. Without it, the password is not offered.
+
+Caddy and Traefik send them by themselves. The assistant does not read the `Forwarded` header.
+
+The proxy must not buffer answers either, nor cut an answer that stays silent for 15 seconds.
+
 ### The proxy is elsewhere
 
 In a container or on another machine, the proxy cannot reach `127.0.0.1`. Make the assistant listen on a private address the proxy can reach, with `--listen`, and put this address in the proxy’s configuration. The trusted proxy is then the address it connects from: that of the other machine, or the range of the container network, for example `172.18.0.0/16`.
@@ -81,8 +93,6 @@ In a container or on another machine, the proxy cannot reach `127.0.0.1`. Make t
    systemctl --user daemon-reload
    systemctl --user restart withnav-assistant
    ```
-
-   If the assistant listens elsewhere than on `127.0.0.1:8711`, also add `--listen` with its address.
 
 2. Pair your browser at the new address:
 
@@ -98,7 +108,7 @@ In a container or on another machine, the proxy cannot reach `127.0.0.1`. Make t
 
    You must read `public address: https://assistant.example.com` and `trusted proxies: 127.0.0.1`.
 
-An update keeps these options, and so does `install-service --force`.
+An update keeps these options and the address the assistant listens on, and so does `install-service --force`.
 
 ### From the page
 
@@ -113,6 +123,7 @@ systemctl --user restart withnav-assistant
 ## What changes
 
 - The old address, for example `http://127.0.0.1:8711`, no longer accepts changes.
+- **« Appareils »** (devices) shows the address each browser was opened from and the last one it was seen at. The assistant keeps both addresses as long as the device is connected, so they are in the backups too.
 - The assistant no longer receives [webhook calls](triggers.md#a-program-on-the-machine).
 
 ## If it does not work
@@ -128,9 +139,13 @@ systemctl --user restart withnav-assistant
 ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
 ```
 
+**The page does not offer the password.** The proxy does not send `Host` or `X-Forwarded-Proto`, or the page is open over `http`. See [what it must send](#another-proxy).
+
 **“warning: a public address is set without a trusted proxy”.** All browsers count as one in the request limit. Add `--trusted-proxy`.
 
 **Answers arrive all at once.** A proxy keeps the answer until its end. Check that your configuration does not ignore `X-Accel-Buffering` and does not buffer answers.
+
+**`install-service` answers “cannot be kept for certain”.** The service file was edited by hand in a way the command cannot read. It changed nothing and shows the line: run it again with the options it asks for.
 
 **You go back to an older version.** Version 0.11 does not know these settings and would not start. Empty them in the page first, then run `install-service --from-settings --force`.
 

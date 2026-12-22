@@ -12,9 +12,10 @@ L’assistant se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières co
 cp -a ~/assistant-home/backups /media/disque-externe/
 ```
 
-Gardez deux choses en tête :
+Gardez trois choses en tête :
 
 - Une sauvegarde contient les clés de vos fournisseurs **en clair**. Protégez-la comme un mot de passe.
+- Elle contient aussi votre e-mail et une empreinte de votre mot de passe, si vous l’avez activé. Le mot de passe n’y est pas, mais qui a cette empreinte peut en essayer autant qu’il veut chez lui.
 - Elle ne contient pas la clé du coffre, `~/.config/withnav-assistant/vault.key`. Gardez ce fichier à part. Sans lui, vos secrets sont illisibles.
 
 ## Restaurer sur la même machine
@@ -39,22 +40,16 @@ Gardez deux choses en tête :
    mv ~/assistant-before/bin ~/assistant-home/bin
    ```
 
-4. Déconnectez tous les navigateurs :
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
-
-   **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
-
-5. Démarrez, puis appairez votre navigateur :
+4. Démarrez, puis appairez votre navigateur. La restauration a déconnecté tous les appareils et annulé les liens en attente :
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-6. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus.
+5. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus.
+
+Si le mot de passe était activé, il marche encore, tel qu’il était le jour de la sauvegarde.
 
 L’assistant ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
@@ -80,11 +75,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/withnav-assistant/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs :
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
+Aucun appareil n’est connecté sur la nouvelle machine : appairez le vôtre après le démarrage.
 
 ## Mettre à jour
 

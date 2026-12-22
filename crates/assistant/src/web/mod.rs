@@ -874,8 +874,13 @@ impl Refusal {
     }
 }
 
-/// The caller's credential: a bearer if one is presented (valid or not), else the cookie.
-async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, Refusal> {
+/// The caller's credential: a bearer if one is presented (valid or not), else the cookie, whose
+/// browser is then recorded as seen at `address`.
+async fn authenticate(
+    state: &HostState,
+    headers: &HeaderMap,
+    address: Option<IpAddr>,
+) -> Result<Caller, Refusal> {
     if headers.contains_key(header::AUTHORIZATION) {
         return if auth::authorized(headers, &state.token) {
             Ok(Caller::Bearer)
@@ -891,7 +896,7 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
         let now = handlers::now_ms();
         let expiry = store.session_expiry(&secret, now)?;
         // A date that could not be written is no reason to refuse a paired browser.
-        if expiry.is_some() && store.touch(&secret, now).is_err() {
+        if expiry.is_some() && store.touch(&secret, address, now).is_err() {
             tracing::debug!("the browser's last use was not recorded");
         }
         Ok(expiry)
@@ -905,7 +910,7 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
 }
 
 async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
-    match authenticate(&state, request.headers()).await {
+    match authenticate(&state, request.headers(), client_address(&request)).await {
         Ok(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -915,7 +920,7 @@ async fn read(State(state): State<HostState>, mut request: Request, next: Next) 
 }
 
 async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
-    let caller = match authenticate(&state, request.headers()).await {
+    let caller = match authenticate(&state, request.headers(), client_address(&request)).await {
         Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
         Ok(caller) => caller,
         Err(refusal) => return refusal.response(),

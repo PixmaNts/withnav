@@ -39,7 +39,10 @@ machine. A password removes that need, and gives anyone who reaches the page som
   only refuse it once sent. The server then looks at each request: its `Host` must be the authority of an
   allowed origin, itself safe, and signing in needs an allowed `Origin`. A direct visit gets the link only.
 - **A proxy must forward the `Host` the browser sent.** Without it the service cannot tell a visit through
-  the proxy from a direct one, and offers the link only.
+  the proxy from a direct one, and offers the link only. Once the proxies are declared
+  ([ADR 0043](0043-behind-a-trusted-proxy.md)), one of them must also say that the browser used HTTPS:
+  a proxy often serves the same name in clear on port 80, where a script would send the password
+  without asking the page. With none declared, the public address is believed, since nobody can say.
 - **Links have a request budget of their own**, apart from the tries at the password and from the other
   public routes.
 - **The e-mail is never given back**, not even to the owner's page. The public route names the ways that

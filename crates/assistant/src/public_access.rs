@@ -6,7 +6,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
-use axum::http::{HeaderMap, HeaderName, header};
+use axum::http::{HeaderMap, HeaderName};
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
@@ -143,81 +143,52 @@ pub struct Client {
     pub https: bool,
 }
 
-/// The client of a request received from `peer`. The forwarded headers count only when `peer` is
-/// one of the `trusted` proxies: anyone can write them.
+/// The client of a request received from `peer`. `X-Forwarded-For` and `X-Forwarded-Proto` count
+/// only when `peer` is one of the `trusted` proxies: anyone can write them. `Forwarded` is never
+/// read: a proxy that does not write it passes on the one its client sent.
 pub fn client(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[Network]) -> Client {
+    let is_trusted = |address: IpAddr| trusted.iter().any(|network| network.contains(address));
     // An IPv4 peer of an IPv6 socket is the same client.
     let peer = peer.map(|peer| peer.to_canonical());
-    let Some(proxy) = peer.filter(|peer| trusted.iter().any(|network| network.contains(*peer)))
-    else {
+    let Some(proxy) = peer.filter(|peer| is_trusted(*peer)) else {
         return Client {
             address: peer,
             https: false,
         };
     };
-    let listed = values(headers, &FORWARDED_FOR).map(|line| {
-        let hops: Vec<_> = line.split(',').map(address).collect();
-        walk(proxy, &hops, trusted).0
-    });
-    let standard = values(headers, &header::FORWARDED).map(|line| {
-        let hops = forwarded(&line);
-        let addresses: Vec<_> = hops.iter().map(|hop| hop.address).collect();
-        let (address, at) = walk(proxy, &addresses, trusted);
-        (address, at.and_then(|at| hops[at].https))
-    });
-    let address = match (listed, standard) {
-        // A proxy that writes one header may pass the other as the client sent it, and which one
-        // it writes is not known here: when they differ, neither is believed.
-        (Some(listed), Some((standard, _))) if listed != standard => proxy,
-        (Some(address), _) | (None, Some((address, _))) => address,
-        (None, None) => proxy,
-    };
-    let scheme = values(headers, &FORWARDED_PROTO).and_then(|line| {
-        Some(
-            line.rsplit(',')
-                .next()?
-                .trim()
-                .eq_ignore_ascii_case("https"),
-        )
-    });
-    let https = match (scheme, standard.and_then(|(_, https)| https)) {
-        (Some(one), Some(other)) => one && other,
-        (one, other) => one.or(other).unwrap_or(false),
-    };
+    // Each proxy adds the address it was reached from on the right. The client is the first one
+    // from there that is not a trusted proxy, or the leftmost when all are. What cannot be read
+    // ends the walk at the last proxy known, and hides nothing of what stands on its right.
+    let mut address = proxy;
+    for piece in from_the_right(headers, &FORWARDED_FOR) {
+        let Some(hop) = std::str::from_utf8(piece).ok().and_then(read_address) else {
+            break;
+        };
+        address = hop;
+        if !is_trusted(hop) {
+            break;
+        }
+    }
+    let https = from_the_right(headers, &FORWARDED_PROTO)
+        .next()
+        .is_some_and(|scheme| scheme.trim_ascii().eq_ignore_ascii_case(b"https"));
     Client {
         address: Some(address),
         https,
     }
 }
 
-/// Every line of the header `name`, as the one list they form. `None` without any; a line that is
-/// not text makes the whole unreadable.
-fn values(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
-    let lines: Vec<_> = headers
-        .get_all(name)
-        .iter()
-        .map(|value| value.to_str().unwrap_or(""))
-        .collect();
-    (!lines.is_empty()).then(|| lines.join(","))
-}
-
-/// The client in a list each proxy adds to on the right: the first address from the right that is
-/// not a trusted proxy, with its place, or the leftmost one when all are. What cannot be read ends
-/// the walk at the last proxy known.
-fn walk(proxy: IpAddr, hops: &[Option<IpAddr>], trusted: &[Network]) -> (IpAddr, Option<usize>) {
-    let mut last = (proxy, None);
-    for (at, hop) in hops.iter().enumerate().rev() {
-        let Some(hop) = hop else { break };
-        last = (*hop, Some(at));
-        if !trusted.iter().any(|network| network.contains(*hop)) {
-            break;
-        }
-    }
-    last
+/// The pieces of the header `name` from the last to the first; its lines are one list.
+fn from_the_right<'a>(headers: &'a HeaderMap, name: &HeaderName) -> impl Iterator<Item = &'a [u8]> {
+    let lines: Vec<_> = headers.get_all(name).iter().collect();
+    lines
+        .into_iter()
+        .rev()
+        .flat_map(|line| line.as_bytes().rsplit(|byte| *byte == b','))
 }
 
 /// `203.0.113.7`, `203.0.113.7:4711`, `2001:db8::7` or `[2001:db8::7]:4711`.
-fn address(text: &str) -> Option<IpAddr> {
+fn read_address(text: &str) -> Option<IpAddr> {
     let text = text.trim();
     let address = if let Some(rest) = text.strip_prefix('[') {
         let (address, port) = rest.split_once(']')?;
@@ -237,54 +208,6 @@ fn address(text: &str) -> Option<IpAddr> {
         }
     };
     Some(address.to_canonical())
-}
-
-/// One element of `Forwarded` (RFC 7239).
-#[derive(Default)]
-struct Hop {
-    address: Option<IpAddr>,
-    https: Option<bool>,
-}
-
-/// The elements of a `Forwarded` list. One quote never closed makes the whole unreadable: a client
-/// could otherwise hide what the proxy added after it.
-fn forwarded(line: &str) -> Vec<Hop> {
-    let mut hops = vec![Hop::default()];
-    let mut quoted = false;
-    let mut pair = String::new();
-    let mut characters = line.chars();
-    loop {
-        let character = characters.next();
-        match character {
-            Some('"') => quoted = !quoted,
-            Some('\\') if quoted => pair.extend(characters.next()),
-            Some(',' | ';') if !quoted => {
-                read_pair(&pair, hops.last_mut().expect("never empty"));
-                pair.clear();
-                if character == Some(',') {
-                    hops.push(Hop::default());
-                }
-            }
-            Some(character) => pair.push(character),
-            None => break,
-        }
-    }
-    if quoted {
-        return Vec::new();
-    }
-    read_pair(&pair, hops.last_mut().expect("never empty"));
-    hops
-}
-
-fn read_pair(pair: &str, hop: &mut Hop) {
-    let Some((name, value)) = pair.split_once('=') else {
-        return;
-    };
-    match name.trim().to_ascii_lowercase().as_str() {
-        "for" => hop.address = address(value),
-        "proto" => hop.https = Some(value.trim().eq_ignore_ascii_case("https")),
-        _ => {}
-    }
 }
 
 #[cfg(test)]

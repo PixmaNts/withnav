@@ -268,8 +268,9 @@ function DeviceRow({ device, busy, asked, ask, disconnect }: { device: AdminDevi
           <b className="font-medium">{name}</b>
           {device.current && <span className="rounded-full bg-tint px-2 text-meta text-info">Cet appareil</span>}
         </p>
-        <p className="m-0 text-meta text-muted-foreground">
-          {device.opened_with === "password" ? "Connecté avec le mot de passe" : "Appairé"} le {dateLabel(device.paired_at)}. {device.last_used_at ? `Dernière utilisation : ${dateLabel(device.last_used_at)}, à quelques minutes près.` : "Dernière utilisation inconnue."}{" "}
+        <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+          {device.opened_with === "password" ? "Connecté avec le mot de passe" : "Appairé"} le {dateLabel(device.paired_at)}{device.opened_from && ` depuis ${device.opened_from}`}.{" "}
+          {device.last_used_at ? `Dernière utilisation : ${dateLabel(device.last_used_at)}, à quelques minutes près${device.last_from ? `, depuis ${device.last_from}` : ""}.` : "Dernière utilisation inconnue."}{" "}
           Expire le {dateLabel(device.expires_at)}.
         </p>
       </div>

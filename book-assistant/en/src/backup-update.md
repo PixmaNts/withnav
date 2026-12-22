@@ -12,9 +12,10 @@ The assistant backs itself up every night at 3:00 and keeps the last 7 copies. I
 cp -a ~/assistant-home/backups /media/external-disk/
 ```
 
-Keep two things in mind:
+Keep three things in mind:
 
 - A backup contains your provider keys **in plain text**. Protect it like a password.
+- It also contains your e-mail and a hash of your password, if you turned it on. The password itself is not there, but whoever has this hash can try as many as they like on their own machine.
 - It does not contain the vault key, `~/.config/withnav-assistant/vault.key`. Keep this file separately. Without it, your secrets cannot be read.
 
 ## Restore on the same machine
@@ -39,22 +40,16 @@ Keep two things in mind:
    mv ~/assistant-before/bin ~/assistant-home/bin
    ```
 
-4. Disconnect all browsers:
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
-
-   **Do not skip this step.** The backup also contains the list of browsers. A device disconnected since then would be accepted again.
-
-5. Start, then pair your browser:
+4. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links:
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-6. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back.
+5. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back.
+
+If the password was on, it still works, as it was on the day of the backup.
 
 The assistant does not redo what it had started. It stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in **« Travail »** (work) lists them.
 
@@ -80,11 +75,7 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
    install -m 600 KEY_PATH ~/.config/withnav-assistant/vault.key
    ```
 
-5. Before step 7, which starts the assistant, disconnect the old browsers:
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
+No device is connected on the new machine: pair yours after the start.
 
 ## Update
 

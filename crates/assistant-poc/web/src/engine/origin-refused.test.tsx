@@ -36,5 +36,7 @@ it("says it on the pairing screen, the first one a new address shows", async () 
   refuse("origin")
   await exchange("code").catch(() => {})
   render(<PairingPrompt problem="refus" />)
+  // The screen first asks which ways are open.
+  await screen.findByRole("heading", { name: "Appairer ce navigateur" })
   expect(document.body.textContent).toContain(`--public-origin ${location.origin}`)
 })

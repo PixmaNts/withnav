@@ -82,10 +82,10 @@ pub(super) async fn exchange(
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
-    let name = super::devices::browser_name(&headers);
+    let newcomer = super::devices::newcomer(&headers, client.address);
     let revocations = state.revocations.clone();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        let paired = store.exchange_named(&code, name.as_deref(), now_ms())?;
+        let paired = store.exchange_for(&code, &newcomer, now_ms())?;
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(paired)

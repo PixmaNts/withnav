@@ -89,7 +89,7 @@ describe("Administration › Connexion", () => {
   it("says which address to use, and what a proxy forwards, when the server refuses this one", async () => {
     serve(() => ({ ...OFF, allowed_here: false }))
     await open()
-    expect(document.body.textContent).toMatch(/adresse déclarée.*--public-origin.*Host/)
+    expect(document.body.textContent).toMatch(/adresse déclarée.*--public-origin.*Host.*X-Forwarded-Proto/)
     expect(screen.queryByLabelText("Mot de passe")).toBeNull()
   })
 

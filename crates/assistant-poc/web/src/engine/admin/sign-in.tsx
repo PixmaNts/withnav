@@ -172,7 +172,8 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
               <p className="m-0">
                 Cette page n’est pas ouverte à l’adresse déclarée de l’assistant, ou celle-ci est en http simple. Ouvrez-la à l’adresse
                 donnée à <code className="font-mono">--public-origin</code> ou, sans elle, à <code className="font-mono">--listen</code>.
-                Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code>.
+                Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code> et, si vous l’avez déclaré
+                comme proxy de confiance, qu’il envoie <code className="font-mono">X-Forwarded-Proto: https</code>.
               </p>
             ) : (
               <p className="m-0">

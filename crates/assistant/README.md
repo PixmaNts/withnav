@@ -171,8 +171,10 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
   withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
-  The unit passes `--public-origin` and `--trusted-proxy` to `serve`; those left out are kept from
-  the unit being replaced, and `--from-settings` writes neither. `--listen` is not kept.
+  The unit passes `--listen`, `--public-origin` and `--trusted-proxy` to `serve`; those left out are
+  kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
+  the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
+  option stands, an option unknown here) leaves the unit as it is and says which options to give.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 
@@ -198,7 +200,8 @@ assistant hides them on purpose until it has a read-only view for them.
 
 Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
 a link of the same kind once, with a QR code drawn in the page. The link gives full access to
-whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry) and
+whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry, the address each was opened from
+and the one last seen) and
 disconnects one, or all the others with every pending link; a disconnected browser is refused at its
 next request and its open conversation streams close. The link uses the address the page is open at,
 so it reaches a phone only if that address does.
@@ -231,8 +234,14 @@ Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
   Changes are then accepted from that address alone, and the session cookie is `Secure` over HTTPS.
   The webhook route is closed while it is set.
 - `trusted_proxies` are the addresses, or CIDR ranges, the proxies connect from. Only from them are
-  `X-Forwarded-For`, `X-Forwarded-Proto` and `Forwarded` read: the request limit then counts each
-  browser at its own address. A range that covers every address is refused.
+  `X-Forwarded-For` and `X-Forwarded-Proto` read: the request limit then counts each browser at its
+  own address, which Administration › Appareils shows. A range that covers every address is refused.
+  `Forwarded` is ignored whoever sends it: Caddy, Nginx and Traefik do not write it and pass on the
+  one their client sent, who would then choose what is believed.
+- The proxy must forward the `Host` header the browser sent and, once declared as trusted, say
+  `X-Forwarded-Proto: https`: without either the password is not offered. Caddy and Traefik do both;
+  Nginx needs `proxy_set_header Host $http_host;` and `proxy_set_header X-Forwarded-Proto $scheme;`.
+  The same name served in clear on port 80 then gets the link only.
 - `serve --public-origin` and `serve --trusted-proxy` win over the file, each on its own, so a wrong
   value is always repaired from the terminal. A wrong value in the file stops `serve`, which names it.
 - `serve` prints both at start with where they come from, and warns about a public address without a

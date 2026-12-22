@@ -12,8 +12,8 @@ Other browsers now show the **« Se connecter »** (sign in) screen. The e-mail 
 
 If you read **« Impossible à cette adresse »** (not possible at this address), the page says why:
 
-- It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](devices.md#behind-an-https-proxy), or a private or Tailscale address.
-- It is not open at the assistant’s declared address. Open it at that address. A proxy must forward the `Host` header.
+- It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](behind-a-proxy.md), or a private or Tailscale address.
+- It is not open at the assistant’s declared address. Open it at that address. A proxy must send the `Host` and `X-Forwarded-Proto` headers, as [in the guide](behind-a-proxy.md#another-proxy).
 
 ## Sign in
 

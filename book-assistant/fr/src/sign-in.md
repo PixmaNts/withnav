@@ -12,8 +12,8 @@ Les autres navigateurs verront l’écran « Se connecter ». L’e-mail sert se
 
 Si vous lisez « Impossible à cette adresse », la page dit pourquoi :
 
-- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](devices.md#derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
-- Elle n’est pas ouverte à l’adresse déclarée de l’assistant. Ouvrez-la à cette adresse. Derrière un proxy, il doit transmettre l’en-tête `Host`.
+- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](behind-a-proxy.md), ou par une adresse privée ou Tailscale.
+- Elle n’est pas ouverte à l’adresse déclarée de l’assistant. Ouvrez-la à cette adresse. Un proxy doit envoyer les en-têtes `Host` et `X-Forwarded-Proto`, comme [dans le guide](behind-a-proxy.md#un-autre-proxy).
 
 ## Se connecter
 

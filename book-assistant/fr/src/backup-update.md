@@ -48,7 +48,7 @@ Gardez deux choses en tête :
 
    **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
 
-5. Débranchez les serveurs MCP de la sauvegarde, le temps de vérifier les droits. Si `mv` répond que le fichier n’existe pas, il n’y en a aucun : continuez, et sautez l’étape 8.
+5. Débranchez les serveurs MCP de la sauvegarde, le temps de vérifier les droits. Si `mv` répond que le fichier n’existe pas, continuez.
 
    ```sh
    mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
@@ -64,11 +64,10 @@ Gardez deux choses en tête :
    ```
 
 7. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus. Ne modifiez pas « Serveurs MCP » pour l’instant.
-8. Si vous les avez débranchés à l’étape 5, rebranchez les serveurs MCP :
+8. Rebranchez les serveurs MCP. Si `mv` répond que le fichier n’existe pas, la sauvegarde n’en avait aucun :
 
    ```sh
-   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json
-   systemctl --user restart withnav-assistant
+   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json && systemctl --user restart withnav-assistant
    ```
 
 L’assistant ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
@@ -102,7 +101,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    ```
 
 6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur).
-7. Vérifiez les droits, puis rebranchez les serveurs MCP si vous les avez débranchés, comme aux étapes 7 et 8 ci-dessus.
+7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 7 et 8 ci-dessus.
 
 ## Mettre à jour
 

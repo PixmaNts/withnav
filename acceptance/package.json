@@ -1,0 +1,8 @@
+{
+  "name": "withnav-acceptance",
+  "description": "Browser driver of the assistant's acceptance journeys.",
+  "private": true,
+  "dependencies": {
+    "playwright-core": "1.58.2"
+  }
+}

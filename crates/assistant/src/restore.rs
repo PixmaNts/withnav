@@ -74,6 +74,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     // Marked first: a home that holds restored data is never without its mark.
     let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
         .and_then(|()| write_files(home, files))
+        .and_then(|()| move_conversations(home, &manifest))
         .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
         Ok(rules) => rules,
@@ -167,6 +168,54 @@ fn rewrite_project_rules(home: &Path, manifest: &Manifest) -> anyhow::Result<(us
     }
     transaction.commit()?;
     Ok((rewritten, unchanged))
+}
+
+/// Attaches the restored conversations to their persona's folder in the new home. A conversation
+/// is listed by the folder it was held in, so one left on the old path would be kept but never
+/// shown. What is outside the recorded paths is left as it is, and so is the history itself.
+fn move_conversations(home: &Path, manifest: &Manifest) -> anyhow::Result<()> {
+    let folder = home.join("data").join("personas");
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let source_home = manifest.source_home.as_deref().map(Path::new);
+    let persona_roots = manifest.persona_roots.as_deref().map(Path::new);
+    for entry in fs::read_dir(&folder)? {
+        let path = entry?.path();
+        if !path.is_file() || path.extension().is_none_or(|extension| extension != "db") {
+            continue;
+        }
+        let mut connection = Connection::open(&path)
+            .with_context(|| format!("open conversation database {}", path.display()))?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, column) in [("sessions", "workspace"), ("hidden_workspaces", "path")] {
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                continue;
+            }
+            let recorded: Vec<String> = transaction
+                .prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for old in recorded {
+                let mapped = map_project_path(&old, source_home, persona_roots, &new_home);
+                let Some(new) = mapped.as_deref().and_then(Path::to_str) else {
+                    continue;
+                };
+                transaction.execute(
+                    &format!("UPDATE {table} SET {column}=?1 WHERE {column}=?2"),
+                    params![new, old],
+                )?;
+            }
+        }
+        transaction.commit()?;
+    }
+    Ok(())
 }
 
 fn map_project_path(

@@ -22,6 +22,7 @@ mod conversations;
 mod events;
 mod handlers;
 mod limit;
+mod mcp;
 mod missions;
 mod page;
 mod pause;
@@ -108,6 +109,8 @@ const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
 const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_MCP: &str = "/api/v1/admin/mcp";
+const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
 const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
 const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
 const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
@@ -182,6 +185,11 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_BACKUP, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_MCP, Class::Owner),
+    route("POST", ADMIN_MCP, Class::Owner),
+    route("PUT", ADMIN_MCP_SERVER, Class::Owner),
+    route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
+    route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
     route("GET", ADMIN_TELEGRAM, Class::Owner),
     route("PUT", ADMIN_TELEGRAM, Class::Owner),
     route("PUT", ADMIN_TELEGRAM_TOKEN, Class::Owner),
@@ -442,6 +450,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("GET", ADMIN_MCP) => get(mcp::get),
+        ("POST", ADMIN_MCP) => post(mcp::create),
+        ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
+        ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
+        ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
         ("GET", ADMIN_BACKUPS) => get(backups::list),
         ("POST", ADMIN_BACKUPS) => post(backups::create),

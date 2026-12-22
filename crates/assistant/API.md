@@ -60,6 +60,11 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value |
 | `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked |
 | `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
+| `GET /api/v1/admin/mcp` | Owner | `200` with `{revision, applies: "restart", servers}`; HTTP origins only (never the path or query), a local command's whole argv (may contain confidential arguments), header and environment names with `set` markers |
+| `POST /api/v1/admin/mcp` | Owner | `{revision, id, type?, url?, headers?, command?, env?, startup_timeout_ms?, call_timeout_ms?, enabled?, confirm_command?}` creates an HTTP or stdio server; `201` with the list |
+| `PUT /api/v1/admin/mcp/{id}` | Owner | the editable fields of POST, plus `remove_headers`, `remove_env` (lists of names), `confirm_origin` and `confirm_in_use`; the transport and id cannot change, omitted fields and references are kept, a `null` timeout goes back to the default; `200` with the list |
+| `PATCH /api/v1/admin/mcp/{id}` | Owner | `{revision, enabled, confirm_in_use?, confirm_command?}`, nothing else, enables or disables a server; `200` with the list |
+| `DELETE /api/v1/admin/mcp/{id}` | Owner | `{revision, confirm_in_use?}` removes a server; `200` with the list |
 | `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `assistant.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "restart"` |
 | `GET /api/v1/admin/backups` | Owner | `{directory, vault_key_file, backups: [{name, created_at, size_bytes, complete, restore_command}]}`, newest first: the backups written from the page, in `<home>/backups` (or `<data directory>-backups` beside the per-user data). `503 backups_unavailable` on a host without its directories |
 | `POST /api/v1/admin/backups` | Owner | writes one backup as `assistant backup` does, folders 0700 and files 0600: `201` with the entry; `409 backup_running` while one is written or deleted; `409 backup_location` when the backup folder lies inside a copied folder or is a link; `507 insufficient_space` without room for what is copied plus 64 MiB |
@@ -121,6 +126,46 @@ Every route has one class; any other method or path answers `404 not_found`, nev
   64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
   cookie are no credential there, and that token opens no other route. Its own budget of 120
   requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
+
+### MCP servers
+
+MCP mutations replace `config/persona-mcp.json` atomically (mode 0600, indented JSON) once the
+runtime loader accepts the result; nothing is written on a refusal. Header and environment values
+are `{env:NAME}` or `{secret:NAME}` references; one written here is a single reference, optionally
+after `Bearer`, `Basic` or `Token` and one space, while a hand-written value that mixes text and a
+reference is kept. A variable that changes how a program is found or loaded (`PATH`, `LD_*`, `DYLD_*`,
+`NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV` and the like) is refused; one written by hand is listed and can
+be removed, and while it stays the command and its variables cannot be edited. A new value replaces the header of that name whatever
+its case; a name both set and removed, or stated twice, and an unknown name to remove are refused.
+
+- `400 malformed`: not this body, over 64 KiB, or a field that does not apply to the transport or method.
+- `400 mcp_invalid`, `409 mcp_unreadable` (the file on disk, never rewritten): `errors[0].code` is the
+  reason: `not_json`, `server_id`, `url`, `command`, `literal_value`, `reference`, `secret_missing`,
+  `secret_unreadable`, `header_name`, `env_name`, `timeout`, `duplicate_name`, `unknown_name`,
+  `value_form`, `loader_name`, `loader_name_kept`, `secret_invalid` or
+  `declaration`; for a file that cannot be read at all, `mcp_unreadable`. No value is repeated.
+- `409 mcp_changed` (stale revision), `409 mcp_exists` (duplicate id), `404` (no such server),
+  `409 mcp_linked` (the file is a symbolic link, which is never replaced).
+- `409 mcp_confirm_command`: creating a command server, changing its argv or its environment, enabled
+  or not, and enabling it need `confirm_command: true`. The argv is run without a shell, with the
+  assistant's rights.
+- `409 mcp_origin_changed`: stored headers would go to another origin; `confirm_origin: true`.
+- `409 mcp_in_use`: removing or disabling a server that a persona is granted or a workflow's active
+  version calls needs `confirm_in_use: true`. `errors` holds one entry per user, `code` `persona` or
+  `workflow` and `message` its id, and one of code `incomplete` when the persona definitions could not
+  all be read: the confirmation is then needed even with no known user.
+
+A server whose secret reference cannot be resolved now carries `unresolved: {code, secret}` (`code`
+`secret_missing`, `secret_unreadable` or `secret_invalid`; `null` otherwise). A start refuses the file
+until it is corrected, whether the server is enabled or not. That server can be disabled (`PATCH`) or
+removed as it is; every other write needs all references to resolve, and its refusal's
+`errors[0].path` is `/<server id>` of the one at fault.
+
+The file is compared with what was read just before it is replaced, and a file that appeared meanwhile
+is never replaced; a hand edit made in the instant between that comparison and the rename is lost.
+
+Running personas get the change at the next start of the assistant. The persona editor lists the tools
+of every enabled server from the current file, so an enabled command can run before that restart.
 
 The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
 `http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is

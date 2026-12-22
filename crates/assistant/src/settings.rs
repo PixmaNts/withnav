@@ -422,7 +422,7 @@ fn wire_auto(auto_tasks: AutoTaskSettings) -> AdminAutoTaskSettings {
     }
 }
 
-fn revision_of(assistant: Option<&[u8]>, telegram: Option<&[u8]>) -> String {
+pub(crate) fn revision_of(assistant: Option<&[u8]>, telegram: Option<&[u8]>) -> String {
     let mut hasher = Sha256::new();
     for bytes in [assistant, telegram] {
         match bytes {

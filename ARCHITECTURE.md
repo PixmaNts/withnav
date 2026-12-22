@@ -888,6 +888,43 @@ the later 0.6 scope, not this contract.
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
+- A setting of the assistant the owner edits from the page is read and written by the code that
+  reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
+  `config/assistant.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
+  `telegram/admin.rs` (Telegram set-up). Each write carries the revision of what the page read, is
+  atomic, keeps the fields the page does not show and leaves alone a file the start would refuse.
+  A secret goes to the vault and never comes back in an answer. The route is an Owner row of
+  `web/mod.rs`; the screen goes in `crates/assistant-poc/web/src/engine/admin/`.
+
+- The owner's time zone is one setting (`timezone`, `Engine::owner_zone`): anything that decides
+  what a day is, or shows a time, uses it, on the page through `engine/owner-zone.ts`. A schedule
+  keeps the zone written in its definition. Zone arithmetic is `assistant-core`'s `time/zone.rs`.
+
+- Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
+  `engine/persona.rs`; `persona_erase.rs` is the only code that removes a persona's files. A pause
+  holds what the persona would start; a deletion is agreed to on an exact list, then finished at
+  the next start, once its conversation database is closed (`docs/adr/0036-persona-lifecycle.md`).
+
+- What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
+  holds a run's content must be added to it, and to the rows its ADR says are kept
+  (`docs/adr/0035-run-retention.md`).
+
+- The rights approved workflow versions hold live in `store/grants.rs` (read, withdrawn and
+  brought back there only); the "Always" rules live in the harness's permission database.
+  `web/rights.rs` shows both.
+
+- A workflow's `tool` step reaches MCP servers and the granted native tools through
+  `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer. A `fetch`
+  nobody watches is judged at every hop on the address it connects to
+  (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
+  host. Text that came from outside keeps its mark through `assistant-core`'s
+  `definitions/origin.rs` (`docs/adr/0037-workflow-native-tools-and-text.md`).
+
+- What the owner attaches to a conversation: images follow nav's attachment store, other files go
+  to the persona's folder unopened (`persona_files.rs`, `web/conversation_attachments.rs`). The
+  search across personas (`web/conversation_search.rs`) asks each service's own store
+  (`session/store/search.rs`).
+
 - A persona's remembered facts: `crates/assistant/src/persona_memory.rs` over WithNav's
   `memory::MemoryStore` (scope `Session("assistant-persona:<id>")`, owner-written only), routes in
   `web/persona_memory.rs`, switch `memory:` in the definition. `HostCore::composition` appends the

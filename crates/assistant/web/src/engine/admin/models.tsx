@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { CubeIcon, PlusIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Seg } from "@/components/seg"
@@ -12,10 +12,12 @@ import {
   modelUsage, suggestCapabilities, type AdminCapabilitySuggestion, type AdminGoneModel, type AdminModel, type AdminModelUsage, type AdminState, type CapabilityKey,
   type ModelDraft, type ProviderDraft,
 } from "../admin-api"
+import { personaModels } from "../conversation-client"
+import { DEFAULT_PERSONA } from "../persona"
 import { Discover } from "./discover"
 import { VariantsEditor } from "./variants"
 import { FoldSummary, Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
-import { API_LABEL, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
+import { API_LABEL, CONTEXT_HELP, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
 
 export type ModelsProps = {
   models: ModelDraft[]
@@ -24,6 +26,8 @@ export type ModelsProps = {
   busy: boolean
   selected: number | null
   setSelected: (index: number | null) => void
+  /** The model an address opened on the size of its context: that field takes the focus, once per object. */
+  sizing: { index: number } | null
   replace: (next: ModelDraft[]) => void
   problems: Record<number, string>
   filter: string
@@ -51,9 +55,29 @@ const usersOf = (state: AdminState, draft: ModelDraft): { saved: AdminModel | un
   return { saved, users: saved?.used_by.map((entry) => consumerOf(entry).label) ?? [] }
 }
 
+/**
+ * The saved chat models whose context size nobody states, so that no conversation can use them. The host says it: a
+ * model without a size here can still get one from its provider's list at each start.
+ */
+function useUnsized(revision: number, onSignedOut: () => void): ReadonlySet<string> {
+  const [unsized, setUnsized] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    let live = true
+    // Without this answer the screen shows no such mark; it says nothing false.
+    personaModels(DEFAULT_PERSONA, onSignedOut).then(
+      (list) => { if (live) setUnsized(new Set(list.filter((entry) => entry.disabled_reason === "model context window unavailable").map((entry) => entry.name))) },
+      () => {},
+    )
+    return () => { live = false }
+  }, [revision, onSignedOut])
+  return unsized
+}
+
 export function ModelsScreen(props: ModelsProps) {
   const { models, providers, state, busy, selected, setSelected, replace, problems, filter, setFilter, notify, onAdd } = props
   const current = selected !== null ? models[selected] : undefined
+  const reported = useUnsized(state.revision, props.onSignedOut)
+  const unsized = (model: ModelDraft) => model.api === "chat" && model.context_window === undefined && reported.has(aliasFor(model.provider, model.model))
   const [tab, setTab] = useState<"list" | "discover">("list")
   const [discoverSeen, setDiscoverSeen] = useState(false)
   // « Garder quand même » is an acknowledgement of this page only: nothing is written and a reload shows the alert again.
@@ -170,7 +194,7 @@ export function ModelsScreen(props: ModelsProps) {
                             </span>
                           </span>
                           <span className="truncate text-meta text-muted-foreground @2xl:self-center" title={users.join(", ")}>
-                            {gone && <Pill tone={goneTone} className="mr-1.5">Disparu</Pill>}{users.length ? users.join(" · ") : "Inutilisé"}
+                            {gone && <Pill tone={goneTone} className="mr-1.5">Disparu</Pill>}{unsized(model) && <Pill tone="warn" className="mr-1.5">Taille du contexte inconnue</Pill>}{users.length ? users.join(" · ") : "Inutilisé"}
                           </span>
                         </button>
                         <Switch checked={model.enabled} onCheckedChange={(on) => toggle(index, on === true)} aria-label={`Modèle ${alias} activé`} data-action="toggle-model" />
@@ -195,7 +219,7 @@ export function ModelsScreen(props: ModelsProps) {
               </ul>
             </section>
             {current && selected !== null && (
-              <ModelDetail key={selected} index={selected} model={current} {...props} />
+              <ModelDetail key={selected} index={selected} model={current} unsized={unsized(current)} {...props} />
             )}
           </div>
         </>
@@ -208,9 +232,12 @@ export function ModelsScreen(props: ModelsProps) {
   )
 }
 
-function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities, onReplace }: ModelsProps & { index: number; model: ModelDraft }) {
+function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities, onReplace, sizing, unsized }: ModelsProps & { index: number; model: ModelDraft; unsized: boolean }) {
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
   const [reading, setReading] = useState(false)
+  useEffect(() => {
+    if (sizing?.index === index) document.getElementById(`model-context-${index}`)?.focus()
+  }, [sizing, index])
   const alias = aliasFor(model.provider, model.model)
   const { saved, users } = usersOf(state, model)
   const inUse = users.length > 0
@@ -357,7 +384,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
         <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2.5">
           <Field data-capability="context_window">
             <div className="flex flex-wrap items-center justify-between gap-1"><FieldLabel htmlFor={`model-context-${index}`}>Contexte</FieldLabel><Source source={sourceOf(model, "context_window")} /></div>
-            <Input id={`model-context-${index}`} type="number" value={model.context_window === undefined ? "" : String(model.context_window)}
+            <Input id={`model-context-${index}`} type="number" aria-invalid={unsized ? true : undefined} aria-describedby={unsized ? `model-context-missing-${index}` : undefined} value={model.context_window === undefined ? "" : String(model.context_window)}
               onChange={(event: { target: { value: string } }) => setCapability("context_window", event.target.value ? Number(event.target.value) : undefined)} />
           </Field>
           <Field data-capability="max_output_tokens">
@@ -366,6 +393,13 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
               onChange={(event: { target: { value: string } }) => setCapability("max_output_tokens", event.target.value ? Number(event.target.value) : undefined)} />
           </Field>
         </div>
+        {unsized && (
+          <div id={`model-context-missing-${index}`} data-section="context-missing" className="flex flex-col gap-1 rounded-lg border border-warn/45 bg-warn/8 p-2.5 text-meta">
+            <p className="m-0 font-medium">Taille du contexte inconnue : aucune conversation ne peut utiliser ce modèle.</p>
+            <p className="m-0">{CONTEXT_HELP.what} {CONTEXT_HELP.where}</p>
+            <p className="m-0">{CONTEXT_HELP.doubt}</p>
+          </div>
+        )}
         {([["supports_tools", "Outils"], ["images", "Images"]] as const).map(([key, label]) => (
           <div key={key} data-capability={key} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <label className="flex items-center gap-2 py-1 pointer-coarse:min-h-11">

@@ -131,9 +131,14 @@ struct Fake {
     on_restart: Option<Box<dyn FnMut()>>,
     /// The unit is still reported active after `stop`.
     still_active: bool,
+    /// The lines of the journal.
+    said: Vec<String>,
 }
 
 impl Operations for Fake {
+    fn say(&mut self, line: &str) {
+        self.said.push(line.to_owned());
+    }
     async fn download(&mut self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         self.actions.push(format!("download {url}"));
         let bytes = self.files.get(url).cloned().ok_or("404")?;
@@ -809,5 +814,59 @@ fn a_plain_http_download_is_refused_outside_the_loopback_fixture() {
     assert_eq!(
         crate::update::check::check_url("https://github.com/a.tar.gz"),
         Ok(())
+    );
+}
+
+// Given a release that installs, one that never answers, and one whose signature is wrong
+// When the helper applies each
+// Then the journal gets one line, with both versions, the reason and what runs now
+#[tokio::test]
+async fn the_end_of_an_update_is_one_line_of_the_journal() {
+    let key = signing_key();
+    let bytes = archive("0.2.0");
+    let signed = sign(&key, &bytes, &trusted("0.2.0", TARGET));
+    let said = async |healthy: &[&str], signature: Vec<u8>| {
+        let home = Home::new();
+        let mut ops = fake(bytes.clone(), signature);
+        ops.healthy_dirs = healthy
+            .iter()
+            .map(|release| home.layout.bin_dir.join(release))
+            .collect();
+        apply(
+            &plan("0.2.0"),
+            &home.layout,
+            &public_key(&key),
+            "0.1.0",
+            &mut ops,
+        )
+        .await;
+        ops.said
+    };
+    assert_eq!(
+        said(&["0.2.0"], signed.clone()).await,
+        ["update from 0.1.0 to 0.2.0 done"]
+    );
+    assert_eq!(
+        said(&["0.1.0"], signed.clone()).await,
+        [
+            "update from 0.1.0 to 0.2.0 failed at health: the new release did not answer its \
+             health check within 60 s; 0.1.0 runs again"
+        ]
+    );
+    assert_eq!(
+        said(&[], signed).await,
+        [
+            "update from 0.1.0 to 0.2.0 failed at health: the new release did not answer its \
+             health check within 60 s; 0.1.0 does not answer"
+        ]
+    );
+    let refused = said(&[], sign(&signing_key(), &bytes, &trusted("0.2.0", TARGET))).await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0]
+            .starts_with("update from 0.1.0 to 0.2.0 failed at signature: signature refused:")
+            && refused[0].ends_with("; 0.1.0 was left as it is")
+            && !refused[0].contains('\n'),
+        "{refused:?}"
     );
 }

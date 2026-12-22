@@ -226,7 +226,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let home = explicit_home(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
-            assistant::web::serve(dirs, home, listen, access.into()).await?;
+            let access: assistant::public_access::PublicAccess = access.into();
+            while let Err(error) =
+                assistant::web::serve(dirs.clone(), home.clone(), listen, access.clone()).await
+            {
+                assistant::disk::wait_for_room(&dirs.data_dir, error).await?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -557,7 +562,7 @@ fn main() -> ExitCode {
                 )
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(assistant::journal::Journal::stderr())
         // Colour codes are noise in the journal of a service or in a file.
         .with_ansi(
             std::io::IsTerminal::is_terminal(&std::io::stderr())

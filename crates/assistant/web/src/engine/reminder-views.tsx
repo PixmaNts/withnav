@@ -6,7 +6,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Pill } from "../ui"
-import { EngineError, ackNotice, cancelTimer, createTimer, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
+import { EngineError, ackNotice, cancelTimer, createTimer, reasonOf, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
 import { nameOf } from "./persona"
 import { refreshReminders, useReminders } from "./reminders"
 import { ownerZone } from "./owner-zone"
@@ -55,7 +55,7 @@ export const originHref = (x: { created_by: Party; conversation?: string }) =>
   x.created_by.kind === "persona" && x.created_by.id && x.conversation
     ? `#conversation/${encodeURIComponent(x.created_by.id)}/${encodeURIComponent(x.conversation)}` : null
 
-const say = (e: unknown) => (e instanceof EngineError ? e.code ?? e.message : String(e))
+const say = (e: unknown) => reasonOf(e)
 
 /** Marks one notice read; the timer is left as it is. */
 async function ack(n: EngineNotice): Promise<string | null> {

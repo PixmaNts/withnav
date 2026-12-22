@@ -134,7 +134,7 @@ impl Preflight {
             ))
         })?;
         anyhow::ensure!(
-            !key.trim().is_empty(),
+            assigned.resolved.provider.api_key_env.is_none() || !key.trim().is_empty(),
             "default_agent '{default}' has no usable model: missing API key for provider '{}'",
             assigned.resolved.provider_name
         );

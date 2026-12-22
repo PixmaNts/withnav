@@ -98,7 +98,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     reasoning: "Réflexion",
     question: "Question",
     failed: (error) => (error ? turnFailureFr(error) : "Le tour a échoué."),
-    stopped: "Arrêté.",
+    stopped: "Réponse interrompue avant la fin.",
     model: (model) => `Modèle : ${model}`,
     variant: (variant) => `Variante : ${variant ?? "aucune"}`,
     agent: (agent, model) => `${nameOf(agent)} · ${model}`,

@@ -9,7 +9,7 @@ import { Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminGoneModel, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
 import { Banner, ConsumerLinks, EmptyState, SELECT, type Notify } from "./parts"
-import { API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
+import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
 
 /** A group shows this many ids, then the rest on request: a catalogue of hundreds stays readable. */
 export const GROUP_LIMIT = 20
@@ -77,7 +77,7 @@ export function Discover(props: DiscoverProps) {
 
   const saved = state.providers.find((provider) => provider.id === pid)
   const name = providerName(providers, pid)
-  const noKey = saved?.credential === "missing"
+  const noKey = saved !== undefined && lacksKey(saved)
   const listable = saved !== undefined && !noKey
   const listing = listings[pid]
 

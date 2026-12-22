@@ -354,6 +354,12 @@ impl PersonaHost {
                 Arc::clone(&cache),
                 hooks,
             )?;
+            // engine.db's lock makes this process the only server of the personas' databases: what
+            // a killed one left open is closed here, before any session starts.
+            service
+                .history()
+                .keep_cut_replies()
+                .map_err(ServerError::History)?;
             services.insert(persona.clone(), service);
         }
         let memory = match withnav_harness::memory::MemoryStore::open(&dirs.data_dir) {

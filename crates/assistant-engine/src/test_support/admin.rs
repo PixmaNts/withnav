@@ -295,6 +295,7 @@ impl AdminEnvironment for ScriptedAdmin {
                     status: Some(200),
                     models: Some(models.len()),
                     error: None,
+                    reason: None,
                     elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
                 },
                 Err(error) => AdminConnectionTest {
@@ -303,6 +304,7 @@ impl AdminEnvironment for ScriptedAdmin {
                     status: None,
                     models: None,
                     error: Some(error),
+                    reason: None,
                     elapsed_ms: 0,
                 },
             }

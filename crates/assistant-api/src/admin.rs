@@ -237,6 +237,10 @@ pub struct AdminConnectionTest {
     pub models: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why it failed: `no_key`, `unusable`, `unreachable`, `timeout`, `status` (then `status` is
+    /// the server's) or `not_a_list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Milliseconds from the request to the first complete answer.
     pub elapsed_ms: u64,
 }

@@ -23,7 +23,7 @@ import { SignInScreen } from "./admin/sign-in"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
-  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, modelDraftOf, modelProblem,
+  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, dateLabel, describe, draftOf, explain, hasProblems, lacksKey, modelDraftOf, modelProblem,
   type Screen as ModelScreen,
 } from "./admin/shared"
 
@@ -57,9 +57,17 @@ const NAV: { id: Tab; label: string }[] = [
   { id: "updates", label: "Mises à jour" },
 ]
 
-/** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Tab>> = {
-  fournisseurs: "providers", modeles: "models", roles: "roles", secrets: "secrets", droits: "rights", "serveurs-mcp": "mcp", appareils: "devices", connexion: "sign-in", "mises-a-jour": "updates",
+/** What follows `#administration/` while each screen shows, so that a reload comes back to it. */
+const ADDRESS: Record<Tab, string> = {
+  providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp",
+  devices: "appareils", "sign-in": "connexion", settings: "reglages", updates: "mises-a-jour",
+}
+/** The screen at an address, and what follows its name there: a part of Réglages, a model of Modèles. */
+function screenAt(arg: string): { screen: Tab; rest: string } | null {
+  const cut = arg.indexOf("/")
+  const name = cut < 0 ? arg : arg.slice(0, cut)
+  const screen = name === "" ? "providers" : (Object.keys(ADDRESS) as Tab[]).find((tab) => ADDRESS[tab] === name)
+  return screen ? { screen, rest: cut < 0 ? "" : arg.slice(cut + 1) } : null
 }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
@@ -173,16 +181,35 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       || defaultAgent !== state.default_agent || workflowDecision !== (state.workflow_decision ?? "")),
   [state, agents, layers, defaultAgent, workflowDecision])
 
-  const go = useCallback((next: Tab) => {
+  const show = useCallback((next: Tab) => {
     setScreen(next)
     setVisited((current) => (current.has(next) ? current : new Set([...current, next])))
   }, [])
   const arg = useHashArg()
+  const go = useCallback((next: Tab) => {
+    show(next)
+    location.hash = `administration/${ADDRESS[next]}`
+  }, [show])
   useEffect(() => {
     // `#administration/reglages/<part>` opens Réglages on that part.
-    const target = arg === "reglages" || arg.startsWith("reglages/") ? "settings" : SCREEN_OF_ARG[arg]
-    if (target) go(target)
-  }, [arg, go])
+    const target = screenAt(arg)
+    if (target) show(target.screen)
+  }, [arg, show])
+  // `#administration/modeles/<alias>` opens a model on the size of its context, once per visit of that address.
+  const sized = useRef("")
+  const [sizing, setSizing] = useState<{ index: number } | null>(null)
+  useEffect(() => {
+    const target = screenAt(arg)
+    const alias = target?.screen === "models" ? target.rest : ""
+    if (alias === "") sized.current = ""
+    if (alias === "" || alias === sized.current || load.status !== "ready") return
+    sized.current = alias
+    const at = models.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
+    if (at < 0) return
+    setModelFilter("")
+    setSelectedModel(at)
+    setSizing({ index: at })
+  }, [arg, load.status, models])
   const update = useUpdateOffer(onSignedOut)
   // On a phone the sub-navigation scrolls sideways: a screen opened by its address still shows its own entry.
   const current = useRef<HTMLButtonElement>(null)
@@ -446,7 +473,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   if (!state) return null
 
   const problems = showProblems ? catalogueProblems(providers, models) : { providers: {}, models: {} }
-  const missingKeys = state.providers.filter((provider) => provider.enabled && provider.credential === "missing").length
+  const missingKeys = state.providers.filter((provider) => provider.enabled && lacksKey(provider)).length
   const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
     + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
   const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
@@ -471,14 +498,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               const here = screen === id
               return (
                 <li key={id} className="shrink-0">
-                  <button type="button" ref={here ? current : undefined} aria-current={here ? "page" : undefined} data-admin-nav={id} onClick={() => {
-                    go(id)
-                    // Leaving a part's address behind, so that the same link opens it again.
-                    if (id !== "settings" && arg.startsWith("reglages/")) {
-                      history.replaceState(null, "", "#administration")
-                      window.dispatchEvent(new HashChangeEvent("hashchange"))
-                    }
-                  }}
+                  <button type="button" ref={here ? current : undefined} aria-current={here ? "page" : undefined} data-admin-nav={id} onClick={() => go(id)}
                     title={badge ? `${badge.count} ${badge.what}` : undefined}
                     className={cn("flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md border-0 px-2.5 py-1.5 text-left text-foreground hover:bg-foreground/6 pointer-coarse:min-h-11",
                       here ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
@@ -543,7 +563,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           ))}
           {panel("models", (
             <ModelsScreen
-              models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel}
+              models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel} sizing={sizing}
               replace={editModels} onReplace={setReplacing} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
               goRoles={() => go("roles")} goProviders={() => go("providers")}
               onAdd={() => {

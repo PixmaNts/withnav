@@ -13,7 +13,7 @@ import {
 } from "../admin-api"
 import { HeadersEditor } from "./headers"
 import { FoldSummary, EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
-import { CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
+import { testFailureFr, lacksKey, CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
 export type TestRun = { result: AdminConnectionTest; at: number }
@@ -163,7 +163,9 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
   const id = provider.id.trim()
   const name = provider.label?.trim() || id || "Nouveau fournisseur"
   const declared = id ? models.filter((model) => model.provider.trim() === id).length : 0
-  const credential = CREDENTIAL[saved?.credential ?? "missing"] ?? CREDENTIAL.missing
+  const credential = saved && saved.credential === "missing" && !lacksKey(saved)
+    ? { label: "Sans clé", tone: "muted" as const }
+    : CREDENTIAL[saved?.credential ?? "missing"] ?? CREDENTIAL.missing
   const problem = problems[index]
   const fieldProblem = Object.keys(fieldErrors).some((path) => path.startsWith(`/providers/${id}/`))
   // A connection with a problem stays open: the message sits beside the field to fix, so it is never hidden behind a closed card.
@@ -198,7 +200,7 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
         {running ? <><SpinnerGapIcon aria-hidden className="size-3.5 animate-spin text-accent-text motion-reduce:animate-none" /><span>Test en cours…</span></>
           : !run ? <><MinusIcon aria-hidden className="size-3.5 text-muted-foreground" /><span className="text-muted-foreground">Jamais testé</span></>
           : run.result.ok ? <><CheckIcon aria-hidden className="size-3.5 text-ok" /><span className="font-mono">OK · {run.result.elapsed_ms} ms</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>
-          : <><XIcon aria-hidden className="size-3.5 text-destructive" /><span className="min-w-0 truncate font-mono text-destructive" title={run.result.error}>Erreur{run.result.status ? ` ${run.result.status}` : ""} · {run.result.error ?? "pas de réponse"}</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>}
+          : <><XIcon aria-hidden className="size-3.5 text-destructive" /><span className="min-w-0 text-destructive" title={run.result.error}>{testFailureFr(run.result, saved?.credential === "missing" ? "field" : "sent")}</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" disabled={busy || running || !id} data-action="test-provider" onClick={() => runTest(id)}>

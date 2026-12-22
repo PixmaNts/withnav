@@ -102,6 +102,8 @@ const route = (over: Overrides = {}) => {
 
 beforeEach(() => { Element.prototype.getAnimations ??= () => [] })
 afterEach(() => {
+  // Each screen of the menu has its address: the next test starts on none.
+  location.hash = ""
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()

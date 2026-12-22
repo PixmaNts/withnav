@@ -71,6 +71,13 @@ Une source HTTP ou un workflow qui lit une messagerie peut traiter une seconde f
 
 Gardez `~/bosco-before` jusqu’à ce que tout marche. Ne faites jamais tourner les deux dossiers à la fois.
 
+Vos anciennes sauvegardes y sont encore. Avant de l’effacer, déplacez-les :
+
+```sh
+mkdir -p -m 700 ~/bosco-home/backups
+mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
+```
+
 ## Restaurer sur une nouvelle machine
 
 1. Arrêtez Bosco de l’ancienne machine, si elle marche encore : les deux répondraient au même bot Telegram. Puis téléchargez et vérifiez l’archive, étapes 1 et 2 de l’[installation](install.md).
@@ -100,6 +107,12 @@ Gardez `~/bosco-before` jusqu’à ce que tout marche. Ne faites jamais tourner 
 3. Cliquez sur le bouton « Installer » suivi du numéro de version.
 
 Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
+
+Si la machine a perdu le courant pendant l’installation et que Bosco ne démarre plus, remettez l’ancienne version vous-même. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
+
+```sh
+ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+```
 
 La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
 

@@ -61,9 +61,16 @@ impl ModelClient {
 
     /// A POST to `{base_url}/{endpoint}` carrying the bearer key.
     pub fn post(&self, endpoint: &str) -> reqwest::RequestBuilder {
-        self.http
-            .post(format!("{}/{}", self.base_url, endpoint))
-            .bearer_auth(&self.api_key)
+        self.with_key(self.http.post(format!("{}/{}", self.base_url, endpoint)))
+    }
+
+    /// `request` with the bearer key, or as it is for a provider that needs none.
+    fn with_key(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.api_key.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.api_key)
+        }
     }
 
     /// Add the provider's configured extra headers to a request.
@@ -97,7 +104,7 @@ impl ModelClient {
         cancel: &CancellationToken,
     ) -> Result<bytes::Bytes, ProviderError> {
         let url = format!("{}/{}", self.base_url, endpoint);
-        let req = self.prepare_request(self.http.get(url).bearer_auth(&self.api_key));
+        let req = self.prepare_request(self.with_key(self.http.get(url)));
         let call = async {
             let mut response = cancellable(cancel, req.send()).await??;
             let status = response.status();

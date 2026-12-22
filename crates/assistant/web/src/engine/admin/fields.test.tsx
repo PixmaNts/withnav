@@ -36,7 +36,7 @@ function serve(state: unknown = STATE) {
 }
 
 beforeEach(() => { Element.prototype.getAnimations ??= () => [] })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { location.hash = ""; cleanup(); vi.unstubAllGlobals() })
 
 const nav = (label: string) => fireEvent.click(within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", { name: new RegExp(`^${label}`) }))
 const open = async (state: unknown = STATE) => {

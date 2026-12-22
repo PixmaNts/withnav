@@ -26,6 +26,7 @@ Then ask it for its state:
 | `run serve first` | `--home ~/bosco-home` is missing, or Bosco has never started. |
 | `is in use by another process` | Bosco is already running on this folder. Stop it first. |
 | `secrets vault: locked:key_missing` | The vault does not exist yet or its key is missing: [step 6](install.md#6-create-the-secrets-vault). The rest works. |
+| `the disk that holds … is full` | The disk is full. Free some space: Bosco goes on by itself, without a restart. The line is not repeated while the cause lasts. |
 | `already exists; pass --force` | The service is already written. Add `--force` to replace it. |
 
 ## In the page
@@ -39,6 +40,9 @@ Then ask it for its state:
 | **« Coffre verrouillé : clé absente. »** (vault locked: key missing) | Put `~/.config/bosco/vault.key` back, or create the vault. |
 | A sentence starts with **« Quota du fournisseur épuisé. »** (provider quota used up) | Change the model, or wait for your quota to renew. |
 | A sentence starts with **« Authentification refusée par le fournisseur. »** (the provider refused the authentication) | Replace the key in **« Fournisseurs »**. |
+| A sentence contains **« le disque de Bosco est plein »** (Bosco’s disk is full) | Nothing can be saved. Free some space on the machine, then try again. |
+| **« La taille du contexte de … est inconnue »** (the size of the context is unknown) or **« trop petite »** (too small) | Click **« Indiquer cette taille »** (give this size) and fill in the **« Contexte »** (context) field. [Where to find it](first-start.md#2--choisissez-un-modèle-). |
+| **« Réponse interrompue avant la fin. »** (reply cut before its end) | You stopped it, or Bosco stopped. What was received is kept. Send another message to go on. |
 | A persona you created does not appear | Restart Bosco. |
 
 ## A workflow did not start

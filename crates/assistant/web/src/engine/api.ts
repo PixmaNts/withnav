@@ -295,6 +295,13 @@ export class EngineError extends Error {
   }
 }
 
+/** What a full disk means, where a sentence of the page takes a reason. */
+export const DISK_FULL_FR = "le disque de Bosco est plein ; libérez de la place, puis réessayez"
+
+/** Why a request failed, as the page's sentences take it: the refusal's code, or the few words that say it better. */
+export const reasonOf = (e: unknown): string =>
+  e instanceof EngineError ? (e.code === "disk_full" ? DISK_FULL_FR : e.code ?? e.message) : String(e)
+
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined
 const str = (v: unknown) => (typeof v === "string" ? v : undefined)
@@ -346,7 +353,8 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
     }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
-  return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
+  const code = await problemCode(response)
+  return { kind: "unreachable", reason: code === "disk_full" ? DISK_FULL_FR : code ?? `HTTP ${response.status}` }
 }
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */

@@ -5,19 +5,19 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Brand, Mark } from "../mark"
-import { Callout, Loading, Pill } from "../../ui"
+import { Callout, Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import { DEFAULT_PERSONA } from "../persona"
 import { threadHref } from "../chat-route"
 import {
-  discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
+  clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
   type AdminAssignment, type AdminConnectionTest, type AdminDiscovery, type AdminPreset, type AdminState, type ProviderDraft,
 } from "../admin-api"
 import { ReadError } from "./parts"
 import { BLANK, PROTOCOL, draftOfPreset } from "./providers"
 import { GROUP_LIMIT, announcedLine } from "./discover"
 import {
-  aliasFor, assignmentsOf, catalogueOf, declareDiscovered, draftOf, explain, modelDraftOf, modelProblem, needsFirstRun, prefixOf, providerOf, reachable,
+  CONTEXT_HELP, MIN_CONTEXT, aliasFor, assignmentsOf, catalogueOf, declareDiscovered, draftOf, explain, modelDraftOf, modelProblem, needsFirstRun, prefixOf, providerOf, reachable, testFailureFr, tokensTyped, withCapability,
 } from "./shared"
 
 /**
@@ -154,6 +154,8 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
   const [consentAsked, setConsentAsked] = useState(false)
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<AdminConnectionTest | null>(null)
+  // Whether the last test had a key to send.
+  const [keySent, setKeySent] = useState(false)
   const { problem, setProblem, fail } = useRefusal({ onState, onSignedOut })
 
   useEffect(() => {
@@ -192,8 +194,17 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
 
   const edit = (patch: Partial<ProviderDraft>) => { setDraft((current) => current && { ...current, ...patch }); setResult(null) }
 
+  /** Takes back a connection this test had to save, so that a failed one leaves nothing in Fournisseurs. */
+  const takeBack = async (stored: boolean) => {
+    if (stored) await clearAdminKey(id)
+    const now = await getAdmin()
+    onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf)), false, false))
+  }
+
   const run = async () => {
     if (!draft || !complete) return
+    let added = false
+    let stored = false
     setRunning(true)
     setProblem(null)
     setResult(null)
@@ -204,20 +215,27 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
       if (!unchanged) {
         const providers = saved ? state.providers.map((entry) => (entry.id === id ? draft : draftOf(entry))) : [...state.providers.map(draftOf), draft]
         current = await writeCatalogue(state.revision, catalogueOf(providers, state.models.map(modelDraftOf)), consent, false)
+        added = saved === undefined
         onState(current)
       }
       if (key.trim()) {
         await storeAdminKey(id, key)
-        // Typed once: the page keeps nothing of it, and the state is read again for the credential it now shows.
-        setKey("")
+        stored = true
         current = await getAdmin()
         onState(current)
       }
       const tested = await testConnection(id)
+      setKeySent(current.providers.some((entry) => entry.id === id && entry.credential !== "missing"))
       setResult(tested)
-      if (tested.ok) onTested(id)
+      if (tested.ok) {
+        // Typed once: the page keeps nothing of a key that works.
+        setKey("")
+        onTested(id)
+      } else if (added) await takeBack(stored)
     } catch (error) {
       if (error instanceof EngineError && error.code === "redirect_unconfirmed") setConsentAsked(true)
+      // What cannot be taken back stays saved, and the next try reuses it.
+      if (added) await takeBack(stored).catch(() => {})
       await fail(error)
     } finally {
       setRunning(false)
@@ -300,8 +318,8 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
               <div role="status" data-tone={result.ok ? "ok" : "bad"} className={cn("flex items-start gap-2 rounded-md border px-2.5 py-2", result.ok ? "border-ok/40" : "border-destructive/45 bg-destructive/8")}>
                 {result.ok ? <CheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-ok" /> : <XIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />}
                 {result.ok
-                  ? <span>Connexion réussie{result.models !== undefined ? ` · ${result.models} modèles trouvés` : ""} · {result.elapsed_ms} ms.</span>
-                  : <span>{result.status ? `${result.status} : ` : ""}{result.error ?? "pas de réponse"}. Vérifiez la clé (sans espace autour) puis retestez.</span>}
+                  ? <span>Connexion réussie{result.models !== undefined ? ` · ${plural(result.models, "modèle trouvé", "modèles trouvés")}` : ""} · {result.elapsed_ms} ms.</span>
+                  : <span>{testFailureFr(result, local ? "none" : keySent ? "sent" : "field")}</span>}
               </div>
             )}
           </div>
@@ -316,6 +334,8 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   const [listing, setListing] = useState<{ data?: AdminDiscovery; failure?: string; loading: boolean }>({ loading: true })
   const [attempt, setAttempt] = useState(0)
   const [picked, setPicked] = useState<string | null>(null)
+  // The size of the picked model's context as the owner types it, asked only when nobody else says it.
+  const [size, setSize] = useState("")
   const [search, setSearch] = useState("")
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -337,6 +357,14 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   }, [providerId, attempt, onSignedOut])
 
   const models = listing.data?.models ?? []
+  const announced = models.find((model) => model.id === picked)
+  const declared = announced && state.models.find((model) => model.provider === providerId && model.model === announced.id)
+  const known = declared?.context_window ?? announced?.context_window
+  const asksSize = announced !== undefined && known === undefined
+  const typed = tokensTyped(size)
+  const sizeHint = !asksSize ? "" : size.trim() === "" ? "Indiquez la taille du contexte."
+    : typed === undefined ? "La taille est un nombre entier, par exemple 128 000."
+    : typed < MIN_CONTEXT ? "Trop petit pour le Coordinateur : il lui faut au moins 8 192 jetons. Choisissez un autre modèle, ou lancez votre serveur avec un contexte plus grand." : ""
   const needle = search.trim().toLowerCase()
   const groups = useMemo(() => {
     const byPrefix = new Map<string, typeof models>()
@@ -349,15 +377,18 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   }, [models, needle])
 
   const save = async () => {
-    const announced = models.find((model) => model.id === picked)
-    if (!announced) return
+    if (!announced || sizeHint !== "") return
     setSaving(true)
     setProblem(null)
     try {
       let current = state
-      // The model is declared once, from what its provider announced and nothing more; a model already declared is only assigned.
-      if (!state.models.some((model) => model.provider === providerId && model.model === announced.id)) {
-        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), [...state.models.map(modelDraftOf), declareDiscovered(providerId, announced)]), false, false)
+      // The model is declared once, from what its provider announced and the size the owner typed, nothing more; a model
+      // already declared with its size is only assigned.
+      if (!declared || declared.context_window === undefined) {
+        const entry = declared ? modelDraftOf(declared) : declareDiscovered(providerId, announced)
+        const sized = entry.context_window === undefined ? withCapability(entry, "context_window", known ?? typed) : entry
+        const kept = state.models.map((model) => (model === declared ? sized : modelDraftOf(model)))
+        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), declared ? kept : [...kept, sized]), false, false)
         onState(current)
       }
       const alias = aliasFor(providerId, announced.id)
@@ -388,7 +419,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
           <label htmlFor="first-run-search" className="sr-only">Chercher un modèle</label>
           <div className="relative">
             <MagnifyingGlassIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input id="first-run-search" type="search" className="pl-8" value={search} placeholder={`Chercher parmi ${models.length} modèles`}
+            <Input id="first-run-search" type="search" className="pl-8" value={search} placeholder={`Chercher parmi ${plural(models.length, "modèle")}`}
               onChange={(event: { target: { value: string } }) => setSearch(event.target.value)} />
           </div>
           <span className="text-meta text-muted-foreground">Un seul pour commencer : celui avec lequel vous parlerez. Vous en ajouterez d’autres plus tard, avec le Coordinateur ou dans Modèles.</span>
@@ -417,7 +448,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
                     <Pill>{items.length}</Pill>
                   </button>
                   {isOpen && visible.map((model) => (
-                    <button key={model.id} type="button" role="radio" aria-checked={picked === model.id} data-model={model.id} onClick={() => setPicked(model.id)}
+                    <button key={model.id} type="button" role="radio" aria-checked={picked === model.id} data-model={model.id} onClick={() => { if (picked !== model.id) setSize(""); setPicked(model.id) }}
                       className={cn("flex min-h-9 w-full cursor-pointer flex-wrap items-center gap-x-2.5 gap-y-0.5 border-0 border-t bg-transparent py-1.5 pr-3.5 pl-4 text-left hover:bg-muted/50 @sm:pl-9 pointer-coarse:min-h-11", picked === model.id && "bg-tint hover:bg-tint")}>
                       <span aria-hidden className={cn("size-3.75 shrink-0 rounded-full border-[1.5px]", picked === model.id && "border-[4.5px] border-primary")} />
                       <span className="min-w-0 flex-1 font-mono">{model.id}</span>
@@ -433,8 +464,24 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
           </div>
         )}
       </section>
+      {asksSize && (
+        <section aria-label="Taille du contexte" className="flex flex-col gap-2 rounded-xl border bg-card p-4.5">
+          <Field>
+            <FieldLabel htmlFor="first-run-size">Taille du contexte de {announced.id}, en jetons</FieldLabel>
+            <Input id="first-run-size" inputMode="numeric" autoComplete="off" value={size} placeholder="128 000" className="max-w-48 font-mono" aria-describedby="first-run-size-help"
+              aria-invalid={size.trim() !== "" && sizeHint !== "" ? true : undefined}
+              onChange={(event: { target: { value: string } }) => setSize(event.target.value)} />
+          </Field>
+          <div id="first-run-size-help" className="flex flex-col gap-1 text-meta text-muted-foreground">
+            <p className="m-0">Ce fournisseur ne la donne pas, et Bosco en a besoin. {CONTEXT_HELP.what}</p>
+            <p className="m-0">{CONTEXT_HELP.where}</p>
+            <p className="m-0">{CONTEXT_HELP.doubt}</p>
+          </div>
+        </section>
+      )}
       {problem && <p role="alert" className="m-0 text-destructive">{problem}</p>}
-      <Footer back={onBack} next="Continuer" nextOff={picked === null || saving} hint={picked === null ? "Choisissez un modèle." : ""} onNext={() => void save()} />
+      <Footer back={onBack} next="Continuer" nextOff={picked === null || saving || sizeHint !== ""}
+        hint={picked === null ? "Choisissez un modèle." : sizeHint} onNext={() => void save()} />
     </>
   )
 }
@@ -470,7 +517,7 @@ function Footer({ back, next, nextOff, hint, onNext }: { back?: () => void; next
     <div className="flex flex-wrap items-center gap-2">
       {back && <Button variant="ghost" onClick={back}><CaretLeftIcon aria-hidden />Retour</Button>}
       <span className="flex-1" />
-      {hint && <span className="text-meta text-muted-foreground">{hint}</span>}
+      {hint && <span className="min-w-0 text-meta text-muted-foreground">{hint}</span>}
       <Button disabled={nextOff} onClick={onNext}>{next}</Button>
     </div>
   )

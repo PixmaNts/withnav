@@ -19,8 +19,8 @@ const EVENTS = [
   event(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ].join("")
 
-type Options = { refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response }
-function host({ model = "mock/sees", tools = ["read"], outside = false, search, refuseMessages = 0, access = "full", granted, remove, images }: Options = {}) {
+type Options = { refusal?: () => Response; refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response }
+function host({ model = "mock/sees", tools = ["read"], outside = false, search, refusal, refuseMessages = 0, access = "full", granted, remove, images }: Options = {}) {
   let confirmed = false
   let selected = model
   calls = []
@@ -44,6 +44,7 @@ function host({ model = "mock/sees", tools = ["read"], outside = false, search, 
     if (rest === "files") return reply(200, { folder: "pieces-jointes", files: 8, bytes: 12_300_000, complete: true })
     if (rest === "conversations/c1/events") return new Response(EVENTS, { status: 200, headers: { "content-type": "text/event-stream" } })
     if (rest === "conversations/c1/messages" && refuseMessages-- > 0) return problem(503, "inbox_full", "the inbox is full")
+    if (rest === "conversations/c1/messages" && refusal) return refusal()
     if (/^conversations\/c\d\/messages$/.test(rest)) return reply(200, { accepted: true, actor_state: "running" })
     if (rest === "conversations/c1/model") { selected = JSON.parse(String(init?.body)).model; return reply(200, { operation_id: "o", ok: true }) }
     if (rest === "conversations/c1/files" && method === "DELETE") return remove?.() ?? reply(204)
@@ -89,6 +90,33 @@ beforeEach(() => {
   Object.assign(URL, { createObjectURL: () => `blob:${++n}`, revokeObjectURL: () => {} })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("a message the host refuses", () => {
+  const refused = async (refusal: () => Response) => {
+    host({ refusal })
+    await open("conversation/coordinator/c1")
+    fireEvent.change(chat().getByRole("textbox"), { target: { value: "Bonjour" } })
+    await send()
+    return chat().getByRole("alert")
+  }
+  const sized = (code: string) => () => reply(422, { status: 422, title: "x", code, errors: [{ code, path: "/models/local/fake chat/context_window", message: "Set \"context_window\" for it in /home/o/config/models.json" }] })
+
+  it.each([
+    ["no_context_window", "La taille du contexte de « local/fake chat » est inconnue : sans elle, ce modèle ne peut pas répondre."],
+    ["impossible_context_budget", "La taille du contexte de « local/fake chat » est trop petite : ce modèle ne peut pas répondre."],
+  ])("says %s in French and leads to the field", async (code, words) => {
+    const said = await refused(sized(code))
+    expect(said.textContent).toBe(`${words} Indiquer cette taille`)
+    expect(within(said).getByRole("link").getAttribute("href")).toBe("#administration/modeles/local%2Ffake%20chat")
+  })
+
+  it("names a full disk, and any other refusal as it came", async () => {
+    expect((await refused(() => problem(507, "disk_full", "the disk of Bosco is full"))).textContent)
+      .toBe("Rien n’a été enregistré : le disque de Bosco est plein ; libérez de la place, puis réessayez.")
+    cleanup()
+    expect((await refused(() => problem(503, "inbox_full", "the inbox is full"))).textContent).toBe("the inbox is full")
+  })
+})
 
 describe("images in a persona's conversation", () => {
   it("previews an image, uploads its bytes with the owner's headers, and sends it by id", async () => {

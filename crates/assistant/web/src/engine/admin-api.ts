@@ -129,7 +129,9 @@ export type AdminConnectionTest = {
   ok: boolean
   status?: number
   models?: number
+  /** The service's own English words, for whoever needs the detail. */
   error?: string
+  reason?: "no_key" | "unusable" | "unreachable" | "timeout" | "status" | "not_a_list"
   elapsed_ms: number
 }
 
@@ -351,7 +353,7 @@ export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
 export function adminTest(v: unknown): AdminConnectionTest | null {
   const o = objectValue(v)
   if (!o || typeof o.provider !== "string") return null
-  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), elapsed_ms: num(o.elapsed_ms) ?? 0 }
+  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), reason: str(o.reason) as AdminConnectionTest["reason"], elapsed_ms: num(o.elapsed_ms) ?? 0 }
 }
 
 export function adminUsage(v: unknown): AdminModelUsage | null {

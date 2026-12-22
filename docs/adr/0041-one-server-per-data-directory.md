@@ -26,7 +26,7 @@ the better shape once several editors or a terminal must share one navigator.
   connection reaches the same server through `GET /v1/lsp`, and `nav lsp` is only the bridge from stdio.
 - **The server outlives its clients.** Quitting a client only disconnects it. The server stops on
   `nav serve stop` (refused while a turn runs, unless `--force`), on a termination signal, or when its
-  lock file is deleted or replaced. In that last case the data directory was removed or moved, and no
+  lock file is deleted (on Unix, also when it is replaced). In that last case the data directory was removed or moved, and no
   client could find the server any more.
 - **Loopback and a token, always.** The server listens on `127.0.0.1` only. It writes its port and a new
   random token to `server/owner.json` in the data directory, readable by the user only. Before it sends

@@ -824,3 +824,29 @@ test("an answer refused because the review already started says it ran once", as
   assert.equal(state.resolution, "already_started");
   assert.equal(backend.hasOpenPermissions(), false);
 });
+test("an MCP App's tool call names its session, and a question for the Captain is no connection error", async t => {
+  const { backend } = setup(t, {});
+  const events = [];
+  const original = backend.emit.bind(backend);
+  backend.emit = event => { events.push(event); original(event); };
+  const requests = [];
+  const question = { server: "draw", tool: "save", permission: "mcp__draw__save", why: "no permission rule covers this call" };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push([new URL(url).pathname, JSON.parse(init.body)]);
+    return requests.length === 1
+      ? new Response(JSON.stringify({ error: "needs approval", reason: "mcp_approval_required", question }), { status: 409 })
+      : new Response(JSON.stringify({ content: [] }));
+  });
+  await assert.rejects(backend.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }), error => {
+    assert.equal(error.reason, "mcp_approval_required");
+    assert.deepEqual(error.question, question);
+    return true;
+  });
+  assert.deepEqual(await backend.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }, "once"), { content: [] });
+  assert.deepEqual(requests, [
+    ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 } }],
+    ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 }, approval: "once" }],
+  ]);
+  assert.deepEqual(events.filter(event => event.type === "status"), []);
+  backend.dispose();
+});

@@ -9,8 +9,15 @@
 //!   `tool_count` is 0 unless ready; text is redacted and bounded. Keep the highest `revision` of one
 //!   `incarnation`; the live-only `mcp.status` event carries the same body.
 //! - `GET /v1/mcp/:server/resource?uri=ui://…` -> `{uri,mime_type,text,blob}`;
-//!   `POST /v1/mcp/:server/call` `{name,arguments}` -> the tool's MCP result (an `isError` result
-//!   is still 200). Failures are `{error,reason}`: 400 `mcp_invalid_request`/`mcp_invalid_params`,
+//!   `POST /v1/mcp/:server/call` `{session_id,name,arguments,approval?}` -> the tool's MCP result (an
+//!   `isError` result is still 200). A call made by an MCP App, decided by the permission rules of
+//!   the session it was opened from; no permission flow is asked. 409 `mcp_approval_required` with
+//!   `question:{server,tool,permission,why}` when the Captain must answer: the client shows it with
+//!   the arguments and sends the call again with `approval` `once`, `while_open` or `refused`. 403
+//!   `mcp_permission_denied` for a written `deny`, whatever the approval, and `mcp_refused` for
+//!   `refused`; 503 `mcp_rules_unavailable` when the rules cannot be read. A session that is unknown
+//!   (404) or closed (409 `resume_required`) is refused.
+//!   Other failures of both routes are `{error,reason}`: 400 `mcp_invalid_request`/`mcp_invalid_params`,
 //!   404 `mcp_unknown_server`/`mcp_unknown_tool`, 502 `mcp_rejected`/`mcp_invalid_response`,
 //!   503 `mcp_unavailable`, 504 `mcp_timeout`. A server's own error text is redacted, one line and
 //!   at most `mcp::UI_ERROR_DETAIL_CHARS` characters; the longer diagnostic goes to the log.
@@ -103,7 +110,7 @@ use crate::error::ServerError;
 use crate::provider::openai::ClientCache;
 use crate::server::session::{AppState, ServerConfig};
 use withnav_client_api::protocol::{
-    AcceptedBody, CommandsBody, HealthBody, ServerCommand, StopResponse,
+    AcceptedBody, CommandsBody, HealthBody, McpAppCallRequest, ServerCommand, StopResponse,
 };
 use withnav_session_http::permission::AnswerPermissionRequest;
 use withnav_session_http::request::{
@@ -472,13 +479,6 @@ struct McpResourceQuery {
     uri: String,
 }
 
-#[derive(Deserialize)]
-struct McpCallBody {
-    name: String,
-    #[serde(default)]
-    arguments: serde_json::Map<String, serde_json::Value>,
-}
-
 /// An extractor rejection on an MCP App route: the app sees a stable message. The rejection text
 /// quotes request values (tool arguments may hold tokens) and the app renders whatever it gets,
 /// so only the rejection's status is logged.
@@ -514,20 +514,27 @@ async fn get_mcp_resource(
 async fn post_mcp_call(
     State(state): State<AppState>,
     server: McpServerPath,
-    body: Result<Json<McpCallBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<McpAppCallRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let (server, body) = match (server, body) {
         (Ok(Path(server)), Ok(Json(body))) => (server, body),
         (Err(rejection), _) => return mcp_bad_request("call", rejection.status()),
         (_, Err(rejection)) => return mcp_bad_request("call", rejection.status()),
     };
-    match state
-        .service()
-        .mcp_call_tool(&server, &body.name, body.arguments)
-        .await
-    {
+    let session = match parse_session_id(body.session_id) {
+        Ok(session) => session,
+        Err(error) => return error_response(error),
+    };
+    let call = crate::session::McpAppCall {
+        session,
+        server: &server,
+        tool: &body.name,
+        arguments: body.arguments,
+        approval: body.approval,
+    };
+    match state.service().call_mcp_from_app(call).await {
         Ok(result) => Json(result).into_response(),
-        Err(error) => error_response(error.into()),
+        Err(error) => error_response(error),
     }
 }
 
@@ -1097,6 +1104,9 @@ fn mcp_status_code(error: &crate::mcp::McpUiError) -> StatusCode {
         }
         E::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         E::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+        E::PermissionDenied(_) | E::Refused => StatusCode::FORBIDDEN,
+        E::ApprovalRequired(_) => StatusCode::CONFLICT,
+        E::RulesUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -1112,6 +1122,10 @@ fn mcp_reason(error: &crate::mcp::McpUiError) -> &'static str {
         E::InvalidResponse { .. } => "mcp_invalid_response",
         E::ResponseTooLarge { .. } => "mcp_response_too_large",
         E::Timeout { .. } => "mcp_timeout",
+        E::PermissionDenied(_) => "mcp_permission_denied",
+        E::Refused => "mcp_refused",
+        E::ApprovalRequired(_) => "mcp_approval_required",
+        E::RulesUnavailable => "mcp_rules_unavailable",
     }
 }
 
@@ -1165,6 +1179,13 @@ pub(crate) fn error_response(err: ServerError) -> Response {
             status,
             Json(json!({ "error": err.to_string(), "reason": "session_archived", "resume_disabled_reason": reason })),
         ).into_response();
+    }
+    if let ServerError::Mcp(crate::mcp::McpUiError::ApprovalRequired(question)) = &err {
+        return (
+            status,
+            Json(json!({ "error": err.to_string(), "reason": "mcp_approval_required", "question": question })),
+        )
+            .into_response();
     }
     let reason = match &err {
         ServerError::ResumeRequired => Some("resume_required"),
@@ -1462,6 +1483,17 @@ mod tests {
                 method: "tools/call",
             }),
             ServerError::Mcp(M::ResponseTooLarge { limit_mib: 4 }),
+            ServerError::Mcp(M::PermissionDenied("d".into())),
+            ServerError::Mcp(M::Refused),
+            ServerError::Mcp(M::ApprovalRequired(Box::new(
+                withnav_client_api::protocol::McpAppQuestion {
+                    server: "s".into(),
+                    tool: "t".into(),
+                    permission: "mcp__s__t".into(),
+                    why: "w".into(),
+                },
+            ))),
+            ServerError::Mcp(M::RulesUnavailable),
             ServerError::Mcp(M::Timeout {
                 method: "tools/call",
             }),
@@ -1616,6 +1648,10 @@ mod tests {
             "502 {\"error\":\"MCP server rejected tools/call: d\",\"reason\":\"mcp_rejected\"}",
             "502 {\"error\":\"invalid MCP tools/call response\",\"reason\":\"mcp_invalid_response\"}",
             "502 {\"error\":\"MCP tool response is larger than 4 MiB\",\"reason\":\"mcp_response_too_large\"}",
+            "403 {\"error\":\"d\",\"reason\":\"mcp_permission_denied\"}",
+            "403 {\"error\":\"the Captain refused this tool call\",\"reason\":\"mcp_refused\"}",
+            "409 {\"error\":\"this MCP App tool call needs the Captain's approval\",\"question\":{\"permission\":\"mcp__s__t\",\"server\":\"s\",\"tool\":\"t\",\"why\":\"w\"},\"reason\":\"mcp_approval_required\"}",
+            "503 {\"error\":\"the permission rules could not be read, so the MCP App tool call was refused\",\"reason\":\"mcp_rules_unavailable\"}",
             "504 {\"error\":\"MCP tools/call timed out\",\"reason\":\"mcp_timeout\"}",
             "422 {\"error\":\"Chat alias 'a' (provider 'p', model 'm') has no known context window: the provider's model list did not report one. Set \\\"context_window\\\" for it in /m.json, or make the provider reachable and try again.\",\"reason\":\"no_context_window\"}",
             "409 {\"error\":\"Session s1 was started on p/x and alias 'a' now maps to p/y. A conversation never moves to another model on its own: point 'a' back at the saved model in /m.json, or start a new session.\",\"reason\":\"model_identity_changed\"}",

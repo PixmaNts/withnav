@@ -117,4 +117,6 @@ impl Engine {
 }
 
 #[cfg(test)]
+mod run_tests;
+#[cfg(test)]
 mod tests;

@@ -55,9 +55,10 @@ impl Engine {
     /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
     /// claims still held on driven runs have expired: a run a stopped process left claimed
     /// (mid-step, or with an MCP call recorded as dispatching) is recovered then, without waiting
-    /// for the next note. One recovery pass, no more; returns how many runs finished.
+    /// for the next note. The runs of the HTTP sources, stopped ones included, are recovered the
+    /// same way. One recovery pass, no more; returns how many runs finished.
     pub async fn drain_at_startup(&self) -> Result<u64, EngineError> {
-        let mut finished = self.drain_runs().await?;
+        let mut finished = self.drain_runs().await? + self.drive_resumable_runs().await?;
         let Some(expiry) = drive::claims_expire_at(&self.store)? else {
             return Ok(finished);
         };
@@ -71,7 +72,7 @@ impl Engine {
             let wait = u64::try_from(expiry - now).unwrap_or(0).min(1_000);
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         }
-        finished += self.drain_runs().await?;
+        finished += self.drain_runs().await? + self.drive_resumable_runs().await?;
         Ok(finished)
     }
 
@@ -114,8 +115,6 @@ impl Engine {
     /// Drives the runs of the persona calls ([`Engine::call_workflow`]): admitted by a host tool,
     /// they belong to no other worker. Wakes the callers waiting on them; returns how many
     /// finished.
-    /// [`Engine::run_event_runs`] runs it right after [`Engine::drive_event_runs`] in the same
-    /// tick, so a call waits for that drive of notes and invoices to end before its own run starts.
     pub async fn drive_call_runs(&self) -> Result<u64, EngineError> {
         let finished = drive::drain(
             &self.store,
@@ -131,27 +130,43 @@ impl Engine {
         finished
     }
 
-    /// Drives the runs of notes, demonstration events and persona calls for as long as the host
-    /// serves: an `ask` step's run resumes as soon as its card is answered, an overdue card
-    /// expires on the same tick, and a call a persona just admitted runs at once. No other worker
-    /// drives these runs, so a run waiting on a card would otherwise sit until the next note or
-    /// invoice arrived, and a call would sit until the next start of the host.
+    /// Drives the runs of notes, demonstration events and persona calls, and resumes those of
+    /// every source (`resumable_sources`), for as long as the host serves: a run goes on as soon
+    /// as its card is answered or the workflow it called ends, whatever started it, an overdue
+    /// card expires on the same tick, and a call a persona just admitted runs at once.
+    ///
+    /// Each drive is a task of its own, so a slow step delays no answer; they end with this
+    /// future. Several may look at one source: a run is claimed by one of them at a time.
     pub async fn run_event_runs(self) {
+        let mut drives = tokio::task::JoinSet::new();
         loop {
-            // Taken before the drive: an answer or a call committed while it drives is driven next.
+            // Taken before the drives start: an answer or a call committed since is driven next.
             let answered = self.answers.notified();
             let called = self.calls.notified();
-            if let Err(error) = self.drive_scheduled_runs().await {
-                tracing::error!(%error, "driving scheduled continuations failed");
+            while drives.try_join_next().is_some() {}
+            match self.wake_resumable().await {
+                Ok(sources) => {
+                    for source in sources {
+                        let engine = self.clone();
+                        drives.spawn(async move { engine.resume_source(&source).await });
+                    }
+                }
+                Err(error) => tracing::error!(%error, "looking for runs to resume failed"),
             }
-            if let Err(error) = self.drive_event_runs().await {
-                tracing::error!(%error, "driving the runs of notes and demonstrations failed");
-            }
-            match self.drive_call_runs().await {
-                Ok(finished) if finished > 0 => continue,
-                Ok(_) => {}
-                Err(error) => tracing::error!(%error, "driving the runs of persona calls failed"),
-            }
+            let engine = self.clone();
+            drives.spawn(async move {
+                engine.drive_event_runs().await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "driving the runs of notes and demonstrations failed");
+                    0
+                })
+            });
+            let engine = self.clone();
+            drives.spawn(async move {
+                engine.drive_call_runs().await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "driving the runs of persona calls failed");
+                    0
+                })
+            });
             let now = self.clock.now();
             let wake = self
                 .store
@@ -171,15 +186,36 @@ impl Engine {
         }
     }
 
-    async fn drive_scheduled_runs(&self) -> Result<(), EngineError> {
+    /// Requeues what an expired question, a due instant or an ended call lets go on; the sources
+    /// with a run to go on with.
+    async fn wake_resumable(&self) -> Result<Vec<String>, EngineError> {
         let now = self.clock_now_ms()?;
-        self.store.wake_schedules(now, None).await?;
-        for source in self.store.scheduled_sources(now)? {
-            if let Err(error) = self.drive_source_runs(&source).await {
-                tracing::error!(%error, source, "driving a scheduled continuation failed");
-            }
+        // One overdue question that cannot be closed must not hold the runs that can go on.
+        if let Err(error) = self.store.expire_step_cards(now).await {
+            tracing::error!(%error, "closing the overdue questions failed");
         }
-        Ok(())
+        self.store.wake_schedules(now, None).await?;
+        self.store.wake_workflow_call_parents(now).await?;
+        Ok(self.store.resumable_sources(now)?)
+    }
+
+    async fn resume_source(&self, source: &str) -> u64 {
+        self.drive_source_runs(source)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, source, "resuming the runs of a source failed");
+                0
+            })
+    }
+
+    /// Drives every source with a run to go on with, one after the other; returns how many runs
+    /// finished.
+    async fn drive_resumable_runs(&self) -> Result<u64, EngineError> {
+        let mut finished = 0;
+        for source in self.wake_resumable().await? {
+            finished += self.resume_source(&source).await;
+        }
+        Ok(finished)
     }
 
     /// [`Engine::drain_runs`], calling `before_finish` before each run is finished (tests).

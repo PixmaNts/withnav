@@ -827,8 +827,12 @@ pub(super) fn convert(
 const MAX_IMAGE_BLOCK_BASE64: usize = 12 * 1024 * 1024;
 
 impl McpTool {
-    pub(super) fn server_id(&self) -> &str {
+    pub(crate) fn server_id(&self) -> &str {
         &self.server.id
+    }
+    /// The tool's name on its server.
+    pub(crate) fn original_name(&self) -> &str {
+        &self.original
     }
     /// Builds a provider-safe tool. Errors name the tool redacted. A tool whose name carries
     /// a configured secret is refused rather than renamed: its name would be sent back to

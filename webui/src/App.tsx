@@ -5,7 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api } from "./api/client";
 import { onUnauthorized } from "./api/http";
 import { keys, useCommands, useSessions, useSettings, useWaiting, useWorkspaces } from "./api/queries";
-import type { McpAppDescriptor, WaitingEntry } from "./api/types";
+import type { McpAppDescriptor, OpenMcpApp, WaitingEntry } from "./api/types";
 import { useWorkspaceExpansion } from "./lib/workspaceExpansion";
 import { Drawer, DrawerButton, MOBILE, TABLET, useDrawer } from "./lib/drawer";
 import { CommandPalette, type PaletteCommand, type PalettePage } from "./components/CommandPalette";
@@ -120,7 +120,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   const qc = useQueryClient();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [tab, setTab] = useState<PanelTab>("intent");
-  const [mcpApp, setMcpApp] = useState<McpAppDescriptor | null>(null);
+  const [mcpApp, setMcpApp] = useState<OpenMcpApp | null>(null);
   const [appExpanded, setAppExpanded] = useState(false);
   const [shown, setShown] = useState<ShownImage | null>(null);
   const [removing, setRemoving] = useState<RemoveRequest | null>(null);
@@ -192,11 +192,12 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   const openChild = useCallback((id: string) => navigate({ subagent: id }), [navigate]);
   const openMcpApp = useCallback(
     (app: McpAppDescriptor) => {
-      setMcpApp(app);
+      if (!route.session) return;
+      setMcpApp({ ...app, sessionId: route.session });
       setTab("app");
       closeDetails(true);
     },
-    [closeDetails],
+    [closeDetails, route.session],
   );
   const newSession = useCallback(() => navigate({ session: null, subagent: null }), [navigate]);
   const openSettings = useCallback(() => navigate({ page: "settings", section: null }), [navigate]);

@@ -3,7 +3,8 @@
 Date: 2026-12-14
 
 Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§2, 3, 7. Sprint context: `.scratch/personal-assistant/sprints/29-n1-transform.md`. Related:
+§§2, 3. Its last point, « Not wired to workflows », is superseded by
+[0022](0022-transform-step.md). Related:
 [0019](0019-n0-hand-written-subset-parser.md) (the N0 parser, whose confines end where N1 begins).
 Implemented in `crates/assistant-n1-worker/` on branch `feat/workflow-close-task`.
 

@@ -29,7 +29,8 @@ Connect external tools through stdio or Streamable HTTP MCP servers in
 3. Watch each server's state in the terminal client's right column and status line, or in the
    browser's Extensions tab (`GET /v1/mcp` gives the same, for scripts). Run `nav doctor` for
    startup details, tool counts, skipped schemas/names and the full failure stderr.
-4. Create a new session once the server is ready: a conversation keeps the tools it started with.
+4. Keep your conversation: it gets a server's tools between two turns, once the server is ready.
+   See [When tools change](#when-tools-change).
 
 Server ids use lowercase letters, digits, `_` or `-`, at most 24 characters, with no `__`.
 Commands are
@@ -55,9 +56,9 @@ for both types; an HTTP server has no stderr tail.
 
 Tools are exposed as `mcp__github__get_issue`, with provider-safe names at most 64 characters.
 The optional `tools` map hides original tool names matching any `false` glob. An agent's
-existing exact-name `tools:` frontmatter can hide the exposed name too. A subagent receives
-its parent session's MCP tools, unless its own definition or its parent's hides them; a server
-that became ready after the parent session started is absent from both.
+existing exact-name `tools:` frontmatter can hide the exposed name too. A new subagent is
+created from its parent's current MCP tools, unless its own definition or its parent's hides them,
+and keeps those tools until it ends.
 A tool whose name contains a configured secret value is skipped (see `nav doctor`), and so is a
 tool whose schema combines a `$ref` with sibling constraints that would replace the referenced
 ones, or whose `$ref` merge would change what `additionalProperties`, `unevaluatedProperties`,
@@ -74,13 +75,34 @@ trust it.
 MCP schemas count toward the ordinary context budget; hide tools you do not need.
 
 Servers start in the background. A slow or failed server does not prevent session creation;
-its tools are absent from that session. `nav run` is the exception: before creating its single
+its tools are absent until it is ready. `nav run` is the exception: before creating its single
 session it waits until every enabled server is ready or failed, at most the largest
-`startup_timeout_ms` (and never more than 30 s). Existing tool inventories are frozen: a server becoming
-ready later requires a new session. Calls fail clearly on connection loss, have deadlines and
-cancel notifications, and results are limited to 64 KiB. Crashed servers receive five bounded
+`startup_timeout_ms` (and never more than 30 s). Calls fail clearly on connection loss, have deadlines and
+cancel notifications, and result text is limited to 64 KiB. Crashed servers receive five bounded
 restart attempts. Shutdown cleans up process groups, including launcher descendants. On Windows,
 each server runs in a job object, so stopping it also stops its children.
+
+## When tools change
+
+An open conversation refreshes its MCP tools between two turns. It never does so during a turn, or
+while a question or a permission request is waiting. This covers a server that becomes ready after
+the conversation started, a server that says its tool list changed, and a server that disconnects.
+The conversation gets a short note that lists the tools added and removed. If a new tool takes a name
+that another server's tool already has, the first one stays and the note says so. A subagent keeps
+the tools it was created with.
+
+## Images and MCP Apps
+
+A tool can return images, for example a screenshot. The browser client and VS Code show them as
+thumbnails in the conversation; click one to see it full size. The terminal client lists them by
+number, and `/image [n]` opens one. A model that accepts images gets them with its next request. One
+result keeps at most 4 images and 16 MiB of image data; the model reads a note about the ones left
+out.
+
+A tool can also come with an **MCP App**: a small interactive page from the server. Its tool row then
+has an **Open App** button. The page opens in a sandboxed frame, in the **App** tab of the browser
+client's right panel, or in an editor panel beside the chat in VS Code. The terminal client does not
+show apps.
 
 ## Resources
 
@@ -139,8 +161,9 @@ that exposed tool name; yolo runs them unchecked.
 Installed servers run arbitrary programs with your account's privileges: WithNav is not a
 sandbox. Server descriptions/results are untrusted text, not authorization.
 
-This delivery supports global stdio and Streamable HTTP servers. Workspace configs, OAuth, live
-refresh, resource subscriptions, prompts and sampling are not supported. `nav doctor --offline` checks
+WithNav supports stdio and Streamable HTTP servers, declared in your own `config.json`. Workspace
+configs, OAuth, resource subscriptions, updates of a connected server's prompt list and sampling are
+not supported. `nav doctor --offline` checks
 declarations without executing or contacting them; ordinary `nav doctor` launches enabled
 configured commands and connects to enabled HTTP servers, reporting whether each was reached
 and its tool count.

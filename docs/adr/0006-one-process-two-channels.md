@@ -8,6 +8,13 @@ designed for.
 
 ## Status
 
+Superseded by [ADR 0041](0041-one-server-per-data-directory.md) since 0.8.4 (status recorded on
+2026-12-22). The two channels remain: the Language Server protocol for the editor, HTTP and SSE for the
+conversation. What changed is the process: one shared server serves every client, and `nav lsp` is a
+relay to it.
+
+The original status follows.
+
 Accepted for now, deliberately revisitable. The terminal client now exists (`navai tui`): it starts its
 own private server, or connects to a running one with `--url`, so it does not yet share a navigator
 with the editor. A separate daemon with the Language Server reduced to a relay becomes the better

@@ -1,5 +1,5 @@
 /* WithNav brand touch for the mdBook theme. System fonts only; no third-party requests.
-   Accent colours come from the design tokens in docs/design/_ds (--color-accent, accent-600). */
+   The accent is a violet of its own, a darker shade for light pages and a lighter one for dark pages. */
 :root {
   --withnav-accent: #796cbf;       /* accent-600: readable on light backgrounds */
   --withnav-accent-soft: #b5abfc;  /* accent-400: readable on dark backgrounds */

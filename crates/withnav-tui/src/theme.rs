@@ -1,5 +1,5 @@
-//! The four colour themes and the semantic styles the views draw with; no layout or state
-//! transitions. Role names and values follow the design tokens in `docs/design/README.md`.
+//! The colour themes and the semantic styles the views draw with; no layout or state transitions.
+//! The palettes have the role names of the web client's `webui/src/theme/theme.css`, copied by hand.
 use ratatui::style::{Color, Modifier, Style};
 
 /// Share of the accent mixed over the background for selected and active rows.

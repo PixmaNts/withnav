@@ -1,9 +1,8 @@
 import type { ModelEntry } from "../api/types";
 import { ranked } from "./search";
 
-// Catalogue rows grouped gateway › provider, as every model list of the design
-// shows them (docs/design/SETTINGS.md, "Model names"). Shared by the session
-// model picker and the Settings page so both group, sort and search alike.
+// Catalogue rows grouped gateway › provider. Shared by the session model picker
+// and the Settings page so both group, sort and search alike.
 
 export type CatalogRow =
   | { type: "gateway"; key: string; label: string; count: number; collapsed: boolean }

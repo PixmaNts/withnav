@@ -9,7 +9,7 @@ export const TRIGGER_ID = "trigger";
 /** The trigger card's only port: the event wires listed in `flow.start`. */
 export const EVENT_PORT = "event";
 
-// Card anatomy (docs/design/INSTINCTFLOW.md): fixed heights so ports line up with their handles.
+// Card anatomy: fixed heights so ports line up with their handles.
 export const CARD = { header: 30, body: 60, strip: 24, port: 22, foot: 6, width: 220, actionWidth: 190, triggerWidth: 200 } as const;
 
 export function cardHeight(ports: number): number {

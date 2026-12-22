@@ -3,7 +3,7 @@
 Date: 2026-12-19
 
 Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §5.1,
-§5.2, §6.1, §6.2; [04-kanban-and-dispatcher.md](../architecture/assistant-tech/04-kanban-and-dispatcher.md).
+§5.2, §6.1, §6.2.
 Related: [0020](0020-workflow-closes-its-own-task.md), [0028](0028-waiting-tasks-across-runs.md).
 Implemented on `feat/task-dispatch`.
 
@@ -113,3 +113,11 @@ holds it is refused, naming it). A task carries a result request, stored with it
 conversation (and which unattended turns cannot call), or by a workflow's `task.create` with the
 literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
 text answer sends its result whoever started it; every other answer stays in the web app.
+
+## Notes
+
+2026-12-22. Of the « Not built » list above, three exist since: dependencies between tasks (`after`), the pause of a
+persona ([0036](0036-persona-lifecycle.md)), and an incident for an interrupted task whose calls may have
+acted. The owner can also relaunch a failed task by hand, after a confirmation. A saved limit per persona
+overrides `per_persona` and `per_hour`. Still not built: the `finish` tool, cost ceilings (postponed by the
+owner on 2026-12-21), reassignment to the Coordinator, and automatic retries.

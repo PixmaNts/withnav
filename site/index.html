@@ -93,7 +93,7 @@
     <section id="top" class="wrap hero" aria-labelledby="hero-title">
       <div class="hero__copy">
         <ul class="badges" aria-label="About this release">
-          <li><a class="badge" href="https://github.com/PixmaNts/withnav/releases/latest">v0.8.0 · pre-1.0</a></li>
+          <li><a class="badge" href="https://github.com/PixmaNts/withnav/releases/latest">Latest release · pre-1.0</a></li>
           <li><span class="badge badge--ok">Free and open source</span></li>
           <li><span class="badge">Written in Rust</span></li>
         </ul>
@@ -274,15 +274,20 @@
         <div class="split" style="margin-top:12px">
           <div class="stack">
             <h3>Or build your own client</h3>
-            <p class="muted">HTTP for commands, Server-Sent Events for the stream. Every event carries a sequence number, so a client can reconnect and pick up where it left off. <code>nav serve</code> listens on loopback by default.</p>
+            <p class="muted">HTTP for commands, Server-Sent Events for the stream. Every event carries a sequence number, so a client can reconnect and pick up where it left off. <code>nav serve</code> listens on loopback only, and every request needs its token. The port and the token are in <code>owner.json</code>, a file only you can read.</p>
             <a class="link" href="/docs/cli.html#nav-serve">Server reference <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
-<pre tabindex="0" class="code-block" aria-label="Example: start a session and follow its events with curl"><span class="c"># start a session</span>
-curl -s -H 'content-type: application/json' \
-  -d '{"workspace":"'"$PWD"'"}' <span class="k">127.0.0.1:7310/v1/sessions</span>
+<pre tabindex="0" class="code-block" aria-label="Example: start a session and follow its events with curl"><span class="c"># a server must be running (check: nav serve status); Linux paths</span>
+owner=~/.local/share/withnav/server/owner.json
+url=127.0.0.1:$(jq .port "$owner")
+auth() { jq -r '"Authorization: Bearer " + .token' "$owner"; }
+
+<span class="c"># start a session</span>
+curl -s -H @&lt;(auth) -H 'content-type: application/json' \
+  -d '{"workspace":"'"$PWD"'"}' <span class="k">$url/v1/sessions</span>
 
 <span class="c"># follow it (resume with Last-Event-ID)</span>
-curl -N <span class="k">127.0.0.1:7310/v1/sessions/&lt;id&gt;/events</span>
+curl -N -H @&lt;(auth) <span class="k">$url/v1/sessions/&lt;id&gt;/events</span>
 <span class="e">id:</span> 42
 <span class="e">data:</span> {"kind":"llm.delta", …}</pre>
         </div>
@@ -349,7 +354,7 @@ curl -N <span class="k">127.0.0.1:7310/v1/sessions/&lt;id&gt;/events</span>
           </article>
           <article class="card">
             <div class="card__head"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg><h3>From source</h3></div>
-            <p>Clone the repository and build with cargo (Rust 1.89 or later).</p>
+            <p>Clone the repository and build with cargo (Rust 1.98 or later).</p>
             <code class="snippet">cargo build --release --bins</code>
           </article>
         </div>
@@ -357,7 +362,8 @@ curl -N <span class="k">127.0.0.1:7310/v1/sessions/&lt;id&gt;/events</span>
           <a class="btn btn--primary" href="https://github.com/PixmaNts/withnav/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Latest release</a>
           <a class="btn" href="/docs/install.html">Install guide</a>
         </div>
-        <p class="notice"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg><span>The extension needs VS Code 1.91 or later. It is not on the VS Code Marketplace yet: install the VSIX file with <code>code --install-extension</code>. Then add your gateways and keys (see the <a href="/docs/quick-start.html">quick start</a>) and run <code>nav doctor</code> to check the setup.</span></p>
+        <p class="notice"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg><span>The extension needs VS Code 1.106 or later. It is not on the VS Code Marketplace yet: install the VSIX file with <code>code --install-extension</code>. Then add your gateways and keys (see the <a href="/docs/quick-start.html">quick start</a>) and run <code>nav doctor</code> to check the setup.</span></p>
+        <p class="footnote">Also in the project: the WithNav personal assistant, a separate program for Linux, still young. <a href="/docs/assistant/">Read its guide in English or French</a>.</p>
       </div>
     </section>
 

@@ -23,9 +23,8 @@ order" states for the code, which is the single authoritative statement):
    reads your rules runs, one that deletes them asks.
 4. **Loop check**: from the third identical call in a row, the call asks, unless a rule about loops
    allows or denies it.
-5. **Reads inside the project** (`read`, `grep`, `glob`) run without asking — today, before your
-   rules are read for them; a decision of 2026-11-10 will make your written rules apply to these
-   reads too. So do **writes to a temporary folder**: a `write` or `edit` whose file is in the
+5. **Reads inside the project** (`read`, `grep`, `glob`) run without asking. Your rules are not
+   read for them, so a written rule does not apply to these reads. So do **writes to a temporary folder**: a `write` or `edit` whose file is in the
    system temp directory (such as `/tmp`) or a scratch folder, unless a rule of yours asks about it.
    A `bash` command that writes there is still judged by the permission flow: anything inside
    WithNav's scratch folders (`/tmp/withnav`, `$XDG_RUNTIME_DIR/withnav`, or your
@@ -289,6 +288,13 @@ still apply) and **yolo** (nothing is checked).
 
 An agent's limits are rules with `agent` scope that you add, for example `plan` with `write` /
 `*.md` / `allow` and `write` / `*` / `ask`. WithNav seeds none.
+
+## Git worktrees
+
+The other git worktrees of your project's repository (`git worktree list`) count as part of the
+project. An agent working on a branch in `../myrepo-wt/fix` reads, searches and writes there under
+the same rules as in your project folder. A worktree created during the conversation works too. A
+worktree of another repository, a plain folder, or a link that leads out of a worktree still asks.
 
 ## Scratch folders
 

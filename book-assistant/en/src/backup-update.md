@@ -1,0 +1,99 @@
+# Back up, restore, update
+
+## Back up
+
+The assistant backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegarde »** (backup).
+
+**« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time.
+
+**These copies are on the same disk as the assistant.** Copy them elsewhere yourself, for example:
+
+```sh
+cp -a ~/assistant-home/backups /media/external-disk/
+```
+
+Keep two things in mind:
+
+- A backup contains your provider keys **in plain text**. Protect it like a password.
+- It does not contain the vault key, `~/.config/withnav-assistant/vault.key`. Keep this file separately. Without it, your secrets cannot be read.
+
+## Restore on the same machine
+
+1. Stop the assistant and set the current folder aside:
+
+   ```sh
+   systemctl --user stop withnav-assistant
+   mv ~/assistant-home ~/assistant-before
+   ls ~/assistant-before/backups
+   ```
+
+2. Restore the copy you chose. Replace `NAME` with a name from the list:
+
+   ```sh
+   ~/assistant-before/bin/current/assistant restore ~/assistant-before/backups/NAME --home ~/assistant-home
+   ```
+
+3. Put the program back:
+
+   ```sh
+   mv ~/assistant-before/bin ~/assistant-home/bin
+   ```
+
+4. Disconnect all browsers:
+
+   ```sh
+   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
+   ```
+
+   **Do not skip this step.** The backup also contains the list of browsers. A device disconnected since then would be accepted again.
+
+5. Start, then pair your browser:
+
+   ```sh
+   systemctl --user start withnav-assistant
+   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
+   ```
+
+6. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back.
+
+The assistant does not redo what it had started. It stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in **« Travail »** (work) lists them.
+
+An HTTP source, or a workflow that reads a mailbox, may handle a second time what arrived after the backup. Pause it if that matters.
+
+Keep `~/assistant-before` until everything works. Never run both folders at the same time.
+
+## Restore on a new machine
+
+1. Download and check the archive, steps 1 and 2 of the [installation](install.md).
+2. Unpack it into a temporary folder and restore. Replace `BACKUP_PATH` with the folder of the backup:
+
+   ```sh
+   mkdir ~/assistant-restore
+   tar -xzf ~/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
+   ~/assistant-restore/assistant restore BACKUP_PATH --home ~/assistant-home
+   ```
+
+3. Resume the installation at step 3, without the first command, which creates `~/assistant-home`.
+4. At step 6, instead of creating a vault, put back your copy of the key:
+
+   ```sh
+   install -m 600 KEY_PATH ~/.config/withnav-assistant/vault.key
+   ```
+
+5. Before step 7, which starts the assistant, disconnect the old browsers:
+
+   ```sh
+   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
+   ```
+
+## Update
+
+1. Open **« Administration »**, then **« Mises à jour »** (updates).
+2. Read what is new.
+3. Click the **« Installer »** (install) button followed by the version number.
+
+The assistant checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
+
+The page looks for a new version once a day and never installs anything without you. Updates are offered only if the assistant runs as a [service](install.md#4-prepare-the-service).
+
+Next: [known limits](known-limits.md).

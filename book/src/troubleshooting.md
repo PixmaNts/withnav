@@ -64,6 +64,15 @@ you gave with `--models`, the workspace, then `~/.config/withnav/`. Create one; 
 [Quick start](quick-start.md). A catalogue key that does not equal `<provider>/<model>`, a gateway
 that is not declared, or a duplicate key is rejected.
 
+### `server build mismatch ... run \`nav serve stop\``
+
+All clients share one server. A client refuses to join a server of another WithNav version, or one
+started with another configuration folder or `models.json`. The message names what differs:
+`server protocol mismatch`, `server build mismatch`, `server config dir mismatch` or
+`server models path mismatch`. Close the editors and terminals that use WithNav (an open editor
+starts the server again), run `nav serve stop`, then start your client. `nav serve status` shows the
+running server's version. If a turn is still running, `stop` waits for it; `--force` stops it too.
+
 ### `default_agent '<name>' is unknown` or `has no usable model`
 
 A bad `default_agent`, or a default agent with no usable chat model, stops server and
@@ -147,14 +156,14 @@ kept.
 
 ## Older installs
 
-WithNav was called Navai before 0.7. The old names still work in 0.7 and print a warning. Removal
-is planned for 0.8; see
+WithNav was called Navai before 0.7. Most old names are still read, with a warning or a hint. The
+`navai` command and the `~/.config/navai` folder are not. See
 [ADR 0014](https://github.com/PixmaNts/withnav/blob/develop/docs/adr/0014-rebrand-withnav.md).
 Switch to the new names:
 
 | Old | New |
 |---|---|
-| `navai` command | `nav` |
+| `navai` command (no longer shipped) | `nav` |
 | `.navai/`, `.navigator/` in a project | `.withnav/`. When `.withnav/` is missing, the old folders are read, with a hint. |
 | `NAVAI_*` environment variables | The same name with `WITHNAV_`. The old one is read when the new one is unset. |
 | `navai.*` VS Code settings | `withnav.*`. An old value is honoured when the new key is unset, with a notice. |

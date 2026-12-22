@@ -198,6 +198,8 @@ report with `--json`.
 
 | Variable | Meaning |
 | --- | --- |
+| `WITHNAV_CONFIG_DIR` | Use this folder instead of `~/.config/withnav` (`config.json`, `models.json`, `auth.json`). |
+| `WITHNAV_DATA_DIR` | Use this folder instead of `~/.local/share/withnav` (conversation database, server files, logs). |
 | `WITHNAV_SERVER_TOKEN` | Bearer token for `nav tui --url` (not needed for the shared server). |
 | `WITHNAV_MAX_STEPS` | Cap on the steps of one turn. Unset: no cap for the main agent (a watchdog supervises it) and 50 for subagents. A value that is not a non-negative integer logs a warning and caps the turn at 500 steps (50 for subagents). |
 | API key variables | The names you give in `api_key_env` in `models.json`, for example `OPENAI_API_KEY`. |

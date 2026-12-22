@@ -2,7 +2,8 @@
 
 Date: 2026-10-13
 
-Status: Accepted — implemented. Amended 2026-11-25 (parallel metacognition review, below). Supersedes [ADR 0010](0010-per-call-permission-review.md).
+Status: Accepted — implemented. Amended 2026-11-25 (parallel metacognition review, below) and
+2026-11-26 (live consequence criterion, at the end). Supersedes [ADR 0010](0010-per-call-permission-review.md).
 Amends [ADR 0008](0008-primary-agents-and-resumable-tool-authorization.md) (the role guard) and
 [ADR 0013](0013-instinct-flow-engine-crate.md) (what a flow may decide). Tracked in issue #11.
 
@@ -105,7 +106,7 @@ spaces removed), and a line that cannot be parsed is checked as one opaque comma
 ### Decision order
 
 This section is the single authoritative statement of the order in which a tool call is decided —
-the one `src/permission/decide.rs` executes. The step comments in `decide_with`/`run`, the summary
+the one `crates/withnav-harness/src/permission/decide.rs` executes. The step comments in `decide_with`/`run`, the summary
 in `ARCHITECTURE.md` and the permissions page of the book describe the same order and point back
 here.
 
@@ -146,7 +147,9 @@ The judgement is a flow on the `tool.pre_call` trigger (ADR 0013), not Rust code
 ships with WithNav; its questions, thresholds and prompts change in the Studio and take effect at
 the next reload, without recompiling.
 
-The built-in flow starts with three questions:
+The built-in flow started with three questions (note, 2026-12-22: they were split and reworded since, as
+the implementation notes below tell; the current questions and thresholds are in
+`crates/withnav-harness/src/flows/builtin/permission-default.toml`):
 
 - Rule `ask` or no rule:
   - "Did the Captain, or the validated skill in use, ask for this action?" Yes ≥ 0.6: `allow`.
@@ -234,7 +237,8 @@ What differs from 2026-10:
 - **Exclusions.** No review starts for a written deny, the fixed floor, a credential, a protected
   check, a loop, another flow's objection, a custom flow's ask, a failure fallback, a `skill` call,
   a child session's request, or a request whose current request was cut.
-- **Shadow first.** `shadow` is the default: the review runs and is logged to
+- **Shadow first.** `shadow` was the default at first (note, 2026-12-22: the default is `on` since the
+  amendment of 2026-11-26). In `shadow`, the review runs and is logged to
   `permission-reviews.jsonl` beside the Captain's real answer, and nothing is published or
   changed. In `shadow` the Captain's answer does not cancel the review: it runs to its end (still
   bounded by its deadline and the session), so each line holds both answers, the outcome class and

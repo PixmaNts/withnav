@@ -3,7 +3,7 @@
 Date: 2026-12-15
 
 Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§2, 3, 7. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
+§§2, 3. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
 supervisor, which this decision wires). Implemented on `feat/transform-card` across
 `assistant-core`, `assistant-engine`, `assistant` and `assistant-n1-worker`.
 
@@ -75,3 +75,9 @@ without a fallback that would run arbitrary workflow text in-process.
   `RLIMIT_AS`, and float formatting stability across Monty versions are the worker's open limits.
 - `assistant-n1-worker` remains the worker and supervisor; it is no longer "a bench": the host
   reaches it at run time through `TransformRunner`.
+
+## Notes
+
+2026-12-22. The fields of `result` may now be lists and objects too, nested three levels deep at most, and not
+primitive values only. HTTP sources run their program in the same worker
+([0032](0032-http-input-sources.md)). System isolation of the worker is still not built.

@@ -1,5 +1,5 @@
 // How each node type and action looks: tag, icon, colour role, plain-language description.
-// Colours are theme tokens (docs/design/README.md), never raw values.
+// Colours are theme tokens (theme/theme.css), never raw values.
 
 import { BellRinging, ChartBar, ChatText, CheckCircle, Compass, Function as FunctionIcon, Gauge, GitFork, Hand, Lightning, Note, Prohibit } from "@phosphor-icons/react";
 import type { ReactNode } from "react";

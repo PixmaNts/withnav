@@ -272,7 +272,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
 }
 
 
-/** In the tab subtitle, the model's own id (like the design: `claude-opus-5-5`). */
+/** In the tab subtitle, the model's own id (for example `claude-opus-5-5`). */
 function tabModelName(name: string, models: ModelEntry[]): string {
   const m = models.find((x) => x.name === name);
   return m ? shortName(m) : name.split("/").pop() ?? name;

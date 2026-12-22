@@ -1,3 +1,4 @@
+import { ownerZone, dayOf } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
@@ -30,6 +31,7 @@ import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
+import { CHAT_WORDS_FR } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -132,6 +134,7 @@ function labelsFor(persona: string): ChatLabels {
     untitled: "Conversation sans titre",
     deleteConversation: "Supprimer la conversation",
     attachments: ATTACHMENTS_FR,
+    words: CHAT_WORDS_FR,
   }
 }
 
@@ -265,7 +268,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   }, [linked, delegations, work, reread])
 
   const offered = chat.variantsOf(chat.selection.model)
-  const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "")
+  const variantLabel = chat.selection.variant ?? (offered.length ? CHAT_WORDS_FR.picker.off : "")
   const modelLabel = chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "modèle par défaut"
   const connection = chat.stream.status === "reconnecting" ? "Reconnexion…" : chat.stream.status === "error" ? chat.stream.error ?? "Déconnecté" : null
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
@@ -442,9 +445,9 @@ const timeFr = (iso: string | undefined) => {
   if (!iso) return ""
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
-  return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" })
+  return dayOf(d) === dayOf(new Date())
+    ? d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short" })
 }
 
 function Caption({ children }: { children: ReactNode }) {

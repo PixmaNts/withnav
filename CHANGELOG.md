@@ -6,6 +6,17 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- Assistant, Conversation: the chat is French throughout: send and stop, the model picker, the slash
+  commands, attachments, tool rows, permission and question cards and the skill list. nav keeps its
+  English words.
+- Assistant, Administration › Réglages: « Sur cette page » leads to each part, each with its own
+  address (`#administration/reglages/telegram`). Parts go from everyday to rare, and the Telegram
+  set-up steps are folded once the channel is configured.
+- Assistant: a change that waits for a restart says so in one sentence, with how to restart. « Un
+  persona » is masculine everywhere, and dates follow your time zone on every screen.
+
 ### Added
 
 - Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as

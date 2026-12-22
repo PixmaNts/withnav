@@ -19,6 +19,6 @@ export { sessionTitle, type ClientCommand } from "./lib/compose";
 export { useSessionsQuery, useSkillsQuery, useSummaryQuery } from "./session/chatQueries";
 export { SessionClientContext, useSessionClient, type CreateRequest, type PermissionBinding, type PermissionDecision, type SessionClient } from "./session/client";
 export { emptyView, reduce, waitingSecret, type AskAnswer, type SessionView } from "./session/reducer";
-export { ChatLabelsContext, NAV_LABELS, type AttachmentLabels, type ChatLabels } from "./session/labels";
+export { ChatLabelsContext, NAV_LABELS, NAV_WORDS, type AttachmentLabels, type ChatLabels, type ChatWords } from "./session/labels";
 export { isRasterImage } from "./session/uploads";
 export { useSessionChat, type Draft, type SessionChat, type Selection } from "./session/useSessionChat";

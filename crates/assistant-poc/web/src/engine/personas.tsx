@@ -1,3 +1,5 @@
+import { ownerZone } from "./owner-zone"
+import { RestartNote } from "./restart"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -400,7 +402,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
           <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>En attente d’un redémarrage de l’assistant</AlertTitle>
-            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. L’assistant en service applique encore la version d’avant jusqu’à son prochain démarrage.</AlertDescription></Alert>
+            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. L’assistant en service applique encore la version d’avant. <RestartNote /></AlertDescription></Alert>
         )}
       </div>
 
@@ -532,7 +534,7 @@ function restartLine(n: Extract<Notice, { kind: "saved" }>) {
   return `Au prochain démarrage de l’assistant : ${fieldsFr(fields)}.${mcp}`
 }
 
-const time = (d: Date) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+const time = (d: Date) => d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
 const basename = (p: string) => p.split("/").pop() ?? p
 
 function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: string; onReread: () => void }) {

@@ -37,7 +37,7 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
     return "L’annulation n’est plus possible : le délai de dix minutes est passé ou le service a redémarré. Réattribuez les usages à la main dans Rôles."
   }
   if (error.status === 409 && error.code === "replacement_changed") {
-    return "Annulation impossible : un rôle ou une persona touché a été modifié depuis le remplacement. Rien n’a été restauré ; corrigez-les à la main."
+    return "Annulation impossible : un rôle ou un persona touché a été modifié depuis le remplacement. Rien n’a été restauré ; corrigez-les à la main."
   }
   if (error.status === 409 && error.code === "settings_changed") {
     return ["Les réglages ont changé ailleurs.", nothing, "L’écran les a relus : vérifiez, puis recommencez."].filter(Boolean).join(" ")
@@ -52,7 +52,7 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
     : has("same_model")
       ? "Choisissez un autre modèle : on ne remplace pas un modèle par lui-même."
       : has("persona_refused")
-        ? `Une persona refuse ce modèle${has("persona_refused")?.message ? ` : ${has("persona_refused")?.message}` : ""}.`
+        ? `Un persona refuse ce modèle${has("persona_refused")?.message ? ` : ${has("persona_refused")?.message}` : ""}.`
         : has("disabled_model")
           ? "Ce modèle est désactivé : activez-le d’abord."
           : has("unknown_model")

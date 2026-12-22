@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { RESTART, useRestartHow } from "../restart"
 import { ArrowClockwiseIcon, PlugsIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -72,6 +73,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
   const [edit, setEdit] = useState<Editing>()
   const [error, setError] = useState<{ text: string; reload: boolean; secrets?: boolean }>()
   const [busy, setBusy] = useState(false)
+  const restartHow = useRestartHow()
   const [reload, setReload] = useState(0)
   const [confirmation, setConfirmation] = useState<Confirmation>()
 
@@ -146,7 +148,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
       setEdit(undefined)
       notify(next.servers.some((server) => server.unresolved)
         ? { tone: "warn", text: "Enregistré. Ne redémarrez pas encore l’assistant : une référence de secret reste à corriger." }
-        : { tone: "ok", text: "Enregistré. Redémarrez l’assistant pour l’appliquer aux personas." })
+        : { tone: "ok", text: `Enregistré. ${RESTART} ${restartHow}` })
     } catch (reason) {
       if (!(reason instanceof McpError)) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
       else if (reason.status === 401) onSignedOut()

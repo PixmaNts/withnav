@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
 import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlayIcon, PlusIcon, QuotesIcon, StopIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -105,7 +106,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           {viewButton("board", "Tableau", <KanbanIcon aria-hidden className="size-4" />)}
           {viewButton("list", "Liste", <ListBulletsIcon aria-hidden className="size-4" />)}
         </div>
-        <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</time></span>
+        <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</time></span>
         <button type="button" data-action="work-timers" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
           className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
           <AlarmIcon aria-hidden className="size-4" />Rappels et missions

@@ -299,7 +299,7 @@ describe("Remplacer par…", () => {
   it.each([
     ["wrong_api", 422, "n’est pas du même type"],
     ["same_model", 422, "Choisissez un autre modèle"],
-    ["persona_refused", 422, "Une persona refuse ce modèle : comptable: invalid"],
+    ["persona_refused", 422, "Un persona refuse ce modèle : comptable: invalid"],
     ["disabled_model", 422, "désactivé"],
   ])("maps %s to a French message in the dialog and writes nothing", async (code, status, text) => {
     await preview({ replace: { status, problem: true, body: { code: "invalid", errors: [{ code, path: "/personas", message: "comptable: invalid" }] } } })

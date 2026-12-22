@@ -9,7 +9,7 @@ import { useCallback, useMemo, useState } from "react";
 import { HttpError, permissionAnswerError } from "../api/errors";
 import { keys } from "../api/keys";
 import type { AgentEntry, ContentBlock, Envelope, ModelEntry } from "../api/types";
-import { useChatLabels } from "./labels";
+import { useChatLabels, useChatWords } from "./labels";
 import { useAgentsQuery, useContextQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
 import type { PermissionDecision, SessionClient } from "./client";
 import type { AskAnswer } from "./reducer";
@@ -44,6 +44,7 @@ export function useSessionChat(
   onCreated: (id: string) => void,
   options: { onEnvelope?: (envelope: Envelope) => void } = {},
 ) {
+  const words = useChatWords();
   const qc = useQueryClient();
   const scope = client.scope;
   const summary = useSummaryQuery(client, sessionId);
@@ -143,7 +144,7 @@ export function useSessionChat(
         const { upload, attachFile } = client;
         const documents = attachFile ? files.filter((f) => !isRasterImage(f)) : [];
         const pictures = files.filter((f) => !documents.includes(f));
-        if (pictures.length && !upload) throw new Error("Images cannot be sent in this conversation.");
+        if (pictures.length && !upload) throw new Error(words.composer.imagesRefused);
         let id = sessionId;
         if (!id) {
           const created = await client.create({
@@ -166,7 +167,7 @@ export function useSessionChat(
       setBusy(false);
       return ok === true;
     },
-    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, qc],
+    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, qc, words],
   );
 
   const stop = useCallback(async () => {
@@ -252,10 +253,10 @@ export function useSessionChat(
 
   const answerQuestion = useCallback(
     async (answer: AskAnswer) => {
-      if (!sessionId || readOnly) throw new Error("This conversation is read-only.");
+      if (!sessionId || readOnly) throw new Error(words.composer.readOnly);
       await client.answerQuestion(sessionId, answer);
     },
-    [sessionId, readOnly, client],
+    [sessionId, readOnly, client, words],
   );
 
   return {

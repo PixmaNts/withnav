@@ -20,11 +20,11 @@ const named = (names: string[]) => names.map((name) => `« ${name} »`).join(", 
 
 /** Who a rule reaches: the heading it is listed under. */
 const reached = (rule: RuleGrant) =>
-  rule.scope === "everyone" ? "Toutes les personas" : rule.personas.join(", ") || "Aucune persona servie"
+  rule.scope === "everyone" ? "Tous les personas" : rule.personas.join(", ") || "Aucun persona servi"
 
 function ruleScope(rule: RuleGrant): string {
-  const who = rule.personas.join(", ") || "aucune persona servie"
-  if (rule.scope === "everyone") return "toutes les personas"
+  const who = rule.personas.join(", ") || "aucun persona servi"
+  if (rule.scope === "everyone") return "tous les personas"
   if (rule.scope === "persona_folder") return `${who}, dans son dossier ${rule.folder ?? ""}`
   if (rule.scope === "folder") return `toute persona travaillant dans ${rule.folder ?? "ce dossier"} (${who})`
   return who
@@ -69,7 +69,7 @@ function ruleConsequence(rule: RuleGrant, rules: RuleGrant[]): ReactNode {
   return (
     <>
       {(rule.scope === "everyone" || rule.personas.length > 1) && (
-        <p className="m-0">Cette règle est partagée : elle est retirée pour toutes les personas qu’elle atteint : {rule.personas.join(", ") || "aucune servie"}.</p>
+        <p className="m-0">Cette règle est partagée : elle est retirée pour tous les personas qu’elle atteint : {rule.personas.join(", ") || "aucun servi"}.</p>
       )}
       {covering.length > 0 && (
         <p className="m-0">
@@ -214,7 +214,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
             </Callout>
           )}
           <h2 className="m-0 font-heading text-lead font-semibold">Par persona</h2>
-          {personas.length === 0 && <p className="m-0 text-muted-foreground">Aucun droit accordé à une persona.</p>}
+          {personas.length === 0 && <p className="m-0 text-muted-foreground">Aucun droit accordé à un persona.</p>}
           {personas.map((persona) => (
             <Group key={persona} title={persona}>
               <ul className="m-0 flex list-none flex-col divide-y p-0">
@@ -265,7 +265,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
           )}
           <Hint>
             Les réponses « Une fois » ne laissent aucun droit. Les règles qui refusent ou qui demandent ne sont pas listées : les retirer élargirait les droits.
-            Les outils de la définition d’une persona se modifient sur sa page.
+            Les outils de la définition d’un persona se modifient sur sa page.
           </Hint>
         </>
       )}

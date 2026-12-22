@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
@@ -17,7 +18,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
 const dateFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /** What a refused or unclear proposal of a return means to the owner; nothing is ever sent again on its own. */

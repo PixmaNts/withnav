@@ -147,7 +147,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
         <Row key={role} data-layer-absent={role} what={what} sub={sub}
           pick={<p className="m-0 self-center text-meta text-muted-foreground">Non configurée : le rôle par défaut s’applique.</p>}
           note={<>
-            <Button size="sm" variant="outline" disabled={!options.length}
+            <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full shrink whitespace-normal" disabled={!options.length}
               onClick={() => replaceLayers([...layers, { role, model: options[0] }])}>
               <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
             </Button>

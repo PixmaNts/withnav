@@ -1162,7 +1162,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
   const expectedAdded = [...mcpAdded, ...executeAdded].sort()
   const expectedRemoved = [...mcpRemoved, ...executeRemoved].sort()
   if (!sameList(delta.added, expectedAdded) || !sameList(delta.removed, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisées de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
+    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisés de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
   }
   if (!mcpAdded.length && !mcpRemoved.length) return { kind: "none" }
   // The binding hashes the request: it must ask for exactly what the card shows.
@@ -1199,7 +1199,7 @@ export function callableCheck(c: EngineCard): CallableCheck {
   const actualAdded = delta.added.filter(isExecuteRight).sort()
   const actualRemoved = delta.removed.filter(isExecuteRight).sort()
   if (!sameList(actualAdded, expectedAdded) || !sameList(actualRemoved, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits d’exécution (ajout ${actualAdded.join(", ") || "aucun"}, retrait ${actualRemoved.join(", ") || "aucun"}) ne correspondent pas aux personas autorisées (${after.join(", ") || "aucune"}${base ? ` ; version précédente ${before.join(", ") || "aucune"}` : ""})` }
+    return { kind: "mismatch", why: `les droits d’exécution (ajout ${actualAdded.join(", ") || "aucun"}, retrait ${actualRemoved.join(", ") || "aucun"}) ne correspondent pas aux personas autorisés (${after.join(", ") || "aucun"}${base ? ` ; version précédente ${before.join(", ") || "aucun"}` : ""})` }
   }
   const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
   if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {

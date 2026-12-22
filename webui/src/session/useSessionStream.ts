@@ -3,6 +3,7 @@ import { followSession, type StreamSignal } from "../api/sse";
 import type { Envelope } from "../api/types";
 import { SessionClientContext, type SessionClient } from "./client";
 import { emptyView, reduceAll, type SessionView } from "./reducer";
+import { useChatWords } from "./labels";
 
 export type StreamStatus = "idle" | "connecting" | "live" | "reconnecting" | "ended" | "error";
 
@@ -29,6 +30,9 @@ export function useSessionStream(
   const client = options.client ?? provided;
   // Read when a connection opens, not a dependency of it: a product that builds a new client
   // object on a render (nav's, per workspace) must not reopen the stream and replay its events.
+  const words = useChatWords();
+  const wordsRef = useRef(words);
+  wordsRef.current = words;
   const clientRef = useRef(client);
   clientRef.current = client;
   const [view, setView] = useState<SessionView>(emptyView);
@@ -44,7 +48,7 @@ export function useSessionStream(
   const sessionRef = useRef(sessionId);
   const snapshot = useRef(options);
   snapshot.current = options;
-  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1, bypassNotices: clientRef.current?.bypass ?? true }), []);
+  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1, bypassNotices: clientRef.current?.bypass ?? true, words: wordsRef.current.transcript }), []);
   useEffect(() => {
     setView((current) => (options.bypassSeq ?? -1) >= current.bypassSeq ? { ...current, bypass: options.bypass === true, bypassSeq: options.bypassSeq ?? -1 } : current);
   }, [options.bypass, options.bypassSeq]);

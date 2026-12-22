@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { nameOf } from "./persona-names"
 import { useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
@@ -22,7 +23,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
 const dateTimeFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /** What a refused answer means to the owner, by the problem's code. */
@@ -800,7 +801,7 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
         ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : callableContract(card.change.definition) !== undefined
-        ? `${name} est activé : contrat d’outil enregistré, les personas autorisées le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
+        ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }
     return answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false } : { text: `${name} : ${cardStateFr(answered)}.`, bad: false }

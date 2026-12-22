@@ -7,7 +7,7 @@ Un workflow peut s’arrêter pour vous demander un choix. La carte « Étape �
 1. Lisez les données affichées.
 2. Cliquez sur la réponse voulue, ou sur « Refuser ».
 
-L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes.
+L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes, sauf pour une question que le workflow a marquée comme urgente.
 
 ## Choisir la bonne commande
 
@@ -47,7 +47,7 @@ Le retirer puis le remettre en service ne suffit pas.
 
 ## Limiter le nombre d’exécutions
 
-Demandez-le au Coordinateur, par exemple : `limite ce workflow à 5 exécutions par jour`. La carte affiche la limite. Une fois atteinte, les départs suivants sont ignorés jusqu’à minuit. Elle ne s’applique pas aux workflows lancés par une source HTTP.
+Demandez-le au Coordinateur, par exemple : `limite ce workflow à 5 exécutions par jour`. La carte affiche la limite. Une fois atteinte, les départs suivants sont ignorés jusqu’à minuit.
 
 ## Effacement du détail
 

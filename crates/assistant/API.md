@@ -429,9 +429,9 @@ task a later event answers:
 ```
 
 `limits.runs_per_day` (optional, 1 to 1000, else `runs_per_day_bounds`) caps, per day in the owner's time
-zone, the runs started by a schedule, a note, a task closure, the webhook or a call; at the cap a note or
-a call is refused with `runs_per_day_reached`, cron and one-off occurrences are skipped, a task closure is
-missed, a webhook is refused as unavailable.
+zone, the runs a workflow may start; at the cap a note or a call is refused with `runs_per_day_reached`,
+cron and one-off occurrences are skipped, a task closure or an HTTP source's event is missed by that
+workflow, a webhook is refused as unavailable.
 
 A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
 `arguments` (named N0 expressions projected as the worker's `source`), `result` (fields later steps

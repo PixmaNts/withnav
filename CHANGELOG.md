@@ -14,6 +14,35 @@ requests land in `develop`.
   link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
   visit beside your HTTPS proxy gets the link only; the proxy must forward `Host`. Appareils says which
   browsers signed in with it, and health says only whether it is on (`password_sign_in`).
+### Fixed
+
+- A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
+  does: a `deny` rule stops it before it reaches the MCP server, an `allow` rule, bypass or yolo lets
+  it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
+  with the server, the tool and its arguments: once, for this tool while the app stays open, or
+  reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
+  marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
+  resume it. An app opened from a web address is offered once or reject only.
+- Browser client: an MCP App given as HTML can no longer leave its own document or embed a page from
+  another address, so no other page can call tools in its place. A link in it shows a blocked frame;
+  **Reload** brings the app back, and `ui/open-link` still opens your browser.
+- `POST /v1/mcp/{server}/call` requires `session_id` and accepts `approval` (`once`, `while_open`,
+  `refused`); it answers 409 `mcp_approval_required` when you must be asked.
+- Assistant, workflows: a command run by an approved `agent` step holding `bash` is no longer given
+  the assistant's environment, where its access token, provider keys and Telegram token can be. It gets
+  what a command of a conversation gets: the path, home, temporary folder, locale and `XDG_*`. **A step whose
+  command read another variable of the service no longer finds it.** `bash` is still not a sandbox: a
+  command can read every file your account can read.
+- The search program behind `grep` (`rg`) is no longer given the environment of nav or of the assistant.
+- Assistant, workflows: a run started by an HTTP source goes on as soon as you answer its question
+  or the workflow it called ends, and after a restart. Until now it waited for the source to bring
+  something again, and for ever once the source was stopped or failing. A run started by a schedule,
+  a webhook or a finished task also resumes at once, from the page and from Telegram, instead of up
+  to a minute later. **Runs of an HTTP source left waiting that way go on at the first start after
+  the upgrade**; cancel beforehand those you no longer want.
+- Assistant, workflows: the daily limit (`limits.runs_per_day`) now applies to a workflow started by
+  an HTTP source. At its limit it misses the event, which is not replayed after midnight, and
+  Telegram, when notifications are on, says so once a day as for the other triggers. The source's other workflows still run.
 
 ## [0.11.0] - 2026-12-22
 

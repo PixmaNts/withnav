@@ -325,3 +325,122 @@ impl Service {
         Ok(message.text)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::agent::host::{BoundedCallObserver, CallRecord};
+    use crate::session::config::SessionConfig;
+    use crate::tools::ToolStatus;
+
+    #[derive(Default)]
+    struct Settled(Mutex<Vec<ToolStatus>>);
+
+    impl BoundedCallObserver for Settled {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+            Box::pin(std::future::ready(true))
+        }
+        fn settled<'a>(&'a self, _: &'a str, _: &'a str, status: ToolStatus) -> CallRecord<'a> {
+            self.0.lock().unwrap().push(status);
+            Box::pin(std::future::ready(true))
+        }
+    }
+
+    fn reply(delta: serde_json::Value, finish: &str) -> ResponseTemplate {
+        let chunk = serde_json::json!({
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+        });
+        ResponseTemplate::new(200).set_body_raw(
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            "text/event-stream",
+        )
+    }
+
+    // Given a host that hands a bounded turn no `bash` of its own, as nav's composition does
+    // When the turn runs a command reading CARGO_MANIFEST_DIR, which the test process holds
+    // Then the command sees it: the harness's own `bash` keeps the host's environment
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg(unix)]
+    async fn a_bounded_turn_keeps_the_hosts_environment_unless_the_host_brings_its_bash() {
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
+                    return reply(serde_json::json!({"content": "done"}), "stop");
+                }
+                let arguments =
+                    serde_json::json!({"command": "echo \"seen:${CARGO_MANIFEST_DIR:-absent}\""});
+                reply(
+                    serde_json::json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                        "function": {"name": "bash", "arguments": arguments.to_string()}}]}),
+                    "tool_calls",
+                )
+            })
+            .mount(&provider)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("cfg")).unwrap();
+        crate::provider::auth::set_key(&dir.join("cfg"), "mock", "test-key").unwrap();
+        let models = serde_json::json!({
+            "providers": {"mock": {"base_url": provider.uri(), "api_key_env": "K", "headers": {},
+                "connect_timeout_ms": 2000, "request_timeout_ms": 20000}},
+            "models": {"mock/m": {"provider": "mock", "model": "m", "supports_tools": true,
+                "reasoning_history": "preserve", "context_window": 128000}}
+        });
+        std::fs::write(dir.join("models.json"), models.to_string()).unwrap();
+        std::fs::write(
+            dir.join("cfg/config.json"),
+            r#"{"agents":{"build":{"model":"mock/m"},"plan":{"model":"mock/m"}}}"#,
+        )
+        .unwrap();
+        let service = Service::new(
+            SessionConfig {
+                models_path: Some(dir.join("models.json")),
+                config_dir: dir.join("cfg"),
+                history_db: dir.join("history.db"),
+                data_dir: dir.join("data"),
+                rules_roots: Default::default(),
+            },
+            Arc::new(crate::provider::openai::ClientCache::new()),
+        )
+        .unwrap();
+        let settled = Settled::default();
+        let native = ["bash".to_owned()];
+        let answer = service
+            .bounded_turn(
+                BoundedTurn {
+                    turn: OneShotTurn {
+                        workspace: dir,
+                        agent: "build",
+                        model: None,
+                        host: HostComposition::withnav(),
+                        goal: "Run it.",
+                        data: "{}",
+                        max_output_tokens: 50,
+                        max_answer_bytes: 100,
+                        deadline: Duration::from_secs(20),
+                    },
+                    native_tools: &native,
+                    host_tools: Vec::new(),
+                    max_turns: 3,
+                    observer: &settled,
+                },
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(answer, Ok("done".into()));
+        assert_eq!(*settled.0.lock().unwrap(), [ToolStatus::Ok]);
+        let requests = provider.received_requests().await.unwrap();
+        let last = String::from_utf8_lossy(&requests.last().unwrap().body).into_owned();
+        assert!(
+            last.contains(&format!("seen:{}", env!("CARGO_MANIFEST_DIR"))),
+            "{last}"
+        );
+    }
+}

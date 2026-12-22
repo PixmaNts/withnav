@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - Bosco, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS

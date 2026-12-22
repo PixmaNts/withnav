@@ -449,6 +449,27 @@ tasks and starts this hour; a running task says who started it (`started_by`) an
 assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
 one model turn the owner does not watch, which may incur charges.
 
+The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
+from an empty template or a copy of another one (never a right only the Coordinator may hold) and
+is served from the next start. The displayed name (`name:` in the definition) can change; the id
+never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
+it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
+Telegram; a running turn ends normally. A workflow run already queued or claimed when the pause
+begins goes on until its next model or tool step, where it fails.
+
+Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
+active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
+its open tasks become the owner's. Its data is erased at the next start, before any persona is
+served, because its conversation database stays open until the process ends: conversations,
+remembered facts (removed ones included), its « Toujours » rules, `<persona_roots>/<id>` and the
+definition file last. A folder the owner chose is never erased: any other `root`, a
+`persona_roots` moved in `assistant.json`, a symbolic link, a folder shared with another persona,
+in a Git checkout or with another disk mounted in it; links inside the folder are removed without
+being followed. `config/personas/<id>.deleted` records a deletion: one cut short is finished,
+withdrawn or reported at the next start, and for a built-in persona the file stays so it does not
+come back until restored from the page. Earlier backups and technical logs keep what they hold.
+See `docs/adr/0036-persona-lifecycle.md`.
+
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
 tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
 goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does

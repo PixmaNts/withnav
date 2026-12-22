@@ -427,7 +427,8 @@ pub(crate) fn invalid_server(server: &str) -> Option<String> {
 /// agent file, read by the harness's own parser ([`AgentDefinition::from_file_text`]): its
 /// header's `description`, `model`, `mode` (primary only), `access` and `tools` map mean what
 /// they mean for a nav agent, `tools` granting the names set to `true`; its body is the
-/// persona's contract. Three header keys are the persona's own: `groups`, the native tool
+/// persona's contract. Other header keys are the persona's own: `name`, how the owner sees the
+/// persona called (its id when absent; the id never changes); `groups`, the native tool
 /// groups granted whole ([`ToolGroup`]); `mcp`, a list of `{server, tool}` pairs granting
 /// those exact tools; `mcp_servers`, servers granted whole: every tool the server offers,
 /// including tools it adds later; and `root`, the absolute folder it works in
@@ -436,6 +437,8 @@ pub(crate) fn invalid_server(server: &str) -> Option<String> {
 pub struct Definition {
     /// The persona's agent, as its file defines it, with the decision protocol as its prompt.
     pub agent: AgentDefinition,
+    /// The name the owner reads instead of the id, from `name`; nothing but display uses it.
+    pub name: Option<String>,
     /// The file's body: the first system message of the persona's sessions.
     pub contract: String,
     /// The native tools the file grants, in name order.
@@ -519,7 +522,9 @@ impl Roster {
 
     /// Reads `<personas_dir>/<id>.md` for every built-in persona, first writing the built-in
     /// definition of any that is absent (never over an existing file), then every other `.md`
-    /// file there as a persona the owner added ([`Persona::custom`]). A `.md` file whose name
+    /// file there as a persona the owner added ([`Persona::custom`]). A persona the owner deleted
+    /// ([`deletion_marker`]) is neither written nor read, whatever is left of it: a deletion cut
+    /// short never serves half a persona. A `.md` file whose name
     /// cannot name a persona refuses the start, as does a leftover `.json` definition and more
     /// than [`MAX_PERSONAS`] personas: none would be mistaken for a working definition.
     pub fn load(personas_dir: &Path) -> Result<Self, DefinitionError> {
@@ -529,6 +534,9 @@ impl Roster {
         crate::dirs::create_private(personas_dir)
             .map_err(|e| DefinitionError::new(personas_dir, None, e.to_string()))?;
         for (persona, text) in BUILTIN {
+            if is_deleted(personas_dir, &persona) {
+                continue;
+            }
             let file = definition_file(personas_dir, persona);
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
@@ -573,7 +581,9 @@ impl Roster {
                 .map_err(|why| {
                     DefinitionError::new(&path, None, format!("not a persona definition: {why}"))
                 })?;
-                added.push(persona);
+                if !is_deleted(personas_dir, &persona) {
+                    added.push(persona);
+                }
             }
         }
         if CONVERSATIONAL.len() + added.len() > MAX_PERSONAS {
@@ -584,7 +594,10 @@ impl Roster {
             ));
         }
         let mut definitions = BTreeMap::new();
-        for persona in CONVERSATIONAL.into_iter().chain(added) {
+        let builtin = CONVERSATIONAL
+            .into_iter()
+            .filter(|persona| !is_deleted(personas_dir, persona));
+        for persona in builtin.chain(added) {
             let file = definition_file(personas_dir, &persona);
             let text = read_bounded(&file)?;
             let definition = parse(&persona, &file, &text)?;
@@ -611,6 +624,11 @@ impl Roster {
     /// This roster with `definition` as `persona`'s.
     pub(crate) fn replace(&mut self, persona: &Persona, definition: Definition) {
         self.definitions.insert(persona.clone(), definition);
+    }
+
+    /// Takes `persona` out: it is no longer served, and holds no grant.
+    pub(crate) fn remove(&mut self, persona: &Persona) {
+        self.definitions.remove(persona);
     }
 
     /// Every tool name `persona`'s sessions may call, as the model names them: its native
@@ -826,6 +844,31 @@ pub fn definition_file(personas_dir: &Path, persona: impl std::borrow::Borrow<Pe
     personas_dir.join(format!("{}.md", persona.id()))
 }
 
+/// `<personas_dir>/<id>.deleted`: the owner deleted this persona. While its data is not erased
+/// yet the file says what remains to do ([`crate::persona_lifecycle`]); for a built-in persona it
+/// then stays, or the next start would write the built-in definition again.
+pub(crate) fn deletion_marker(personas_dir: &Path, id: &str) -> PathBuf {
+    personas_dir.join(format!("{id}.deleted"))
+}
+
+/// Whether the owner deleted `persona`. Never the Coordinator, whatever files are there.
+fn is_deleted(personas_dir: &Path, persona: &Persona) -> bool {
+    !persona.is_coordinator()
+        && std::fs::symlink_metadata(deletion_marker(personas_dir, persona.id())).is_ok()
+}
+
+/// The longest displayed name, in characters.
+pub(crate) const MAX_NAME_CHARS: usize = 60;
+
+/// Why `name` cannot be a persona's displayed name, if it cannot.
+pub(crate) fn invalid_name(name: &str) -> Option<String> {
+    (name.trim() != name
+        || name.is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control))
+    .then(|| format!("one line of 1 to {MAX_NAME_CHARS} characters, without spaces around it"))
+}
+
 /// The model a persona's definition file names for itself, when it names one. Read without the
 /// persona's own rules: an administrative screen only reports what the file says, and a file that
 /// does not parse names nothing.
@@ -883,6 +926,14 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| refused("root", e.to_string()))?;
+    let name: Option<String> = extra
+        .remove("name")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("name", e.to_string()))?;
+    if let Some(why) = name.as_deref().and_then(invalid_name) {
+        return Err(refused("name", why));
+    }
     let memory: bool = extra
         .remove("memory")
         .map(serde_json::from_value)
@@ -913,7 +964,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     if let Some(key) = extra.keys().next() {
         return Err(refused(
             key,
-            "not a persona header field; the fields are description, model, mode, access, \
+            "not a persona header field; the fields are name, description, model, mode, access, \
              tools, groups, mcp, mcp_servers, memory, auto_tasks, auto_tasks_concurrent, \
              auto_tasks_per_hour and root"
                 .into(),
@@ -1016,6 +1067,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     }
     Ok(Definition {
         agent,
+        name,
         contract,
         tools,
         groups,

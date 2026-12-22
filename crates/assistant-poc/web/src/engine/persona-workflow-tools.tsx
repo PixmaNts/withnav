@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { personaWorkflowTools, type WorkflowTool } from "./conversation-client"
-import { nameOf } from "./persona"
+import { nameOf } from "./persona-names"
 
 type Read = { status: "loading" } | { status: "error" } | { status: "ready"; tools: WorkflowTool[] }
 

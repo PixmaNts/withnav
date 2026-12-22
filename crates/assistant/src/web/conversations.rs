@@ -81,8 +81,10 @@ impl Conversations {
     }
 
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
-    /// persona this host did not start are unknown.
+    /// persona this host did not start are unknown, and so is one the owner deleted since, whose
+    /// service only ends with the process.
     fn chat(&self, id: &str) -> Option<&Chat> {
+        self.host.live.current().persona(id)?;
         self.chats.iter().find(|chat| chat.persona.id() == id)
     }
 }
@@ -117,6 +119,37 @@ fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
             vec![],
         ))
     })
+}
+
+/// The running host, for what concerns a whole persona.
+pub(super) fn host(
+    state: &HostState,
+) -> Result<std::sync::Arc<crate::persona_host::HostCore>, Refused> {
+    Ok(conversations(state)?.host.clone())
+}
+
+/// Refuses new work for a persona the owner paused, with the reason: the engine starts nothing
+/// for it either.
+async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refused> {
+    let id = persona.id().to_owned();
+    let paused = super::handlers::engine_read(state.engine.clone(), move |engine| {
+        Ok(engine.paused_personas()?.contains(&id))
+    })
+    .await
+    .map_err(|failure| Box::new(failure.into_response()))?;
+    if !paused {
+        return Ok(());
+    }
+    Err(Box::new(problem::problem(
+        StatusCode::CONFLICT,
+        "persona_paused",
+        vec![assistant_api::web::Diagnostic {
+            code: "persona_paused".to_owned(),
+            path: String::new(),
+            step_id: None,
+            message: crate::persona_lifecycle::PAUSED.to_owned(),
+        }],
+    )))
 }
 
 /// The persona the path names, among those served; any other is `404 not_found`.
@@ -248,18 +281,35 @@ macro_rules! try_response {
     };
 }
 
-/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order.
+/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order, each with
+/// its displayed name when it has one and `paused` while it is.
 pub(super) async fn personas(State(state): State<HostState>) -> Response {
     let chats = try_response!(conversations(&state));
     #[derive(Serialize)]
     struct Listed<'a> {
         id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        paused: bool,
     }
+    let paused =
+        super::handlers::engine_read(state.engine.clone(), |engine| engine.paused_personas()).await;
+    let paused = match paused {
+        Ok(paused) => paused,
+        Err(failure) => return failure.into_response(),
+    };
+    let live = chats.host.live.current();
     let personas: Vec<_> = chats
         .chats
         .iter()
-        .map(|chat| Listed {
-            id: chat.persona.id(),
+        .filter_map(|chat| {
+            let definition = live.definition(&chat.persona)?;
+            Some(Listed {
+                id: chat.persona.id(),
+                name: definition.name.as_deref(),
+                paused: paused.contains(chat.persona.id()),
+            })
         })
         .collect();
     Json(serde_json::json!({ "personas": personas })).into_response()
@@ -484,6 +534,7 @@ pub(super) async fn create(
                 resume: Some(id),
             }
         }
+        None if let Err(refused) = not_paused(&state, &chat.persona).await => return *refused,
         None => SessionStart {
             workspace: chat.workspace.clone(),
             model: request.model,
@@ -606,6 +657,10 @@ pub(super) async fn send(
     };
     if let Err(error) = chat.service.routable_handle(id).await {
         return session_problem(error);
+    }
+    // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
+    if request.answer.is_none() {
+        try_response!(not_paused(&state, &chat.persona).await);
     }
     let mode = match parse_mode(request.mode.as_deref()) {
         Ok(mode) => mode,

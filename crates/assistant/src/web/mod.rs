@@ -25,6 +25,7 @@ mod missions;
 mod page;
 mod pause;
 mod persona_definition;
+mod persona_lifecycle;
 mod persona_memory;
 mod problem;
 mod rollback;
@@ -88,6 +89,11 @@ const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
 const WORKFLOW_TOOLS: &str = "/api/v1/personas/{persona}/workflow-tools";
 const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
+const PERSONA_PAUSE: &str = "/api/v1/personas/{persona}/pause";
+const PERSONA_RESUME: &str = "/api/v1/personas/{persona}/resume";
+const PERSONA_DELETION: &str = "/api/v1/personas/{persona}/deletion";
+const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
+const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
@@ -193,6 +199,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
     route("GET", DEFINITION, Class::Owner),
     route("PUT", DEFINITION, Class::Owner),
+    route("POST", PERSONA_PAUSE, Class::Owner),
+    route("POST", PERSONA_RESUME, Class::Owner),
+    route("GET", PERSONA_DELETION, Class::Owner),
+    route("POST", PERSONA_DELETION, Class::Owner),
+    route("POST", PERSONA_RESTORE, Class::Owner),
+    route("GET", PERSONA_CHANGES, Class::Owner),
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
@@ -430,6 +442,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
         ("GET", DEFINITION) => get(persona_definition::get),
         ("PUT", DEFINITION) => put(persona_definition::put),
+        ("POST", PERSONA_PAUSE) => post(persona_lifecycle::pause),
+        ("POST", PERSONA_RESUME) => post(persona_lifecycle::resume),
+        ("GET", PERSONA_DELETION) => get(persona_lifecycle::view),
+        ("POST", PERSONA_DELETION) => post(persona_lifecycle::delete),
+        ("POST", PERSONA_RESTORE) => post(persona_lifecycle::restore),
+        ("GET", PERSONA_CHANGES) => get(persona_lifecycle::changes),
         ("GET", MEMORY) => get(persona_memory::list),
         ("POST", MEMORY) => post(persona_memory::add),
         ("DELETE", FACT) => delete(persona_memory::remove),

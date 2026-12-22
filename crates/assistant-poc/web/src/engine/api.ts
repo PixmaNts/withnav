@@ -1647,6 +1647,53 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
   throw error
 }
 
+const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(persona)}`
+
+/** A folder deleting a persona erases, counted without following its links. */
+export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
+/** A folder left in place: `elsewhere`, `moved`, `link`, `overlap`, `mount` or `unreadable`. */
+export type KeptFolder = { path: string; code: string; detail: string }
+/** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
+export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
+/** `GET .../deletion`: what deleting the persona would erase, move and leave (persona_lifecycle.rs). */
+export type PersonaDeletion = {
+  persona: string; builtin: boolean; conversations: number; facts: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
+}
+/** A persona the running host does not reflect yet, a deletion that failed, or a built-in one that can be restored. */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "pending_restart" | "failed" | "deleted" | (string & {}); error?: string }
+
+const paused = (v: unknown) => isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, released: num(v.released_runs) ?? 0 } : null
+/** Nothing new starts as the persona until it is resumed; at once, and across restarts. */
+export const pausePersona = (persona: string) => ownerPost(`${personaPath(persona)}/pause`, undefined, paused)
+export const resumePersona = (persona: string) => ownerPost(`${personaPath(persona)}/resume`, undefined, paused)
+
+/** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
+export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
+  const v = await getOne(`${personaPath(persona)}/deletion`)
+  if (!v) throw new EngineError(404, "not_found")
+  const folder = isObject(v.folder) ? v.folder : null
+  const counts = [v.conversations, v.facts, v.open_tasks]
+  if (!counts.every((n) => typeof n === "number") || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
+    || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) throw new EngineError(200, "réponse illisible")
+  return {
+    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, facts: num(v.facts) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
+    folder: folder && { path: String(folder.path), files: num(folder.files) ?? 0, bytes: num(folder.bytes) ?? 0, links: num(folder.links) ?? 0 },
+    kept: objects(v.kept).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" })),
+    blockers: objects(v.blockers).map((b) => ({ code: str(b.code) ?? "", message: str(b.message) ?? "", items: objects(b.items).map((i) => ({ id: str(i.id) ?? "", title: str(i.title) ?? "" })) })),
+  }
+}
+/** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
+export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
+  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && v.state === "pending_restart" ? { tasks: num(v.tasks) ?? 0 } : null))
+/** A deleted built-in persona is served again, with its default definition, from the next start. */
+export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
+/** The personas created, restored or deleted that wait for a restart; none from an older host. */
+export async function personaChanges(): Promise<PersonaChange[]> {
+  const body = await getOne("/api/v1/persona-changes")
+  return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, error: str(c.error) }] : [])
+}
+
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */
 export const createTimer = (timer: NewTimer) => ownerPost("/api/v1/timers", timer, timerOf)
 /** Stops an active timer; its unread notice stays. 409 `timer_not_active` once it fired or was stopped. */

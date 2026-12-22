@@ -173,6 +173,16 @@ async fn delegate(
             "the Coordinator never delegates to itself".into(),
         );
     }
+    // Said before a conversation is opened for nothing; the engine refuses the task again itself.
+    if matches!(engine.paused_personas(), Ok(paused) if paused.contains(target.id())) {
+        return refused(
+            "persona_paused",
+            format!(
+                "{} is paused by the owner: nothing starts for it until the owner resumes it",
+                target.id()
+            ),
+        );
+    }
     let turn = match open_turn(host, &target).await {
         Ok(turn) => turn,
         Err((code, message)) => return refused(code, message),

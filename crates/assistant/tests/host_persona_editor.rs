@@ -8398,3 +8398,80 @@ async fn automatic_private_messages_need_the_private_chat() {
     assert!(bot.sent().await.is_empty());
     host.personas.close().await;
 }
+
+// Given a Telegram topic of Ops, paused by the owner, then resumed, then deleted once the topic
+//   is taken out of the file while the channel still runs with the topics it started with
+// When the owner writes in the topic each time
+// Then a paused or deleted persona gets nothing and the topic says why; the resumed one answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&forum_file());
+    let channel = host.channel(&bot);
+    channel.poll_once().await.unwrap();
+    let post = async |path: &str, body: Value| {
+        let response = host
+            .owner("POST", &format!("/api/v1/personas/ops/{path}"), &body)
+            .await;
+        response.status()
+    };
+    assert_eq!(post("pause", json!({})).await, StatusCode::OK);
+    bot.queue(vec![forum_update(10, OWNER_ID, Some(5), "Ops en pause")]);
+    channel.poll_once().await.unwrap();
+    let (_, topic, said) = bot.deliveries().await.pop().unwrap();
+    assert_eq!(topic, Some(5));
+    assert!(
+        said.starts_with("Not delivered") && said.contains("paused"),
+        "{said}"
+    );
+    assert_eq!(post("resume", json!({})).await, StatusCode::OK);
+    bot.queue(vec![forum_update(11, OWNER_ID, Some(5), "Ops de retour")]);
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.deliveries().await.pop().unwrap().2, "done");
+
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    let shown = json_body(host.read("/api/v1/personas/ops/deletion").await).await;
+    let confirm = json!({"confirm": "ops", "folder": shown["folder"]["path"]});
+    assert_eq!(post("deletion", confirm).await, StatusCode::ACCEPTED);
+    bot.queue(vec![forum_update(12, OWNER_ID, Some(5), "Ops disparu")]);
+    channel.poll_once().await.unwrap();
+    let said = bot.deliveries().await.pop().unwrap().2;
+    assert!(said.contains("not running"), "{said}");
+    assert_eq!(
+        (
+            host.asked("Ops en pause").await,
+            host.asked("Ops de retour").await,
+            host.asked("Ops disparu").await
+        ),
+        (0, 1, 0)
+    );
+    host.personas.close().await;
+}
+
+// Given the Coordinator granted persona_delegate, and Shopper paused by the owner
+// When the owner asks the Coordinator to delegate to Shopper
+// Then the call is refused as persona_paused, with no conversation opened and no task created
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegation_to_a_paused_persona_is_refused() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.grant_delegation().await;
+    let paused = host
+        .owner("POST", "/api/v1/personas/shopper/pause", &json!({}))
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    let id = host.create("coordinator").await;
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &Host::delegating("shopper", "Compare the chairs"),
+        )
+        .await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains("persona_paused"), "{result}");
+    assert_eq!(host.conversation_count("shopper").await, 0);
+    let none = assistant_api::web::TaskQuery::default();
+    assert!(host.engine.tasks(&none).unwrap().items.is_empty());
+    host.personas.close().await;
+}

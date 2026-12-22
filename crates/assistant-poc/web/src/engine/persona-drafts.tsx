@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Markdown } from "../lib/markdown"
 import { getDefinition, putDefinition, type DefinitionEdit, type DefinitionView } from "./conversation-client"
-import { nameOf } from "./persona"
+import { nameOf } from "./persona-names"
 
 /**
  * The persona drafts the Coordinator wrote in a conversation with its `persona_draft` tool

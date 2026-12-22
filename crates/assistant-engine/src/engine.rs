@@ -42,6 +42,7 @@ mod definitions;
 mod delegation;
 mod missions;
 mod owner_done_wake;
+mod persona;
 mod runs;
 pub(crate) mod simulation;
 mod source;
@@ -61,6 +62,7 @@ pub use delegation::{
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,

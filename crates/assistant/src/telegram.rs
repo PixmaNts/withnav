@@ -1104,7 +1104,10 @@ impl Inner {
         let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
         let host = PersonaHost::from_core(core);
         let persona = &place.persona;
-        let Some(service) = host.service(persona) else {
+        // The channel keeps the topics it started with: one may name a persona deleted since,
+        // whose service only ends with the process.
+        let served = host.roster().persona(persona.id()).is_some();
+        let Some(service) = host.service(persona).filter(|_| served) else {
             return self
                 .send(&place.target, "Not delivered: this persona is not running.")
                 .await;
@@ -1131,6 +1134,13 @@ impl Inner {
                     "Conversation closed. It stays in the web app, where it can continue. Your \
                      next message here starts a new one.",
                 )
+                .await;
+        }
+        if matches!(host.core().engine.paused_personas(), Ok(paused) if paused.contains(persona.id()))
+        {
+            let why = crate::persona_lifecycle::PAUSED;
+            return self
+                .send(&place.target, &format!("Not delivered: {why}."))
                 .await;
         }
         if let Some(id) = thread

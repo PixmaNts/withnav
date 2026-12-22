@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { addFact, getMemory, removeFact, type MemoryFact } from "./conversation-client"
-import { nameOf } from "./persona"
+import { nameOf } from "./persona-names"
 
 /**
  * A persona's memory in the editor: the facts the owner added here or asked it to note in a conversation (its

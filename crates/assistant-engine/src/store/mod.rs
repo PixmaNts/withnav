@@ -38,6 +38,7 @@ mod migrations;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
+pub(crate) mod persona;
 pub(crate) mod runs;
 pub(crate) mod seen;
 pub(crate) mod settings;

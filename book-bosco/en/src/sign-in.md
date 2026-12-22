@@ -126,7 +126,7 @@ The provider’s address is the one it calls “issuer”. It often has a path, 
 
 | You read | What to do |
 |---|---|
-| **« Le fournisseur ne répond pas »** (the provider does not answer) | Enter with a link or the password. Check that Bosco’s machine reaches this address. |
+| **« Le fournisseur ne répond pas »** (the provider does not answer) | Enter with a link or the password. Check that Bosco’s machine reaches this address. If it has only just stopped, you see the browser’s own error page. |
 | **« ne reconnaît pas le certificat »** (does not recognise the certificate) | Add your certificate authority to those of that machine’s system. |
 | **« se présente sous une autre adresse »** (calls itself by another address) | Copy the address given in the detail, final slash included. |
 | **« ne reconnaît pas Bosco »** (does not recognise Bosco) | The identifier or the secret differs. Bosco takes the secret in clear, Authelia its digest. |

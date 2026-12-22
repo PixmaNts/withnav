@@ -96,8 +96,9 @@ impl FlowEffects for ChildEffects {
 /// What the clients of one conversation are told about Instinct.
 struct Notices<'a>(&'a crate::bus::sequencer::Sequencer);
 impl Notices<'_> {
+    /// Nobody once the conversation is closed: it can be opened again.
     fn audience(&self) -> Option<ulid::Ulid> {
-        Some(self.0.session_id())
+        (!self.0.is_closed()).then(|| self.0.session_id())
     }
     fn instinct_unavailable(&self, message: &str) {
         self.publish(message, json!({"warning":"instinct unavailable"}));

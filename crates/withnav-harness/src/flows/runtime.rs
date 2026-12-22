@@ -2067,6 +2067,22 @@ mod tests {
             "a refusal is never reported as an outage"
         );
     }
+    // Given a call that failed on the remembered outage, and an answer that came while it ran
+    // When the call ends, then Instinct really fails again
+    // Then the call says nothing, since the outage is over, and the new one is told
+    #[test]
+    fn a_call_that_ends_after_the_recovery_does_not_use_up_the_next_notice() {
+        let outage = Outage::new(Duration::from_secs(30));
+        let reader = Some(ulid::Ulid::nil());
+        assert_eq!(outage.failed(Some("no answer"), None), None);
+        outage.clear();
+        assert_eq!(outage.failed(None, reader), None);
+        assert_eq!(
+            outage.failed(Some("no answer"), reader).as_deref(),
+            Some("no answer")
+        );
+        assert_eq!(outage.failed(Some("no answer"), reader), None);
+    }
     // A refusal fails at once, so remembering it saves no wait; a window would
     // only keep a configuration that was just fixed from being tried for the
     // length of the cooldown.
@@ -3152,8 +3168,8 @@ const OUTAGE_COOLDOWN: Duration = Duration::from_secs(30);
 struct OutageState {
     /// End of the window in which no evaluation dials Instinct.
     until: Option<Instant>,
-    /// What failed when the window was last opened.
-    why: String,
+    /// What failed when the window was last opened; `None` while Instinct answers.
+    why: Option<String>,
     /// The conversations that were told of this episode, so the notice is sent once
     /// to each and not once per call: a second failure renews the window silently,
     /// and only an answer from Instinct lets the next one be told.
@@ -3219,14 +3235,11 @@ impl Outage {
             }
         );
         if timed_out || outcome.provider_outage {
-            if !suppressed {
-                self.open(match &outcome.result {
-                    RunResult::Failure { message, .. } => message,
-                    _ => "a decision failed",
-                });
-            }
-            let first = effects.audience().and_then(|reader| self.untold(reader));
-            match (instinct, first) {
+            let new = (!suppressed).then_some(match &outcome.result {
+                RunResult::Failure { message, .. } => message.as_str(),
+                _ => "a decision failed",
+            });
+            match (instinct, self.failed(new, effects.audience())) {
                 (InstinctSetup::Unset, _) | (_, None) => {}
                 (InstinctSetup::Broken(reason), Some(_)) => {
                     effects.instinct_unavailable(&format!("Instinct cannot run: {reason}"))
@@ -3248,17 +3261,17 @@ impl Outage {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Why Instinct is out, for a conversation that was not told yet; it now is.
-    fn untold(&self, reader: ulid::Ulid) -> Option<String> {
+    /// A decision failed: for the reason `new`, which opens the window for the configured
+    /// cooldown, or because of the window. Returns why Instinct is out when `reader` was not
+    /// told yet; it now is. An outage that ended meanwhile is told to nobody.
+    fn failed(&self, new: Option<&str>, reader: Option<ulid::Ulid>) -> Option<String> {
         let mut state = self.lock();
-        state.told.insert(reader).then(|| state.why.clone())
-    }
-
-    /// Open the window for the configured cooldown.
-    fn open(&self, why: &str) {
-        let mut state = self.lock();
-        state.why = why.to_owned();
-        state.until = Some(Instant::now() + self.cooldown);
+        if let Some(why) = new {
+            state.why = Some(why.to_owned());
+            state.until = Some(Instant::now() + self.cooldown);
+        }
+        let why = state.why.clone()?;
+        state.told.insert(reader?).then_some(why)
     }
 
     fn clear(&self) {

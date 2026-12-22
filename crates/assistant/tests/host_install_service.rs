@@ -482,3 +482,124 @@ fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
             .exists()
     );
 }
+
+/// The unit's `serve` options after the listen address.
+fn serve_options(config_home: &Path) -> String {
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
+        .unwrap();
+    let line = unit
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap();
+    let options = line.split_once(" --listen ").unwrap().1;
+    options
+        .split_once(' ')
+        .map_or(String::new(), |(_, options)| options.to_owned())
+}
+
+// Given a home
+// When `install-service` takes a public address and trusted proxies, is run again with `--force`
+//   alone, then with one of them, then with `--from-settings`
+// Then the unit carries them, keeps those not given again, and drops both at last
+#[test]
+fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let run = |extra: &[&str]| {
+        let output = install(&home, &config_home, extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let first = run(&[
+        "--public-origin",
+        "https://Assistant.example/",
+        "--trusted-proxy",
+        "127.0.0.1",
+        "--trusted-proxy",
+        "10.9.8.7/16",
+    ]);
+    let both = "--public-origin https://assistant.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    assert_eq!(serve_options(&config_home), both);
+    assert!(
+        first.contains("public address: https://assistant.example"),
+        "{first}"
+    );
+    assert!(
+        first.contains("trusted proxies: 127.0.0.1, 10.9.0.0/16"),
+        "{first}"
+    );
+    run(&["--force"]);
+    assert_eq!(serve_options(&config_home), both);
+    run(&["--force", "--trusted-proxy", "::1"]);
+    assert_eq!(
+        serve_options(&config_home),
+        "--public-origin https://assistant.example --trusted-proxy ::1"
+    );
+    run(&["--force", "--from-settings"]);
+    assert_eq!(serve_options(&config_home), "");
+}
+
+// Given a unit whose options were written by hand, in the forms systemd accepts
+// When `install-service --force` is run
+// Then they are kept
+#[test]
+fn install_service_keeps_options_written_by_hand() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config_home.join("systemd/user/withnav-assistant.service");
+    for options in [
+        "--public-origin=https://assistant.example --trusted-proxy=127.0.0.1",
+        "\"--public-origin\" 'https://assistant.example' --trusted-proxy \"127.0.0.1\"",
+        "--public-origin https://assistant.example \\\n  --trusted-proxy 127.0.0.1",
+    ] {
+        let text = format!(
+            "[Service]\nExecStart=/x/assistant --home \"/a b\" serve --listen 127.0.0.1:8711 {options}\n"
+        );
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config_home, &["--force"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serve_options(&config_home),
+            "--public-origin https://assistant.example --trusted-proxy 127.0.0.1",
+            "{options}"
+        );
+    }
+}
+
+// Given wrong options, or an existing unit that holds one
+// When `install-service` runs
+// Then it refuses, names the option and leaves the unit as it was
+#[test]
+fn install_service_refuses_a_wrong_public_address_or_proxy() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config_home.join("systemd/user/withnav-assistant.service");
+    for (option, value) in [
+        ("--public-origin", "https://assistant.example/app"),
+        ("--trusted-proxy", "0.0.0.0/0"),
+    ] {
+        let output = install(&home, &config_home, &[option, value]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        assert!(!unit.exists());
+
+        let text = format!("[Service]\nExecStart=/x/assistant serve {option} {value}\n");
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config_home, &["--force"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+        std::fs::remove_file(&unit).unwrap();
+    }
+}

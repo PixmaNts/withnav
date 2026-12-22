@@ -487,6 +487,42 @@ pub struct AdminTimeZoneWrite {
     pub timezone: String,
 }
 
+/// The public address and the trusted proxies, as saved and as the running host uses them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPublicAccess {
+    pub revision: String,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+    /// Why the saved values cannot be used, after a hand edit; they then read as absent.
+    pub problem: Option<String>,
+    pub running: AdminPublicAccessValues,
+    /// The settings the command line gives, which wins over the saved ones: `public_origin`,
+    /// `trusted_proxies`.
+    pub from_command: Vec<String>,
+    /// The address the host listens on.
+    pub listen: String,
+    /// The origins the page may be open at without a public address.
+    pub direct_origins: Vec<String>,
+    /// The next start would use other values than the running host.
+    pub restart_needed: bool,
+    pub applies: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPublicAccessValues {
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+}
+
+/// A write of both settings at the revision read; `null` and an empty list remove them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminPublicAccessWrite {
+    pub revision: String,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+}
+
 /// The settings state: its file revision, the two sections and when a save applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSettingsState {

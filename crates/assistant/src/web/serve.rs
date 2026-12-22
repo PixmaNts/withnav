@@ -9,18 +9,20 @@ use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
 use crate::grants::Presence;
 use crate::persona_host::PersonaHost;
+use crate::public_access::{self, PublicAccess};
 
 /// Open engine.db (creating or upgrading it), start one session service per conversational
 /// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
 /// systemd credential `host-token` or, when it is absent, `ASSISTANT_TOKEN`. On a signal, the
 /// personas' sessions are closed first (each ends its event stream), then the listener drains.
 /// `home` is the explicit `--home` (or `ASSISTANT_HOME`) the host runs on: only such a host, under
-/// the systemd unit `install-service` wrote for it, may update itself.
+/// the systemd unit `install-service` wrote for it, may update itself. `flags` holds the public
+/// address and the trusted proxies given on the command line: each wins over `assistant.json`.
 pub async fn serve(
     dirs: AssistantDirs,
     home: Option<std::path::PathBuf>,
     listen: SocketAddr,
-    public_origin: Option<String>,
+    flags: PublicAccess,
 ) -> anyhow::Result<()> {
     let token = crate::credentials::credential_or_env(
         crate::credentials::HOST_TOKEN_CREDENTIAL,
@@ -35,6 +37,9 @@ pub async fn serve(
     // Again once the directories exist: creating them follows whatever the missing part of a
     // path had become in between.
     dirs.check_apart_from_withnav()?;
+    let (saved, _) =
+        crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    let access = saved.with(&flags).map_err(anyhow::Error::msg)?;
     // The encrypted secrets vault: validate the key configuration, migrate a legacy plaintext
     // store when a key is available, and report a locked vault without stopping the host.
     let vault_start = crate::vault::startup(&dirs.config_dir)?;
@@ -143,7 +148,7 @@ pub async fn serve(
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
     let config = HostConfig {
         listen: listener.local_addr()?,
-        public_origin,
+        public_origin: access.public_origin.clone(),
     };
     let updates = std::sync::Arc::new(crate::update::check::Updater::for_host(
         home.as_deref(),
@@ -160,7 +165,8 @@ pub async fn serve(
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
         .with_telegram(telegram_runtime)
-        .with_updates(updates.clone());
+        .with_updates(updates.clone())
+        .with_trusted_proxies(access.trusted_proxies.clone(), flags.clone());
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
@@ -248,6 +254,7 @@ pub async fn serve(
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.listen));
     eprintln!("assistant listening on http://{}", config.listen);
+    print_public_access(&access, &flags);
     eprintln!("pair a browser: assistant pair --url {url}");
     axum::serve(
         listener,
@@ -282,6 +289,36 @@ pub async fn serve(
         telegram.abort();
     }
     Ok(())
+}
+
+/// The public address and the trusted proxies in use, and where each comes from; nothing for a
+/// host reached at its own address.
+fn print_public_access(access: &PublicAccess, flags: &PublicAccess) {
+    let from = |given: bool, option: &'static str| {
+        if given {
+            option
+        } else {
+            "config/assistant.json"
+        }
+    };
+    if let Some(origin) = &access.public_origin {
+        let source = from(flags.public_origin.is_some(), "--public-origin");
+        eprintln!("public address: {origin} ({source})");
+        if access.trusted_proxies.is_empty() {
+            eprintln!(
+                "warning: a public address is set without a trusted proxy: all browsers count as \
+                 one client, the proxy; give its address with --trusted-proxy or \
+                 public_access.trusted_proxies in config/assistant.json"
+            );
+        }
+    }
+    if !access.trusted_proxies.is_empty() {
+        let source = from(!flags.trusted_proxies.is_empty(), "--trusted-proxy");
+        eprintln!(
+            "trusted proxies: {} ({source})",
+            public_access::listed(&access.trusted_proxies)
+        );
+    }
 }
 
 async fn shutdown() {

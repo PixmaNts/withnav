@@ -1,4 +1,5 @@
 import { setOwnerZone } from "./owner-zone"
+import { noteRefusal } from "./origin-refused-store"
 
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
@@ -291,6 +292,7 @@ export class EngineError extends Error {
   state?: unknown
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
+    noteRefusal(code)
   }
 }
 

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::public_access::{Network, PublicAccess, parse_origin};
 use assistant::{Assistant, AssistantDirs};
 use time::OffsetDateTime;
 
@@ -29,11 +30,8 @@ enum Commands {
         /// Address to listen on. Use a private interface for remote access.
         #[arg(long, default_value = "127.0.0.1:8711")]
         listen: std::net::SocketAddr,
-        /// The origin browsers use behind a trusted HTTPS proxy (`https://assistant.example`).
-        /// Without it, the allowed origin is `http://<listen>` (and `http://localhost:<port>`
-        /// on a loopback address), and session cookies are not marked `Secure`.
-        #[arg(long)]
-        public_origin: Option<String>,
+        #[command(flatten)]
+        access: AccessArgs,
     },
     /// Mint a single-use browser pairing code or sign out every browser.
     Pair {
@@ -78,6 +76,12 @@ enum Commands {
         /// Listen address for the unit's `serve --listen`.
         #[arg(long, default_value = "127.0.0.1:8711")]
         listen: std::net::SocketAddr,
+        #[command(flatten)]
+        access: AccessArgs,
+        /// Write neither --public-origin nor --trusted-proxy in the unit, so that the settings of
+        /// the page apply again. Without it, those of an existing unit are kept.
+        #[arg(long, conflicts_with_all = ["public_origin", "trusted_proxies"])]
+        from_settings: bool,
         /// Replace an existing unit file.
         #[arg(long)]
         force: bool,
@@ -116,6 +120,30 @@ enum Commands {
         #[arg(long, default_value_t = 600)]
         timeout_secs: u64,
     },
+}
+
+/// How browsers reach the host through a proxy. Each option wins over the same setting of
+/// `config/assistant.json`, which the page writes.
+#[derive(Debug, clap::Args)]
+struct AccessArgs {
+    /// The address browsers open, behind an HTTPS proxy (`https://assistant.example`): the only
+    /// one changes are accepted from. Without it, that is `http://<listen>` (and
+    /// `http://localhost:<port>` on a loopback address).
+    #[arg(long, value_parser = parse_origin)]
+    public_origin: Option<String>,
+    /// The address, or the CIDR range, a proxy connects from: its forwarded headers then tell the
+    /// browser's own address and scheme. Repeat it for several; anyone else's are ignored.
+    #[arg(long = "trusted-proxy", value_name = "ADDRESS OR CIDR")]
+    trusted_proxies: Vec<Network>,
+}
+
+impl From<AccessArgs> for PublicAccess {
+    fn from(args: AccessArgs) -> Self {
+        Self {
+            public_origin: args.public_origin,
+            trusted_proxies: args.trusted_proxies,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,12 +209,9 @@ fn print_not_included(left_out: &[assistant_api::admin::NotIncluded]) {
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Commands::Serve {
-            listen,
-            public_origin,
-        } => {
+        Commands::Serve { listen, access } => {
             let home = explicit_home(cli.home.clone())?;
-            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
+            assistant::web::serve(dirs(cli.home)?, home, listen, access.into()).await?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -323,9 +348,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 report.unfinished_runs
             );
             println!("  assistant --home {} serve", report.home.display());
+            println!(
+                "  every browser is signed out and every pending link is cancelled: assistant \
+                 --home {} pair",
+                report.home.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
-        Commands::InstallService { listen, force } => {
+        Commands::InstallService {
+            listen,
+            access,
+            from_settings,
+            force,
+        } => {
             let home = cli
                 .home
                 .or_else(|| {
@@ -338,7 +373,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 })?;
             let home = std::path::absolute(home)?;
             let dirs = AssistantDirs::under(&home)?.configured()?;
-            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            let report = assistant::service::install(
+                &home,
+                &dirs,
+                listen,
+                (!from_settings).then(|| access.into()),
+                force,
+            )?;
             println!("unit: {}", report.unit.display());
             println!(
                 "env: {} ({})",
@@ -350,6 +391,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             );
             println!("credentials: {}", report.credentials_dir.display());
+            if let Some(origin) = &report.access.public_origin {
+                println!("public address: {origin}");
+            }
+            if !report.access.trusted_proxies.is_empty() {
+                println!(
+                    "trusted proxies: {}",
+                    assistant::public_access::listed(&report.access.trusted_proxies)
+                );
+            }
             for name in &report.uncommented_env_names {
                 eprintln!(
                     "warning: {} holds an uncommented {name}= line; seal the value as a systemd \

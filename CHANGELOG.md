@@ -6,6 +6,34 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Assistant, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS
+  proxy and the proxies you trust are settings, read at the next start. The page asks for a
+  confirmation before an address other than its own, and says how to come back. `serve` and
+  `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
+  page; `install-service --force` keeps those of the unit it replaces, and `--from-settings` drops
+  them. The guide has a page for Caddy, Nginx and Traefik. Before going back to an older release,
+  empty both settings and run `install-service --force --from-settings`: it knows neither.
+- Assistant: behind a trusted proxy, the request limit counts each browser at its own address,
+  read from `X-Forwarded-For` or `Forwarded`. From anyone else these headers are ignored, and no
+  header ever signs anyone in.
+
+### Changed
+
+- Assistant: **a restored home keeps no signed-in browser and no pending link**. A browser
+  disconnected since the backup was accepted again until now. Pair yours after a restore.
+- Assistant: a change refused because of the address of the page says which setting to correct, in
+  the page and in the answer of the API. `serve` prints the public address and the trusted proxies,
+  and warns when the first is set without the second.
+- Assistant: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
+  path. Any other value never accepted a change.
+
+### Fixed
+
+- Assistant: Nginx with its default configuration held a conversation back until its end; the
+  stream now tells it to pass each event on.
+
 ## [0.11.0] - 2026-12-22
 
 ### Changed

@@ -4,6 +4,8 @@
 //! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
+//! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
+//!   they name.
 //! - [`demo_home`]: demonstration data for a home made for it.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
@@ -51,6 +53,7 @@ pub mod persona_memory;
 pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
+pub mod public_access;
 pub mod restore;
 pub mod restored;
 pub mod secrets;

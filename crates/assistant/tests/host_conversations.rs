@@ -465,6 +465,12 @@ impl Host {
             response.headers()[header::CONTENT_TYPE],
             "text/event-stream"
         );
+        // Nginx would otherwise hold the events back, and a compressing proxy group them.
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store, no-transform"
+        );
         response.into_body()
     }
 }

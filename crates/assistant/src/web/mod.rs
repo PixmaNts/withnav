@@ -66,6 +66,7 @@ use withnav_harness::session::attachments::MAX_IMAGE_BYTES;
 
 use crate::auth;
 use crate::persona_files::MAX_FILE_BYTES;
+use crate::public_access::{self, Client, Network, PublicAccess};
 
 /// The credential a route accepts and the checks it adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -140,6 +141,7 @@ const ADMIN_DEVICE_LINKS: &str = "/api/v1/admin/devices/links";
 const ADMIN_DEVICE_LINK: &str = "/api/v1/admin/devices/links/{id}";
 const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_PUBLIC_ACCESS: &str = "/api/v1/admin/public-access";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
@@ -231,6 +233,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_DEVICES_OTHERS, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_PUBLIC_ACCESS, Class::Owner),
+    route("PUT", ADMIN_PUBLIC_ACCESS, Class::Owner),
     route("GET", ADMIN_TIMEZONE, Class::Owner),
     route("PUT", ADMIN_TIMEZONE, Class::Owner),
     route("GET", ADMIN_RETENTION, Class::Owner),
@@ -328,11 +332,7 @@ impl HostConfig {
         if let Some(origin) = &self.public_origin {
             return vec![origin.trim_end_matches('/').to_owned()];
         }
-        let mut origins = vec![format!("http://{}", self.listen)];
-        if self.listen.ip().is_loopback() {
-            origins.push(format!("http://localhost:{}", self.listen.port()));
-        }
-        origins
+        direct_origins(self.listen)
     }
 
     /// Session cookies carry `Secure` when browsers reach the host over HTTPS.
@@ -341,6 +341,23 @@ impl HostConfig {
             .as_deref()
             .is_some_and(|origin| origin.starts_with("https://"))
     }
+}
+
+/// The origins of a page opened at the listen address itself.
+fn direct_origins(listen: SocketAddr) -> Vec<String> {
+    let mut origins = vec![format!("http://{listen}")];
+    if listen.ip().is_loopback() {
+        origins.push(format!("http://localhost:{}", listen.port()));
+    }
+    origins
+}
+
+/// How browsers reach this host, and what the command line fixed of it.
+#[derive(Clone)]
+struct Access {
+    listen: SocketAddr,
+    running: PublicAccess,
+    flags: PublicAccess,
 }
 
 /// What every route shares.
@@ -364,6 +381,7 @@ pub struct HostState {
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
+    access: Arc<Access>,
     public_limit: Arc<limit::RateLimit>,
     /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
@@ -416,6 +434,14 @@ impl HostState {
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
+            access: Arc::new(Access {
+                listen: config.listen,
+                running: PublicAccess {
+                    public_origin: config.public_origin.clone(),
+                    trusted_proxies: Vec::new(),
+                },
+                flags: PublicAccess::default(),
+            }),
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             conversations: None,
             owner_turns: Default::default(),
@@ -428,6 +454,15 @@ impl HostState {
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
         })
+    }
+
+    /// Read the forwarded headers of `trusted` proxies; `flags` is what the command line gave, for
+    /// the page to say that it wins over the saved settings.
+    pub fn with_trusted_proxies(mut self, trusted: Vec<Network>, flags: PublicAccess) -> Self {
+        let access = Arc::make_mut(&mut self.access);
+        access.running.trusted_proxies = trusted;
+        access.flags = flags;
+        self
     }
 
     /// Serve Administration › Mises à jour from `updates`.
@@ -564,6 +599,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_DEVICES_OTHERS) => post(devices::disconnect_others),
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
+        ("GET", ADMIN_PUBLIC_ACCESS) => get(settings::get_public_access),
+        ("PUT", ADMIN_PUBLIC_ACCESS) => put(settings::put_public_access),
         ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),
         ("PUT", ADMIN_TIMEZONE) => put(settings::put_time_zone),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
@@ -679,6 +716,7 @@ pub fn router(state: HostState) -> Router {
         // A mounted path with another method is an unclassified route too.
         .method_not_allowed_fallback(|| async { problem::not_found() })
         .layer(middleware::from_fn(no_store_api))
+        .layer(from_fn_with_state(state.clone(), known_client))
         .with_state(state)
 }
 
@@ -695,7 +733,28 @@ async fn declared_method(
     }
 }
 
-/// Every `/api/` answer is private to its caller and never cached.
+/// Attaches the [`Client`] of every request: the only place that tells one from a proxy.
+async fn known_client(
+    State(state): State<HostState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
+    let client = public_access::client(
+        peer,
+        request.headers(),
+        &state.access.running.trusted_proxies,
+    );
+    request.extensions_mut().insert(client);
+    next.run(request).await
+}
+
+/// Every `/api/` answer is private to its caller and never cached. An event stream also passes
+/// through proxies as it comes: Nginx holds answers back unless told not to, and one that
+/// compresses them groups the events.
 async fn no_store_api(request: Request, next: Next) -> Response {
     let api = request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
@@ -704,18 +763,32 @@ async fn no_store_api(request: Request, next: Next) -> Response {
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    let headers = response.headers_mut();
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"))
+    {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-transform"),
+        );
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    }
     response
 }
 
-fn client(request: &Request) -> Option<IpAddr> {
+fn client_address(request: &Request) -> Option<IpAddr> {
     request
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip())
+        .get::<Client>()
+        .and_then(|client| client.address)
 }
 
 async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    match state.public_limit.admit(client(&request), Instant::now()) {
+    match state
+        .public_limit
+        .admit(client_address(&request), Instant::now())
+    {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }
@@ -723,7 +796,10 @@ async fn public(State(state): State<HostState>, request: Request, next: Next) ->
 
 /// The webhook source's budget; its credential is the handler's to check, against the engine.
 async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    match state.events_limit.admit(client(&request), Instant::now()) {
+    match state
+        .events_limit
+        .admit(client_address(&request), Instant::now())
+    {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }
@@ -800,7 +876,7 @@ async fn owner(State(state): State<HostState>, mut request: Request, next: Next)
             return problem::forbidden("csrf");
         }
         if !origin_allowed(headers, &state.origins) {
-            return problem::forbidden("origin");
+            return problem::origin(headers);
         }
     }
     request.extensions_mut().insert(caller);

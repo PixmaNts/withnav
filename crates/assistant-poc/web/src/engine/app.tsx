@@ -15,6 +15,7 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
+import { OriginRefused } from "./origin-refused"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { setLayout, useLayout, useMedia } from "./layout"
@@ -120,9 +121,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const side = layout.nav === "left" || layout.nav === "right"
   if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
-  if (setup === "needed" && screen !== "administration") return <FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} />
+  if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+      <RefusedHere />
       {side
         ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
         : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />}
@@ -146,6 +148,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       </nav>
     </div>
   )
+}
+
+/** Over every screen: whatever is being changed, none of it goes through at this address. */
+function RefusedHere() {
+  return <div className="fixed inset-x-0 top-0 z-50 mx-auto max-w-3xl p-3 empty:hidden [&>*]:bg-background"><OriginRefused /></div>
 }
 
 type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null; update: string | null }
@@ -293,6 +300,7 @@ export function PairingPrompt({ problem }: { problem: string | null }) {
     <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
       <Page className="max-w-xl">
         <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
+        <OriginRefused />
         {problem && <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>}
         <ol className="m-0 flex flex-col gap-2 pl-5">
           <li>Depuis un appareil déjà appairé, ouvrez Administration › Appareils, puis « Ajouter un appareil ». Ou, sur la machine de l’assistant, lancez :<Code>assistant pair --url {url}</Code></li>

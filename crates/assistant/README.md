@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -42,6 +42,7 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 
 ```sh
 assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+      [--trusted-proxy <address or CIDR>]...
 assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
 assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
@@ -49,7 +50,8 @@ assistant --home <dir> backup <new-dir>
 assistant restore <backup-dir> --home <new-empty-home>
 assistant --home <dir> vault init
 assistant --home <dir> vault status
-assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
+assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+      [--trusted-proxy <address or CIDR>]... [--from-settings] [--force]
 assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
@@ -59,7 +61,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
-  startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
+  startup and wakes approved clock workflows while it serves. `--public-origin` and
+  `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). See [`API.md`](API.md) for the
   routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
@@ -141,6 +144,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
     mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
     it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
+  - No browser stays signed in and no pairing link works: pair yours again with `pair`. The backup
+    still held the browsers you had disconnected since.
 
   What was finished before the backup is not done again: occurrences already received are not
   admitted again and keys a workflow remembered stay remembered. Restored without its key the vault
@@ -164,6 +169,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
   withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
+  The unit passes `--public-origin` and `--trusted-proxy` to `serve`; those left out are kept from
+  the unit being replaced, and `--from-settings` writes neither. `--listen` is not kept.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 
@@ -195,9 +202,32 @@ next request and its open conversation streams close. The link uses the address 
 so it reaches a phone only if that address does.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
-`assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
-`--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
+`assistant pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
+
+### Behind a proxy
+
+Two settings, in Administration › Réglages › Adresse publique, read at the next start
+([ADR 0043](../../docs/adr/0043-behind-a-trusted-proxy.md); configurations for Caddy, Nginx and
+Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
+
+```json
+{"public_access": {"public_origin": "https://assistant.example", "trusted_proxies": ["127.0.0.1", "172.18.0.0/16"]}}
+```
+
+- `public_origin` is the address browsers open, `https://` or `http://` and a host, without a path.
+  Changes are then accepted from that address alone, and the session cookie is `Secure` over HTTPS.
+  The webhook route is closed while it is set.
+- `trusted_proxies` are the addresses, or CIDR ranges, the proxies connect from. Only from them are
+  `X-Forwarded-For`, `X-Forwarded-Proto` and `Forwarded` read: the request limit then counts each
+  browser at its own address. A range that covers every address is refused.
+- `serve --public-origin` and `serve --trusted-proxy` win over the file, each on its own, so a wrong
+  value is always repaired from the terminal. A wrong value in the file stops `serve`, which names it.
+- `serve` prints both at start with where they come from, and warns about a public address without a
+  trusted proxy.
+- No header signs anyone in: a proxy that authenticates comes in addition to pairing.
+- An older release refuses both the `public_access` key and `--trusted-proxy`: empty the settings and
+  run `install-service --force --from-settings` before going back to one.
 
 ## Persona tools
 

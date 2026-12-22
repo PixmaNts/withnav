@@ -77,6 +77,8 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/admin/devices/disconnect-others` | Owner | disconnects every browser but the caller's and cancels every pending link, the command line's included: `{disconnected, links_cancelled}` |
 | `GET /api/v1/admin/conversations` | Owner | the settings of `config/config.json` each conversation reads: `{revision, review, compaction_writer, chunk_tokens, defaults: {review, compaction_writer, chunk_tokens}, set: [name], chunk_tokens_min, problems: [diagnostic], metacognition_assigned, applies: "new_conversations"}`; `409 config_unreadable` for a file that is not a JSON object |
 | `PUT /api/v1/admin/conversations` | Owner | `{revision, review, compaction_writer, chunk_tokens, confirm_review}`: `review` `off`, `shadow` or `on`; `compaction_writer` `metacognition` or `session`; `chunk_tokens` at least 20000 (`chunk_tokens_min`; a lower value the file already holds is kept when sent back unchanged); `null` removes the key (the default). Written atomically under `config.json.lock`, every other key kept; `200` with the state; `400 invalid` naming the field; `409 settings_changed` on a moved revision; `409 confirmation_required` when the review changes to `off` or `on` without `confirm_review`. Applies to conversations opened or resumed afterwards |
+| `GET /api/v1/admin/public-access` | Owner | `{revision, public_origin, trusted_proxies, problem, running: {public_origin, trusted_proxies}, from_command, listen, direct_origins, restart_needed, applies: "restart"}`: the public address (`null` without one) and the trusted proxies as saved, and those the host runs with. `from_command` lists the settings the command line gives (`public_origin`, `trusted_proxies`), which win over the saved ones; `direct_origins` the origins the page may be open at without a public address; `problem` why a value edited by hand cannot be used |
+| `PUT /api/v1/admin/public-access` | Owner | `{revision, public_origin, trusted_proxies}`: written in `assistant.json`, normalised, other keys kept, read at the next start; `null` and `[]` remove them. Answers the document of the `GET`. `400 invalid` naming `/public_origin` or `/trusted_proxies/<index>`; `409 settings_changed` on a moved revision |
 | `GET /api/v1/admin/timezone` | Owner | `{revision, timezone, zones: [{name, offset_minutes}], differing: [{id, timezone}]}`: the owner's zone (`Europe/Paris` while never chosen), every name a schedule accepts with its offset now, and the enabled workflows whose schedule is written in another zone |
 | `PUT /api/v1/admin/timezone` | Owner | `{revision, timezone}`: written in `assistant.json`, other keys kept, applied at once; answers the document of the `GET`. `409 settings_changed` on a moved revision; `400 invalid` naming `/timezone` |
 | `GET /api/v1/admin/retention` | Owner | `{revision, enabled, days, last_purge: {at, runs} \| null, erased_runs, suspended: {since, trusted_at, clock_at} \| null}`: how long the detail of finished runs is kept (30 days, on, `revision` 0 while never saved), the last completed purge and the runs erased since the home exists. `suspended` is set while the machine's date cannot be believed and nothing is erased: the date it gave then, the last date known to be right, and its date now |
@@ -142,16 +144,18 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/personas/{persona}/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
 | `POST /api/v1/personas/{persona}/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
 | `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}`. On an engine write (`task_create`, `workflow_propose`) only `allow_once`, `reject` and `hold`: `allow_always` would store an allow rule that skips the permission flow for every later call; `allow_folder` and `allow_config_session`, which the harness applies as one approval, promise a wider scope than the one call the card allows. All three answer `409 permission_once_only` with the card still waiting |
-| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing; it ends once the browser's session is revoked (at once from the page, within about five seconds from the command line) or expires |
+| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing, with a comment every 15 seconds, `Cache-Control: no-store, no-transform` and `X-Accel-Buffering: no` for the proxies; it ends once the browser's session is revoked (at once from the page, within about five seconds from the command line) or expires |
 | `GET /api/v1/personas/{persona}/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
 | `GET /api/v1/personas/{persona}/conversations/{id}/context` | Read | the estimate of the next request's context |
 
 - **Public**: no credential; at most 120 requests per minute per client address
-  (`429 rate_limited` with `Retry-After`).
+  (`429 rate_limited` with `Retry-After`). Behind a trusted proxy that is the browser's address, from
+  `X-Forwarded-For` or `Forwarded`; from anyone else these headers are ignored.
 - **Read**: the paired browser cookie or `Authorization: Bearer $ASSISTANT_TOKEN`; `GET` only.
 - **Owner**: the paired browser cookie only; a bearer gets `403 owner_only`. Every non-`GET`
   also needs `X-Assistant-Request: 1` (else `403 csrf`) and exactly one `Origin` equal to the
-  allowed origin (else `403 origin`, a missing `Origin` included).
+  allowed origin (else `403 origin`, a missing `Origin` included; `errors[0].message` gives the
+  origin received and the setting to correct).
 - **Source**: `POST /api/v1/events` alone, with the provisioned source's own bearer token, the
   64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
   cookie are no credential there, and that token opens no other route. Its own budget of 120
@@ -197,11 +201,12 @@ is never replaced; a hand edit made in the instant between that comparison and t
 Running personas get the change at the next start of the assistant. The persona editor lists the tools
 of every enabled server from the current file, so an enabled command can run before that restart.
 
-The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
+The allowed origin is the public address when one is set (`--public-origin`, else `public_access` in
+`config/assistant.json`), else `http://<listen address>` plus
 `http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is
 refused too; a script without `Origin` may exchange a code. The cookie is
 `assistant_session=<secret>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`, plus `Secure`
-when the public origin is `https://` (behind a trusted HTTPS proxy).
+when the public address is `https://`, or when a trusted proxy says that the browser used HTTPS.
 
 **Pairing.** Two things mint a code (single use, five minutes): the local command line, where
 `assistant --home <dir> pair --url <base url>` prints `<base url>/#pair=<code>`, and a browser

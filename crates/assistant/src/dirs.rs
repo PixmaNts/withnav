@@ -173,7 +173,8 @@ impl AssistantDirs {
 
     /// These directories with the persona folders `<config>/assistant.json` sets, when it
     /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
-    /// optional, beside `auto_tasks`, `timezone` and `backups`, no other field. An unreadable or invalid file refuses the start.
+    /// optional, beside `auto_tasks`, `timezone`, `backups` and `public_access`, no other field. An
+    /// unreadable or invalid file refuses the start.
     pub fn configured(mut self) -> Result<Self, DirsError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -183,6 +184,7 @@ impl AssistantDirs {
             auto_tasks: Option<serde_json::Value>,
             timezone: Option<serde_json::Value>,
             backups: Option<serde_json::Value>,
+            public_access: Option<serde_json::Value>,
         }
         let path = self.config_dir.join(SETTINGS_FILE);
         let invalid = |reason: String| DirsError::Settings {
@@ -199,6 +201,9 @@ impl AssistantDirs {
         // Checked here so a hand edit is refused at start; the server reads the value itself.
         crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(&invalid)?;
         crate::settings::backups_of(settings.backups.as_ref()).map_err(&invalid)?;
+        // Read by `serve` alone, which can be told to use other values: a wrong address must not
+        // stop the command that repairs it.
+        let _ = settings.public_access;
         for (field, value, slot) in [
             (
                 "personas_dir",

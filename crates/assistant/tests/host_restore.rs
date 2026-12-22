@@ -417,6 +417,53 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     }
 }
 
+// Given a home with a paired browser, a browser disconnected after the backup and a pending link,
+//   and another table in the same database
+// When the backup is restored
+// Then no browser is signed in and no link works, the rest of that database is kept, the command
+//   says so, and a new link works
+#[test]
+fn a_restored_home_keeps_no_browser_and_no_pending_link() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::create_dir_all(source.join("data")).unwrap();
+    make_db(&source.join("data/engine.db"), "rows", "engine-row", 23);
+    make_db(&source.join("data/browser.db"), "rows", "kept-row", 0);
+    let now = now_ms();
+    let mut store = PairingStore::open(&source.join("data/browser.db")).unwrap();
+    let mut signed_in = || {
+        let code = store.mint_code(now).unwrap();
+        store.exchange(&code, now).unwrap().unwrap().0
+    };
+    let (paired, lost) = (signed_in(), signed_in());
+    let link = store.mint_code(now).unwrap();
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    store.revoke(&lost).unwrap();
+
+    let home = root.path().join("restored");
+    let output = restore(&backup_dir, &home);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("every browser is signed out"), "{stdout}");
+    let database = home.join("data/browser.db");
+    let mut restored = PairingStore::open(&database).unwrap();
+    assert!(!restored.session_valid(&paired, now).unwrap());
+    assert!(!restored.session_valid(&lost, now).unwrap());
+    assert!(restored.exchange(&link, now).unwrap().is_none());
+    assert_eq!(read_rows(&database, "rows"), ["kept-row"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&database).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let code = restored.mint_code(now).unwrap();
+    assert!(restored.exchange(&code, now).unwrap().is_some());
+    // The source home is untouched.
+    assert!(store.session_valid(&paired, now).unwrap());
+}
+
 #[test]
 fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() {
     let root = tempfile::tempdir().unwrap();

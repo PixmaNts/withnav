@@ -1130,6 +1130,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("GET", "/api/v1/admin/conversations", Class::Owner),
         ("PUT", "/api/v1/admin/conversations", Class::Owner),
+        ("GET", "/api/v1/admin/public-access", Class::Owner),
+        ("PUT", "/api/v1/admin/public-access", Class::Owner),
         ("GET", "/api/v1/admin/timezone", Class::Owner),
         ("PUT", "/api/v1/admin/timezone", Class::Owner),
         ("GET", "/api/v1/admin/retention", Class::Owner),

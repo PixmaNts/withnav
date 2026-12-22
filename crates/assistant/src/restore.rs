@@ -5,7 +5,7 @@
 //! refused. `assistant.json`'s `personas_dir` and `persona_roots` overrides are dropped from
 //! the restored file because the backup already holds those trees at the new home's default
 //! `config/personas` and `personas` locations. Directories are created 0700 and secret files
-//! and databases 0600.
+//! and databases 0600. No browser stays signed in.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -74,6 +74,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     // Marked first: a home that holds restored data is never without its mark.
     let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
         .and_then(|()| write_files(home, files))
+        .and_then(|()| sign_browsers_out(home))
         .and_then(|()| move_conversations(home, &manifest))
         .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
@@ -94,6 +95,18 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         unchanged_project_rules,
         unfinished_runs: unfinished_runs(home),
     })
+}
+
+/// Removes every browser session and pending link of the restored home: the backup still holds
+/// those of the browsers disconnected since it was made. The rest of that database is kept.
+fn sign_browsers_out(home: &Path) -> anyhow::Result<()> {
+    let path = home.join("data").join("browser.db");
+    if path.is_file() {
+        crate::pairing::PairingStore::open(&path)
+            .and_then(|mut store| store.clear())
+            .context("sign the browsers of the backup out")?;
+    }
+    Ok(())
 }
 
 /// The unfinished runs of the restored home; 0 without an engine database or its run table.

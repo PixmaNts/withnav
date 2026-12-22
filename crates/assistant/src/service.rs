@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use crate::backup::{set_dir_mode, set_file_mode};
 use crate::dirs::{AssistantDirs, create_private};
+use crate::public_access::{PublicAccess, parse_origin};
 use crate::telegram;
 
 /// The systemd user unit `install-service` writes and the updater restarts.
@@ -32,6 +33,8 @@ const ENV_DIR: &str = "withnav-assistant";
 const ENV_FILE: &str = "env";
 const CREDENTIALS_DIR: &str = "credentials";
 const BEARER_ENV: &str = "ASSISTANT_TOKEN";
+const PUBLIC_ORIGIN: &str = "--public-origin";
+const TRUSTED_PROXY: &str = "--trusted-proxy";
 
 /// Where `install-service` wrote its files.
 #[derive(Debug, Serialize)]
@@ -40,6 +43,9 @@ pub struct InstallReport {
     pub env: PathBuf,
     pub env_created: bool,
     pub credentials_dir: PathBuf,
+    /// The options the unit gives to `serve`; without one, the setting of the page applies.
+    #[serde(skip)]
+    pub access: PublicAccess,
     /// Seal commands for credentials that have no `.cred` file yet.
     pub seal_commands: Vec<String>,
     /// Environment variable names set on uncommented lines of the env file; never their values.
@@ -47,10 +53,13 @@ pub struct InstallReport {
 }
 
 /// Installs the user unit and env template for the home whose configuration lives in `dirs`.
+/// `access` holds the public address and the trusted proxies the unit gives to `serve`: what it
+/// leaves out is kept from the unit being replaced, and `None` writes neither.
 pub fn install(
     home: &Path,
     dirs: &AssistantDirs,
     listen: SocketAddr,
+    access: Option<PublicAccess>,
     force: bool,
 ) -> anyhow::Result<InstallReport> {
     let (config_home, canonical_home) = ensure_config_home()?;
@@ -102,6 +111,11 @@ pub fn install(
         }
     };
 
+    let access = match access {
+        Some(access) => with_unit_options(access, &unit_path)?,
+        None => PublicAccess::default(),
+    };
+
     let home = std::path::absolute(home)?;
     ensure_launch_pointer(&home)?;
     let credential_names = credential_names(&dirs.config_dir);
@@ -110,6 +124,7 @@ pub fn install(
         &home,
         &env_path,
         listen,
+        &access,
         &credentials_dir,
         &credential_names,
     );
@@ -143,6 +158,7 @@ pub fn install(
         env: env_path,
         env_created,
         credentials_dir,
+        access,
         seal_commands,
         uncommented_env_names,
     })
@@ -244,6 +260,85 @@ fn credential_names(config_dir: &Path) -> Vec<String> {
     }
     names.push(crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL.to_owned());
     names
+}
+
+/// `access`, each setting it leaves out taken from the `serve` command of the unit at `path`.
+fn with_unit_options(mut access: PublicAccess, path: &Path) -> anyhow::Result<PublicAccess> {
+    let text = match fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(access),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let advice = |option: &'static str| {
+        move |reason: String| {
+            anyhow::anyhow!(
+                "the existing unit has a wrong {option}: {reason}; give the right one, or \
+                 --from-settings to write neither option"
+            )
+        }
+    };
+    if access.public_origin.is_none() {
+        access.public_origin = unit_option(&text, PUBLIC_ORIGIN)
+            .last()
+            .map(|origin| parse_origin(origin))
+            .transpose()
+            .map_err(advice(PUBLIC_ORIGIN))?;
+    }
+    if access.trusted_proxies.is_empty() {
+        access.trusted_proxies = unit_option(&text, TRUSTED_PROXY)
+            .iter()
+            .map(|proxy| proxy.parse())
+            .collect::<Result<_, _>>()
+            .map_err(advice(TRUSTED_PROXY))?;
+    }
+    Ok(access)
+}
+
+/// Every value of `option` on the unit's last `ExecStart=` line, given apart or after `=`.
+fn unit_option(unit: &str, option: &str) -> Vec<String> {
+    let unit = unit.replace("\\\n", " ");
+    let Some(command) = unit
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("ExecStart="))
+        .next_back()
+    else {
+        return Vec::new();
+    };
+    let words = systemd_words(command);
+    let mut values = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        match word.strip_prefix(option) {
+            Some("") => values.extend(words.get(at + 1).cloned()),
+            Some(rest) => values.extend(rest.strip_prefix('=').map(str::to_owned)),
+            None => {}
+        }
+    }
+    values
+}
+
+/// The words of a unit's command line, the reverse of [`systemd_argument`].
+fn systemd_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut characters = command.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => word.get_or_insert_default().extend(characters.next()),
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(character);
+                word.get_or_insert_default();
+            }
+            _ if quote == Some(character) => quote = None,
+            _ if quote.is_none() && character.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(character),
+        }
+    }
+    words.extend(word);
+    words
+        .iter()
+        .map(|word| word.replace("%%", "%").replace("$$", "$"))
+        .collect()
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -419,6 +514,7 @@ fn render_unit(
     home: &Path,
     env_path: &Path,
     listen: SocketAddr,
+    access: &PublicAccess,
     credentials_dir: &Path,
     credential_names: &[String],
 ) -> String {
@@ -433,10 +529,18 @@ fn render_unit(
     let _ = writeln!(unit);
     let _ = writeln!(unit, "[Service]");
     let _ = writeln!(unit, "Type=simple");
-    let _ = writeln!(
+    let _ = write!(
         unit,
         "ExecStart={binary} --home {home_argument} serve --listen {listen}"
     );
+    // Neither value can hold a character systemd reads: an origin is ASCII without blanks.
+    if let Some(origin) = &access.public_origin {
+        let _ = write!(unit, " {PUBLIC_ORIGIN} {}", systemd_argument(origin, true));
+    }
+    for proxy in &access.trusted_proxies {
+        let _ = write!(unit, " {TRUSTED_PROXY} {proxy}");
+    }
+    let _ = writeln!(unit);
     let _ = writeln!(unit, "EnvironmentFile={env_setting}");
     for name in credential_names {
         let file = credentials_dir.join(format!("{name}.cred"));

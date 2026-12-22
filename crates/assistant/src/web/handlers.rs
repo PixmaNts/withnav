@@ -25,6 +25,7 @@ use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
 use crate::persona_host::HostCore;
+use crate::public_access::Client;
 
 pub(crate) fn now_ms() -> i64 {
     let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
@@ -67,11 +68,12 @@ pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
 
 pub(super) async fn exchange(
     State(state): State<HostState>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if foreign_origin(&headers, &state.origins) {
-        return problem::forbidden("origin");
+        return problem::origin(&headers);
     }
     // A body over the limit or cut short is malformed input, like bad JSON.
     let Ok(body) = body else {
@@ -90,7 +92,11 @@ pub(super) async fn exchange(
     })
     .await
     {
-        Ok(Some((secret, _))) => cookie(&secret, SESSION_TTL / 1000, state.secure_cookies),
+        Ok(Some((secret, _))) => cookie(
+            &secret,
+            SESSION_TTL / 1000,
+            state.secure_cookies || client.https,
+        ),
         Ok(None) => problem::unauthenticated(),
         Err(_) => problem::internal(),
     }
@@ -124,7 +130,11 @@ pub(super) async fn session(
     .into_response()
 }
 
-pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -> Response {
+pub(super) async fn logout(
+    State(state): State<HostState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
@@ -136,7 +146,7 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     })
     .await
     {
-        Ok(()) => cookie("", 0, state.secure_cookies),
+        Ok(()) => cookie("", 0, state.secure_cookies || client.https),
         Err(_) => problem::internal(),
     }
 }

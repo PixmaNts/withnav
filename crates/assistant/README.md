@@ -211,7 +211,7 @@ For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
 `expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
 and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
 field: six fields, an out-of-range value, names or macros, or an expression that never occurs
-is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` is `Europe/Paris` or `UTC` (the only zone rules this build carries).
+is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` names a case-sensitive IANA zone from the bundled database, or `UTC`. The host's zoneinfo does not change schedule behavior.
 `catch_up` is `once` (default: one run for the latest occurrence missed while the service was
 down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
 missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
@@ -922,7 +922,7 @@ Administration › Réglages also holds:
   Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
   file tool may touch that folder. A copy on the same disk does not survive the disk.
 - **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
-  Telegram times; each schedule names Europe/Paris or UTC.
+  Telegram times; each schedule names its own zone.
 
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model

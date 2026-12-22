@@ -24,7 +24,7 @@ use std::fmt;
 use ::time::{Date, Duration, OffsetDateTime, Time};
 
 use super::schedule::CatchUp;
-use super::zone::{self, EuSummerTime, PARIS, Resolved, Zone, ZoneError};
+use super::zone::{self, Resolved, Zone, ZoneError};
 
 /// The most occurrences one catch-up admits. A schedule that missed more than this runs once
 /// (carrying the latest occurrence) whatever its policy, so a long stop never floods the runs.
@@ -70,8 +70,7 @@ impl fmt::Display for CronError {
             ),
             Self::Zone(zone) => write!(
                 f,
-                "unknown time zone {zone:?}; supported: {}",
-                SUPPORTED_ZONES.join(", ")
+                "unknown or legacy time zone {zone:?}; use a supported IANA name such as Europe/Paris, or UTC"
             ),
             Self::Policy(policy) => {
                 write!(f, "unknown catch-up {policy:?}; expected once, all or skip")
@@ -92,19 +91,10 @@ impl Zone for Utc {
     }
 }
 
-/// The zone names a schedule may use: core holds no tz database, so only these have rules.
-pub const SUPPORTED_ZONES: [&str; 2] = ["Europe/Paris", "UTC"];
-
 /// The rules of zone `name`, if this build has them.
 #[must_use]
 pub fn named_zone(name: &str) -> Option<&'static dyn Zone> {
-    static UTC: Utc = Utc;
-    static EUROPE_PARIS: EuSummerTime = PARIS;
-    match name {
-        "Europe/Paris" => Some(&EUROPE_PARIS),
-        "UTC" => Some(&UTC),
-        _ => None,
-    }
+    zone::named_zone(name).map(|(_, rules)| rules)
 }
 
 /// One field's accepted values, as bits.
@@ -482,11 +472,8 @@ impl Schedule {
         catch_up: Option<&str>,
     ) -> Result<Self, CronError> {
         let cron = Cron::parse(expression)?;
-        let (timezone, zone) = SUPPORTED_ZONES
-            .iter()
-            .find(|name| **name == timezone)
-            .and_then(|name| named_zone(name).map(|zone| (*name, zone)))
-            .ok_or_else(|| CronError::Zone(timezone.to_owned()))?;
+        let (timezone, zone) =
+            zone::named_zone(timezone).ok_or_else(|| CronError::Zone(timezone.to_owned()))?;
         let catch_up = match catch_up {
             None | Some("once") => CatchUp::One,
             Some("all") => CatchUp::Every,
@@ -521,10 +508,76 @@ pub fn occurrence_text(at: OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::zone::PARIS;
     use ::time::format_description::well_known::Rfc3339;
 
     fn at(text: &str) -> OffsetDateTime {
         OffsetDateTime::parse(text, &Rfc3339).unwrap()
+    }
+
+    #[test]
+    fn bundled_zones_preserve_wall_clock_rules() {
+        for (name, cron, from, expected) in [
+            (
+                "Asia/Kolkata",
+                "0 9 * * *",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T03:30:00Z",
+            ),
+            (
+                "Australia/Lord_Howe",
+                "15 2 * * *",
+                "2026-10-03T00:00:00Z",
+                "2026-10-03T15:30:00Z",
+            ),
+            (
+                "America/New_York",
+                "30 2 * * *",
+                "2026-03-08T00:00:00Z",
+                "2026-03-08T07:00:00Z",
+            ),
+            (
+                "America/New_York",
+                "30 1 * * *",
+                "2026-11-01T00:00:00Z",
+                "2026-11-01T05:30:00Z",
+            ),
+            (
+                "Pacific/Apia",
+                "0 12 * * *",
+                "2011-12-30T00:00:00Z",
+                "2011-12-30T10:00:00Z",
+            ),
+            (
+                "Africa/Abidjan",
+                "0 9 * * *",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T09:00:00Z",
+            ),
+        ] {
+            let schedule = Schedule::parse(cron, name, None).unwrap();
+            assert_eq!(
+                schedule.cron.next_after(at(from), schedule.zone).unwrap(),
+                Some(at(expected)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn previous_zones_keep_hourly_occurrences_from_2020_through_2040() {
+        let cron = Cron::parse("0 * * * *").unwrap();
+        let start = at("2020-01-01T00:00:00Z");
+        let end = at("2041-01-01T00:00:00Z");
+        for (name, old) in [("Europe/Paris", &PARIS as &dyn Zone), ("UTC", &Utc)] {
+            let occurrences = |zone| {
+                cron.firings_after(start, zone)
+                    .map(Result::unwrap)
+                    .take_while(|instant| *instant < end)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(occurrences(named_zone(name).unwrap()), occurrences(old));
+        }
     }
 
     fn texts(cron: &str, zone: &dyn Zone, from: &str, to: &str) -> Vec<String> {
@@ -727,7 +780,7 @@ mod tests {
             Schedule::parse("0 14 * * *", "UTC", None).unwrap().catch_up,
             CatchUp::One
         );
-        for (zone, policy) in [("Asia/Tokyo", None), ("europe/paris", None), ("", None)] {
+        for (zone, policy) in [("US/Eastern", None), ("europe/paris", None), ("", None)] {
             assert!(matches!(
                 Schedule::parse("0 14 * * *", zone, policy),
                 Err(CronError::Zone(_))

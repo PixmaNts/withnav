@@ -964,7 +964,7 @@ pub struct WorkflowPauseApplied {
 pub struct CronWake {
     /// The five-field cron expression as written.
     pub expression: String,
-    /// The zone the expression is read in, `Europe/Paris` or `UTC`.
+    /// The IANA zone the expression is read in, or `UTC`.
     pub timezone: String,
     /// What happens to occurrences missed while the host was off: `once` (one run carrying the
     /// latest), `all` (one run each, at most 24; more runs once) or `skip`.

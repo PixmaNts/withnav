@@ -2,16 +2,63 @@
 //! local wall time. Shared by N0's `dates` functions, quiet hours, card deadlines and schedules,
 //! so "local time" means the same thing everywhere.
 //!
-//! Core holds no tz database. The built-in rule is the European Union's, enough for the default
-//! Europe/Paris; another zone is supplied by the engine through the `Zone` trait.
+//! Named zones use the database bundled in the binary, independent of the host's zoneinfo.
 
 use ::time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use std::fmt::Debug;
+use std::sync::{LazyLock, OnceLock};
+
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 
 /// A time zone: the offset from UTC in force at an instant, given in UTC. `None` when the zone
 /// cannot answer for that instant, which fails the step rather than guess.
 pub trait Zone: Debug + Send + Sync {
     fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset>;
+}
+
+impl Zone for TimeZone {
+    fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset> {
+        let timestamp = jiff::Timestamp::from_second(utc.unix_timestamp()).ok()?;
+        UtcOffset::from_whole_seconds(self.to_offset(timestamp).seconds()).ok()
+    }
+}
+
+static DATABASE: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+static ZONES: LazyLock<std::collections::BTreeMap<String, OnceLock<Option<TimeZone>>>> =
+    LazyLock::new(|| {
+        DATABASE
+            .available()
+            .map(|name| name.as_str().to_owned())
+            .filter(|name| {
+                *name == "UTC"
+                    || matches!(
+                        name.split_once('/').map(|(region, _)| region),
+                        Some(
+                            "Africa"
+                                | "America"
+                                | "Antarctica"
+                                | "Arctic"
+                                | "Asia"
+                                | "Atlantic"
+                                | "Australia"
+                                | "Europe"
+                                | "Indian"
+                                | "Pacific"
+                                | "Etc"
+                        )
+                    ) && *name != "Etc/Unknown"
+            })
+            .map(|name| (name, OnceLock::new()))
+            .chain(std::iter::once(("UTC".into(), OnceLock::new())))
+            .collect()
+    });
+
+/// A case-sensitive named zone from the bundled database.
+#[must_use]
+pub fn named_zone(name: &str) -> Option<(&'static str, &'static dyn Zone)> {
+    let (name, entry) = ZONES.get_key_value(name)?;
+    let zone = entry.get_or_init(|| DATABASE.get(name).ok()).as_ref()?;
+    Some((name, zone))
 }
 
 /// A zone following the European Union's summer-time rule, in force since 1996: summer time from

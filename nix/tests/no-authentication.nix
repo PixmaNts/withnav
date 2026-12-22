@@ -52,7 +52,10 @@
 
       with subtest("a restore by the guide loses none of the backups kept in the state folder"):
           backups = "/var/lib/bosco/backups"
-          machine.succeed("bosco backup", "sleep 1", "bosco backup")
+          machine.succeed(
+              f"install -d -o bosco -g bosco -m 700 {backups}",
+              *(f"bosco backup {backups}/backup-20261222-03000{n}" for n in (1, 2)),
+          )
           before = machine.succeed(f"cd {backups} && sha256sum */manifest.json")
           t.assertEqual(before.count("manifest.json"), 2, before)
           name = before.split()[1].split("/")[0]

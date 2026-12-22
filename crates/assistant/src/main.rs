@@ -296,6 +296,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "left {} project permission rule(s) outside the old home unchanged",
                 report.unchanged_project_rules
             );
+            println!(
+                "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
+            );
             print_not_included(&assistant::backup::recorded_not_included(&dir));
             println!("next:");
             println!(

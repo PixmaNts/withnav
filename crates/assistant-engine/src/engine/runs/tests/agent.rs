@@ -423,9 +423,10 @@ async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
             Some("revoked"),
         ),
         (
+            // A pause cuts no failure: nothing it did needs undoing, so the turn is asked again.
             "UPDATE persona SET state='paused' WHERE id='budget'",
-            "failed",
-            Some("revoked"),
+            "queued",
+            None,
         ),
     ] {
         let (_dir, _, engine) = fresh();
@@ -734,16 +735,16 @@ async fn a_cut_off_turn_is_asked_again_by_the_next_claim() {
 // Given the approved classification workflow and a note admitted to it
 // When its persona is paused, or the owner asks to cancel the run, before the drain reaches
 //   the agent step
-// Then the persona is never asked: the paused persona's run ends revoked, the cancelled one
-//   cancelled, and nothing is stored for the step
+// Then the persona is never asked: the paused persona's run waits in the queue, the cancelled
+//   one ends cancelled, and nothing is stored for the step
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_persona_or_a_cancelled_run_is_never_asked() {
     for (reference, change, state, cause) in [
         (
             "P-1",
             "UPDATE persona SET state='paused' WHERE id='budget';",
-            "failed",
-            Some("revoked"),
+            "queued",
+            None::<&str>,
         ),
         (
             "P-2",

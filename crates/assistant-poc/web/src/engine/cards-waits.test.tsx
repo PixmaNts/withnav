@@ -75,7 +75,7 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
     const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
     expect(section).toBeTruthy()
     expect(section.querySelector('[data-auto-start-step="buy"]')).toBeTruthy()
-    expect(section.textContent).toContain("Démarrage automatique demandé : shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
+    expect(section.textContent).toContain("Démarrage automatique demandé : Shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
   })
 
   it("lit aussi une demande de démarrage automatique dans le corps d’une boucle", () => {
@@ -87,7 +87,7 @@ describe("attentes et recherches de tâches sur la carte d’approbation", () =>
     const section = document.querySelector<HTMLElement>('[data-section="card-waits"]')!
     expect(section).toBeTruthy()
     expect(section.querySelector('[data-auto-start-step="created"]')).toBeTruthy()
-    expect(section.textContent).toContain("Démarrage automatique demandé : shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
+    expect(section.textContent).toContain("Démarrage automatique demandé : Shopper travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.")
   })
 
   it("n’affiche aucune phrase de démarrage automatique sans l’option", () => {

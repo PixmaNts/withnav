@@ -331,11 +331,14 @@ pub(crate) enum DelegationStart {
     Refused(CreateResult),
     /// The lock lease could not be taken; nothing was written.
     NotStarted,
+    /// The persona it is assigned to is paused; nothing was written.
+    PersonaPaused,
 }
 
 /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock from
 /// `now` for `lease_ms`, in `tx`: the dispatcher's transition, taken for one turn the host runs
-/// now. Returns the lock's generation, or `None` when the task is not a persona's task to do.
+/// now. Returns the lock's generation, or `None` when the task is not a persona's task to do, or
+/// its persona is paused.
 pub(in crate::store) fn start_locked(
     tx: &Transaction<'_>,
     task_id: &str,
@@ -368,7 +371,8 @@ fn start_from_locked(
     }
     let row: Option<(i64, i64)> = tx
         .query_row(
-            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'",
+            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'
+             AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=task.assignee_id AND p.state='paused')",
             params![task_id, state_name(from)],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -788,11 +792,20 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
+        let assignee = match &input.task.assignee {
+            Assignee::Persona(id) => Some(id.clone()),
+            _ => None,
+        };
         let checked = match check_task(input, false, false) {
             Ok(checked) => checked,
             Err(result) => return Ok(DelegationStart::Refused(result)),
         };
         self.write(move |tx| {
+            if let Some(assignee) = &assignee
+                && crate::store::persona::paused(tx, assignee)?
+            {
+                return Ok(DelegationStart::PersonaPaused);
+            }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if lease_ms <= 0 || session_id.is_empty() || now.checked_add(lease_ms).is_none() {
                 return Ok(DelegationStart::NotStarted);

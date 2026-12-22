@@ -24,6 +24,19 @@ requests land in `develop`.
 - Assistant, Conversation: a search field over the conversations of every persona, titles and
   messages alike, without case or accents, which opens the conversation at the message found
   (`GET /api/v1/conversations/search`).
+- Assistant, Personas: a persona can be created from the page (empty or copied from another one),
+  given a displayed name, paused, resumed and deleted. The name is also shown in Work and
+  Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait
+  between two steps and go on at the resume. Deleting one, after typing its id, erases its
+  conversations, memory, own folder and model assignment at the next start and gives its open tasks
+  to you; a folder you chose is never erased, the page lists what was left in place, the
+  Coordinator cannot be deleted, and a deleted built-in persona can be restored. A pending deletion
+  brought by a restored backup erases nothing until you confirm it again.
+- Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
+  may call and the personas allowed to execute them are listed and can be withdrawn, with a
+  confirmation that says what will stop working. A withdrawal applies at the next call. A
+  workflow's withdrawn right comes back only when you approve a card that names it: a new version
+  or a rollback that needs it says when you withdrew it.
 - Assistant, Administration › Réglages: the conversation settings of `config.json` (permission
   review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
   the webhook source can be created, its token replaced and the source stopped from the page, the

@@ -20,11 +20,13 @@
 use std::sync::Arc;
 
 use assistant_api::web::Diagnostic;
+use assistant_api::web::{WithdrawnRight, WorkflowRightKind};
 use assistant_core::definitions::{self, blocks, references, rights, validator};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
+use super::grants;
 use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
@@ -811,15 +813,29 @@ impl Store {
 
     /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
     /// change card activates its version in the same transaction.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn answer_activating(
         &self,
         answering: Answering,
         clock: Arc<dyn Clock>,
         host: Host,
     ) -> Result<AnswerResult, StoreError> {
+        self.answer_restoring(answering, Vec::new(), clock, host)
+            .await
+    }
+
+    /// [`Self::answer_activating`] by an owner who was shown `restores`, the card's withdrawn
+    /// rights, which an approval gives back to the activated version.
+    pub(crate) async fn answer_restoring(
+        &self,
+        answering: Answering,
+        restores: Vec<WithdrawnRight>,
+        clock: Arc<dyn Clock>,
+        host: Host,
+    ) -> Result<AnswerResult, StoreError> {
         self.write(move |tx| {
             let answered = match cards::now_ms(clock.as_ref()) {
-                Some(now_ms) => answer(tx, &answering, now_ms, &host)?,
+                Some(now_ms) => answer(tx, &answering, &restores, now_ms, &host)?,
                 None => Answered::Card(AnswerOutcome::InvalidClock),
             };
             let card = card_record(tx, &answering.card_id)?;
@@ -1133,6 +1149,7 @@ fn source_fresh(tx: &Transaction<'_>, change: &ChangeRow) -> rusqlite::Result<bo
 fn answer(
     tx: &Transaction<'_>,
     answering: &Answering,
+    restores: &[WithdrawnRight],
     now_ms: i64,
     host: &Host,
 ) -> rusqlite::Result<Answered> {
@@ -1198,12 +1215,36 @@ fn answer(
     {
         return Ok(Answered::Rejected(errors));
     }
+    // A withdrawn right comes back only on the owner's word for exactly it: what the answer
+    // names must be what is withdrawn now, or the owner approved without having seen it (a
+    // withdrawal made after the card was read, or a client that does not show it).
+    let withdrawn = if checked.target_kind == TARGET {
+        grants::withdrawn_rights(tx, &checked.target_id, definition)?
+    } else {
+        Vec::new()
+    };
+    if restores.len() != withdrawn.len() || !withdrawn.iter().all(|r| restores.contains(r)) {
+        return Ok(Answered::Card(AnswerOutcome::Changed));
+    }
     let outcome = record(tx, answering, now_ms)?;
     if !claim_application(tx, &answering.card_id, now_ms)? {
         return Err(abort("an approved change card was already applied"));
     }
     match checked.target_kind {
-        TARGET => activate(tx, &change, definition)?,
+        TARGET => {
+            activate(tx, &change, definition, &withdrawn)?;
+            for right in &withdrawn {
+                grants::journal(
+                    tx,
+                    &serde_json::json!({
+                        "action": "restored", "actor": "owner", "at": now_ms,
+                        "workflow": change.target_id, "version": change.proposed_version,
+                        "card": answering.card_id, "kind": right.kind, "target": right.target,
+                        "withdrawn_at": right.withdrawn_at,
+                    }),
+                )?;
+            }
+        }
         source::TARGET_KIND => activate_source(tx, &change, definition, now_ms)?,
         _ => return Err(abort("an approved card names an unknown target kind")),
     }
@@ -1284,7 +1325,12 @@ fn activate_source(
 /// Install the new workflow, enabled at the proposed version and linked to its persona, and its
 /// subscriptions. The persona's row is what admission reads to hold the runs of a paused persona;
 /// a persona the engine has not recorded yet starts enabled.
-fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rusqlite::Result<()> {
+fn activate(
+    tx: &Transaction<'_>,
+    change: &ChangeRow,
+    definition: &Value,
+    restored: &[WithdrawnRight],
+) -> rusqlite::Result<()> {
     let mode = definition["mode"].as_str().unwrap_or("parallel");
     let persona = definition["persona"]
         .as_str()
@@ -1321,22 +1367,40 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
     // checks, so a later version, or a revocation, never inherits it.
     for (server, name) in rights::tools(definition) {
         let tool = format!("{server}/{name}");
+        let kind = WorkflowRightKind::Tool;
+        // Born revoked when the owner withdrew this tool from the workflow, unless the card
+        // approved now named it.
+        let revoked_at = if restored
+            .iter()
+            .any(|right| right.kind == kind && right.target == tool)
+        {
+            None
+        } else {
+            grants::withdrawn_at(tx, &change.target_id, kind, &tool)?
+        };
         tx.execute(
-            "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version)
-             VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",
+            "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version,revoked_at)
+             VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6,?7)",
             params![
                 format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, crate::store::effects::tool::TOOL_TARGET),
                 change.target_id,
                 crate::store::effects::tool::TOOL_TARGET,
                 tool,
                 crate::store::effects::tool::CALL,
-                change.proposed_version
+                change.proposed_version,
+                revoked_at
             ],
         )?;
     }
     // The version's execute grants for the personas its callable contract allows; pins are not
     // rights and derive nothing.
-    callable::activate(tx, &change.target_id, change.proposed_version, definition)?;
+    callable::activate(
+        tx,
+        &change.target_id,
+        change.proposed_version,
+        definition,
+        restored,
+    )?;
     for step in blocks::all(&definition["steps"]) {
         if let (Some(id), Some(target)) = (
             step["id"].as_str(),

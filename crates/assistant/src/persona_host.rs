@@ -985,7 +985,7 @@ pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills
 
 /// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
 /// granted `bash`.
-fn shipped_skills(
+pub(crate) fn shipped_skills(
     persona: &Persona,
     definition: Option<&crate::personas::Definition>,
 ) -> Vec<(&'static str, &'static str)> {

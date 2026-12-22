@@ -14,11 +14,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
 import { EngineError, canStopTask, createTask, editTask, editable, getTask, stopTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
-import { listPersonas } from "./conversation-client"
 import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
-import { nameOf } from "./persona"
+import { nameOf, usePersonaIds } from "./persona-names"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskStopDialog } from "./task-stop"
 import { TaskWaitDialog } from "./task-wait"
@@ -57,19 +56,6 @@ function backTarget(): { href: string; label: string } {
   if (from.startsWith("#conversation")) return { href: from, label: "la conversation" }
   if (from.startsWith("#personas")) return { href: from, label: "Personas" }
   return { href: "#taches", label: "Travail" }
-}
-
-/** The personas a task can be given to, read once per page. */
-let rosterRead: Promise<string[]> | null = null
-function usePersonaIds(onSignedOut: () => void): string[] {
-  const [ids, setIds] = useState<string[]>([])
-  useEffect(() => {
-    rosterRead ??= listPersonas(onSignedOut).then((l) => l.map((p) => p.id), () => { rosterRead = null; return [] })
-    let live = true
-    void rosterRead.then((l) => { if (live) setIds(l) })
-    return () => { live = false }
-  }, [onSignedOut])
-  return ids
 }
 
 /** Travail: the task board, as columns or as a list with tabs and filters (`#taches`), or one task's detail (`#taches/<id>`). */

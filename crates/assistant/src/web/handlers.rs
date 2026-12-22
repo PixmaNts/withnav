@@ -830,6 +830,9 @@ pub(super) async fn card(
 /// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
 /// about a hundred.
 const MAX_ANSWER_BYTES: usize = 1024;
+/// An approval that gives withdrawn rights back also names each, in about a hundred and fifty
+/// bytes.
+const MAX_RESTORING_BYTES: usize = 16 * 1024;
 
 /// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
 /// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
@@ -858,7 +861,7 @@ pub(super) async fn answer_card(
     let Ok(body) = body else {
         return problem::malformed();
     };
-    if body.len() > MAX_ANSWER_BYTES {
+    if body.len() > MAX_RESTORING_BYTES {
         return problem::malformed();
     }
     // One JSON object: serde would also fill the struct from a positional array. Unknown and
@@ -867,9 +870,17 @@ pub(super) async fn answer_card(
     if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return problem::malformed();
     }
-    let Ok(CardAnswer { option, binding }) = serde_json::from_slice::<CardAnswer>(&body) else {
+    let Ok(CardAnswer {
+        option,
+        binding,
+        restores,
+    }) = serde_json::from_slice::<CardAnswer>(&body)
+    else {
         return problem::malformed();
     };
+    if restores.is_empty() && body.len() > MAX_ANSWER_BYTES {
+        return problem::malformed();
+    }
     if binding.len() != 64
         || !binding
             .bytes()
@@ -879,7 +890,7 @@ pub(super) async fn answer_card(
     }
     match state
         .engine
-        .answer_card(&id, &binding, &option, Surface::Web)
+        .answer_card_restoring(&id, &binding, &option, Surface::Web, restores)
         .await
     {
         Ok(CardAnswered::Answered(card)) => Json(card).into_response(),

@@ -31,6 +31,7 @@ pub(crate) mod demo;
 mod disk;
 pub(crate) mod drive;
 pub(crate) mod effects;
+mod grants;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
@@ -38,6 +39,7 @@ mod migrations;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
+pub(crate) mod persona;
 pub(crate) mod retention;
 pub(crate) mod runs;
 pub(crate) mod seen;

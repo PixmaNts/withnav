@@ -25,6 +25,7 @@ import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import { MissionDraftItem, MissionDraftSheet, isOpenDraft, missionDraftsIn, missionOutcomeOf, useMissionDraftOutcomes, type ChatMissionDraft, type MissionDraftOutcome, type OfferedDraft } from "./mission-drafts"
 import { DraftItem, DraftSheet, draftsIn, outcomeOf, useDraftOutcomes, type DraftOutcome, type PersonaDraft } from "./persona-drafts"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
+import { setNames } from "./persona-names"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
@@ -63,7 +64,7 @@ export function EngineConversation({ onSignedOut, work, reread, docked = false, 
   const [query, setQuery] = useState("")
   useEffect(() => {
     // Without the list the picker shows the current persona alone; the conversations still work.
-    listPersonas(onUnauthorized).then((list) => setPersonas(list.map((p) => p.id)), () => {})
+    listPersonas(onUnauthorized).then((list) => { setNames(list); setPersonas(list.map((p) => p.id)) }, () => {})
   }, [onUnauthorized])
   return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} docked={docked} workflow={workflow} query={query} onQuery={setQuery} onWaitingChange={onWaitingChange} />
 }

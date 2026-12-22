@@ -2,14 +2,10 @@
 //! error » when it cannot grow its shared memory file, and a request ends as an internal error.
 
 use std::path::Path;
-use std::time::Duration;
 
 /// Below this much free space, an operation that just failed is taken to have failed for it. It
 /// is what one write needs with some margin, far under what new work needs (500 MB).
 pub const FULL_BELOW: u64 = 10_000_000;
-
-/// How often a start that waits for room looks again.
-const LOOK: Duration = Duration::from_secs(5);
 
 /// The free bytes of the disk that holds `path`, or its nearest folder that exists. `None` when
 /// they cannot be read.
@@ -31,25 +27,16 @@ pub fn sentence(path: &Path) -> String {
     )
 }
 
-/// After a start that failed with `error`: when a full disk is why, says so once and returns as
-/// soon as there is room, so that the start is tried again. The service manager would otherwise
-/// start the program every few seconds, with the same line each time. Any other error is given
-/// back at once.
-pub async fn wait_for_room(data_dir: &Path, error: anyhow::Error) -> anyhow::Result<()> {
+/// `error`, which ended a start, with the sentence that names the disk when a full disk is why.
+/// Little room is not a reason by itself: a missing token or a port in use fails all the same.
+pub fn name_in(data_dir: &Path, error: anyhow::Error) -> anyhow::Error {
     let text = format!("{error:#}");
-    // An upgrade can need more than what is left when plenty seems free.
-    let named = text.contains("disk is full") || text.contains("No space left on device");
-    let Some(free) = available(data_dir).filter(|free| named || *free < FULL_BELOW) else {
-        return Err(error);
-    };
-    eprintln!("error: {text}");
-    eprintln!(
-        "{}; Bosco starts by itself once there is room",
-        sentence(data_dir)
-    );
-    while available(data_dir).is_none_or(|now| now < free.saturating_add(FULL_BELOW)) {
-        tokio::time::sleep(LOOK).await;
+    let full = text.contains("disk is full")
+        || text.contains("No space left on device")
+        || (text.contains("disk I/O error") && is_full(data_dir, FULL_BELOW));
+    if full {
+        anyhow::anyhow!("{} ({text})", sentence(data_dir))
+    } else {
+        error
     }
-    eprintln!("there is room on the disk again: starting");
-    Ok(())
 }

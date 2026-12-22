@@ -17,7 +17,7 @@ import { ReadError } from "./parts"
 import { BLANK, PROTOCOL, draftOfPreset } from "./providers"
 import { GROUP_LIMIT, announcedLine } from "./discover"
 import {
-  CONTEXT_HELP, MIN_CONTEXT, aliasFor, assignmentsOf, catalogueOf, declareDiscovered, draftOf, explain, modelDraftOf, modelProblem, needsFirstRun, prefixOf, providerOf, reachable, testFailureFr, tokensTyped, withCapability,
+  CONTEXT_HELP, MIN_CONTEXT, aliasFor, assignmentsOf, catalogueOf, declareDiscovered, draftOf, explain, modelDraftOf, modelProblem, needsFirstRun, prefixOf, providerOf, reachable, testFailureFr, thousands, tokensTyped, withCapability,
 } from "./shared"
 
 /**
@@ -194,16 +194,36 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
 
   const edit = (patch: Partial<ProviderDraft>) => { setDraft((current) => current && { ...current, ...patch }); setResult(null) }
 
-  /** Takes back a connection this test had to save, so that a failed one leaves nothing in Fournisseurs. */
-  const takeBack = async (stored: boolean) => {
-    if (stored) await clearAdminKey(id)
+  /**
+   * Takes back the connection this test had to save, so that a failed one leaves nothing in Fournisseurs. One that is no
+   * longer as this form saved it, or that a model uses, was taken up elsewhere meanwhile: it stays, with its key.
+   */
+  const takeBack = async (added: AdminState, stored: boolean) => {
     const now = await getAdmin()
-    onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf)), false, false))
+    const written = (state: AdminState) => JSON.stringify(state.providers.filter((entry) => entry.id === id).map((entry) => providerOf(draftOf(entry))))
+    const hasKey = (state: AdminState) => state.providers.some((entry) => entry.id === id && entry.credential === "stored")
+    const keyed = !stored && hasKey(now) && !hasKey(added)
+    if (written(now) !== written(added) || keyed || now.models.some((model) => model.provider === id)) return onState(now)
+    try {
+      if (stored) await clearAdminKey(id, key)
+    } catch (error) {
+      if (error instanceof EngineError && error.code === "key_changed") return onState(now)
+      throw error
+    }
+    try {
+      onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf)), false, false))
+    } catch (error) {
+      if (!(error instanceof EngineError && error.code === "settings_changed")) throw error
+      // Edited elsewhere since it was read: the connection stays, and gets back the key just cleared.
+      const left = (await getAdmin()).providers.find((entry) => entry.id === id)
+      if (stored && left && left.credential !== "stored") await storeAdminKey(id, key)
+      onState(await getAdmin())
+    }
   }
 
   const run = async () => {
     if (!draft || !complete) return
-    let added = false
+    let added: AdminState | null = null
     let stored = false
     setRunning(true)
     setProblem(null)
@@ -215,7 +235,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
       if (!unchanged) {
         const providers = saved ? state.providers.map((entry) => (entry.id === id ? draft : draftOf(entry))) : [...state.providers.map(draftOf), draft]
         current = await writeCatalogue(state.revision, catalogueOf(providers, state.models.map(modelDraftOf)), consent, false)
-        added = saved === undefined
+        if (!saved) added = current
         onState(current)
       }
       if (key.trim()) {
@@ -231,11 +251,11 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
         // Typed once: the page keeps nothing of a key that works.
         setKey("")
         onTested(id)
-      } else if (added) await takeBack(stored)
+      } else if (added) await takeBack(added, stored)
     } catch (error) {
       if (error instanceof EngineError && error.code === "redirect_unconfirmed") setConsentAsked(true)
       // What cannot be taken back stays saved, and the next try reuses it.
-      if (added) await takeBack(stored).catch(() => {})
+      if (added) await takeBack(added, stored).catch(() => {})
       await fail(error)
     } finally {
       setRunning(false)
@@ -362,9 +382,15 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   const known = declared?.context_window ?? announced?.context_window
   const asksSize = announced !== undefined && known === undefined
   const typed = tokensTyped(size)
-  const sizeHint = !asksSize ? "" : size.trim() === "" ? "Indiquez la taille du contexte."
+  const needs = `il lui faut au moins ${thousands(MIN_CONTEXT)} jetons`
+  const sizeHint = known !== undefined
+    ? known >= MIN_CONTEXT ? ""
+      : declared?.context_window !== undefined
+        ? `Trop petit pour le Coordinateur : ce modèle est déclaré avec ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou corrigez sa taille dans Administration › Modèles.`
+        : `Trop petit pour le Coordinateur : ce serveur annonce ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.`
+    : !asksSize ? "" : size.trim() === "" ? "Indiquez la taille du contexte."
     : typed === undefined ? "La taille est un nombre entier, par exemple 128 000."
-    : typed < MIN_CONTEXT ? "Trop petit pour le Coordinateur : il lui faut au moins 8 192 jetons. Choisissez un autre modèle, ou lancez votre serveur avec un contexte plus grand." : ""
+    : typed < MIN_CONTEXT ? `Trop petit pour le Coordinateur : ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.` : ""
   const needle = search.trim().toLowerCase()
   const groups = useMemo(() => {
     const byPrefix = new Map<string, typeof models>()
@@ -468,7 +494,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
         <section aria-label="Taille du contexte" className="flex flex-col gap-2 rounded-xl border bg-card p-4.5">
           <Field>
             <FieldLabel htmlFor="first-run-size">Taille du contexte de {announced.id}, en jetons</FieldLabel>
-            <Input id="first-run-size" inputMode="numeric" autoComplete="off" value={size} placeholder="128 000" className="max-w-48 font-mono" aria-describedby="first-run-size-help"
+            <Input id="first-run-size" inputMode="numeric" autoComplete="off" value={size} placeholder="128 000" className="max-w-48 font-mono" aria-describedby={sizeHint ? `first-run-size-help ${HINT_ID}` : "first-run-size-help"}
               aria-invalid={size.trim() !== "" && sizeHint !== "" ? true : undefined}
               onChange={(event: { target: { value: string } }) => setSize(event.target.value)} />
           </Field>
@@ -512,12 +538,15 @@ function CoordinatorStep({ state, onBack, onDone }: { state: AdminState; onBack:
   )
 }
 
+/** What the step still waits for, which its field names too. */
+const HINT_ID = "first-run-hint"
+
 function Footer({ back, next, nextOff, hint, onNext }: { back?: () => void; next: string; nextOff: boolean; hint: string; onNext: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {back && <Button variant="ghost" onClick={back}><CaretLeftIcon aria-hidden />Retour</Button>}
       <span className="flex-1" />
-      {hint && <span className="min-w-0 text-meta text-muted-foreground">{hint}</span>}
+      {hint && <span id={HINT_ID} className="min-w-0 text-meta text-muted-foreground">{hint}</span>}
       <Button disabled={nextOff} onClick={onNext}>{next}</Button>
     </div>
   )

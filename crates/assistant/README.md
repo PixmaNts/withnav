@@ -161,7 +161,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/bosco.service`: this binary, this home, `serve
-  --listen`, `Restart=on-failure`), creates the private credentials folder
+  --listen`, `Restart=on-failure`, 5 s after a failure, then up to 5 minutes when it
+  goes on failing), creates the private credentials folder
   (`$XDG_CONFIG_HOME/bosco/credentials`, 0700) and, if absent, an environment file
   (`$XDG_CONFIG_HOME/bosco/env`, 0600; the unit names its absolute path) with
   commented placeholders for the variables the host reads, never a value. For every
@@ -180,7 +181,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
   the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
   option stands, an option unknown here) leaves the unit as it is and says which options to give.
-- `serve` on a full disk says so once, waits, and starts as soon as there is room; while it runs, the
+- `serve` on a full disk ends with the sentence that names the disk; while it runs, the
   requests that fail for it answer `507 disk_full`. An error or a warning that comes back word
   for word within a minute is written once, then once an hour for as long as it lasts.
 - `ask` asks one question in a new session with the model `config.json` assigns to the

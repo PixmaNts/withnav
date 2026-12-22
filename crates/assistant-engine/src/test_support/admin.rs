@@ -258,8 +258,12 @@ impl AdminEnvironment for ScriptedAdmin {
         Ok(replaced)
     }
 
-    fn clear_key(&self, provider: &str) -> Result<bool, String> {
-        Ok(self.keys.lock().unwrap().remove(provider).is_some())
+    fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<bool, String> {
+        let mut keys = self.keys.lock().unwrap();
+        if only.is_some_and(|only| keys.get(provider).map(String::as_str) != Some(only)) {
+            return Ok(false);
+        }
+        Ok(keys.remove(provider).is_some())
     }
 
     fn discover<'a>(

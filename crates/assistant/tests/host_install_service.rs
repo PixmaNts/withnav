@@ -77,6 +77,8 @@ fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> St
          EnvironmentFile={env}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
+         RestartSteps=6\n\
+         RestartMaxDelaySec=5min\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",

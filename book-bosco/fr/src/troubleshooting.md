@@ -26,7 +26,7 @@ Puis demandez-lui son état :
 | `run serve first` | Il manque `--home ~/bosco-home`, ou Bosco n’a jamais démarré. |
 | `is in use by another process` | Bosco tourne déjà sur ce dossier. Arrêtez-le d’abord. |
 | `secrets vault: locked:key_missing` | Le coffre n’existe pas encore ou sa clé manque : [étape 6](install.md#6-créer-le-coffre-des-secrets). Le reste marche. |
-| `the disk that holds … is full` | Le disque est plein. Libérez de la place : Bosco repart de lui-même, sans redémarrage. La ligne n’est pas répétée tant que la cause dure. |
+| `the disk that holds … is full` | Le disque est plein. Libérez de la place : Bosco démarre de lui-même dans les cinq minutes. Pour ne pas attendre, redémarrez-le. |
 | `already exists; pass --force` | Le service est déjà écrit. Ajoutez `--force` pour le remplacer. |
 
 ## Dans la page

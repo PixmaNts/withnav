@@ -352,6 +352,8 @@ pub struct HostAdmin {
     roster: Roster,
     conversations: BTreeMap<String, PathBuf>,
     clients: ClientCache,
+    /// Held around each change of the stored keys: it reads the whole file, then replaces it.
+    keys: std::sync::Mutex<()>,
 }
 
 impl HostAdmin {
@@ -371,7 +373,14 @@ impl HostAdmin {
             roster,
             conversations,
             clients: ClientCache::new(),
+            keys: std::sync::Mutex::new(()),
         }
+    }
+
+    fn lock_keys(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn lock_settings(&self) -> Result<withnav_harness::settings::SettingsLock, String> {
@@ -819,6 +828,7 @@ impl AdminEnvironment for HostAdmin {
     }
 
     fn store_key(&self, provider: &str, key: &str) -> Result<bool, String> {
+        let _keys = self.lock_keys();
         let replaced = auth::load_store(&self.config_dir)
             .map(|store| store.providers.contains_key(provider))
             .unwrap_or(false);
@@ -827,7 +837,20 @@ impl AdminEnvironment for HostAdmin {
         Ok(replaced)
     }
 
-    fn clear_key(&self, provider: &str) -> Result<bool, String> {
+    fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<bool, String> {
+        let _keys = self.lock_keys();
+        if let Some(only) = only {
+            let store = auth::load_store(&self.config_dir)
+                .map_err(|error| format!("the key could not be cleared: {error}"))?;
+            if store
+                .providers
+                .get(provider)
+                .map(|entry| entry.api_key.as_str())
+                != Some(only)
+            {
+                return Ok(false);
+            }
+        }
         match auth::remove_key(&self.config_dir, provider) {
             Ok(()) => Ok(true),
             Err(withnav_harness::provider::error::ProviderError::MissingApiKey) => Ok(false),

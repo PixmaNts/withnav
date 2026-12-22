@@ -84,10 +84,23 @@ const ROUTE: &str = "/api/v1/personas/coordinator/conversations";
 /// The open event stream of the conversation at `route`: a reply's pieces are never replayed, so
 /// it is opened before the message that starts the reply.
 async fn listen(server: &Server, cookie: &str, route: &str) -> Response {
+    listen_after(server, cookie, route, None).await
+}
+
+/// [`listen`], as a page does that reconnects: from the last event it applied.
+async fn listen_after(
+    server: &Server,
+    cookie: &str,
+    route: &str,
+    applied: Option<&Value>,
+) -> Response {
     let path = format!("{route}/events");
-    let response = server
-        .send(Method::GET, &path, &[("cookie", cookie)], None)
-        .await;
+    let applied = applied.map(|event| event["seq"].to_string());
+    let mut headers = vec![("cookie", cookie)];
+    if let Some(applied) = &applied {
+        headers.push(("last-event-id", applied.as_str()));
+    }
+    let response = server.send(Method::GET, &path, &headers, None).await;
     assert_eq!(response.status(), 200);
     response
 }
@@ -180,6 +193,29 @@ async fn cut(signal: &str) {
     assert_eq!(kinds.last(), Some(&"session.end"), "{kinds:?}");
     let turns = kinds.iter().filter(|kind| kind.starts_with("turn."));
     assert_eq!(turns.collect::<Vec<_>>(), [&"turn.start", &"turn.end"]);
+
+    // A page that stayed open reconnects after each event it had applied, pieces included: it gets
+    // everything the store holds after that one, and at least the end of the turn.
+    let recovered: Vec<&Value> = after
+        .iter()
+        .filter(|e| e["seq"].as_u64() > read.last().unwrap()["seq"].as_u64())
+        .collect();
+    assert_eq!(recovered.last().unwrap()["kind"], "session.end");
+    for applied in &read {
+        let stream = listen_after(&server, &cookie, &route, Some(applied)).await;
+        let missed = events(stream, |_| false).await;
+        let expected: Vec<&Value> = after
+            .iter()
+            .filter(|e| e["seq"].as_u64() > applied["seq"].as_u64())
+            .collect();
+        assert_eq!(missed.iter().collect::<Vec<_>>(), expected, "{applied}");
+        for kind in ["llm.response", "turn.end", "session.end"] {
+            assert!(
+                missed.iter().any(|e| e["kind"] == kind),
+                "{applied}: {missed:?}"
+            );
+        }
+    }
 
     // The conversation goes on from there, and nothing of the past is closed twice.
     post(

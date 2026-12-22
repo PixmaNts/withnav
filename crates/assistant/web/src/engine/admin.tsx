@@ -62,12 +62,12 @@ const ADDRESS: Record<Tab, string> = {
   providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp",
   devices: "appareils", "sign-in": "connexion", settings: "reglages", updates: "mises-a-jour",
 }
-/** The screen at an address, and what follows its name there: a part of Réglages, a model of Modèles. */
-function screenAt(arg: string): { screen: Tab; rest: string } | null {
+/** The screen at an address, the first one for an unknown address, and what follows its name: a part of Réglages, a model of Modèles. */
+function screenAt(arg: string): { screen: Tab; rest: string } {
   const cut = arg.indexOf("/")
   const name = cut < 0 ? arg : arg.slice(0, cut)
-  const screen = name === "" ? "providers" : (Object.keys(ADDRESS) as Tab[]).find((tab) => ADDRESS[tab] === name)
-  return screen ? { screen, rest: cut < 0 ? "" : arg.slice(cut + 1) } : null
+  const screen = (Object.keys(ADDRESS) as Tab[]).find((tab) => ADDRESS[tab] === name) ?? "providers"
+  return { screen, rest: cut < 0 ? "" : arg.slice(cut + 1) }
 }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
@@ -192,15 +192,14 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   }, [show])
   useEffect(() => {
     // `#administration/reglages/<part>` opens Réglages on that part.
-    const target = screenAt(arg)
-    if (target) show(target.screen)
+    show(screenAt(arg).screen)
   }, [arg, show])
   // `#administration/modeles/<alias>` opens a model on the size of its context, once per visit of that address.
   const sized = useRef("")
   const [sizing, setSizing] = useState<{ index: number } | null>(null)
   useEffect(() => {
     const target = screenAt(arg)
-    const alias = target?.screen === "models" ? target.rest : ""
+    const alias = target.screen === "models" ? target.rest : ""
     if (alias === "") sized.current = ""
     if (alias === "" || alias === sized.current || load.status !== "ready") return
     sized.current = alias

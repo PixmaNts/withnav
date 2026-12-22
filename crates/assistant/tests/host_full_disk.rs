@@ -1,10 +1,8 @@
-//! A home whose disk is full: the page and the journal say so, and a start waits for room.
+//! A home whose disk is full: the page and the journal say so, and a start ends with that reason.
 
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use assistant::AssistantDirs;
 use assistant::web::{HostConfig, HostState, router};
@@ -60,26 +58,25 @@ async fn a_failure_on_a_full_disk_is_named() {
     assert_eq!(body["errors"][0]["message"], "the disk of Bosco is full");
 }
 
-/// Fills a small disk of its own, starts `serve` on it, frees it once `serve` said what is wrong,
-/// and prints what `serve` prints.
+/// Fills a small disk of its own, starts `serve` on it without a token, then with one, then once
+/// more after the disk was freed. Prints what `serve` prints and how each start ended.
 const SCRIPT: &str = r#"
-set -e
-mount -t tmpfs -o size=60m tmpfs "$DISK"
+mount -t tmpfs -o size=60m tmpfs "$DISK" || exit 9
 mkdir "$DISK/home"
-cat /dev/zero > "$DISK/fill" 2>/dev/null || true
-"$BOSCO" --home "$DISK/home" serve --listen 127.0.0.1:0 2>&1 &
-serve=$!
-trap 'kill $serve' EXIT
-sleep 12
+cat /dev/zero > "$DISK/fill" 2>/dev/null
+start() { timeout 10 "$BOSCO" --home "$DISK/home" serve --listen 127.0.0.1:0 2>&1; echo "ended $?"; }
+(unset BOSCO_TOKEN; start)
+start
 rm "$DISK/fill"
-wait $serve
+start
 "#;
 
 // Given a real disk with no room left
-// When `serve` starts on it, and room is made some seconds later
-// Then it says once what is wrong, stays there without repeating it, and starts by itself
+// When `serve` starts on it without its token, then with it, then once there is room
+// Then the first says what it says on any disk, the second ends naming the disk, in one line,
+//   and the last one runs
 #[test]
-fn a_start_on_a_full_disk_says_so_once_and_waits() {
+fn a_start_on_a_full_disk_names_it_and_ends() {
     let private = ["--user", "--map-root-user", "--mount"];
     let allowed = Command::new("unshare").args(private).arg("true").output();
     if !allowed.is_ok_and(|output| output.status.success()) {
@@ -89,41 +86,35 @@ fn a_start_on_a_full_disk_says_so_once_and_waits() {
     let root = tempfile::tempdir().unwrap();
     let disk = root.path().join("disk");
     std::fs::create_dir(&disk).unwrap();
-    let mut child = Command::new("unshare")
+    let output = Command::new("unshare")
         .args(private)
-        .args(["--kill-child", "--fork", "--pid", "sh", "-c", SCRIPT])
+        .args(["sh", "-c", SCRIPT])
         .env("DISK", &disk)
         .env("BOSCO", env!("CARGO_BIN_EXE_bosco"))
         .env("BOSCO_TOKEN", TOKEN)
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("xdg"))
         .env_remove("BOSCO_HOME")
-        .stdout(Stdio::piped())
-        .spawn()
+        .output()
         .unwrap();
-    let started = Instant::now();
-    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut said = Vec::new();
-    for line in lines.map_while(Result::ok) {
-        let last = line.starts_with("Bosco listening on");
-        said.push(line);
-        if last || started.elapsed() > Duration::from_secs(60) {
-            break;
-        }
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let count = |text: &str| said.iter().filter(|line| line.contains(text)).count();
-    assert_eq!(count("error: "), 1, "{said:?}");
+    let said = String::from_utf8(output.stdout).unwrap();
+    let starts: Vec<&str> = said.split_inclusive("ended ").collect();
+    assert_eq!(starts.len(), 4, "{said}");
     assert_eq!(
-        count("/disk/home/data is full: free some space on it; Bosco starts by itself once"),
-        1,
-        "{said:?}"
+        starts[0],
+        "error: the host-token credential or BOSCO_TOKEN must be set before serving\nended "
     );
-    assert_eq!(
-        count("there is room on the disk again: starting"),
-        1,
-        "{said:?}"
+    assert!(starts[1].starts_with("1\n"), "{said}");
+    let errors: Vec<&str> = starts[1]
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    let named = format!(
+        "error: the disk that holds {}/home/data is full: free some space on it (",
+        disk.display()
     );
-    assert_eq!(count("Bosco listening on"), 1, "{said:?}");
+    assert_eq!(errors.len(), 1, "{said}");
+    assert!(errors[0].starts_with(&named), "{said}");
+    assert!(starts[2].starts_with("1\n"), "{said}");
+    assert!(starts[2].contains("Bosco listening on"), "{said}");
 }

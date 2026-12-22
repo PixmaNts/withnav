@@ -226,12 +226,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let home = explicit_home(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
-            let access: assistant::public_access::PublicAccess = access.into();
-            while let Err(error) =
-                assistant::web::serve(dirs.clone(), home.clone(), listen, access.clone()).await
-            {
-                assistant::disk::wait_for_room(&dirs.data_dir, error).await?;
-            }
+            let data_dir = dirs.data_dir.clone();
+            assistant::web::serve(dirs, home, listen, access.into())
+                .await
+                .map_err(|error| assistant::disk::name_in(&data_dir, error))?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {

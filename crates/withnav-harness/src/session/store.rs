@@ -384,6 +384,8 @@ enum Write {
     AppendEvent {
         id: Ulid,
         envelope: Arc<EventEnvelope>,
+        /// The event ends a reply whose text was kept as it grew (`cut`).
+        ends_partial: bool,
     },
     SaveTranscript {
         id: Ulid,
@@ -1275,9 +1277,16 @@ impl HistoryStore {
         id: Ulid,
         envelope: impl Into<Arc<EventEnvelope>>,
     ) -> Result<(), String> {
+        let envelope = envelope.into();
+        // Only a store that keeps partial replies has their column.
+        let ends_partial = self
+            .keeps_partial
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && cut::ends_reply(&envelope.kind);
         self.acked(Write::AppendEvent {
             id,
-            envelope: envelope.into(),
+            envelope,
+            ends_partial,
         })
         .await
     }
@@ -1749,7 +1758,11 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
                 return Err(WriteError::UnknownSession(id));
             }
         }
-        Write::AppendEvent { id, envelope } => {
+        Write::AppendEvent {
+            id,
+            envelope,
+            ends_partial,
+        } => {
             if envelope.kind == "permission.resolved" {
                 let parent = tx
                     .query_row(
@@ -1796,6 +1809,12 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
             if touched == 0 {
                 // Dropping the transaction rolls the orphan event back.
                 return Err(WriteError::UnknownSession(id));
+            }
+            if ends_partial {
+                tx.execute(
+                    "UPDATE sessions SET partial_reply = NULL WHERE id = ?1",
+                    [id.to_string()],
+                )?;
             }
         }
         Write::SaveTranscript { id, transcript } => {

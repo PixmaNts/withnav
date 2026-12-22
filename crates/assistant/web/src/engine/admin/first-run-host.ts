@@ -48,6 +48,10 @@ export type Options = {
   /** Refuse a catalogue write that names a new connection without the owner's consent to redirect a key. */
   consent?: boolean
   testOk?: boolean
+  /** What another tab does to the home while the test runs. */
+  duringTest?: (home: Home, keys: Record<string, string>) => void
+  /** What another tab does right after a key was taken back. */
+  afterClear?: (home: Home, keys: Record<string, string>) => void
   /** Refuse to store any key. */
   keyRefused?: boolean
   /** What a failed test answers besides `ok: false`. */
@@ -66,6 +70,7 @@ export const json = (status: number, body: unknown) =>
 export function fakeHome(options: Options = {}) {
   const home: Home = { ...structuredClone(EMPTY), ...structuredClone(options.home ?? {}) } as Home
   const calls: Call[] = []
+  const keys: Record<string, string> = {}
   const view = () => ({
     revision: home.revision,
     providers: home.providers.map((p) => ({ ...p, models: home.models.filter((m) => m.provider === p.id).length })),
@@ -116,17 +121,22 @@ export function fakeHome(options: Options = {}) {
       if (!provider) return json(404, { code: "unknown_provider" })
       if (options.keyRefused) return json(400, { code: "key_refused" })
       provider.credential = "stored"
+      keys[key[1]] = String(body.api_key)
       return json(200, { credential: "stored", replaced: false })
     }
     const clear = path.match(/^\/api\/v1\/admin\/providers\/([^/]+)\/key\/clear$/)
     if (method === "POST" && clear) {
       const provider = home.providers.find((p) => p.id === clear[1])
       if (provider?.credential !== "stored") return json(404, { code: "not_found" })
+      if (body.api_key !== undefined && body.api_key !== keys[clear[1]]) return json(409, { code: "key_changed" })
       provider.credential = "missing"
+      delete keys[clear[1]]
+      options.afterClear?.(home, keys)
       return new Response(null, { status: 204 })
     }
     const test = path.match(/^\/api\/v1\/admin\/providers\/([^/]+)\/test$/)
     if (method === "POST" && test) {
+      options.duringTest?.(home, keys)
       return json(200, options.testOk === false
         ? { provider: test[1], ok: false, ...(options.testFailure ?? { status: 401, reason: "status", error: "english detail" }), elapsed_ms: 9 }
         : { provider: test[1], ok: true, status: 200, models: options.testModels ?? 4, elapsed_ms: 12 })
@@ -138,5 +148,5 @@ export function fakeHome(options: Options = {}) {
     }
     return options.other?.(call) ?? json(404, { code: "not_found" })
   }))
-  return { calls, home, view }
+  return { calls, home, keys, view }
 }

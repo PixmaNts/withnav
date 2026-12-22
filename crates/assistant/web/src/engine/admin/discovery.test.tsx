@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
 
@@ -419,6 +419,13 @@ describe("Capacités et leur source", () => {
     render(<Admin onSignedOut={signedOut} />)
     const detail = within(await screen.findByRole("complementary", { name: "Détail de combo/claude-sonnet-5-5" }))
     await waitFor(() => expect(document.activeElement).toBe(detail.getByLabelText("Contexte")))
+  })
+
+  it("leaves « Découvrir » for the list when an address asks for a model's size", async () => {
+    await openDiscover()
+    await act(async () => { location.hash = `#administration/modeles/${encodeURIComponent(SONNET)}`; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    const detail = within(await screen.findByRole("complementary", { name: "Détail de combo/claude-sonnet-5-5" }))
+    expect(document.activeElement).toBe(detail.getByLabelText("Contexte"))
   })
 
   it("offers the models.dev lookup on a direct connection, with no proxy line", async () => {

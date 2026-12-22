@@ -24,6 +24,11 @@ use crate::provider::{AssistantMessage, StreamDelta};
 /// How far behind the stream the kept text may be.
 const SAVE_EVERY: Duration = Duration::from_millis(200);
 
+/// How far above the last stored event the recovered ones are numbered. The pieces shown since had
+/// numbers of their own, which died with the process: a page that applied them comes back with
+/// one, and a recovered event under it would never reach that page. No reply has a million pieces.
+const ABOVE_SHOWN: i64 = 1_000_000;
+
 /// Why the next start ended a conversation.
 const REASON: &str = "the server stopped before ending this conversation";
 
@@ -161,33 +166,27 @@ fn close(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let session: Ulid = id.parse()?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let last_turn: Option<(String, i64, String)> = tx
+    let last_turn: Option<(String, String)> = tx
         .query_row(
-            "SELECT kind, seq, envelope FROM events
+            "SELECT kind, envelope FROM events
              WHERE session_id=?1 AND kind IN ('turn.start','turn.end')
              ORDER BY seq DESC LIMIT 1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     let mut task = None;
     let mut missing = Vec::new();
-    if let Some((kind, started, start)) = last_turn
+    if let Some((kind, start)) = last_turn
         && kind == EventKind::TurnStart.as_str()
     {
         let start: EventEnvelope = serde_json::from_str(&start)?;
         let turn: TurnStart = serde_json::from_value(start.payload)?;
         task = start.correlation_id;
-        // The kept text can be that of a step whose whole reply was stored since.
+        // The event that ends a reply empties its text: what is left is the reply that was cut.
         if let Some(reply) = partial
             .and_then(|text| serde_json::from_str::<LlmResponse>(text).ok())
             .filter(|reply| reply.turn_id == turn.turn_id)
-            && !tx
-                .prepare(
-                    "SELECT 1 FROM events WHERE session_id=?1 AND seq>?2 AND kind='llm.response'
-                     AND json_extract(envelope,'$.payload.step_id')=?3",
-                )?
-                .exists(params![id, started, reply.step_id.to_string()])?
         {
             missing.push((EventKind::LlmResponse, serde_json::to_value(reply)?));
         }
@@ -204,12 +203,12 @@ fn close(
             })?,
         ));
     }
-    let final_seq = last_seq + 1 + i64::try_from(missing.len())?;
+    let mut seq = last_seq + ABOVE_SHOWN;
+    let final_seq = seq + 1 + i64::try_from(missing.len())?;
     missing.push((
         EventKind::SessionEnd,
         serde_json::json!({"reason": REASON, "final_seq": final_seq}),
     ));
-    let mut seq = last_seq;
     for (kind, payload) in missing {
         seq += 1;
         let mut envelope = EventEnvelope::new(session, u64::try_from(seq)?, kind, payload);
@@ -228,4 +227,42 @@ fn close(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given the text kept of a reply its model is still writing
+    // When the event that ends the reply is stored, then another kind of event
+    // Then the end empties the text in its own transaction, and the other one leaves it
+    #[tokio::test]
+    async fn the_end_of_a_reply_empties_what_was_kept_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let store = HistoryStore::open(&path).unwrap();
+        store.keep_cut_replies().unwrap();
+        let id = Ulid::generate();
+        store.record_session(id, "/w", "m", false).await.unwrap();
+        let reply = LlmResponse {
+            turn_id: Ulid::generate(),
+            step_id: Ulid::generate(),
+            message: AssistantMessage::default(),
+            usage: None,
+            finish_reason: None,
+        };
+        for (seq, kind, kept) in [
+            (0, EventKind::AgentState, true),
+            (1, EventKind::LlmResponse, false),
+        ] {
+            store.save_partial(id, &reply);
+            let event = EventEnvelope::new(id, seq, kind, serde_json::json!({}));
+            store.append_event_acked(id, event).await.unwrap();
+            let partial: Option<String> = Connection::open(&path)
+                .unwrap()
+                .query_row("SELECT partial_reply FROM sessions", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(partial.is_some(), kept, "{kind:?}");
+        }
+    }
 }

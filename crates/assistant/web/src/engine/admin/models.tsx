@@ -87,6 +87,8 @@ export function ModelsScreen(props: ModelsProps) {
   const alarming = goneUsed.filter((entry) => !kept.has(entry.alias))
   const acknowledged = goneUsed.filter((entry) => kept.has(entry.alias))
   const open = (tabId: "list" | "discover") => { setTab(tabId); if (tabId === "discover") setDiscoverSeen(true) }
+  // A model opened on its size shows in the list, whichever view was on.
+  useEffect(() => { if (props.sizing) setTab("list") }, [props.sizing])
   const showRow = (entry: AdminGoneModel) => {
     const at = models.findIndex((model) => aliasFor(model.provider, model.model) === entry.alias)
     open("list")

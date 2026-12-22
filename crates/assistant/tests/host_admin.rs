@@ -12,6 +12,7 @@ use assistant::admin::HostAdmin;
 use assistant::pairing::PairingStore;
 use assistant::personas::Roster;
 use assistant::web::{HostConfig, HostState, router};
+use assistant_engine::AdminKeyOutcome;
 use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
@@ -748,6 +749,69 @@ async fn a_key_is_stored_privately_and_never_returned() {
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
     assert_eq!(state["providers"][0]["credential"], json!("missing"));
     assert!(!state.to_string().contains("sk-host-test"));
+}
+
+// Given a stored key
+// When a form takes back the key it typed while another one is stored, then the one that is
+// Then the first is refused and changes nothing, and the second clears it
+#[tokio::test]
+async fn a_key_is_taken_back_only_while_it_is_the_one_stored() {
+    let home = Home::new("http://127.0.0.1:1/v1").await;
+    let cookie = home.cookie().await;
+    let key = "/api/v1/admin/providers/local/key";
+    let clear = "/api/v1/admin/providers/local/key/clear";
+    let of = |key: &str| Some(json!({ "api_key": key }));
+    home.owner(&cookie, "POST", key, of("sk-of-another-tab"))
+        .await;
+    let refused = home.owner(&cookie, "POST", clear, of("sk-typed")).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], "key_changed");
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("stored"));
+    let malformed = home
+        .owner(&cookie, "POST", clear, Some(json!({"key": "sk-typed"})))
+        .await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    let cleared = home
+        .owner(&cookie, "POST", clear, of(" sk-of-another-tab "))
+        .await;
+    assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+}
+
+// Given a stored key
+// When a form takes it back at the very moment another tab replaces it, many times over
+// Then the key of the other tab is always the one that stays
+#[tokio::test]
+async fn a_key_stored_while_another_is_taken_back_is_kept() {
+    let home = Home::new("http://127.0.0.1:1/v1").await;
+    for round in 0..200 {
+        home.engine.store_admin_key("local", "sk-typed").unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                // Storing reads the catalogue first: a later start each round crosses its write.
+                let from = std::time::Instant::now();
+                while from.elapsed() < std::time::Duration::from_micros(20 * round) {}
+                home.engine
+                    .clear_admin_key("local", Some("sk-typed"))
+                    .unwrap();
+            });
+            scope.spawn(|| {
+                start.wait();
+                home.engine.store_admin_key("local", "sk-other").unwrap();
+            });
+        });
+        assert_eq!(
+            home.engine
+                .clear_admin_key("local", Some("sk-other"))
+                .unwrap(),
+            AdminKeyOutcome::Cleared,
+            "round {round}"
+        );
+    }
 }
 
 // Given a connection with a stored key

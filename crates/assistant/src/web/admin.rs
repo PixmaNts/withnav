@@ -133,7 +133,7 @@ pub(super) async fn store_key(
             "key_refused",
             vec![diagnostic("", message)],
         ),
-        Ok(AdminKeyOutcome::Cleared) => problem::malformed(),
+        Ok(AdminKeyOutcome::Cleared | AdminKeyOutcome::Changed) => problem::malformed(),
         Ok(AdminKeyOutcome::Unavailable) => unavailable(),
         Err(error) => {
             tracing::error!(%error, "storing an administration key failed");
@@ -142,15 +142,30 @@ pub(super) async fn store_key(
     }
 }
 
-/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key.
+/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key; with a body
+/// `{"api_key"}`, only while that key is the one stored.
 pub(super) async fn clear_key(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let Ok(Path(id)) = id else {
         return problem::not_found();
     };
-    match state.engine.clear_admin_key(&id) {
+    let only = match body {
+        Ok(body) if body.is_empty() => None,
+        Ok(body) if body.len() <= MAX_KEY_BYTES && json_object(&body) => {
+            match serde_json::from_slice::<AdminKeyRequest>(&body) {
+                Ok(request) => Some(request.api_key),
+                Err(_) => return problem::malformed(),
+            }
+        }
+        _ => return problem::malformed(),
+    };
+    match state.engine.clear_admin_key(&id, only.as_deref()) {
+        Ok(AdminKeyOutcome::Changed) => {
+            problem::problem(StatusCode::CONFLICT, "key_changed", vec![])
+        }
         Ok(AdminKeyOutcome::Cleared) => StatusCode::NO_CONTENT.into_response(),
         Ok(AdminKeyOutcome::Missing) => problem::not_found(),
         Ok(AdminKeyOutcome::Failed(message)) => problem::problem(

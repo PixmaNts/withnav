@@ -120,7 +120,8 @@ describe("the first-run flow", () => {
     fireEvent.click(screen.getByRole("button", { name: /^gpt/ }))
     fireEvent.click(await screen.findByRole("radio", { name: /^gpt-6.2-sol/ }))
     const field = screen.getByLabelText("Taille du contexte de gpt-6.2-sol, en jetons")
-    const help = document.getElementById(field.getAttribute("aria-describedby")!)!.textContent!
+    const described = () => field.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent).join(" ")
+    const help = described()
     for (const words of ["Ce fournisseur ne la donne pas", "la page du modèle la donne", "--ctx-size pour llama.cpp", "Dans le doute"]) expect(help).toContain(words)
     expect(button("Continuer").disabled).toBe(true)
     expect(screen.getByText("Indiquez la taille du contexte.")).toBeTruthy()
@@ -132,7 +133,7 @@ describe("the first-run flow", () => {
     // What a server such as Ollama starts with can be under what the Coordinator needs to answer at all.
     fireEvent.change(field, { target: { value: "4096" } })
     expect(button("Continuer").disabled).toBe(true)
-    expect(screen.getByText(/^Trop petit pour le Coordinateur/)).toBeTruthy()
+    expect(described()).toContain("Trop petit pour le Coordinateur")
     fireEvent.change(field, { target: { value: "128 000" } })
     fireEvent.click(button("Continuer"))
     await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
@@ -149,6 +150,27 @@ describe("the first-run flow", () => {
     await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
     const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: Record<string, unknown>[] } }).catalogue.models
     expect(saved.map((model) => [model.model, model.label, model.context_window])).toEqual([["gpt-6.2-sol", "Le mien", 32000], ["other", undefined, undefined]])
+  })
+
+  it.each([4096, 8191])("refuses an announced context of %i", async (context_window) => {
+    const { calls } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }] },
+      announced: [{ id: "combo/claude-sonnet-5-5", prefix: "combo", context_window, supports_tools: true, declared: false }] })
+    await pickSonnet()
+    expect(button("Continuer").disabled).toBe(true)
+    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce serveur annonce .* relancez votre serveur avec un contexte plus grand\.$/)).toBeTruthy()
+    expect(post(calls, "/assignments")).toHaveLength(0)
+  })
+
+  it("refuses a context declared too small, says where to correct it, and takes the smallest one that works", async () => {
+    const { home } = await start({ home: { providers: [{ ...OMNIROUTE, credential: "stored" }],
+      models: [chatModel("omniroute", "combo/claude-sonnet-5-5", { context_window: 4096 }), chatModel("omniroute", "combo/gpt-6.2-sol", { context_window: 8192 })] } })
+    await pickSonnet()
+    expect(button("Continuer").disabled).toBe(true)
+    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce modèle est déclaré avec .* corrigez sa taille dans Administration › Modèles\.$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("radio", { name: /combo\/gpt-6.2-sol/ }))
+    fireEvent.click(button("Continuer"))
+    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    expect(home.agents[0]).toMatchObject({ model: "omniroute/combo/gpt-6.2-sol" })
   })
 
   it("opens the Coordinator's conversation from the last step, and states that the decision layer is optional", async () => {
@@ -247,6 +269,48 @@ describe("the first-run flow", () => {
     expect(await screen.findByRole("alert")).toBeTruthy()
     await waitFor(() => expect(host.home.providers).toEqual([]))
     expect(host.calls.some((c) => c.path.endsWith("/test"))).toBe(false)
+  })
+
+  it.each<[string, NonNullable<Options["duringTest"]>, { address?: string; models?: number }]>([
+    ["changed its address", (home) => { home.providers[0].base_url = "https://autre.example/v1"; home.revision += 1 }, { address: "https://autre.example/v1" }],
+    ["replaced its key", (_, keys) => { keys.omniroute = "sk-autre" }, {}],
+    ["declared a model on it", (home) => { home.models.push(chatModel("omniroute", "m")); home.revision += 1 }, { models: 1 }],
+  ])("leaves a connection alone when another tab %s during its failed test", async (_, duringTest, { address = "https://omniroute.example/v1", models = 0 }) => {
+    const host = await start({ testOk: false, duringTest })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject([{ id: "omniroute", base_url: address, credential: "stored" }])
+    expect(host.home.models).toHaveLength(models)
+    expect(post(host.calls, "/catalogue")).toHaveLength(1)
+  })
+
+  it.each<[string, NonNullable<Options["afterClear"]>, string[], string | undefined]>([
+    ["edits the connection", () => {}, ["omniroute"], "sk-wrong"],
+    ["edits the connection and stores its own key", (home, keys) => { home.providers[0].credential = "stored"; keys.omniroute = "sk-autre" }, ["omniroute"], "sk-autre"],
+    ["deletes the connection", (home) => { home.providers = [] }, [], undefined],
+  ])("gives the key back when another tab %s between the key and the connection taken back", async (_, edit, left, held) => {
+    const host = await start({ testOk: false, afterClear: (home, keys) => { home.providers[0].base_url = "https://autre.example/v1"; edit(home, keys); home.revision += 1 } })
+    await preset(/OmniRoute/)
+    typeKey("sk-wrong")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject(left.map((id) => ({ id, base_url: "https://autre.example/v1", credential: "stored" })))
+    expect(host.keys.omniroute).toBe(held)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(host.calls.at(-1)).toMatchObject({ method: "GET", path: "/api/v1/admin" })
+  })
+
+  it("leaves a connection without a key when another tab gives it one during its failed test", async () => {
+    const host = await start({ testOk: false, duringTest: (home) => { home.providers[0].credential = "stored" } })
+    await preset(/Ollama/)
+    fireEvent.click(button("Tester la connexion"))
+    await waitFor(() => expect(post(host.calls, "/providers/ollama/test")).toHaveLength(1))
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.home.providers).toMatchObject([{ id: "ollama", credential: "stored" }])
   })
 
   it("leaves a connection saved before as it is when its test fails", async () => {

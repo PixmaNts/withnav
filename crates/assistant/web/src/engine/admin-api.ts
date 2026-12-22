@@ -515,10 +515,12 @@ export async function storeAdminKey(provider: string, api_key: string): Promise<
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, answer, response.ok)
 }
 
-/** Forget one connection's stored key. */
-export async function clearAdminKey(provider: string): Promise<void> {
+/** Forget one connection's stored key; with `only`, unless another key is stored (409 `key_changed`). */
+export async function clearAdminKey(provider: string, only?: string): Promise<void> {
   const response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key/clear`, {
-    method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" },
+    method: "POST", credentials: "same-origin",
+    headers: { "x-assistant-request": "1", ...(only !== undefined && { "content-type": "application/json" }) },
+    body: only === undefined ? undefined : JSON.stringify({ api_key: only }),
   })
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)

@@ -1,4 +1,4 @@
-//! The running `assistant serve`, started on a home of its own and reached over HTTP.
+//! The running `bosco serve`, started on a home of its own and reached over HTTP.
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader};
@@ -10,9 +10,9 @@ use std::time::Duration;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+pub const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-pub const PUBLIC: &str = "https://assistant.example";
+pub const PUBLIC: &str = "https://bosco.example";
 pub const ACCESS: &str = "/api/v1/admin/public-access";
 /// Requests to public routes one client may make in a minute.
 pub const BUDGET: usize = 120;
@@ -39,21 +39,21 @@ pub fn command(home: &Path) -> Command {
     command
         .arg("--home")
         .arg(home)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .env_remove(assistant::vault::KEY_FILE_ENV)
         .env_remove(assistant::vault::CREDENTIALS_ENV)
         .env("XDG_CONFIG_HOME", home.parent().unwrap().join("xdg"))
-        .env("ASSISTANT_TOKEN", TOKEN);
+        .env("BOSCO_TOKEN", TOKEN);
     command
 }
 
 pub fn settings(home: &Path, value: &Value) {
     std::fs::create_dir_all(home.join("config")).unwrap();
-    std::fs::write(home.join("config/assistant.json"), value.to_string()).unwrap();
+    std::fs::write(home.join("config/bosco.json"), value.to_string()).unwrap();
 }
 
 pub fn stored(home: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(home.join("config/assistant.json")).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(home.join("config/bosco.json")).unwrap()).unwrap()
 }
 
 /// Starts `serve` with `flags` on `home`.
@@ -80,7 +80,7 @@ pub fn serve(home: &Path, flags: &[&str]) -> Server {
         let line = lines
             .recv_timeout(Duration::from_secs(60))
             .unwrap_or_else(|_| panic!("serve did not start: {printed:?}"));
-        if let Some(address) = line.strip_prefix("assistant listening on ") {
+        if let Some(address) = line.strip_prefix("Bosco listening on ") {
             base = address.trim().to_owned();
         }
         let last = line.starts_with("pair a browser");
@@ -118,7 +118,7 @@ pub fn refused(home: &Path, flags: &[&str]) -> String {
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     let said = String::from_utf8(output.stderr).unwrap();
-    assert!(!said.contains("assistant listening on"), "{said}");
+    assert!(!said.contains("Bosco listening on"), "{said}");
     said
 }
 

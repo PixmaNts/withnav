@@ -146,7 +146,7 @@ async fn the_owner_writes_lists_and_deletes_a_private_backup() {
     assert_eq!(
         made["restore_command"],
         format!(
-            "assistant --home NOUVEAU_DOSSIER restore '{}'",
+            "bosco --home NOUVEAU_DOSSIER restore '{}'",
             folder.display()
         )
     );

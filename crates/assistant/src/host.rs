@@ -349,7 +349,7 @@ impl Assistant {
         let host = profile::composition();
         let config = self.service.config();
         json!({
-            "product": "assistant",
+            "product": "bosco",
             "version": env!("CARGO_PKG_VERSION"),
             "status": "ok",
             "config_dir": config.config_dir,

@@ -954,8 +954,8 @@ async fn admission_sequence_survives_deleting_newest_event() {
 fn admission_atomic_across_process_stop() {
     use crate::test_support::crash_points::{kill_at_marker, park};
     use std::process::Command;
-    const PATH: &str = "ASSISTANT_ADMISSION_CRASH_PATH";
-    const STAGE: &str = "ASSISTANT_ADMISSION_CRASH_STAGE";
+    const PATH: &str = "BOSCO_ADMISSION_CRASH_PATH";
+    const STAGE: &str = "BOSCO_ADMISSION_CRASH_STAGE";
     if let Some(path) = std::env::var_os(PATH) {
         let path = std::path::PathBuf::from(path);
         let stage = std::env::var(STAGE).unwrap();

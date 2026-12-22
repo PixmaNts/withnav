@@ -87,7 +87,7 @@ export function ModelsScreen(props: ModelsProps) {
   return (
     <div className="flex flex-col gap-4" data-screen-panel="models">
       <PageHead title="Modèles"
-        sub="Les modèles que l’assistant a le droit d’utiliser. Déclarez-les ici ou importez ceux qu’un fournisseur annonce, puis donnez-leur un rôle."
+        sub="Les modèles que Bosco a le droit d’utiliser. Déclarez-les ici ou importez ceux qu’un fournisseur annonce, puis donnez-leur un rôle."
         action={<Button size="sm" data-action="add-model" disabled={busy || providers.length === 0} onClick={onAdd}><PlusIcon aria-hidden />Déclarer un modèle</Button>} />
       {alarming.length > 0 && (
         <Banner tone="bad" data-section="gone-alert"
@@ -107,7 +107,7 @@ export function ModelsScreen(props: ModelsProps) {
         </Banner>
       )}
       <div role="tablist" aria-label="Vues" className="flex gap-1 overflow-x-auto border-b">
-        {([["list", "Utilisables par l’assistant", models.length], ["discover", "Découvrir", null]] as const).map(([id, label, count]) => (
+        {([["list", "Utilisables par Bosco", models.length], ["discover", "Découvrir", null]] as const).map(([id, label, count]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} data-action={`models-tab-${id}`} onClick={() => open(id)}
             className={cn("-mb-px inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 border-0 border-b-2 border-transparent bg-transparent px-3 text-muted-foreground pointer-coarse:min-h-11", tab === id && "border-primary font-medium text-foreground")}>
             {count === null ? label : `${label} · ${count}`}
@@ -420,7 +420,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
             <Input id={`model-thinking-${index}`} value={model.thinking ?? ""} aria-describedby={`model-thinking-help-${index}`}
               onChange={(event: { target: { value: string } }) => setCapability("thinking", event.target.value || undefined)} />
             <p id={`model-thinking-help-${index}`} className="m-0 text-meta text-muted-foreground">
-              L’assistant ignore ce réglage. Pour l’effort, utilisez une variante par défaut.
+              Bosco ignore ce réglage. Pour l’effort, utilisez une variante par défaut.
             </p>
           </Field>
           <Field>

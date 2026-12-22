@@ -59,7 +59,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
   try {
     response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal })
   } catch (error) {
-    throw new HttpError(0, `The assistant is unreachable (${error instanceof Error ? error.message : String(error)}).`)
+    throw new HttpError(0, `Bosco is unreachable (${error instanceof Error ? error.message : String(error)}).`)
   }
   if (response.status === 401) {
     onUnauthorized()
@@ -85,9 +85,9 @@ const REFUSED_FR: Record<string, string> = {
   empty_file: "le fichier est vide",
   file_too_large: "le fichier dépasse 20 Mo",
   files_not_readable: "ce persona n’a pas le droit de lire des fichiers",
-  uploads_busy: "l’assistant reçoit déjà d’autres fichiers ; réessayez dans un instant",
+  uploads_busy: "Bosco reçoit déjà d’autres fichiers ; réessayez dans un instant",
   upload_too_slow: "la connexion est trop lente ou s’est interrompue",
-  disk_full: "le disque de l’assistant n’a plus assez de place libre",
+  disk_full: "le disque de Bosco n’a plus assez de place libre",
   folder_unavailable: "le dossier du persona ne peut pas recevoir de fichier (absent, fermé en écriture, ou un lien à la place d’un dossier)",
 }
 

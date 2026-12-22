@@ -54,8 +54,8 @@ Cognition runs **agents**. Nav is the main one, working as `build` (implement, v
 2. Follow the [Quick start](quick-start.md) to a first working session.
 3. Read [Permissions](permissions.md) before you let Nav run commands.
 
-The WithNav personal assistant is a separate program, for Linux only and still young. It has its own
-guide in [English](https://withnav.dev/docs/assistant/en/introduction.html) and
-[French](https://withnav.dev/docs/assistant/fr/introduction.html).
+Bosco, the WithNav personal assistant, is a separate program, for Linux only and still young. It has
+its own guide in [English](https://withnav.dev/docs/bosco/en/introduction.html) and
+[French](https://withnav.dev/docs/bosco/fr/introduction.html).
 
 WithNav is pre-1.0 and moves fast. Every release is listed in the [Changelog](changelog.md).

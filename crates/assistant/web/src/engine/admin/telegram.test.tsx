@@ -62,7 +62,7 @@ describe("Telegram setup", () => {
     fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
     expect(input(/Jeton du bot/).type).toBe("password")
     click(/Enregistrer le jeton/)
-    expect(await screen.findByText(/Redémarrez l’assistant/)).toBeTruthy()
+    expect(await screen.findByText(/Redémarrez Bosco/)).toBeTruthy()
     expect(writes()[0].body).toEqual({ token: TOKEN })
     expect(writes()[0].headers["x-assistant-request"]).toBe("1")
     expect(input(/Jeton du bot/).value).toBe("")
@@ -70,7 +70,7 @@ describe("Telegram setup", () => {
   })
 
   it.each([
-    ["environment", /ASSISTANT_TELEGRAM_BOT_TOKEN/],
+    ["environment", /BOSCO_TELEGRAM_BOT_TOKEN/],
     ["credential", /identifiant systemd/],
   ])("says the %s token wins and accepts none", async (source, said) => {
     serve({ ...CONFIGURED, token: { source, editable: false, stored: false, vault: "unlocked", problem: null } })
@@ -207,7 +207,7 @@ describe("Telegram setup", () => {
     if (verb === "stores") fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
     else click(/Supprimer le jeton/)
     click(button)
-    expect(await screen.findByText(/Redémarrez l’assistant/)).toBeTruthy()
+    expect(await screen.findByText(/Redémarrez Bosco/)).toBeTruthy()
     expect(input(/Votre identifiant Telegram/).value).toBe("4242")
     click(/Enregistrer le canal/)
     expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()

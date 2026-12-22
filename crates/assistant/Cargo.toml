@@ -1,11 +1,10 @@
 [package]
-# A working name: the personal assistant product built on the WithNav harness, with its own
-# executable, configuration and data. The public name is decided once daily use settles it.
+# The product and its program are named Bosco; the crates keep the name they were written under.
 name = "assistant"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Personal assistant on the WithNav session harness: its own sessions, data and tools, no editor"
+description = "Bosco, the personal assistant on the WithNav session harness: its own sessions, data and tools, no editor"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -14,7 +13,7 @@ name = "assistant"
 path = "src/lib.rs"
 
 [[bin]]
-name = "assistant"
+name = "bosco"
 path = "src/main.rs"
 
 [dependencies]

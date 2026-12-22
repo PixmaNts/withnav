@@ -1,9 +1,9 @@
-//! `assistant install-service`: write the systemd user unit and a private environment template.
+//! `bosco install-service`: write the systemd user unit and a private environment template.
 //!
 //! Nothing here runs `systemctl` or touches the owner's running unit: the command only writes
-//! `$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`, creates the private credentials
-//! folder `$XDG_CONFIG_HOME/withnav-assistant/credentials` and, when absent, the environment file
-//! `$XDG_CONFIG_HOME/withnav-assistant/env` with commented variable names and no values. Every
+//! `$XDG_CONFIG_HOME/systemd/user/bosco.service`, creates the private credentials
+//! folder `$XDG_CONFIG_HOME/bosco/credentials` and, when absent, the environment file
+//! `$XDG_CONFIG_HOME/bosco/env` with commented variable names and no values. Every
 //! sealed `.cred` file already in the credentials folder is wired into the unit with
 //! `LoadCredentialEncrypted=`; nothing is sealed here.
 //!
@@ -28,11 +28,12 @@ use crate::public_access::{PublicAccess, parse_origin};
 use crate::telegram;
 
 /// The systemd user unit `install-service` writes and the updater restarts.
-pub const UNIT_NAME: &str = "withnav-assistant.service";
-const ENV_DIR: &str = "withnav-assistant";
-const ENV_FILE: &str = "env";
-const CREDENTIALS_DIR: &str = "credentials";
-const BEARER_ENV: &str = "ASSISTANT_TOKEN";
+pub const UNIT_NAME: &str = "bosco.service";
+const ENV_DIR: &str = crate::dirs::APP_NAME;
+pub(crate) const ENV_FILE: &str = "env";
+pub(crate) const CREDENTIALS_DIR: &str = "credentials";
+/// The owner API's read-only token, when no credential gives it.
+pub(crate) const BEARER_ENV: &str = "BOSCO_TOKEN";
 /// Where `serve` listens unless told otherwise.
 const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8711);
 const LISTEN: &str = "--listen";
@@ -149,7 +150,9 @@ pub fn install(
         .iter()
         .filter(|name| !is_regular_file(&credentials_dir.join(format!("{name}.cred"))))
         .collect();
-    let vault_key = config_home.join(ENV_DIR).join("vault.key");
+    let vault_key = config_home
+        .join(ENV_DIR)
+        .join(crate::vault::DEFAULT_KEY_FILE);
     let seal_commands = missing
         .iter()
         .flat_map(|name| seal_commands(name.as_str(), &credentials_dir, &vault_key))
@@ -171,9 +174,9 @@ pub fn launch_pointer(home: &Path) -> PathBuf {
     home.join("bin").join("current")
 }
 
-/// The binary the unit starts: `assistant` in the folder [`launch_pointer`] names.
+/// The binary the unit starts: `bosco` in the folder [`launch_pointer`] names.
 pub fn pointer_binary(home: &Path) -> PathBuf {
-    launch_pointer(home).join("assistant")
+    launch_pointer(home).join("bosco")
 }
 
 /// The user unit's path under `$XDG_CONFIG_HOME` (or `~/.config`).
@@ -216,8 +219,8 @@ fn ensure_launch_pointer(home: &Path) -> anyhow::Result<()> {
         }
     }
     let binary =
-        fs::canonicalize(std::env::current_exe().context("resolve the assistant binary path")?)
-            .context("resolve the assistant binary path")?;
+        fs::canonicalize(std::env::current_exe().context("resolve the bosco binary path")?)
+            .context("resolve the bosco binary path")?;
     let folder = binary
         .parent()
         .ok_or_else(|| anyhow::anyhow!("{} has no folder", binary.display()))?;
@@ -581,7 +584,7 @@ fn seal_commands(name: &str, credentials_dir: &Path, vault_key: &Path) -> Vec<St
                 shell_path(&output)
             ),
             format!(
-                "  # once `assistant vault status` under the service reports unlocked, delete the plaintext key: rm {}",
+                "  # once `bosco vault status` under the service reports unlocked, delete the plaintext key: rm {}",
                 shell_path(vault_key)
             ),
         ]
@@ -745,7 +748,7 @@ fn render_unit(
     let env_setting = systemd_argument(&env_path.to_string_lossy(), false);
     let mut unit = String::new();
     let _ = writeln!(unit, "[Unit]");
-    let _ = writeln!(unit, "Description=WithNav Assistant ({home_display})");
+    let _ = writeln!(unit, "Description=Bosco ({home_display})");
     let _ = writeln!(unit, "After=network-online.target");
     let _ = writeln!(unit);
     let _ = writeln!(unit, "[Service]");

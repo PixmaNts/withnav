@@ -116,8 +116,8 @@ const RUN_STATES: &[(&str, RunState)] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// Another process (a running `assistant serve`) holds this engine.db.
-    #[error("{0} is in use by another process; stop `assistant serve` on this home first")]
+    /// Another process (a running `bosco serve`) holds this engine.db.
+    #[error("{0} is in use by another process; stop `bosco serve` on this home first")]
     InUse(String),
     /// Demonstration data goes only into a home marked as a demo home.
     #[error("{0} is not a demo home: its demo marker is missing")]

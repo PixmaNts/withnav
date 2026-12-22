@@ -97,7 +97,7 @@ impl HostState {
 
     /// Starts at most one eligible automatic task and returns whether it claimed one; a caller
     /// loops while this returns true. The personas are the served personas whose live
-    /// definition has automatic tasks on, and the bounds are those read from `assistant.json`.
+    /// definition has automatic tasks on, and the bounds are those read from `bosco.json`.
     /// Nothing is claimed when no persona is eligible, no task qualifies, or a bound is full.
     pub async fn start_auto_task(&self) -> bool {
         let Some(conversations) = &self.conversations else {

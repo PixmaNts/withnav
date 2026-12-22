@@ -13,7 +13,7 @@ use std::time::Duration;
 use assistant::web::{Class, ROUTES};
 use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const OFF: &str = "off-anyone-can-take-control";
 const FLAG: &str = "--dangerously-disable-authentication";
@@ -44,7 +44,7 @@ impl Home {
     }
 
     fn file(&self) -> PathBuf {
-        self.path().join("config/assistant.json")
+        self.path().join("config/bosco.json")
     }
 
     fn write(&self, settings: &Value) {
@@ -60,14 +60,14 @@ impl Home {
         command
             .arg("--home")
             .arg(home)
-            .env_remove("ASSISTANT_HOME")
-            .env_remove("ASSISTANT_LOG")
+            .env_remove("BOSCO_HOME")
+            .env_remove("BOSCO_LOG")
             .env_remove(assistant::vault::KEY_FILE_ENV)
             .env_remove(assistant::vault::CREDENTIALS_ENV)
             // Keep key resolution away from the user's real configuration directory.
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
-            .env("ASSISTANT_TOKEN", TOKEN)
-            .env("ASSISTANT_TEST_MODEL_KEY", "test-key");
+            .env("BOSCO_TOKEN", TOKEN)
+            .env("BOSCO_TEST_MODEL_KEY", "test-key");
         command
     }
 
@@ -86,7 +86,7 @@ impl Home {
         let mut said = String::new();
         for line in BufReader::new(child.stderr.take().unwrap()).lines() {
             let line = line.unwrap();
-            if line.starts_with("assistant listening") {
+            if line.starts_with("Bosco listening") {
                 child.kill().unwrap();
                 child.wait().unwrap();
                 panic!("the server started: {said}");
@@ -119,7 +119,7 @@ impl Home {
             let line = line.unwrap();
             said.push_str(&line);
             said.push('\n');
-            if let Some(address) = line.strip_prefix("assistant listening on http://") {
+            if let Some(address) = line.strip_prefix("Bosco listening on http://") {
                 break address.parse().unwrap();
             }
         };
@@ -340,7 +340,7 @@ fn the_checks_of_a_change_and_the_bearers_limits_stay() {
 fn with_model(home: &Home) {
     let config = home.path().join("config");
     let models = json!({
-        "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1", "api_key_env": "ASSISTANT_TEST_MODEL_KEY", "headers": {}}},
+        "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1", "api_key_env": "BOSCO_TEST_MODEL_KEY", "headers": {}}},
         "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model", "reasoning_history": "preserve", "context_window": 128000, "supports_tools": true}}
     });
     let assigned = json!({"default_agent": "assistant", "agents": {"assistant": {"model": "mock/mock-model"}}});
@@ -456,14 +456,14 @@ fn every_route_answers_only_to_its_own_names() {
 #[test]
 fn the_public_address_is_served_beside_the_one_listened_on() {
     let home = Home::with(json!(OFF));
-    let public = ["--public-origin", "https://Assistant.example/"];
+    let public = ["--public-origin", "https://Bosco.example/"];
     let server = home.serve_with("127.0.0.1:0", &public);
     let read = |host: &str| server.send(&[host], "GET", "/api/v1/tasks", &[], b"");
     let own = server.host();
-    for host in ["assistant.example", "assistant.example:443", &own] {
+    for host in ["bosco.example", "bosco.example:443", &own] {
         assert_eq!(read(host).status, 200, "{host}");
     }
-    for host in ["assistant.example:80", "other.example", HOSTILE] {
+    for host in ["bosco.example:80", "other.example", HOSTILE] {
         assert_eq!(read(host).code(), refused_host(), "{host}");
     }
 }
@@ -500,7 +500,7 @@ fn every_start_warns_on_several_lines() {
             warning(&server.said),
             format!(
                 "WARNING: AUTHENTICATION IS OFF\n\
-                 Whoever can reach http://127.0.0.1:{} controls this assistant, its tools, its files and its secrets.\n\
+                 Whoever can reach http://127.0.0.1:{} controls Bosco, its tools, its files and its secrets.\n\
                  No link and no password is asked for.\n\
                  To turn it back on, remove \"authentication\" from {}, drop {FLAG} if you pass it, and start again.\n",
                 server.port,
@@ -521,7 +521,7 @@ fn every_start_warns_on_several_lines() {
 #[test]
 fn a_start_at_an_address_that_may_be_public_warns_louder() {
     let home = Home::with(json!(OFF));
-    let public = ["--public-origin", "https://assistant.example"];
+    let public = ["--public-origin", "https://bosco.example"];
     let louder = "DANGER: AUTHENTICATION IS OFF AT AN ADDRESS THAT MAY BE PUBLIC\n";
     let internet = "This address is neither this machine nor a private network: the whole Internet may reach it.\n\
          Stop now, unless something in front of it already asks for a login.\n";
@@ -529,7 +529,7 @@ fn a_start_at_an_address_that_may_be_public_warns_louder() {
     let said = warning(&server.said);
     assert!(said.starts_with(louder), "{said}");
     let named = format!(
-        "Whoever can reach https://assistant.example (or http://127.0.0.1:{}) controls",
+        "Whoever can reach https://bosco.example (or http://127.0.0.1:{}) controls",
         server.port
     );
     assert!(said.contains(&named), "{said}");
@@ -680,9 +680,11 @@ fn health_says_it_and_does_not_fail() {
     assert_eq!(state, "off");
     let said = warning(&said);
     assert!(said.starts_with("WARNING: AUTHENTICATION IS OFF\n"));
-    assert!(said.contains(
-        "Whoever can reach this assistant controls it, its tools, its files and its secrets.\n"
-    ));
+    assert!(
+        said.contains(
+            "Whoever can reach Bosco controls it, its tools, its files and its secrets.\n"
+        )
+    );
 
     home.write(&json!({}));
     let server = home.serve_with("127.0.0.1:0", &[FLAG]);
@@ -713,7 +715,7 @@ fn a_restore_says_that_the_home_is_open() {
     assert!(restored.status.success(), "{restored:?}");
     let said = warning(&String::from_utf8(restored.stderr).unwrap());
     assert!(said.starts_with("WARNING: AUTHENTICATION IS OFF\n"));
-    let file = copy.join("config/assistant.json");
+    let file = copy.join("config/bosco.json");
     assert!(said.contains(&file.display().to_string()), "{said}");
 }
 

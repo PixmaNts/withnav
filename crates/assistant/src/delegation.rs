@@ -127,7 +127,7 @@ impl Tool for Delegate {
             let Some(host) = self.host.get().and_then(Weak::upgrade) else {
                 return Ok(ToolResult::error(
                     "unavailable",
-                    "the assistant is stopping".to_owned(),
+                    "Bosco is stopping".to_owned(),
                 ));
             };
             delegate(&host, &self.engine, self.session, args, cancel).await
@@ -324,7 +324,7 @@ pub(crate) async fn open_turn<'a>(
         return Err((
             "not_served",
             format!(
-                "{} is not running in this assistant: a persona added since it started is served \
+                "{} is not running in Bosco: a persona added since it started is served \
                  after the next restart",
                 target.id()
             ),

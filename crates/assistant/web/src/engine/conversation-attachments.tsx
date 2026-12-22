@@ -127,7 +127,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
       const code = e instanceof HttpError ? e.reason : undefined
       const problem = code === "file_in_message" ? "Il reste dans le dossier : un message le nomme déjà."
         : code === "file_changed" ? "Il reste dans le dossier : il a été modifié depuis."
-        : code === "not_found" ? "L’assistant ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
+        : code === "not_found" ? "Bosco ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
         : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
       setStored((all) => all.map((s) => (s.path === of.path ? { ...s, problem } : s)))
     }
@@ -223,7 +223,7 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
         <p>
           {unreadable.map((f) => f.name).join(", ")} : ce n’est pas du texte simple, l’outil <code>read</code> n’en montrera rien de lisible.{" "}
           {other.shell
-            ? <>Avec <code>bash</code>, ce persona peut essayer de l’ouvrir avec les programmes installés sur la machine de l’assistant ; cette page ne sait pas lesquels le sont.</>
+            ? <>Avec <code>bash</code>, ce persona peut essayer de l’ouvrir avec les programmes installés sur la machine de Bosco ; cette page ne sait pas lesquels le sont.</>
             : <>Ce persona n’a pas d’outil connu pour lire ce type de fichier.</>}
           {other.servers.length > 0 && <> Il a aussi accès à {other.servers.length > 1 ? "des serveurs MCP" : "un serveur MCP"} ({other.servers.join(", ")}) : cette page ne sait pas si l’un d’eux lit ce fichier.</>}
         </p>
@@ -279,7 +279,7 @@ export function useFolderQuestion(persona: string, shown: string | null): { ask:
     <ConfirmDialog title="Écrire dans votre dossier ?" icon={null} danger error={null} busy={false} confirmLabel="Écrire dans ce dossier" cancelLabel="Annuler"
       onConfirm={() => settle(true)} onDismiss={() => settle(false)}>
       <div>
-        {nameOf(persona)} travaille dans <code>{asked.folder}</code>, un dossier que vous avez choisi hors de ceux de l’assistant. Vos fichiers y seront
+        {nameOf(persona)} travaille dans <code>{asked.folder}</code>, un dossier que vous avez choisi hors de ceux de Bosco. Vos fichiers y seront
         enregistrés sous <code>pieces-jointes/</code>, sans rien remplacer. La question n’est posée qu’une fois par conversation.
       </div>
     </ConfirmDialog>

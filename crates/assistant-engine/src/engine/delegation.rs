@@ -185,7 +185,7 @@ pub enum DelegationEnd {
 const TURN_ENDED_UNRECORDED: &str = "the task's turn ended without recording an outcome";
 
 /// What a task a host stopped during its turn is failed with.
-const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
+const INTERRUPTED: &str = "Bosco stopped before the delegated turn ended";
 
 /// A tool result observed by the delegated turn's host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

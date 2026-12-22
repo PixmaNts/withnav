@@ -578,7 +578,7 @@ fn unavailable(error: &EngineError) -> ToolResult {
     tracing::error!(%error, "workflow tool failed");
     ToolResult::error(
         "internal",
-        "the engine could not answer; the cause is in the assistant's log",
+        "the engine could not answer; the cause is in Bosco's log",
     )
 }
 

@@ -120,7 +120,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
         <>
           <Banner tone={vault.tone} title={vault.title} role={locked ? "alert" : "status"} data-vault-state={vaultState}>
             {locked
-              ? <>Les secrets ne peuvent pas être lus ni modifiés tant que le coffre est verrouillé. Fournissez la clé attendue ou initialisez-la avec <code className="font-mono">assistant vault init</code>.</>
+              ? <>Les secrets ne peuvent pas être lus ni modifiés tant que le coffre est verrouillé. Fournissez la clé attendue ou initialisez-la avec <code className="font-mono">bosco vault init</code>.</>
               : "Les valeurs sont chiffrées sur le disque ; la clé du coffre n’est jamais dans une sauvegarde."}
           </Banner>
           {items.length === 0 ? (
@@ -192,7 +192,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
             <span>
               Le jeton du bot Telegram se saisit dans l’écran Réglages, sous <a className="text-info underline" href="#administration/reglages/telegram">Configurer Telegram</a> : il y est rangé dans le secret{" "}
               <code className="font-mono">telegram_bot_token</code>. S’il y en a un, l’identifiant systemd <code className="font-mono">telegram-bot-token</code>,
-              puis la variable <code className="font-mono">ASSISTANT_TELEGRAM_BOT_TOKEN</code>, passent avant lui.
+              puis la variable <code className="font-mono">BOSCO_TELEGRAM_BOT_TOKEN</code>, passent avant lui.
             </span>
           </p>
         </>

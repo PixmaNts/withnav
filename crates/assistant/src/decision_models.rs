@@ -197,7 +197,7 @@ mod tests {
     async fn decision_model_uses_the_selected_systemone_endpoint_and_preserves_usage() {
         let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();
-        let catalog = json!({"providers":{"omniroute":{"base_url":server.uri(),"api_key_env":"ASSISTANT_DECIDE_TEST_KEY"}},"models":{"omniroute/openrouter/typesafe/jev-1.14":{"provider":"omniroute","model":"openrouter/typesafe/jev-1.14","api":"systemone"},"omniroute/another-decision":{"provider":"omniroute","model":"another-decision","api":"systemone"},"omniroute/chat":{"provider":"omniroute","model":"chat","api":"chat"}}});
+        let catalog = json!({"providers":{"omniroute":{"base_url":server.uri(),"api_key_env":"BOSCO_DECIDE_TEST_KEY"}},"models":{"omniroute/openrouter/typesafe/jev-1.14":{"provider":"omniroute","model":"openrouter/typesafe/jev-1.14","api":"systemone"},"omniroute/another-decision":{"provider":"omniroute","model":"another-decision","api":"systemone"},"omniroute/chat":{"provider":"omniroute","model":"chat","api":"chat"}}});
         std::fs::write(dir.path().join("models.json"), catalog.to_string()).unwrap();
         // Use the provider auth store rather than changing this process's environment.
         withnav_harness::provider::auth::set_key(dir.path(), "omniroute", "test-key").unwrap();

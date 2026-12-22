@@ -19,7 +19,7 @@ const REFUSED: Record<string, string> = {
   rate_limited: "Trop d’essais à la suite. Attendez quelques secondes, puis réessayez.",
   busy: "Le serveur est occupé. Réessayez dans un instant.",
   account_changed: "Le compte a changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.",
-  plain_http: "Refusé : l’assistant ne prend pas de mot de passe à cette adresse. Rien n’a changé.",
+  plain_http: "Refusé : Bosco ne prend pas de mot de passe à cette adresse. Rien n’a changé.",
 }
 /** A field the server refused, by the problem's path and code. */
 const FIELD: Record<string, string> = {
@@ -29,7 +29,7 @@ const FIELD: Record<string, string> = {
   "/current_password required": "Saisissez le mot de passe actuel.",
 }
 
-const SUB = "Les façons d’ouvrir l’assistant dans un navigateur."
+const SUB = "Les façons d’ouvrir Bosco dans un navigateur."
 
 export function SignInScreen(props: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
   if (!useAuthenticationOff()) return <SignIn {...props} />
@@ -73,7 +73,7 @@ function SignIn({ onSignedOut, address = location, leave = (url) => location.ass
       <Group title="Lien à usage unique">
         <div className="flex flex-col gap-1 px-4 py-3">
           <p className="m-0">Toujours possible. Pour un autre appareil : <a href="#administration/appareils" className="text-info underline underline-offset-4">Appareils</a>, puis « Ajouter un appareil ».</p>
-          <p className="m-0 text-muted-foreground">Sur la machine de l’assistant, <code className="font-mono">assistant pair</code> donne un lien même si aucun navigateur n’est connecté.</p>
+          <p className="m-0 text-muted-foreground">Sur la machine de Bosco, <code className="font-mono">bosco pair</code> donne un lien même si aucun navigateur n’est connecté.</p>
         </div>
       </Group>
       {!state && !unread && <Loading rows={2} label="Connexion" />}
@@ -188,7 +188,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
           <Callout tone="warn" title={on ? "Le mot de passe ne sert pas à cette adresse" : "Impossible à cette adresse"}>
             {safe ? (
               <p className="m-0">
-                Cette page n’est pas ouverte à l’adresse déclarée de l’assistant, ou celle-ci est en http simple. Ouvrez-la à l’adresse
+                Cette page n’est pas ouverte à l’adresse déclarée de Bosco, ou celle-ci est en http simple. Ouvrez-la à l’adresse
                 donnée à <code className="font-mono">--public-origin</code> ou, sans elle, à <code className="font-mono">--listen</code>.
                 Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code> et, si vous l’avez déclaré
                 comme proxy de confiance, qu’il envoie <code className="font-mono">X-Forwarded-Proto: https</code>.
@@ -196,7 +196,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
             ) : (
               <p className="m-0">
                 Cette page est ouverte en http simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair.
-                Ouvrez l’assistant en https, derrière un proxy, avec <code className="font-mono [overflow-wrap:anywhere]">assistant serve --public-origin https://VOTRE_ADRESSE</code>.
+                Ouvrez Bosco en https, derrière un proxy, avec <code className="font-mono [overflow-wrap:anywhere]">bosco serve --public-origin https://VOTRE_ADRESSE</code>.
                 Ou faites-le écouter sur une adresse privée ou Tailscale.
               </p>
             )}
@@ -209,7 +209,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
               <>
                 {currentField("Mot de passe actuel")}
                 <p className="m-0 text-meta text-muted-foreground">
-                  Vous l’avez oublié ? Sur la machine de l’assistant, lancez <code className="font-mono">assistant pair</code> et ouvrez le lien dans
+                  Vous l’avez oublié ? Sur la machine de Bosco, lancez <code className="font-mono">bosco pair</code> et ouvrez le lien dans
                   ce navigateur : vous aurez dix minutes pour en choisir un autre sans donner l’ancien.
                 </p>
               </>
@@ -230,7 +230,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
       {on && (
         <div className="flex flex-col gap-3 px-4 py-3">
           {!allowed && currentNeeded ? (
-            <p className="m-0">Pour le désactiver ici, ouvrez l’assistant avec un lien du terminal (<code className="font-mono">assistant pair</code>) : pendant dix minutes, l’ancien mot de passe n’est pas demandé.</p>
+            <p className="m-0">Pour le désactiver ici, ouvrez Bosco avec un lien du terminal (<code className="font-mono">bosco pair</code>) : pendant dix minutes, l’ancien mot de passe n’est pas demandé.</p>
           ) : asked ? (
             <form ref={form} method="post" noValidate className="flex max-w-md flex-col gap-3" aria-label="Désactiver le mot de passe" onSubmit={(event) => {
               event.preventDefault()

@@ -5,6 +5,7 @@ import { Page } from "../app"
 import { Callout, H1, Loading, More } from "../ui"
 import { EngineError, sessionUnanswered, signInWays, signInWithPassword, startOidc, type SignInWay } from "./api"
 import { forgetOidcEnd, oidcEnd, providerName } from "./oidc"
+import { Mark } from "./mark"
 import { OriginRefused } from "./origin-refused"
 import { EmailField, PasswordField } from "./password-field"
 import { passwordMayTravel, type Address } from "./transport"
@@ -32,7 +33,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
   const password = open.some((way) => way.kind === "password")
   const provider = open.find((way) => way.kind === "oidc")
   const direct = password || provider !== undefined
-  useEffect(() => { document.title = direct ? "Se connecter — Assistant" : "Appairer — Assistant WithNav" }, [direct])
+  useEffect(() => { document.title = direct ? "Se connecter — Bosco" : "Appairer — Bosco" }, [direct])
   // The same markup as while the page looks for its server, just before this.
   if (ways.status === "reading") return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
   const refused = problem
@@ -42,6 +43,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
     <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
       {direct ? (
         <Page className="max-w-md">
+          <Mark size={48} className="-mb-3" />
           <H1 sub={password ? "Avec l’e-mail et le mot de passe choisis dans l’Administration." : "Avec votre compte chez le fournisseur choisi dans l’Administration."}>Se connecter</H1>
           <OriginRefused />
           {refused}
@@ -51,7 +53,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
           <div className="flex flex-col gap-1 border-t pt-3">
             <More label="Se connecter avec un lien"><LinkSteps /></More>
             {password && <More label="Mot de passe oublié ?">
-              <p>Sur la machine de l’assistant, lancez :</p>
+              <p>Sur la machine de Bosco, lancez :</p>
               <Command />
               <p>Ouvrez le lien affiché dans ce navigateur, puis, dans les dix minutes, Administration › Connexion : vous y choisissez un nouveau mot de passe sans donner l’ancien.</p>
               <p>Il faut un lien du terminal : après un lien créé depuis un autre appareil, l’ancien est demandé.</p>
@@ -60,7 +62,8 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
         </Page>
       ) : (
         <Page className="max-w-xl">
-          <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
+          <Mark size={48} className="-mb-3" />
+          <H1 sub="Ce navigateur n’est pas encore appairé avec Bosco.">Appairer ce navigateur</H1>
           <OriginRefused />
           {refused}
           <LinkSteps />
@@ -68,7 +71,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
           {!safe && (
             <p role="note" className="m-0 border-t pt-3 text-muted-foreground">
               Cette page est ouverte en http simple, à une adresse publique ou sous un nom de domaine : un mot de passe y circulerait en clair,
-              elle n’en demande donc pas. Si vous en avez activé un, ou un fournisseur d’identité, ouvrez l’assistant à son adresse https.
+              elle n’en demande donc pas. Si vous en avez activé un, ou un fournisseur d’identité, ouvrez Bosco à son adresse https.
             </p>
           )}
           {ways.status === "failed" && (
@@ -88,14 +91,14 @@ function LinkSteps() {
   const url = location.origin
   return (
     <ol className="m-0 flex flex-col gap-2 pl-5">
-      <li>Depuis un appareil déjà appairé, ouvrez Administration › Appareils, puis « Ajouter un appareil ». Ou, sur la machine de l’assistant, lancez :<Command /></li>
+      <li>Depuis un appareil déjà appairé, ouvrez Administration › Appareils, puis « Ajouter un appareil ». Ou, sur la machine de Bosco, lancez&nbsp;:<Command /></li>
       <li>Ouvrez le lien affiché (<LinkSimpleIcon aria-hidden className="inline size-4" /> <code>{url}/#pair=…</code>) dans ce navigateur, dans les cinq minutes.</li>
     </ol>
   )
 }
 
 function Command(): ReactNode {
-  return <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>assistant pair --url {location.origin}</code></pre>
+  return <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>bosco pair --url {location.origin}</code></pre>
 }
 
 /** Why the server refused, as the owner reads it. */

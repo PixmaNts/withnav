@@ -1,4 +1,4 @@
-//! `assistant restore <dir> --home <new home>` and a restored home that starts without
+//! `bosco restore <dir> --home <new home>` and a restored home that starts without
 //! repeating work: refused destinations and manifests, checksum verification, modes, and the
 //! engine/host behaviour after a backup is restored into a fresh home.
 
@@ -31,7 +31,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod clock;
 use clock::HandClock;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
@@ -39,7 +39,7 @@ const OWNER_ID: i64 = 4242;
 
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
-    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     let xdg = home
         .parent()
         .map(|parent| parent.join("xdg-config"))
@@ -61,7 +61,7 @@ fn restore(backup_dir: &Path, home: &Path) -> Output {
         .arg(backup_dir)
         .arg("--home")
         .arg(home)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap()
 }
@@ -345,15 +345,15 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("ASSISTANT_TOKEN"), "{stdout}");
+    assert!(stdout.contains("BOSCO_TOKEN"), "{stdout}");
     assert!(stdout.contains("provider"), "{stdout}");
     assert!(stdout.contains("auth.json"), "{stdout}");
-    assert!(stdout.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"), "{stdout}");
+    assert!(stdout.contains("BOSCO_TELEGRAM_BOT_TOKEN"), "{stdout}");
     assert!(stdout.contains("telegram_bot_token"), "{stdout}");
     assert!(stdout.contains("secrets vault key"), "{stdout}");
     assert!(stdout.contains("backup never carries it"), "{stdout}");
     assert!(
-        stdout.contains(&format!("assistant --home {} serve", home.display())),
+        stdout.contains(&format!("bosco --home {} serve", home.display())),
         "{stdout}"
     );
 
@@ -471,7 +471,7 @@ fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() 
     let external_roots = root.path().join("external-roots");
     let external_defs = root.path().join("external-defs");
     write_file(
-        &source.join("config/assistant.json"),
+        &source.join("config/bosco.json"),
         json!({
             "personas_dir": external_defs,
             "persona_roots": external_roots,
@@ -515,8 +515,7 @@ fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() 
     );
     assert!(home.join("config/personas/budget.md").is_file());
     let settings: Value =
-        serde_json::from_slice(&std::fs::read(home.join("config/assistant.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(home.join("config/bosco.json")).unwrap()).unwrap();
     assert!(
         settings.get("persona_roots").is_none() && settings.get("personas_dir").is_none(),
         "{settings}"
@@ -678,7 +677,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
         json!({
             "providers": {"mock": {
                 "base_url": "http://127.0.0.1:9/v1",
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
                 "headers": {},
                 "connect_timeout_ms": 2000,
                 "request_timeout_ms": 20000

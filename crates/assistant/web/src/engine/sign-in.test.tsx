@@ -172,7 +172,7 @@ describe("signing in", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(2)
   })
 
-  it.each(["http://assistant.example/", "http://203.0.113.5:8711/"])("at %s, never shows the form even when the server offers it, and says why", async (address) => {
+  it.each(["http://bosco.example/", "http://203.0.113.5:8711/"])("at %s, never shows the form even when the server offers it, and says why", async (address) => {
     serve(both)
     const { PairingPrompt } = await import("./sign-in")
     render(<PairingPrompt problem={null} address={new URL(address)} />)
@@ -218,9 +218,9 @@ describe("signing in", () => {
     await open()
     const link = screen.getByText("Se connecter avec un lien").closest("details")!
     expect(link.open).toBe(false)
-    expect(link.textContent).toMatch(/assistant pair --url http:\/\/localhost/)
+    expect(link.textContent).toMatch(/bosco pair --url http:\/\/localhost/)
     const forgotten = screen.getByText("Mot de passe oublié ?").closest("details")!
-    expect(forgotten.textContent).toMatch(/assistant pair --url http:\/\/localhost/)
+    expect(forgotten.textContent).toMatch(/bosco pair --url http:\/\/localhost/)
     expect(forgotten.textContent).toMatch(/dix minutes.*Administration › Connexion.*sans donner l’ancien/)
   })
 
@@ -292,7 +292,7 @@ describe("signing in at the identity provider", () => {
   it("is not offered at an address that is not safe", async () => {
     serve(open_([LINK, OIDC]))
     const { PairingPrompt } = await import("./sign-in")
-    render(<PairingPrompt problem={null} address={new URL("http://assistant.example/")} />)
+    render(<PairingPrompt problem={null} address={new URL("http://bosco.example/")} />)
     await settle()
     expect(screen.getByRole("heading", { name: PAIRING })).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Authelia/ })).toBeNull()

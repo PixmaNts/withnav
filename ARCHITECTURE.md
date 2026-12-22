@@ -45,9 +45,9 @@ nav serve   (the one owner of withnav.db, started in the background by the first
    ├─ mcp/         service-owned stdio and HTTP clients; root tools refreshed between turns, child tools frozen
    └─ provider/    model access, re-exported from withnav-provider (config, auth, one HTTP client, chat SSE, FIM, System One) plus the assignments and layers that read `config.json`
 
-assistant  (the personal assistant: a second product on the same harness, its own directories,
+bosco      (the personal assistant: a second product on the same harness, its own directories,
             no editor; its own engine tools, `crates/assistant/src/engine_tools.rs`; `crates/assistant`)
-   └─ withnav-harness (Service::with_composition with the assistant's HostComposition)
+   └─ withnav-harness (Service::with_composition with Bosco's HostComposition)
 
 nav tui, nav web, nav run, nav permissions, nav doctor
           (clients of `nav serve` through `app/connect.rs`; `nav tui --url` reaches any server)
@@ -64,7 +64,7 @@ chat client, a separate crate: see Workspace crates) and `web` (the browser chat
 
 The root package `withnav` is the editor host, the HTTP server and the `nav` binary; the session
 harness they run on (the agent loop, tools, bus, session service, MCP, flows, permissions, memory,
-secrets) is `withnav-harness`, which a second product, `assistant`, also runs on. The terminal client is
+secrets) is `withnav-harness`, which a second product, `bosco`, also runs on. The terminal client is
 split into four crates under `crates/` so that a change to it rebuilds and tests without the
 server (`cargo test -p withnav-tui` does not compile `withnav`); the model access layer is a fifth,
 `withnav-provider` (`cargo test -p withnav-provider` does not compile `withnav` either).
@@ -78,12 +78,12 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
 | `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
 | `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
-| `assistant` | the personal assistant host: `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, the assistant's configuration, definitions or data, WithNav's directories or the earlier `withnav-assistant` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
+| `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
-| `assistant-api` | the wire contracts shared by the assistant's processes | no crate of this workspace |
-| `assistant-core` | the assistant's pure rules: definitions, N0 expressions, kanban, guard; no I/O | `assistant-api` |
-| `assistant-engine` | the assistant's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
-| `assistant-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
+| `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
+| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard; no I/O | `assistant-api` |
+| `assistant-engine` | Bosco's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
+| `bosco-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -225,7 +225,7 @@ transcript, composer, model picker, cards and session rows) reaches the server o
 MCP status). `src/chat.ts` is the one credential-free entry other products build the chat from;
 `src/chat.test.ts` fails if a module it reaches is the bearer client, its storage, or names
 `sessionStorage` or a bearer. The composer hides and refuses what a client's server does not offer
-(`ComposerCapabilities`: images, agents, themes, Delegate, server commands). The assistant's
+(`ComposerCapabilities`: images, agents, themes, Delegate, server commands). Bosco's
 Conversation tab (`crates/assistant/web/src/engine/conversation.tsx`) imports it as
 `@withnav/chat` with one React and one React Query (Vite `dedupe`, TypeScript `paths`), over its
 cookie client (`conversation-client.ts`: one client per persona over `/api/v1/personas/{persona}/`,
@@ -604,18 +604,18 @@ Empty overrides are also unset. Relative overrides resolve to absolute paths
 against the nav process working directory, not a tool's workspace; storage and
 the protected floor therefore refer to the same files.
 
-**The assistant's directories.** `assistant` never uses WithNav's: with `--home <dir>` (or
-`ASSISTANT_HOME`) its configuration is `<dir>/config`, its data `<dir>/data` and its personas'
-working roots `<dir>/personas/<id>`, otherwise the per-user `assistant` directories
-(`~/.config/assistant`, `~/.local/share/assistant` on Linux) and `~/.assistant/<id>`. The persona
+**Bosco's directories.** `bosco` never uses WithNav's: with `--home <dir>` (or
+`BOSCO_HOME`) its configuration is `<dir>/config`, its data `<dir>/data` and its personas'
+working roots `<dir>/personas/<id>`, otherwise the per-user `bosco` directories
+(`~/.config/bosco/config`, `~/.local/share/bosco` on Linux) and `~/.bosco/<id>`. The persona
 definitions are nav agent files `<config>/personas/<id>.md` (`dirs.rs`: `personas_dir`, `persona_roots`; an
-optional strict `<config>/assistant.json` moves either, absolute paths only, and a definition's
+optional strict `<config>/bosco.json` moves either, absolute paths only, and a definition's
 `root` moves one persona's). It refuses a directory equal to, inside or containing WithNav's
 configuration or data directory, as resolved with the overrides above, and a persona root that
-overlaps the assistant's configuration, data or definitions folder, another root, or lies in a
+overlaps Bosco's configuration, data or definitions folder, another root, or lies in a
 Git checkout (`AssistantDirs::root_refusal`). The data folder
 holds `assistant.db` (conversations), the harness's permission and memory database under its fixed
-name `withnav.db` (rules, decisions, validations; the assistant's own file, not WithNav's), secrets,
+name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's), secrets,
 captures and logs; each conversational persona's conversations are in `<data>/personas/<persona>.db`,
 whatever its root, and its sessions work in its root (a conversation is reached in its persona's
 root, so moving a root leaves earlier conversations unlisted); only the tool-less profile (`ask`,
@@ -910,7 +910,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 ## Where new code goes
 
-- A session operation both `nav` and the assistant serve (parsing a session request, building its
+- A session operation both `nav` and the bosco serve (parsing a session request, building its
   command, mapping a `Service` result to its body, streaming events) goes in
   `crates/withnav-session-http`, as a function over `&Service` returning `Result<Body,
   ServerError>`. The handler that resolves the session, applies the host's guard and maps the error
@@ -919,7 +919,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   are pinned by `tests/server_session_pins.rs` and the `error_response` test in
   `src/server/routes.rs`.
 
-- Chat UI shared by nav web and the assistant's page goes in `webui/src`, exported from
+- Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
   (`session/useChat.ts` for nav). Never copy webui code into `crates/assistant/web`.
@@ -942,9 +942,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a server granted by name keeps exact names. What declared servers offer is read for the owner
   by the editor's own `McpManager` (`McpManager::offered_tools`), never given to a session.
 
-- The personal assistant's engine state lives in `assistant-engine` (sole writer of `engine.db`);
+- Bosco's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the
-  [assistant README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
+  [Bosco README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
   new web read is a store projection (`store/views.rs` for tasks and cards,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
   `assistant-api` body, then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
@@ -965,9 +965,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
-- A setting of the assistant the owner edits from the page is read and written by the code that
+- A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
-  `config/assistant.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
+  `config/bosco.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
   `telegram/admin.rs` (Telegram set-up). Each write carries the revision of what the page read, is
   atomic, keeps the fields the page does not show and leaves alone a file the start would refuse.
   A secret goes to the vault and never comes back in an answer. The route is an Owner row of
@@ -1024,8 +1024,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
   Reject for their cards, and `PersonaHooks` replaces an installed `bash` with
-  `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits the
-  assistant's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
+  `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
+  Bosco's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
   `python` with `bash`) are synced at start and on each definition save.
 
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
@@ -1352,7 +1352,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Agent files are discovered with `AgentRoots` (give it the home, never read `~` in a test).
 - Theme colours have no single source: each client holds its own copy, edited by hand. They are
   `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
-  `crates/assistant/web/src/styles/themes.css` (assistant, with some text colours changed for more
+  `crates/assistant/web/src/styles/themes.css` (Bosco, with some text colours changed for more
   contrast). The extension follows the VS Code theme. The brand is drawn in
   `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.

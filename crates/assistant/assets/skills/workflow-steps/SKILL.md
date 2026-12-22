@@ -33,7 +33,7 @@ proposing.
   67108864), `output_bytes` (1–8388608, default 1048576). A breach, program error, worker crash
   or missing worker fails the step without retry with a stable failure code in the run's path; a
   syntax error is seen only at execution.
-- With no worker installed next to `assistant`, proposal refuses it as `transform_unavailable`.
+- With no worker installed next to `bosco`, proposal refuses it as `transform_unavailable`.
   Never describe it as safe Python or OS-isolated.
 
 ## Make a bounded decision

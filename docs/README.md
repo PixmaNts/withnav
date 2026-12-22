@@ -30,7 +30,7 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 | [`book/src/`](../book/src/SUMMARY.md) | How do I install, configure and use nav? Published at <https://withnav.dev/docs/>. | user | current |
 | [`instinct-flow.md`](instinct-flow.md) | How do I write a flow? Also a page of the guide. | user | current |
 | [`vscode-withnav/README.md`](../vscode-withnav/README.md) | What does the VS Code extension do? Also a page of the guide. | user | current |
-| [`book-assistant/en/`](../book-assistant/en/), [`book-assistant/fr/`](../book-assistant/fr/) | How do I use the personal assistant? In English and in French. | user | current |
+| [`book-bosco/en/`](../book-bosco/en/), [`book-bosco/fr/`](../book-bosco/fr/) | How do I use Bosco, the personal assistant? In English and in French. | user | current |
 | [`examples/agents/`](../examples/agents/), [`models.example.json`](../models.example.json), [`config.example.json`](../config.example.json) | What does a working agent or configuration look like? | user | current |
 
 ## How the code works
@@ -40,7 +40,7 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 | [`ARCHITECTURE.md`](../ARCHITECTURE.md) | What runs, which module owns what, and where does new code go? | contributor | current; the one map of the code |
 | [`CONTEXT.md`](../CONTEXT.md) | What does each word of the project mean? | contributor | current |
 | [`testing.md`](testing.md) | What is tested, when, and what must pass before a release? | contributor, maintainer | current |
-| [`acceptance/README.md`](../acceptance/README.md) | How do I run the assistant's acceptance journeys, or add one? | contributor | current |
+| [`acceptance/README.md`](../acceptance/README.md) | How do I run Bosco's acceptance journeys, or add one? | contributor | current |
 | [`webui/README.md`](../webui/README.md) | How do I work on the browser client? | contributor | current |
 | [`crates/instinct-flow/README.md`](../crates/instinct-flow/README.md) | How does a program use the flow engine? | contributor | current |
 | [`architecture/v1/`](architecture/v1/README.md) | Which modular workspace could the code become? | maintainer | target design of November 2026, future not decided |
@@ -55,11 +55,11 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 
 Good first reads: [0015](adr/0015-permission-rules-and-instinct-flow.md) (permissions),
 [0013](adr/0013-instinct-flow-engine-crate.md) (flows), [0041](adr/0041-one-server-per-data-directory.md)
-(one shared server) and [0017](adr/0017-assistant-generic-engine.md) (the assistant's engine).
+(one shared server) and [0017](adr/0017-assistant-generic-engine.md) (Bosco's engine).
 
-## The assistant
+## Bosco
 
-The personal assistant is a second product on the same engine.
+Bosco, the personal assistant, is a second product on the same engine.
 
 | Document | Question it answers | For | State |
 | --- | --- | --- | --- |

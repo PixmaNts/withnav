@@ -1,5 +1,5 @@
 """Deterministic stateless Streamable HTTP MCP fixture on loopback, for browser walkthroughs of the
-assistant against a real `assistant serve` (the Rust tests serve the same protocol in-process from
+assistant against a real `bosco serve` (the Rust tests serve the same protocol in-process from
 crates/assistant/tests/support/personas.rs).
 
 Usage: mcp_http_server.py <calls-file> <tool> [<tool> ...]

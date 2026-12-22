@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 #[test]
@@ -21,7 +21,7 @@ fn serve_ignores_legacy_mail_configuration_and_warns() {
     std::fs::write(&file, b"invalid legacy configuration").unwrap();
     let mut child = assistant(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -32,7 +32,7 @@ fn serve_ignores_legacy_mail_configuration_and_warns() {
         if line.contains("mail-intake.json") {
             warnings.push(line.clone());
         }
-        if line.starts_with("assistant listening on http://") {
+        if line.starts_with("Bosco listening on http://") {
             break;
         }
     }
@@ -50,7 +50,7 @@ fn serve_ignores_legacy_mail_configuration_and_warns() {
 
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
-    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     // Keep key resolution away from the user's real configuration directory.
     let xdg = home
         .parent()
@@ -88,7 +88,7 @@ fn engine_rows(home: &Path) -> (Vec<String>, Vec<String>) {
 fn serve(home: &Path) -> (Child, String) {
     let mut child = assistant(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -96,7 +96,7 @@ fn serve(home: &Path) -> (Child, String) {
     let mut lines = BufReader::new(stderr).lines();
     let address = loop {
         let line = lines.next().expect("serve printed its address").unwrap();
-        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+        if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };
@@ -155,7 +155,7 @@ fn seed_demo_refuses_a_home_holding_other_data_and_an_implicit_home() {
     );
     let implicit = Command::new(BIN)
         .arg("seed-demo")
-        .env("ASSISTANT_HOME", root.path().join("other"))
+        .env("BOSCO_HOME", root.path().join("other"))
         .output()
         .unwrap();
     assert!(!implicit.status.success());
@@ -194,11 +194,11 @@ fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() 
     assert!(!data.join("assistant.db").exists());
     let token = assistant(&home)
         .arg("serve")
-        .env_remove("ASSISTANT_TOKEN")
+        .env_remove("BOSCO_TOKEN")
         .output()
         .unwrap();
     assert!(!token.status.success());
-    assert!(String::from_utf8_lossy(&token.stderr).contains("ASSISTANT_TOKEN"));
+    assert!(String::from_utf8_lossy(&token.stderr).contains("BOSCO_TOKEN"));
 }
 
 /// Run `command`, expected to fail quickly; a command still running after ten seconds is
@@ -254,20 +254,20 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
     let second = refused_within(
         assistant(&home)
             .args(["serve", "--listen", "127.0.0.1:0"])
-            .env("ASSISTANT_TOKEN", TOKEN),
+            .env("BOSCO_TOKEN", TOKEN),
     );
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     assert!(refused.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("stop `assistant serve`"),
+        String::from_utf8_lossy(&refused.stderr).contains("stop `bosco serve`"),
         "{refused:?}"
     );
     assert_eq!(engine_rows(&home), (vec![], vec![]));
     // A second server on the same home is refused the same way.
     assert!(
-        second.contains("stop `assistant serve`"),
+        second.contains("stop `bosco serve`"),
         "the second server did not stop with the expected error: {second}"
     );
     // Once the server stopped, the demo home seeds.
@@ -307,7 +307,7 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     }
     let mut child = assistant(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -328,7 +328,7 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     };
     let address = loop {
         let line = next();
-        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+        if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };
@@ -353,7 +353,7 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
 }
 
 // Given a home whose config/telegram.json opts the owner in and whose secret store holds
-//   telegram_bot_token, with ASSISTANT_TELEGRAM_BOT_TOKEN unset and ASSISTANT_TELEGRAM_API
+//   telegram_bot_token, with BOSCO_TELEGRAM_BOT_TOKEN unset and BOSCO_TELEGRAM_API
 //   pointing at a loopback fake Bot API
 // When the owner starts serve
 // Then the channel starts with the stored token (the fake Bot API sees it on getUpdates) and no
@@ -418,7 +418,7 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
     )
     .unwrap();
     std::fs::write(
-        config.join("assistant.json"),
+        config.join("bosco.json"),
         json!({"auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}}).to_string(),
     )
     .unwrap();
@@ -427,10 +427,10 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
 
     let mut child = assistant(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
-        .env("ASSISTANT_TELEGRAM_API", format!("http://{bot}"))
+        .env("BOSCO_TOKEN", TOKEN)
+        .env("BOSCO_TELEGRAM_API", format!("http://{bot}"))
         .env(assistant::vault::KEY_FILE_ENV, &key)
-        .env_remove("ASSISTANT_TELEGRAM_BOT_TOKEN")
+        .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -596,7 +596,7 @@ fn the_served_program_fetches_a_page_as_markdown_for_a_workflow() {
         dirs.models_path(),
         json!({
             "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {}}},
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {}}},
             "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
                 "context_window": 128000, "supports_tools": true}}
         })

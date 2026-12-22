@@ -1485,13 +1485,11 @@ async fn a_pairing_code_is_exchanged_once_for_a_strict_cookie() {
 
 #[tokio::test]
 async fn the_cookie_is_secure_behind_a_trusted_https_origin() {
-    let host = Host::with(config(Some("https://assistant.example")), |s| s).await;
+    let host = Host::with(config(Some("https://bosco.example")), |s| s).await;
     let code = host.code();
     let local = host.exchange(&code, Some(ORIGIN)).await;
     assert_problem(local, StatusCode::FORBIDDEN, "origin").await;
-    let paired = host
-        .exchange(&code, Some("https://assistant.example"))
-        .await;
+    let paired = host.exchange(&code, Some("https://bosco.example")).await;
     assert_eq!(paired.status(), StatusCode::NO_CONTENT);
     let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.ends_with("; Secure"), "{cookie}");
@@ -5117,7 +5115,7 @@ async fn the_owner_installs_the_release_offered_once() {
     use assistant::update::check::{ServiceProbe, Updater, UpdaterConfig};
     let server = wiremock::MockServer::start().await;
     let target = "x86_64-unknown-linux-musl";
-    let archive = format!("assistant-0.2.0-{target}.tar.gz");
+    let archive = format!("bosco-0.2.0-{target}.tar.gz");
     wiremock::Mock::given(wiremock::matchers::path("/releases"))
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([{
             "tag_name": "v0.2.0", "draft": false, "prerelease": false, "body": "## 0.2.0",

@@ -81,14 +81,11 @@ mod tests {
 
     #[test]
     fn containment_is_by_whole_components() {
-        let root = Path::new("/home/o/.assistant/budget");
-        assert!(confined(Path::new("/home/o/.assistant/budget"), root));
-        assert!(confined(Path::new("/home/o/.assistant/budget/n.md"), root));
-        assert!(!confined(
-            Path::new("/home/o/.assistant/budgets/n.md"),
-            root
-        ));
-        assert!(!confined(Path::new("/home/o/.assistant"), root));
+        let root = Path::new("/home/o/.bosco/budget");
+        assert!(confined(Path::new("/home/o/.bosco/budget"), root));
+        assert!(confined(Path::new("/home/o/.bosco/budget/n.md"), root));
+        assert!(!confined(Path::new("/home/o/.bosco/budgets/n.md"), root));
+        assert!(!confined(Path::new("/home/o/.bosco"), root));
     }
 
     #[test]

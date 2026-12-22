@@ -23,7 +23,7 @@ const editResult = (path = "/api/v1/personas/budget/definition") => ({
 })
 const createResult = { draft: { kind: "create", persona: "bibliothecaire", base_revision: "new",
   changes: { description: "Keeps reading notes", role: "replaced", add_tools: ["read", "grep"], mcp: [{ server: "searxng", tools: ["searxng_web_search"] }] },
-  applies: "from the next start of the assistant", save: { method: "PUT", path: "/api/v1/personas/bibliothecaire/definition", body: CREATE_BODY } }, saved: false }
+  applies: "from the next start of Bosco", save: { method: "PUT", path: "/api/v1/personas/bibliothecaire/definition", body: CREATE_BODY } }, saved: false }
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
 function events(results: { id: string; output: unknown; status?: string }[]) {
@@ -158,11 +158,11 @@ describe("persona drafts in their conversation", () => {
     const d = await openDraft("k-create")
     expect(d.getByText("Nouveau persona")).toBeTruthy()
     expect(d.getByText("Classez et retrouvez les notes de lecture.")).toBeTruthy()
-    expect(d.getByText("au prochain démarrage de l’assistant")).toBeTruthy()
+    expect(d.getByText("au prochain démarrage de Bosco")).toBeTruthy()
     fireEvent.click(d.getByRole("button", { name: "Créer ce persona", hidden: true }))
     await settle()
     expect(writes().map((c) => [c.method, c.path, JSON.parse(c.body!).revision])).toEqual([["PUT", "/api/v1/personas/bibliothecaire/definition", "new"]])
-    expect(d.getByRole("status", { hidden: true }).textContent).toMatch(/« bibliothecaire » est créé\. Il sera servi au prochain démarrage de l’assistant/)
+    expect(d.getByRole("status", { hidden: true }).textContent).toMatch(/« bibliothecaire » est créé\. Il sera servi au prochain démarrage de Bosco/)
   })
 
   it("dismisses a draft without writing anything", async () => {

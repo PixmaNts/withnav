@@ -61,7 +61,7 @@ __pycache__/
 
 # Built user guide (mdBook); see book/
 /book/build/
-/book-assistant/*/build/
+/book-bosco/*/build/
 *.pending-snap
 
 .codegraph/

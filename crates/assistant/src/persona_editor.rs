@@ -57,7 +57,7 @@ card, which allows that one call). Web search is an MCP server's tool, granted p
 const SHELL_NOTE: &str = "bash runs any command, starting in the persona's folder, Python \
 included (python3), with the owner's account: it is not confined to the folder and not a \
 sandbox. It runs in the owner's conversations only, through the same permission flow as nav (it \
-may run, or ask the owner on a card, which allows that one call); the assistant's own \
+may run, or ask the owner on a card, which allows that one call); Bosco's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
 const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
@@ -736,7 +736,7 @@ impl PersonaEditor {
             return Err(EditError::invalid(
                 "persona",
                 format!(
-                    "a deletion of {id} is not settled yet: restart the assistant, or see the \
+                    "a deletion of {id} is not settled yet: restart Bosco, or see the \
                      pending changes in Personas, before you use this id again"
                 ),
             ));
@@ -751,7 +751,7 @@ impl PersonaEditor {
             return Err(EditError::invalid(
                 "persona",
                 format!(
-                    "the assistant runs at most {} personas",
+                    "Bosco runs at most {} personas",
                     crate::personas::MAX_PERSONAS
                 ),
             ));

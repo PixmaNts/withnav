@@ -10,7 +10,7 @@ encrypted vault. Related: [0027](0027-administration-providers-models.md). Imple
 
 Provider keys were already entered in Administration and kept in `config/auth.json` (0600), never
 returned. Every other secret came from the environment: the Telegram bot token
-(`ASSISTANT_TELEGRAM_BOT_TOKEN`) and MCP headers (`{env:NAME}` in `persona-mcp.json`). An owner who
+(`BOSCO_TELEGRAM_BOT_TOKEN`) and MCP headers (`{env:NAME}` in `persona-mcp.json`). An owner who
 did not want to edit his service's environment had one other place to put a secret: the chat, where
 it becomes ordinary text sent to the model and kept in the conversation's history, with nothing to
 redact it.

@@ -151,10 +151,10 @@ pub fn warning(served: Option<&HostConfig>, config_dir: &Path) -> String {
     };
     let who = match served {
         Some(config) => format!(
-            "Whoever can reach {} controls this assistant, its tools, its files and its secrets.",
+            "Whoever can reach {} controls Bosco, its tools, its files and its secrets.",
             address(config)
         ),
-        None => "Whoever can reach this assistant controls it, its tools, its files and its \
+        None => "Whoever can reach Bosco controls it, its tools, its files and its \
                  secrets."
             .to_owned(),
     };

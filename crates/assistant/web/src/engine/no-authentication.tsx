@@ -22,7 +22,7 @@ export function askSignOut() {
 }
 export const useAuthenticationOff = () => useSyncExternalStore(subscribe, () => off, () => false)
 
-const GUIDE = "https://withnav.dev/docs/assistant/fr/sign-in.html#d%C3%A9sactiver-lauthentification-dangereux"
+const GUIDE = "https://withnav.dev/docs/bosco/fr/sign-in.html#d%C3%A9sactiver-lauthentification-dangereux"
 
 function GuideLink({ children }: { children: ReactNode }) {
   return <a href={GUIDE} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-4">{children}</a>
@@ -50,8 +50,8 @@ function NoAuthenticationNotice() {
       className="wn-open-notice flex shrink-0 items-start gap-2 border-b-2 border-destructive bg-destructive/12 px-3 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-2 text-meta text-foreground">
       <WarningIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-destructive" />
       <div className="min-w-0">
-        <p className="m-0"><b className="font-semibold">Authentification désactivée.</b> Quiconque atteint cette adresse contrôle l’assistant, ses fichiers et ses secrets. <GuideLink>Comprendre et rétablir</GuideLink></p>
-        <p role="status" className="m-0">{asked && "Rien à déconnecter : l’assistant s’ouvre sans connexion tant que l’authentification est désactivée."}</p>
+        <p className="m-0"><b className="font-semibold">Authentification désactivée.</b> Quiconque atteint cette adresse contrôle Bosco, ses fichiers et ses secrets. <GuideLink>Comprendre et rétablir</GuideLink></p>
+        <p role="status" className="m-0">{asked && "Rien à déconnecter : Bosco s’ouvre sans connexion tant que l’authentification est désactivée."}</p>
       </div>
     </aside>
   )

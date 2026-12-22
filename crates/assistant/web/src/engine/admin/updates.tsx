@@ -96,14 +96,14 @@ function Disabled({ view }: { view: UpdateView }) {
   )
   if (reason === "not_under_service") return (
     <Callout title="Redémarrez à la main">
-      <span data-update-disabled="not_under_service">L’assistant ne tourne pas sous son service systemd (il a été lancé depuis un terminal ou tmux) :
+      <span data-update-disabled="not_under_service">Bosco ne tourne pas sous son service systemd (il a été lancé depuis un terminal ou tmux) :
         installez la nouvelle version vous-même puis redémarrez-le à la main.</span>
     </Callout>
   )
   if (reason === "service_outdated") return (
     <Callout tone="warn" title="Service à réinstaller">
       <span data-update-disabled="service_outdated">Le service démarre un chemin fixe au lieu du lien <code className="font-mono">bin/current</code> :
-        une mise à jour ne changerait pas ce qu’il lance. Réinstallez-le une fois, sur la machine de l’assistant :</span>
+        une mise à jour ne changerait pas ce qu’il lance. Réinstallez-le une fois, sur la machine de Bosco :</span>
       {command && <pre className="mt-2 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code data-update-command>{command}</code></pre>}
     </Callout>
   )
@@ -143,7 +143,7 @@ function Failure({ status }: { status: UpdateStatus }) {
   if (status.reason?.startsWith(INTERRUPTED)) return (
     <Banner tone="bad" data-section="update-failed"
       title={`La mise à jour vers ${status.version ?? "la nouvelle version"} a été interrompue à l’étape « ${stepLabel(status.failed_step)} ».`}>
-      L’assistant d’installation s’est arrêté avant la fin (redémarrage de la machine, processus tué) et rien n’a été remis en place automatiquement.
+      Le programme d’installation s’est arrêté avant la fin (redémarrage de la machine, processus tué) et rien n’a été remis en place automatiquement.
       {status.pointer ? <> Aujourd’hui, <code className="font-mono">bin/current</code> pointe sur <code className="font-mono">{status.pointer}</code>.</> : null}
       {" "}Vous pouvez relancer l’installation.
     </Banner>
@@ -160,7 +160,7 @@ function Failure({ status }: { status: UpdateStatus }) {
           {lines.length > 0 ? `Remis en place : ${lines.join(" ; ")}. ` : "Rien n’a pu être remis en place automatiquement. "}
           {restored?.previous_running
             ? `${status.from ?? "La version précédente"} répond de nouveau.`
-            : <>La version précédente ne répond pas : vérifiez le service (<code className="font-mono">journalctl --user -u withnav-assistant</code>).</>}
+            : <>La version précédente ne répond pas : vérifiez le service (<code className="font-mono">journalctl --user -u bosco</code>).</>}
         </>}
     </Banner>
   )
@@ -254,7 +254,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
       {status?.step === "failed" && <Failure status={status} />}
       {status?.stale && (
         <Callout tone="warn" title="Installation arrêtée">
-          <span data-section="update-stale">L’installation de {status.version} s’est arrêtée à l’étape « {stepLabel(status.step)} » : son assistant ne tourne plus.
+          <span data-section="update-stale">L’installation de {status.version} s’est arrêtée à l’étape « {stepLabel(status.step)} » : son programme d’installation ne tourne plus.
             {" "}Vous pouvez la relancer.</span>
         </Callout>
       )}
@@ -274,7 +274,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
         <section data-section="update-offer" className="flex flex-col gap-3.5 rounded-xl border bg-card p-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-full bg-tint px-2 text-meta font-medium text-accent-text">Disponible</span>
-            <span className="font-heading text-lead font-semibold">WithNav Assistant {offer.version}</span>
+            <span className="font-heading text-lead font-semibold">Bosco {offer.version}</span>
             <span className="text-meta text-muted-foreground">
               {[offer.published_at ? `publiée le ${dateLabel(offer.published_at)}` : null, offer.size > 0 ? megabytes(offer.size) : null, "signée"].filter(Boolean).join(" · ")}
             </span>

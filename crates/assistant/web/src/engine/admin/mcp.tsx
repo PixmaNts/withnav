@@ -13,7 +13,7 @@ type Pending = { method: string; id?: string; body: Record<string, unknown> }
 type Editing = McpServer | "http" | "stdio"
 type Confirmation = { title: string; body: ReactNode; action: string; destructive?: boolean; request: Pending }
 
-const HOST_WARNING = "Ce programme s’exécute sur la machine qui héberge l’assistant, avec ses droits. Une fois activé, il peut démarrer dès l’ouverture de la définition d’un persona, sans attendre le redémarrage."
+const HOST_WARNING = "Ce programme s’exécute sur la machine qui héberge Bosco, avec ses droits. Une fois activé, il peut démarrer dès l’ouverture de la définition d’un persona, sans attendre le redémarrage."
 
 /** Why the service refuses a declaration, by the stable code of its reason (`crates/assistant/API.md`). */
 const REASONS: Record<string, string> = {
@@ -147,7 +147,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
       setState(next)
       setEdit(undefined)
       notify(next.servers.some((server) => server.unresolved)
-        ? { tone: "warn", text: "Enregistré. Ne redémarrez pas encore l’assistant : une référence de secret reste à corriger." }
+        ? { tone: "warn", text: "Enregistré. Ne redémarrez pas encore Bosco : une référence de secret reste à corriger." }
         : { tone: "ok", text: `Enregistré. ${RESTART} ${restartHow}` })
     } catch (reason) {
       if (!(reason instanceof McpError)) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
@@ -232,7 +232,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-screen-panel="mcp" data-section="admin-mcp">
-      <PageHead title="Serveurs MCP" sub="Les serveurs d’outils que vous pouvez accorder à vos personas. Vous devez redémarrer l’assistant pour leur appliquer vos modifications." />
+      <PageHead title="Serveurs MCP" sub="Les serveurs d’outils que vous pouvez accorder à vos personas. Vous devez redémarrer Bosco pour leur appliquer vos modifications." />
       {!edit && errorBox}
       {!state && !error && <Loading rows={2} label="Serveurs MCP" />}
       {state && <>
@@ -266,7 +266,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
               </Callout>
             )}
             {server.type === "stdio" ? <>
-              <span className="text-meta text-muted-foreground">Programme lancé sur la machine qui héberge l’assistant</span>
+              <span className="text-meta text-muted-foreground">Programme lancé sur la machine qui héberge Bosco</span>
               <code className="font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(server.command)}</code>
             </> : <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">HTTP : {server.origin}</span>}
             {server.headers.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">En-têtes définis : {server.headers.map((item) => item.name).join(", ")}</span>}
@@ -340,7 +340,7 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           <FieldLabel htmlFor="mcp-references">{local ? "Variables à ajouter ou remplacer" : "En-têtes à ajouter ou remplacer"}</FieldLabel>
           <Textarea id="mcp-references" name="references" autoComplete="off" autoCapitalize="none" spellCheck={false}
             placeholder={local ? "API_TOKEN={secret:mon_jeton}" : "Authorization=Bearer {secret:mon_jeton}"} />
-          <p className="m-0 text-meta text-muted-foreground">Une par ligne, sous la forme Nom=référence. Une référence désigne un secret de l’écran Secrets ({"{secret:nom}"}) ou une variable de l’assistant ({"{env:NOM}"}), jamais la valeur elle-même.</p>
+          <p className="m-0 text-meta text-muted-foreground">Une par ligne, sous la forme Nom=référence. Une référence désigne un secret de l’écran Secrets ({"{secret:nom}"}) ou une variable de Bosco ({"{env:NOM}"}), jamais la valeur elle-même.</p>
         </Field>
         <Field>
           <FieldLabel htmlFor="mcp-startup">Délai de démarrage (ms)</FieldLabel>

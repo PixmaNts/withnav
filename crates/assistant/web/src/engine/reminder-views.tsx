@@ -344,7 +344,7 @@ export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
       </div>
       <FieldDescription>
         {mode === "every" ? "Le premier rappel vient après une période, puis à chaque période jusqu’à ce que vous l’arrêtiez." : "Un rappel vous prévient ici, rien d’autre : il ne lance aucun travail et ne réveille aucun persona."}
-        {" "}Il s’affiche dans Aujourd’hui quand une page de l’assistant est ouverte ; rien n’est envoyé quand elle est fermée.
+        {" "}Il s’affiche dans Aujourd’hui quand une page de Bosco est ouverte ; rien n’est envoyé quand elle est fermée.
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}
       {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}

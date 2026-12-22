@@ -164,7 +164,7 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutco
       <FieldDescription data-section="mission-cost">
         À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits et sa mémoire, dans une nouvelle conversation à lui : il peut consommer des jetons.
         {" "}<span data-section="mission-repeat">{repeatFr(timing)}</span>
-        {" "}Pas de shell, de fetch ni de question pendant le tour : ce qui demande votre accord le bloque. Il ne tourne que si l’assistant est lancé.
+        {" "}Pas de shell, de fetch ni de question pendant le tour : ce qui demande votre accord le bloque. Il ne tourne que si Bosco est lancé.
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}
       {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}

@@ -544,7 +544,7 @@ impl HostTools {
         let unavailable =
             |reason: &str| EffectOutcome::Failed(ToolFailure::Unavailable(reason.into()));
         let Some(core) = self.core.upgrade() else {
-            return unavailable("the assistant's personas are stopped");
+            return unavailable("Bosco's personas are stopped");
         };
         let mut found = lookup(&core, &request.persona, &request.server, &request.name);
         // A server still starting (just after the host started) is waited for, within the
@@ -653,7 +653,7 @@ impl PersonaTools for HostTools {
                     .await;
             }
             let Some(core) = self.core.upgrade() else {
-                return unavailable("the assistant's personas are stopped");
+                return unavailable("Bosco's personas are stopped");
             };
             let outcome = call_native(&core, &request).await;
             // The permit was this call's: spent once it is over.

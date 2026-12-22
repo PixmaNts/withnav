@@ -26,7 +26,7 @@ mod webhook_support;
 use webhook_support::*;
 
 #[cfg(unix)]
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const OTHER_TOKEN: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
@@ -255,7 +255,7 @@ async fn without_a_source_or_off_loopback_nothing_is_admitted() {
         },
         HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
-            public_origin: Some("https://assistant.example".into()),
+            public_origin: Some("https://bosco.example".into()),
         },
     ] {
         let host = Host::new(config).await;
@@ -592,7 +592,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
 #[cfg(unix)]
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
-    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     command
 }
 
@@ -624,7 +624,7 @@ fn serve(home: &Path) -> (Child, String) {
     use std::io::BufRead;
     let mut child = assistant(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -632,7 +632,7 @@ fn serve(home: &Path) -> (Child, String) {
     let mut lines = std::io::BufReader::new(stderr).lines();
     let address = loop {
         let line = lines.next().expect("serve printed its address").unwrap();
-        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+        if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };

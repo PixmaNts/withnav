@@ -275,7 +275,7 @@ impl<S: Subscriber> Layer<S> for Capture {
 async fn store_metrics_cover_transactions() {
     // Tracing caches callsite interest process-wide. A scoped subscriber can
     // miss events when another parallel test reaches the same callsite first.
-    const CHILD: &str = "ASSISTANT_STORE_METRICS_TEST_CHILD";
+    const CHILD: &str = "BOSCO_STORE_METRICS_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

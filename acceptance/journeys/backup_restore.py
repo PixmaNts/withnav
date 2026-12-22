@@ -85,7 +85,7 @@ def run(report, world):
 
     backup = world.folder / "backup"
     code, out, err = source.run("backup", backup)
-    report.require("backup succeeds while the assistant runs", code == 0, err)
+    report.require("backup succeeds while Bosco runs", code == 0, err)
     report.require("the schedule was still to come", datetime.now(timezone.utc) < due, "too slow")
     code, _, _ = source.run("backup", backup)
     report.check("a second backup into the same folder is refused", code != 0, f"exit {code}")

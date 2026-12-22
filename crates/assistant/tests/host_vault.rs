@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 mod vault_support;
 use vault_support as vs;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 #[cfg(unix)]
@@ -69,7 +69,7 @@ fn cli(home: &Path, scratch: &Path) -> Command {
     command
         .arg("--home")
         .arg(home)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .env_remove(assistant::vault::CREDENTIALS_ENV)
         .env("HOME", scratch.join("home"))
         .env("XDG_CONFIG_HOME", scratch.join("xdg-config"))
@@ -517,7 +517,7 @@ fn a_locked_vault_refuses_references_and_health_reports_the_state() {
 }
 
 // Given a home with a legacy plaintext store and an explicit key file path
-// When `assistant vault init` runs, then `vault status` before and after the key is removed,
+// When `bosco vault init` runs, then `vault status` before and after the key is removed,
 //   and a wrong key is written
 // Then init creates the private key and vault and migrates, refuses to overwrite, and status
 //   prints the state and key path; a group-readable key is refused
@@ -615,7 +615,7 @@ fn vault_cli_initializes_status_and_migrates() {
 }
 
 // Given a home holding a legacy plaintext store and no key anywhere
-// When `assistant serve` starts on it
+// When `bosco serve` starts on it
 // Then the host listens (it always starts), reports the locked vault and says how to migrate
 #[test]
 fn serve_starts_locked_with_the_migration_hint() {
@@ -634,7 +634,7 @@ fn serve_starts_locked_with_the_migration_hint() {
         .arg("serve")
         .arg("--listen")
         .arg("127.0.0.1:0")
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -651,7 +651,7 @@ fn serve_starts_locked_with_the_migration_hint() {
     let mut lines = Vec::new();
     let mut listening = false;
     while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
-        if line.starts_with("assistant listening on") {
+        if line.starts_with("Bosco listening on") {
             listening = true;
             break;
         }
@@ -664,7 +664,7 @@ fn serve_starts_locked_with_the_migration_hint() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("secrets.json present; run assistant vault init")),
+            .any(|line| line.contains("secrets.json present; run bosco vault init")),
         "{lines:?}"
     );
     assert!(
@@ -740,7 +740,7 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
         .arg("serve")
         .arg("--listen")
         .arg("127.0.0.1:0")
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -770,7 +770,7 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
         .arg("serve")
         .arg("--listen")
         .arg("127.0.0.1:0")
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .env(
             assistant::vault::KEY_FILE_ENV,
             root.path().join("missing-key"),
@@ -791,7 +791,7 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
     let mut listening = false;
     let mut lines = Vec::new();
     while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
-        if line.starts_with("assistant listening on") {
+        if line.starts_with("Bosco listening on") {
             listening = true;
             break;
         }

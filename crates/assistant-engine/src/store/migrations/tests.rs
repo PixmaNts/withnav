@@ -120,7 +120,7 @@ fn killed_upgrade_keeps_backup_and_refuses_restart() {
         thread,
         time::{Duration, Instant},
     };
-    const CHILD: &str = "ASSISTANT_MIGRATION_KILL_CHILD";
+    const CHILD: &str = "BOSCO_MIGRATION_KILL_CHILD";
     if let Some(path) = std::env::var_os(CHILD) {
         let path = PathBuf::from(path);
         let mut db = open_writer(&path).unwrap();
@@ -244,7 +244,7 @@ fn pre_migration_backup_includes_uncheckpointed_wal() {
         thread,
         time::{Duration, Instant},
     };
-    const CHILD: &str = "ASSISTANT_MIGRATION_WAL_CHILD";
+    const CHILD: &str = "BOSCO_MIGRATION_WAL_CHILD";
     if let Some(path) = std::env::var_os(CHILD) {
         let path = PathBuf::from(path);
         let db = open_writer(&path).unwrap();

@@ -16,7 +16,7 @@ use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
-use assistant_engine::{Engine, Proposal};
+use assistant_engine::{Engine, Proposal, WorkflowCall};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -2413,4 +2413,148 @@ fn rolling_back_a_save_keeps_a_setting_written_after_it() {
     let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(file["default_agent"], "assistant");
     assert_eq!(file["permissions"]["review"], "shadow");
+}
+
+// Given a home that never saved the retention setting, with one run finished 31 days ago and one
+//   10 days ago
+// When the bearer asks, the owner reads it, saves out of bounds, malformed, shorter without and
+//   with his agreement, and at a revision already used
+// Then only the owner is served; the default is 30 days, on; the bad saves are refused naming the
+//   reason; a shorter duration is refused with the number of runs until it is confirmed; and the
+//   last purge and the erased runs are shown, the runs still served and marked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_shorter() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let path = "/api/v1/admin/retention";
+    assert_eq!(
+        home.bearer("GET", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let read = async || body(home.read(&cookie, path).await).await;
+    assert_eq!(
+        read().await,
+        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,
+               "suspended": null})
+    );
+    let Proposal::Proposed { card, .. } = home
+        .engine
+        .propose_workflow(
+            json!({
+                "lang": 1, "kind": "workflow", "id": "classe", "persona": "budget",
+                "mode": "parallel", "sensitivity": "private", "inputs": [], "subscribe": [],
+                "limits": {"allowance_s": 60},
+                "callable": {"description": "Renvoie sa référence.", "allow": ["coordinator"],
+                    "input": {"type": "object", "required": ["reference"],
+                              "properties": {"reference": {"type": "string"}}}},
+                "outputs": {"echo": {"type": "string"}},
+                "steps": [{"id": "reply", "output": {"echo": "event.payload.reference"}}]
+            })
+            .to_string()
+            .into_bytes(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the workflow is refused");
+    };
+    home.engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let mut runs = Vec::new();
+    let mut erased = 0;
+    for (request, then) in [("old", 21), ("recent", 10)] {
+        let WorkflowCall::Admitted { run_id } = home
+            .engine
+            .call_workflow("coordinator", request, "classe", json!({"reference": "R"}))
+            .await
+            .unwrap()
+        else {
+            panic!("the call is refused");
+        };
+        home.engine.drain_runs().await.unwrap();
+        runs.push(run_id);
+        // Days as an engine that keeps running lives them, with its daily purge.
+        for _ in 0..then {
+            home.clock.advance(day);
+            erased += home.engine.purge_finished_runs().await.unwrap();
+        }
+    }
+    assert_eq!(erased, 1);
+    let state = read().await;
+    assert_eq!(state["last_purge"]["runs"], 1);
+    assert!(state["last_purge"]["at"].is_string());
+    let old = body(
+        home.read(&cookie, &format!("/api/v1/runs/{}", runs[0]))
+            .await,
+    )
+    .await;
+    assert!(old["detail_erased_at"].is_string(), "{old}");
+    assert_eq!(old["state"], "succeeded");
+    let recent = body(
+        home.read(&cookie, &format!("/api/v1/runs/{}", runs[1]))
+            .await,
+    )
+    .await;
+    assert!(recent.get("detail_erased_at").is_none(), "{recent}");
+
+    let save = async |document: Value| {
+        let response = home.owner(&cookie, "PUT", path, Some(document)).await;
+        (response.status(), body(response).await)
+    };
+    let (status, refused) = save(json!({"revision": 0, "enabled": true, "days": 0})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["errors"][0]["path"], "/days");
+    let (status, refused) = save(json!({"revision": 0, "enabled": true})).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("malformed"))
+    );
+    let (status, refused) = save(json!({"revision": 0, "enabled": true, "days": 5})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "retention_unconfirmed");
+    assert_eq!(refused["errors"][0]["message"], "1");
+    assert_eq!(read().await["revision"], 0);
+    let confirmed = json!({"revision": 0, "enabled": true, "days": 5, "confirmed_runs": 1});
+    let (status, saved) = save(confirmed.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (saved["revision"].as_u64(), saved["days"].as_u64()),
+        (Some(1), Some(5))
+    );
+    let (status, stale) = save(confirmed).await;
+    assert_eq!(
+        (status, stale["code"].as_str()),
+        (StatusCode::CONFLICT, Some("settings_changed"))
+    );
+
+    // The machine's date jumps a year ahead: suspended until the owner confirms the date shown.
+    let resume = async |document: Value| {
+        let response = home
+            .owner(&cookie, "POST", &format!("{path}/resume"), Some(document))
+            .await;
+        (response.status(), body(response).await)
+    };
+    home.clock.advance(365 * day);
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 0);
+    let state = read().await;
+    let shown = state["suspended"].clone();
+    for date in ["since", "trusted_at", "clock_at"] {
+        assert!(shown[date].is_string(), "{state}");
+    }
+    let (status, refused) = resume(json!({"clock_at": shown["trusted_at"]})).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("clock_moved"))
+    );
+    for bad in [json!({"clock_at": "demain"}), json!({})] {
+        assert_eq!(resume(bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(read().await["erased_runs"], 1);
+    let (status, resumed) = resume(json!({"clock_at": shown["clock_at"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resumed["suspended"], json!(null));
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
 }

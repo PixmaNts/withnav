@@ -7,6 +7,7 @@ import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettingsState, type AdminTelegramSettings } from "../admin-api"
 import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
+import { RetentionSection } from "./retention"
 import { describe, explain } from "./shared"
 import { BackupList } from "./backups"
 import { ConversationSettings, TimeZoneNote } from "./conversations"
@@ -63,6 +64,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [retentionDirty, setRetentionDirty] = useState(false)
 
   const read = useCallback(async () => {
     setLoadError(null)
@@ -90,7 +92,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [channelDirty, setChannelDirty] = useState(false)
   const [saves, setSaves] = useState(0)
   const [conversationsDirty, setConversationsDirty] = useState(false)
-  useEffect(() => { onDirty(dirty || channelDirty || conversationsDirty) }, [dirty, channelDirty, conversationsDirty, onDirty])
+  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty
+  useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
   // Saving the channel writes the file these settings share: take its new revision, keep the fields being edited.
   const channelSaved = async () => {
@@ -271,6 +274,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <p className="m-0" data-applies="now">Appliqué immédiatement.</p>
       )}
       <p className="m-0 text-meta text-muted-foreground">Révision {settings.revision}</p>
+      <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
       {dirty && (
         <SaveBar saving={busy} saveLabel="Enregistrer les réglages" discardLabel="Annuler les modifications des réglages"
           onSave={() => void save()} onDiscard={() => { setDraft(draftFromSettings(settings)); setErrors({}) }} data-section="settings-save-bar">

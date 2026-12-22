@@ -2,9 +2,15 @@
 //! read from and written to `config/telegram.json` and `config/assistant.json` under a file
 //! revision. Both are Owner routes: the cookie, the CSRF header and the origin are checked like
 //! the other administration routes.
+//!
+//! `GET` and `PUT /api/v1/admin/retention`: how long the detail of finished runs is kept, stored
+//! in `engine.db` with a revision of its own and applied at once.
 
-use assistant_api::admin::{AdminConversationWrite, AdminSettingsWrite};
+use assistant_api::admin::{
+    AdminClockConfirmation, AdminConversationWrite, AdminRetentionWrite, AdminSettingsWrite,
+};
 use assistant_api::web::Diagnostic;
+use assistant_engine::{ClockConfirmed, RetentionSaved};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -151,4 +157,98 @@ fn unreadable(error: &str) -> Response {
             message: error.to_owned(),
         }],
     )
+}
+
+/// `GET /api/v1/admin/retention`: the setting, the last purge and the runs erased so far.
+pub(super) async fn get_retention(State(state): State<HostState>) -> Response {
+    match tokio::task::spawn_blocking(move || state.engine.retention()).await {
+        Ok(Ok(retention)) => Json(retention).into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the retention setting failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
+    }
+}
+
+fn conflict(code: &str, path: &str, message: String) -> Response {
+    problem::problem(
+        StatusCode::CONFLICT,
+        code,
+        vec![Diagnostic {
+            code: code.to_owned(),
+            path: path.to_owned(),
+            step_id: None,
+            message,
+        }],
+    )
+}
+
+/// `PUT /api/v1/admin/retention`: save the setting at the revision read. A duration that would
+/// erase runs at once is `409 retention_unconfirmed`, its diagnostic's message the number of
+/// runs, until `confirmed_runs` covers them: nothing is erased without the owner knowing how much.
+pub(super) async fn put_retention(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminRetentionWrite>(&body) else {
+        return problem::malformed();
+    };
+    match state.engine.save_retention(&request).await {
+        Ok(RetentionSaved::Applied(retention)) => Json(retention).into_response(),
+        Ok(RetentionSaved::Stale(current)) => conflict(
+            "settings_changed",
+            "",
+            format!(
+                "the retention setting is at revision {}; read it again before writing",
+                current.revision
+            ),
+        ),
+        Ok(RetentionSaved::Unconfirmed(runs)) => {
+            conflict("retention_unconfirmed", "/confirmed_runs", runs.to_string())
+        }
+        Ok(RetentionSaved::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "saving the retention setting failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `POST /api/v1/admin/retention/resume`: the owner confirms the machine's date he was shown, and
+/// the suspended purge goes on at once. `409 clock_moved` when the clock left that date since.
+pub(super) async fn resume_retention(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminClockConfirmation>(&body) else {
+        return problem::malformed();
+    };
+    match state.engine.confirm_clock(&request.clock_at).await {
+        Ok(ClockConfirmed::Resumed(retention)) => Json(retention).into_response(),
+        Ok(ClockConfirmed::Moved) => conflict(
+            "clock_moved",
+            "/clock_at",
+            "the machine's date changed since it was shown; read it again".to_owned(),
+        ),
+        Ok(ClockConfirmed::Unreadable) => problem::malformed(),
+        Err(error) => {
+            tracing::error!(%error, "confirming the machine's date failed");
+            problem::internal()
+        }
+    }
 }

@@ -975,6 +975,18 @@ assistant serve                 # adopts the files on the first start, then serv
   pick himself, and marks the private chat that sent the code the page shows; names are whatever
   their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
   by `serve` only, so every change here needs a restart, which the screen says.
+- **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
+  and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
+  line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
+  duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
+  never touched. The same screen changes the duration (1 to 3650 days) or turns it off
+  (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
+  A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
+  until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
+  An older release refuses a database this version upgraded (schema 32): going back means putting
+  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
+  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ## Telegram
 

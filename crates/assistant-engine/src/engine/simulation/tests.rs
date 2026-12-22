@@ -2687,3 +2687,44 @@ fn test_cases_are_kept_and_can_be_rerun_exactly() {
     assert_eq!(again.cases, first.cases);
     assert_eq!((again.passed, again.failed), (1, 1));
 }
+
+// Given a workflow with one event whose run was erased by the retention purge and one recent
+// When a modification is previewed, then again once both are erased
+// Then the recent event is replayed and the older history said to be left out, and with nothing
+//   left the preview answers that there is no history, as for a workflow that never ran
+#[test]
+fn simulation_passes_over_the_events_the_retention_purge_erased() {
+    let home = home();
+    home.activate(&definition("matin", "dates.hour(now) < 12"));
+    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+    let old = home.admit(
+        "e1",
+        "demo.reading@1",
+        "2026-12-08T09:00:00+01:00",
+        &json!({"kwh": 1}),
+        &[("matin", 1)],
+    );
+    let recent = home.admit(
+        "e2",
+        "demo.reading@1",
+        "2026-12-09T09:00:00+01:00",
+        &json!({"kwh": 2}),
+        &[("matin", 1)],
+    );
+    let erase = |id: i64| {
+        home.execute(format!(
+            "UPDATE event SET payload=NULL WHERE admission_id={id};
+             INSERT INTO run_erasure SELECT id,1 FROM run WHERE event_admission_id={id};"
+        ));
+    };
+    erase(old);
+    let shown = preview(home.replay(&card, 10));
+    assert_eq!(shown.events.len(), 1);
+    assert_eq!(shown.events[0].admission_id, recent);
+    assert!(shown.history_truncated);
+    erase(recent);
+    assert!(matches!(
+        home.replay(&card, 10),
+        ReplayOutcome::NoHistory { .. }
+    ));
+}

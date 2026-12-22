@@ -38,6 +38,7 @@ mod migrations;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
+pub(crate) mod retention;
 pub(crate) mod runs;
 pub(crate) mod seen;
 pub(crate) mod settings;
@@ -293,6 +294,33 @@ impl Store {
         response.await.map_err(|_| StoreError::WriterStopped)?
     }
 
+    /// Copy the write-ahead log back into the database and empty it, so content a purge erased
+    /// is not left in older copies of its pages there. Not blocking: when a reader still uses
+    /// the log, it is kept and `false` returned.
+    pub(crate) async fn truncate_wal(&self) -> Result<bool> {
+        if self.memory.is_some() {
+            return Ok(true);
+        }
+        let (reply, response) = oneshot::channel();
+        // A checkpoint cannot run inside a transaction, so this job does not go through `write`.
+        let job = Job {
+            queued_at: Instant::now(),
+            operation: Box::new(move |connection| {
+                let busy = connection
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .map_err(StoreError::from);
+                let _ = reply.send(busy.map(|busy| busy == 0));
+            }),
+        };
+        self.sender
+            .send(job)
+            .await
+            .map_err(|_| StoreError::WriterStopped)?;
+        response.await.map_err(|_| StoreError::WriterStopped)?
+    }
+
     /// Runs a short, consistent snapshot. Async callers must use a blocking thread.
     fn read<T>(
         &self,
@@ -376,6 +404,13 @@ fn open_writer(path: &Path) -> Result<Connection> {
     // This setting is effective before the first schema page is created.
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    // Overwritten and deleted content is zeroed instead of lingering in free space, so what the
+    // retention purge erases cannot be read back from the file.
+    connection.pragma_update(None, "secure_delete", "ON")?;
+    let secure: i64 = connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
+    if secure != 1 {
+        return Err(StoreError::Setting("secure_delete"));
+    }
     configure(&connection, false)?;
     Ok(connection)
 }

@@ -713,6 +713,76 @@ export async function writeAdminSettings(
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
+/** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
+export type AdminRetention = {
+  revision: number
+  enabled: boolean
+  days: number
+  last_purge: { at: string; runs: number } | null
+  erased_runs: number
+  /** Set while nothing is erased because the machine's date cannot be believed; `clock_at` is that date now. */
+  suspended: { since: string; trusted_at: string; clock_at: string } | null
+}
+
+/** The saved setting, or the number of runs it would erase at once and that the owner has not agreed to yet. */
+export type RetentionSaved = { saved: AdminRetention } | { unconfirmed: number }
+
+function adminRetention(v: unknown): AdminRetention | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "number" || typeof o.enabled !== "boolean" || typeof o.days !== "number" || typeof o.erased_runs !== "number") return null
+  const last = objectValue(o.last_purge)
+  const suspended = objectValue(o.suspended)
+  return {
+    revision: o.revision, enabled: o.enabled, days: o.days, erased_runs: o.erased_runs,
+    last_purge: last && typeof last.at === "string" && typeof last.runs === "number" ? { at: last.at, runs: last.runs } : null,
+    suspended: suspended && typeof suspended.since === "string" && typeof suspended.trusted_at === "string" && typeof suspended.clock_at === "string"
+      ? { since: suspended.since, trusted_at: suspended.trusted_at, clock_at: suspended.clock_at } : null,
+  }
+}
+
+export async function getRetention(): Promise<AdminRetention> {
+  const retention = adminRetention(await readAdmin("/api/v1/admin/retention"))
+  if (retention) return retention
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save the setting at the revision read; `confirmedRuns` is the number of runs the owner agreed to erase at once. */
+export async function writeRetention(revision: number, enabled: boolean, days: number, confirmedRuns: number): Promise<RetentionSaved> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/retention", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, enabled, days, confirmed_runs: confirmedRuns }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const saved = adminRetention(body)
+    if (saved) return { saved }
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  if (response.status === 409 && problem?.code === "retention_unconfirmed" && Array.isArray(problem.errors)) {
+    const runs = Number(objectValue(problem.errors[0])?.message)
+    if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
+  }
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** Confirm the machine's date the owner was shown: the purge resumes, or `clock_moved` when the clock has left it. */
+export async function resumeRetention(clockAt: string): Promise<AdminRetention> {
+  const retention = adminRetention(await writeRaw("/api/v1/admin/retention/resume", { clock_at: clockAt }))
+  if (retention) return retention
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   let response: Response
   try {

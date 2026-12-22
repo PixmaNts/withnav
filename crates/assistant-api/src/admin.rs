@@ -542,6 +542,61 @@ pub struct AdminBackup {
     pub restore_command: String,
 }
 
+/// How long the detail of finished runs is kept, and what the last purge did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetention {
+    /// The revision a write must name; 0 while the setting was never saved.
+    pub revision: u64,
+    pub enabled: bool,
+    /// The detail of a run is erased once it finished more than this many days ago.
+    pub days: u64,
+    /// The last completed purge, absent before the first one.
+    pub last_purge: Option<AdminRetentionPurge>,
+    /// How many runs have had their detail erased since the home exists.
+    pub erased_runs: u64,
+    /// Present while nothing is erased because the machine's date cannot be believed.
+    pub suspended: Option<AdminRetentionSuspension>,
+}
+
+/// Why the purge is suspended, as RFC 3339 instants in UTC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetentionSuspension {
+    /// The date the machine gave when the purge was suspended.
+    pub since: String,
+    /// The last date known to be right.
+    pub trusted_at: String,
+    /// The machine's date now: what the owner confirms.
+    pub clock_at: String,
+}
+
+/// The owner's confirmation that the machine's date is right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminClockConfirmation {
+    /// `suspended.clock_at` as the owner saw it.
+    pub clock_at: String,
+}
+
+/// One completed purge: when it ended (RFC 3339, UTC) and how many runs it erased.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetentionPurge {
+    pub at: String,
+    pub runs: u64,
+}
+
+/// A write of the retention setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminRetentionWrite {
+    pub revision: u64,
+    pub enabled: bool,
+    pub days: u64,
+    /// How many runs the owner agreed to erase at once, when the setting erases sooner than
+    /// before; the write is refused with the number when it would erase more.
+    #[serde(default)]
+    pub confirmed_runs: u64,
+}
+
 /// The outcome of a key write: the new state, never the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {

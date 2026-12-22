@@ -41,6 +41,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
 
 describe("finding a setting", () => {
+  it("opens every screen of the administration by its own address", async () => {
+    serve()
+    render(<Admin onSignedOut={() => {}} />)
+    const nav = await screen.findByRole("navigation", { name: "Administration" })
+    for (const [arg, label] of [["modeles", "Modèles"], ["fournisseurs", "Fournisseurs"], ["secrets", "Secrets"], ["roles", "Rôles"], ["reglages", "Réglages"]]) {
+      await follow(`#administration/${arg}`)
+      expect(within(nav).getByRole("button", { name: label }).getAttribute("aria-current")).toBe("page")
+    }
+  })
+
   it("lists the parts from everyday to rare, each with a real link, and draws them in that order", async () => {
     serve()
     location.hash = "#administration/reglages"

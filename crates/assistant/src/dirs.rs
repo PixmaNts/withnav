@@ -83,6 +83,8 @@ pub struct AssistantDirs {
     pub persona_roots: PathBuf,
     /// Automatic task bounds read once from `assistant.json`, or their defaults.
     pub auto_tasks: AutoTaskSettings,
+    /// Whoever reaches the web host is the owner: `assistant.json` says so, or the flag of `serve`.
+    pub authentication_off: bool,
 }
 
 /// Automatic task bounds read from the optional `auto_tasks` object of `assistant.json`,
@@ -151,6 +153,7 @@ impl AssistantDirs {
             config_dir,
             data_dir,
             auto_tasks: AutoTaskSettings::default(),
+            authentication_off: false,
         })
     }
 
@@ -168,12 +171,13 @@ impl AssistantDirs {
             config_dir,
             data_dir,
             auto_tasks: AutoTaskSettings::default(),
+            authentication_off: false,
         })
     }
 
     /// These directories with the persona folders `<config>/assistant.json` sets, when it
     /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
-    /// optional, beside `auto_tasks`, `timezone`, `backups` and `public_access`, no other field. An
+    /// optional, beside `auto_tasks`, `timezone`, `backups`, `public_access` and `authentication`, no other field. An
     /// unreadable or invalid file refuses the start.
     pub fn configured(mut self) -> Result<Self, DirsError> {
         #[derive(serde::Deserialize)]
@@ -185,6 +189,14 @@ impl AssistantDirs {
             timezone: Option<serde_json::Value>,
             backups: Option<serde_json::Value>,
             public_access: Option<serde_json::Value>,
+            /// A `null` is a value like another, to be refused, not an absent key.
+            #[serde(default, deserialize_with = "written")]
+            authentication: Option<serde_json::Value>,
+        }
+        fn written<'de, D: serde::Deserializer<'de>>(
+            value: D,
+        ) -> Result<Option<serde_json::Value>, D::Error> {
+            serde::Deserialize::deserialize(value).map(Some)
         }
         let path = self.config_dir.join(SETTINGS_FILE);
         let invalid = |reason: String| DirsError::Settings {
@@ -196,6 +208,10 @@ impl AssistantDirs {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(self),
             Err(error) => return Err(invalid(error.to_string())),
         };
+        // A derived reader also takes a list, whose last item would turn authentication off unnamed.
+        if !text.trim_start().starts_with('{') {
+            return Err(invalid("the file must be a JSON object".to_owned()));
+        }
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
         self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
         // Checked here so a hand edit is refused at start; the server reads the value itself.
@@ -204,6 +220,9 @@ impl AssistantDirs {
         // Read by `serve` alone, which can be told to use other values: a wrong address must not
         // stop the command that repairs it.
         let _ = settings.public_access;
+        self.authentication_off =
+            crate::settings::authentication_off(settings.authentication.as_ref())
+                .map_err(&invalid)?;
         for (field, value, slot) in [
             (
                 "personas_dir",

@@ -23,6 +23,34 @@ use crate::telegram::{self, CONFIG_FILE};
 /// applies at the next start.
 pub const APPLIES_RESTART: &str = "restart";
 
+/// The `assistant.json` key that turns authentication off. Written by hand only: no route of the
+/// page reads or changes it.
+pub(crate) const AUTHENTICATION: &str = "authentication";
+
+/// The one value of [`AUTHENTICATION`]: it says what it does, so that nobody sets it by mistake.
+pub(crate) const AUTHENTICATION_OFF: &str = "off-anyone-can-take-control";
+
+/// Whether an `authentication` value turns it off. Any other value is refused instead of guessed.
+pub(crate) fn authentication_off(value: Option<&serde_json::Value>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == AUTHENTICATION_OFF => Ok(true),
+        Some(_) => Err(format!(
+            "{AUTHENTICATION} must be left out, which keeps it on, or be \"{AUTHENTICATION_OFF}\", \
+             which lets whoever reaches the assistant control it"
+        )),
+    }
+}
+
+/// Whether the file as it is now turns authentication off; `false` for one no host would start on.
+pub(crate) fn read_authentication_off(config_dir: &Path) -> bool {
+    read_optional(&config_dir.join(SETTINGS_FILE))
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|document| authentication_off(document.get(AUTHENTICATION)) == Ok(true))
+}
+
 /// The `assistant.json` key holding the owner's zone.
 const TIMEZONE: &str = "timezone";
 

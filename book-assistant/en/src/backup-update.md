@@ -49,7 +49,7 @@ Keep three things in mind:
 
    As soon as the assistant starts, the workflows that were active in the backup run again, with the permissions of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
 
-5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links:
+5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links. If `pair` answers that the first start is not finished, wait a few seconds and run it again. If you open the assistant at another address than `http://127.0.0.1:8711`, add it with `--url`:
 
    ```sh
    systemctl --user start withnav-assistant

@@ -49,6 +49,11 @@ pub(crate) fn mark(data_dir: &Path, backup_dir: &Path, created_at: &str) -> anyh
         .map_err(anyhow::Error::msg)
 }
 
+/// Whether the home was restored and its first start has not settled it yet.
+pub fn unsettled(dirs: &AssistantDirs) -> bool {
+    dirs.data_dir.join(MARK_FILE).exists()
+}
+
 /// Settles a home restored and not used since; nothing without the mark. An error leaves the
 /// mark, and the host must not start: its workers would do again what the backup held.
 pub async fn settle(dirs: &AssistantDirs, engine: &Engine) -> anyhow::Result<()> {

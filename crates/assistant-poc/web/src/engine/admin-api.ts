@@ -425,8 +425,9 @@ function adminError(status: number, code: string | undefined, problem: Record<st
   return error
 }
 
-async function readAdmin(path: string): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
+/** `acts`: the host does more than read for it, so it asks for the header another website cannot send. */
+async function readAdmin(path: string, acts = false): Promise<unknown> {
+  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json", ...(acts ? { "x-assistant-request": "1" } : {}) } })
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
@@ -523,9 +524,9 @@ export async function clearAdminKey(provider: string): Promise<void> {
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
-/** The models one connection announces, without changing anything. */
+/** The models one connection announces: asks the provider, and the host keeps the list. */
 export async function discoverModels(provider: string): Promise<AdminDiscovery> {
-  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`))
+  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true))
   if (discovery) return discovery
   throw new EngineError(200, "réponse illisible")
 }
@@ -984,7 +985,7 @@ export function updateStatus(v: unknown): UpdateStatus | null {
 
 /** Whether this host may update itself and the release offered; `refresh` asks the releases API again. */
 export async function getUpdate(refresh = false): Promise<UpdateView> {
-  const view = updateView(await readAdmin(refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update"))
+  const view = updateView(await readAdmin(refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update", true))
   if (view) return view
   throw new EngineError(200, "réponse illisible")
 }

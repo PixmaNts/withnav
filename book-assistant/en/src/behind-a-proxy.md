@@ -133,7 +133,7 @@ systemctl --user restart withnav-assistant
 **You can no longer open the page.** Go back to the machine’s own address, then correct the setting:
 
 ```sh
-~/assistant-home/bin/current/assistant --home ~/assistant-home install-service --public-origin http://127.0.0.1:8711 --force
+~/assistant-home/bin/current/assistant --home ~/assistant-home install-service --listen 127.0.0.1:8711 --public-origin http://127.0.0.1:8711 --force
 systemctl --user daemon-reload
 systemctl --user restart withnav-assistant
 ~/assistant-home/bin/current/assistant --home ~/assistant-home pair

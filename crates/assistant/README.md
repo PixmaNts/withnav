@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -42,7 +42,7 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 
 ```sh
 assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
-      [--trusted-proxy <address or CIDR>]...
+      [--trusted-proxy <address or CIDR>]... [--dangerously-disable-authentication]
 assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
 assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
@@ -63,7 +63,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   in the process environment, overriding any value already there. It recovers unfinished runs at
   startup and wakes approved clock workflows while it serves. `--public-origin` and
   `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). See [`API.md`](API.md) for the
-  routes, their classes and the wire contract.
+  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives the
+  assistant to whoever reaches it, for that run (see Turn authentication off).
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
   Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
@@ -88,7 +89,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
-  material. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  material. `authentication` is `off` when the file turns it off or a running host has it off; the
+  warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
@@ -249,6 +251,35 @@ Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
 - No header signs anyone in: a proxy that authenticates comes in addition to pairing.
 - An older release refuses both the `public_access` key and `--trusted-proxy`: empty the settings and
   run `install-service --force --from-settings` before going back to one.
+
+### Turn authentication off (dangerous)
+
+**Whoever can reach the address then controls the assistant, its tools, its files and its secrets.** No
+link and no password is asked for. The only sensible case is when something in front already asks for a
+login, such as a proxy with its own, or on a private network of one person.
+
+- For every run: `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, then a
+  restart. Any other value refuses to start. The page keeps the key when it saves and cannot change it.
+- For one run: `serve --dangerously-disable-authentication`.
+
+Every start prints a warning of several lines that names the address, and `health` and `restore` print
+it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
+only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
+otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
+pass on the public name, or the address it connects to, as `Host`. The read-only bearer and the webhook
+token keep their rules.
+
+**The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
+listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
+although a browser is served only on the machine itself. Listen on the one address to use instead.
+
+`assistant pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
+every browser out as usual. `serve` refuses to start when it cannot make `data/authentication-off.lock`,
+by which `health` and `pair` know of a run opened with the flag.
+
+The page can neither use nor change sessions, links and the password meanwhile. To undo it, remove the
+key, drop the flag and restart. Remove the key before going back to a release without this option, which refuses the file.
+See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 ## Persona tools
 

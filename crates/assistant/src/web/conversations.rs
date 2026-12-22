@@ -325,7 +325,7 @@ pub(super) fn served_memory(
     Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
-/// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
+/// The Owner class never admits the bearer; kept here too, so the owner's words can only
 /// ever be built behind that guard.
 pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
     owner(caller)
@@ -333,7 +333,7 @@ pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
 
 fn owner(caller: Caller) -> Result<(), Refused> {
     match caller {
-        Caller::Cookie { .. } => Ok(()),
+        Caller::Cookie { .. } | Caller::Anyone => Ok(()),
         Caller::Bearer => Err(Box::new(problem::forbidden("owner_only"))),
     }
 }

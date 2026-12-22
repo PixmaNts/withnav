@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Button } from "@/components/ui/button"
 import { Callout, Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
+import { NoEffectMeanwhile, useAuthenticationOff } from "../no-authentication"
 import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword } from "../admin-api"
 import { EmailField, PasswordField } from "../password-field"
 import { passwordMayTravel, type Address } from "../transport"
@@ -28,12 +29,23 @@ const FIELD: Record<string, string> = {
 
 type Note = { bad: boolean; text: string }
 
+const SUB = "Les façons d’ouvrir l’assistant dans un navigateur."
+
+export function SignInScreen(props: { onSignedOut: () => void; address?: Address }) {
+  if (!useAuthenticationOff()) return <SignIn {...props} />
+  return (
+    <NoEffectMeanwhile title="Connexion" sub={SUB}>
+      Personne n’a besoin de lien ni de mot de passe : activer, changer ou désactiver le mot de passe ne changerait rien. L’e-mail et le mot de passe déjà choisis sont gardés, et resserviront quand vous la rétablirez.
+    </NoEffectMeanwhile>
+  )
+}
+
 /**
  * Administration › Connexion: the ways to open the assistant in a browser. The link is always there; each other way is
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
  * give it back.
  */
-export function SignInScreen({ onSignedOut, address = location }: { onSignedOut: () => void; address?: Address }) {
+function SignIn({ onSignedOut, address = location }: { onSignedOut: () => void; address?: Address }) {
   const [password, setPassword] = useState<AdminPassword | null>(null)
   const [note, setNote] = useState<Note | null>(null)
 
@@ -51,7 +63,7 @@ export function SignInScreen({ onSignedOut, address = location }: { onSignedOut:
 
   return (
     <div className="flex flex-col gap-4" data-section="admin-sign-in">
-      <PageHead title="Connexion" sub="Les façons d’ouvrir l’assistant dans un navigateur." />
+      <PageHead title="Connexion" sub={SUB} />
       {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
       <Group title="Lien à usage unique">
         <div className="flex flex-col gap-1 px-4 py-3">

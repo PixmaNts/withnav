@@ -185,9 +185,11 @@ impl Host {
     }
 
     async fn read(&self, path: &str) -> (StatusCode, Value) {
-        self.send("GET", path, &Value::Null, &[("cookie", &self.cookie)])
-            .await
-            .0
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("x-assistant-request", "1"),
+        ];
+        self.send("GET", path, &Value::Null, &headers).await.0
     }
 
     async fn owner(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {

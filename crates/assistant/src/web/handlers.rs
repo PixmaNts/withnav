@@ -21,6 +21,7 @@ use axum::{Extension, Json};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::no_authentication::no_session;
 use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
@@ -52,12 +53,17 @@ pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
     let data_dir = state.data_dir.clone();
     let browser_db = state.browser_db.clone();
     let health_now = engine.current_time_ms();
+    // What this host does, whatever the file says since it started.
+    let authentication = crate::health::authentication(state.open_as.is_some());
     match tokio::task::spawn_blocking(move || {
         let (config_dir, data_dir) = match (config_dir, data_dir) {
             (Some(config_dir), Some(data_dir)) => (config_dir, data_dir),
             _ => crate::health::layout_from_browser_db(&browser_db),
         };
-        crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
+        crate::health::HealthDetail {
+            authentication,
+            ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
+        }
     })
     .await
     {
@@ -74,6 +80,9 @@ pub(super) async fn exchange(
 ) -> Response {
     if foreign_origin(&headers, &state.origins) {
         return problem::origin(&headers);
+    }
+    if state.open_as.is_some() {
+        return no_session();
     }
     // A body over the limit or cut short is malformed input, like bad JSON.
     let Ok(body) = body else {
@@ -122,6 +131,9 @@ pub(super) async fn session(
 ) -> Response {
     Json(match caller {
         Caller::Bearer => Session::Bearer,
+        Caller::Anyone => Session::NoAuthentication {
+            timezone: state.engine.owner_zone().0.to_owned(),
+        },
         Caller::Cookie { expires_at } => Session::Cookie {
             expires_at: rfc3339(expires_at),
             timezone: state.engine.owner_zone().0.to_owned(),
@@ -135,6 +147,9 @@ pub(super) async fn logout(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
+    if state.open_as.is_some() {
+        return no_session();
+    }
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };

@@ -5,6 +5,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use assistant::public_access::{Network, PublicAccess, parse_origin};
+use assistant::web::no_authentication;
 use assistant::{Assistant, AssistantDirs};
 use time::OffsetDateTime;
 
@@ -32,6 +33,13 @@ enum Commands {
         listen: std::net::SocketAddr,
         #[command(flatten)]
         access: AccessArgs,
+        /// DANGEROUS. Turn authentication off for this run: whoever can reach the address controls
+        /// the assistant, its tools, its files and its secrets. Only sensible when something in
+        /// front already asks for a login, or on a private network of one person.
+        /// `"authentication": "off-anyone-can-take-control"` in `config/assistant.json` does the
+        /// same for every run.
+        #[arg(long)]
+        dangerously_disable_authentication: bool,
     },
     /// Mint a single-use browser pairing code or sign out every browser.
     Pair {
@@ -210,9 +218,15 @@ fn print_not_included(left_out: &[assistant_api::admin::NotIncluded]) {
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Commands::Serve { listen, access } => {
+        Commands::Serve {
+            listen,
+            access,
+            dangerously_disable_authentication,
+        } => {
             let home = explicit_home(cli.home.clone())?;
-            assistant::web::serve(dirs(cli.home)?, home, listen, access.into()).await?;
+            let mut dirs = dirs(cli.home)?;
+            dirs.authentication_off |= dangerously_disable_authentication;
+            assistant::web::serve(dirs, home, listen, access.into()).await?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -247,10 +261,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 let (sessions, _) = store.clear()?;
                 println!("revoked {sessions} browser sessions");
             } else {
+                // That start cancels every pending link.
+                anyhow::ensure!(
+                    !assistant::restored::unsettled(&dirs),
+                    "this restored home has not finished its first start: start it, wait a few \
+                     seconds and ask for the link again"
+                );
                 let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
                 let code = store.mint_code(i64::try_from(now)?)?;
                 println!("open {}/#pair={code}", url.trim_end_matches('/'));
                 println!("code {code} (single use, expires in 5 minutes)");
+                if assistant::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
+                    eprintln!("authentication is off: this link is of no use until it is back on");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -287,6 +310,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
+            if detail.authentication == "off" {
+                eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
+            }
             Ok(if assistant::health::healthy(&detail) {
                 ExitCode::SUCCESS
             } else {
@@ -326,6 +352,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
             );
             print_not_included(&assistant::backup::recorded_not_included(&dir));
+            // An invalid file is refused, and explained, by the first start.
+            if let Ok(restored) =
+                AssistantDirs::under(&report.home).and_then(|dirs| dirs.configured())
+                && restored.authentication_off
+            {
+                eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
+            }
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"

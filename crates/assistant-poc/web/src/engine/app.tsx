@@ -18,6 +18,7 @@ import { EnginePersonas } from "./personas"
 import { OriginRefused } from "./origin-refused"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
+import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
@@ -58,6 +59,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
  * on the Conversation screen there is no dock.
  */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
+  const authenticationOff = useAuthenticationOff()
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
@@ -98,6 +100,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
+    if (authenticationOff) return askSignOut()
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
     onSignedOut()
   }

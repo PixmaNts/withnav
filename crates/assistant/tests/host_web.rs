@@ -1153,7 +1153,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/admin/telegram/token", Class::Owner),
         ("POST", "/api/v1/admin/telegram/test", Class::Owner),
         ("POST", "/api/v1/admin/telegram/detect", Class::Owner),
-        ("GET", "/api/v1/admin/providers/{id}/models", Class::Owner),
+        (
+            "GET",
+            "/api/v1/admin/providers/{id}/models",
+            Class::OwnerAct,
+        ),
         ("GET", "/api/v1/admin/presets", Class::Owner),
         (
             "POST",
@@ -1178,7 +1182,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
         ("GET", "/api/v1/admin/models/usage", Class::Read),
-        ("GET", "/api/v1/admin/update", Class::Owner),
+        ("GET", "/api/v1/admin/update", Class::OwnerAct),
         ("POST", "/api/v1/admin/update/install", Class::Owner),
         ("GET", "/api/v1/admin/update/status", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
@@ -1207,7 +1211,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             Class::Owner,
         ),
         ("GET", "/api/v1/personas/{persona}/models", Class::Read),
-        ("GET", "/api/v1/personas/{persona}/definition", Class::Owner),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/definition",
+            Class::OwnerAct,
+        ),
         ("PUT", "/api/v1/personas/{persona}/definition", Class::Owner),
         ("POST", "/api/v1/personas/{persona}/pause", Class::Owner),
         ("POST", "/api/v1/personas/{persona}/resume", Class::Owner),
@@ -5026,7 +5034,8 @@ async fn a_dev_build_reports_updates_disabled_and_refuses_an_install() {
     let cookie = host.pair().await;
     let with = [("cookie", cookie.as_str())];
 
-    let response = host.get("/api/v1/admin/update", &with).await;
+    let page = [with[0], ("x-assistant-request", "1")];
+    let response = host.get("/api/v1/admin/update", &page).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
@@ -5139,11 +5148,11 @@ async fn the_owner_installs_the_release_offered_once() {
         ("origin", ORIGIN),
     ];
 
-    let view = json_body(host.get("/api/v1/admin/update", &owner[..1]).await).await;
+    let view = json_body(host.get("/api/v1/admin/update", &owner[..2]).await).await;
     assert_eq!(view["available"], true);
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     // `refresh=1` is one query parameter among others: it asks the releases API again.
-    host.get("/api/v1/admin/update?tab=maj&refresh=1", &owner[..1])
+    host.get("/api/v1/admin/update?tab=maj&refresh=1", &owner[..2])
         .await;
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
     host.get("/api/v1/admin/update?refresh=0", &owner[..1])

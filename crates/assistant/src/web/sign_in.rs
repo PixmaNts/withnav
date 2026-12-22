@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 use super::devices::{as_owner, newcomer};
 use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
+use super::no_authentication::no_session;
 use super::{HostState, browser, client_address, origin_allowed, problem};
 use crate::pairing::{Access, Account, AccountChange, Proof, SESSION_TTL};
 use crate::password;
@@ -157,7 +158,7 @@ fn host_and_port(scheme: &str, authority: &str) -> Option<(String, u16)> {
 /// Whether `authority` stays on the machine or on a private network, Tailscale included. A name
 /// other than `localhost` may lead anywhere, so it does not count as private. The page has the
 /// same rule for its own address (`engine/transport.ts`): keep them alike.
-fn private_host(authority: &str) -> bool {
+pub(super) fn private_host(authority: &str) -> bool {
     let Some((host, _)) = host_and_port("http", authority) else {
         return false;
     };
@@ -204,7 +205,7 @@ async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Box<Respo
 /// The account a browser may sign in with now, from where it asks: `allowed` is
 /// [`password_allowed`].
 async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account>, Box<Response>> {
-    if !allowed {
+    if state.open_as.is_some() || !allowed {
         return Ok(None);
     }
     browser::browser_operation(state.browser_db.clone(), |store| store.account())
@@ -212,11 +213,14 @@ async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account
         .map_err(|_| Box::new(problem::internal()))
 }
 
-/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`.
+/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`, none while authentication is off.
 pub(super) async fn ways(State(state): State<HostState>, request: Request) -> Response {
     match open_account(&state, password_allowed(&state, &request)).await {
         Ok(account) => {
-            let mut ways = vec![SignInWay::Link];
+            let mut ways = Vec::new();
+            if state.open_as.is_none() {
+                ways.push(SignInWay::Link);
+            }
             ways.extend(account.map(|_| SignInWay::Password));
             Json(SignInWays { ways }).into_response()
         }
@@ -368,6 +372,9 @@ pub(super) async fn set_password(State(state): State<HostState>, request: Reques
 }
 
 async fn set(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+    if state.open_as.is_some() {
+        return Err(Box::new(no_session()));
+    }
     let (headers, client) = (request.headers().clone(), client_address(&request));
     if !password_allowed(state, &request) {
         return Err(plain_http());

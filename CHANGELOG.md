@@ -28,16 +28,29 @@ requests land in `develop`.
   visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
   trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
   says only whether it is on (`password_sign_in`).
+- Assistant: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
+  controls the assistant, its tools, its files and its secrets.** Only for a home behind something that
+  already asks for a login, or on a private network of one person. Set
+  `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, or pass
+  `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
+  warning, the page shows it on every screen and `assistant health` says it. The assistant then answers
+  only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
+  and the password are kept for the day you turn it back on. An older release refuses a file that holds
+  the key: remove it before going back.
 
 ### Changed
 
 - Assistant: **a restored home keeps no signed-in browser and no pending link**. A browser
-  disconnected since the backup was accepted again until now. Pair yours after a restore.
+  disconnected since the backup was accepted again until now. Pair yours after a restore. `pair` makes
+  no link until that home has finished its first start, which would cancel it.
 - Assistant: a change refused because of the address of the page says which setting to correct, in
   the page and in the answer of the API. `serve` prints the public address and the trusted proxies,
   and warns when the first is set without the second.
 - Assistant: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
   path. Any other value never accepted a change.
+- Assistant API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
+  as a change does: `/api/v1/admin/providers/{id}/models`, `/api/v1/admin/update` and
+  `/api/v1/personas/{persona}/definition`. A script that reads them with the browser's cookie must send it.
 
 ### Fixed
 

@@ -104,6 +104,24 @@ async fn a_home_whose_restore_was_killed_serves_without_the_backups_browsers() {
     assert_eq!(session.status(), StatusCode::OK);
 }
 
+// Given a restored home that has not started since
+// When a link is asked for, before and after its first start
+// Then it is refused until then, because that start cancels the pending links
+#[test]
+fn a_restored_home_makes_no_link_before_its_first_start() {
+    let root = tempfile::tempdir().unwrap();
+    backed_up(root.path());
+    let home = root.path().join("home");
+    assert!(restore(root.path(), &home).status().unwrap().success());
+    let pair = || command(&home).arg("pair").output().unwrap();
+    let early = pair();
+    let said = String::from_utf8_lossy(&early.stderr).into_owned();
+    assert!(!early.status.success(), "{early:?}");
+    assert!(said.contains("has not finished its first start"), "{said}");
+    drop(serve(&home, &[]));
+    assert!(pair().status.success());
+}
+
 // Given a restored home whose browsers cannot be signed out
 // When it is served
 // Then the start is refused, says what to do, and doing it is enough

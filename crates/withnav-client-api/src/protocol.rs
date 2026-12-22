@@ -362,6 +362,44 @@ pub struct CommandResponse {
     pub error: Option<String>,
 }
 
+/// `POST /v1/mcp/{server}/call`: a tool call made by an MCP App, relayed by the client that shows
+/// it. `session_id` is the conversation the app was opened from; its rules decide the call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAppCallRequest {
+    pub session_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Map<String, serde_json::Value>,
+    /// Absent until the server asked for it with an [`McpAppQuestion`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<McpAppApproval>,
+}
+
+/// The Captain's answer to an [`McpAppQuestion`], for the call it is sent with only: the server
+/// keeps none. A written `deny` rule wins over every answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAppApproval {
+    Once,
+    /// Given for this tool while the app stays open; the client repeats it with each call.
+    WhileOpen,
+    /// The call is not made; sent so that the permission history has the refusal.
+    Refused,
+}
+
+/// What the client shows, with the arguments it sent, when an MCP App's tool call needs the
+/// Captain's approval: the `question` of a 409 whose `reason` is `mcp_approval_required`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAppQuestion {
+    pub server: String,
+    /// The tool's name on its server.
+    pub tool: String,
+    /// The tool's name in permission rules (`mcp__<server>__<tool>`).
+    pub permission: String,
+    /// Why the call was not settled without asking.
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct BypassResponse {
     pub enabled: bool,

@@ -72,7 +72,7 @@ async fn valid_mcp_resource_read_and_tool_call_over_socket() {
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
-    let _session_id = create_session(&base, &ws).await;
+    let session = create_session(&base, &ws).await;
 
     let client = reqwest::Client::new();
 
@@ -91,8 +91,10 @@ async fn valid_mcp_resource_read_and_tool_call_over_socket() {
     let response = client
         .post(format!("{base}/v1/mcp/fixture/call"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "text": "hi" }
+            "arguments": { "text": "hi" },
+            "approval": "once"
         }))
         .send()
         .await
@@ -139,6 +141,7 @@ async fn mcp_call_rejects_malformed_json_and_invalid_shape() {
     let response = client
         .post(format!("{base}/v1/mcp/fixture/call"))
         .json(&json!({
+            "session_id": "any",
             "arguments": { "text": "hi" }
         }))
         .send()
@@ -164,6 +167,11 @@ async fn mcp_routes_require_bearer_auth_when_configured() {
     let token = "test-mcp-secret-token";
     let state = fixture_state(tmp.path(), Some(token));
     wait_for_mcp_ready(&state).await;
+    let session = state
+        .create_session(tmp.path(), None, false)
+        .await
+        .expect("session")
+        .to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -180,8 +188,10 @@ async fn mcp_routes_require_bearer_auth_when_configured() {
     let response = client
         .post(format!("{base}/v1/mcp/fixture/call"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "text": "hi" }
+            "arguments": { "text": "hi" },
+            "approval": "once"
         }))
         .send()
         .await
@@ -208,8 +218,10 @@ async fn mcp_routes_require_bearer_auth_when_configured() {
         .post(format!("{base}/v1/mcp/fixture/call"))
         .header("authorization", format!("Bearer {token}"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "text": "hi" }
+            "arguments": { "text": "hi" },
+            "approval": "once"
         }))
         .send()
         .await
@@ -236,6 +248,11 @@ async fn mcp_routes_reject_unknown_server() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
+    let session = state
+        .create_session(tmp.path(), None, false)
+        .await
+        .expect("session")
+        .to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -254,8 +271,10 @@ async fn mcp_routes_reject_unknown_server() {
     let response = client
         .post(format!("{base}/v1/mcp/nosuch/call"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "text": "hi" }
+            "arguments": { "text": "hi" },
+            "approval": "once"
         }))
         .send()
         .await
@@ -276,6 +295,11 @@ async fn mcp_routes_report_unavailable_server_after_shutdown() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
+    let session = state
+        .create_session(tmp.path(), None, false)
+        .await
+        .expect("session")
+        .to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -296,8 +320,10 @@ async fn mcp_routes_report_unavailable_server_after_shutdown() {
     let response = client
         .post(format!("{base}/v1/mcp/fixture/call"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "text": "hi" }
+            "arguments": { "text": "hi" },
+            "approval": "once"
         }))
         .send()
         .await
@@ -317,6 +343,11 @@ async fn mcp_status_route_returns_server_snapshot_with_tools() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = fixture_state(tmp.path(), None);
     wait_for_mcp_ready(&state).await;
+    let session = state
+        .create_session(tmp.path(), None, false)
+        .await
+        .expect("session")
+        .to_string();
 
     let (addr, server_task) = spawn_server(state.clone()).await;
     let base = format!("http://{addr}");
@@ -346,8 +377,10 @@ async fn mcp_status_route_returns_server_snapshot_with_tools() {
     let call_response = client
         .post(format!("{base}/v1/mcp/fixture/call"))
         .json(&json!({
+            "session_id": session,
             "name": "echo",
-            "arguments": { "verified": true }
+            "arguments": { "verified": true },
+            "approval": "once"
         }))
         .send()
         .await

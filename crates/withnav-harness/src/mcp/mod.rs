@@ -625,23 +625,68 @@ impl McpManager {
         tool_name: &str,
         arguments: serde_json::Map<String, serde_json::Value>,
     ) -> Result<serde_json::Value, McpUiError> {
-        const METHOD: &str = "tools/call";
-        check_ui_arguments(&arguments)?;
+        let tool = self.ui_tool(server_id, tool_name, &arguments)?;
+        self.call_admitted_ui_tool(&tool, arguments).await
+    }
+
+    /// The tool an MCP App names on `server_id`, by its name there or its name in a session, once
+    /// the arguments are within bounds. Nothing is sent.
+    pub(crate) fn ui_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<McpTool, McpUiError> {
+        check_ui_arguments(arguments)?;
         let server = self.ui_server(server_id)?;
+        let ready = server.ready.lock().unwrap_or_else(|e| e.into_inner());
+        // Only the server's own tools: the resource tools WithNav adds are not
+        // `tools/call` names on the server.
+        ready
+            .as_ref()
+            .ok_or(McpUiError::Unavailable)?
+            .tools
+            .iter()
+            .find(|t| {
+                t.kind == tool::Kind::Call && (t.original == tool_name || t.wire == tool_name)
+            })
+            .cloned()
+            .ok_or(McpUiError::UnknownTool)
+    }
+
+    /// Whether `tool` is the one a session is given under its wire name. A tool of another server
+    /// can take the same wire name and is then given to no session: a rule on that name is about
+    /// the first one.
+    pub(crate) fn owns_wire_name(&self, tool: &McpTool) -> bool {
+        resolve_collisions(self.inventory()).0.iter().any(|kept| {
+            kept.wire == tool.wire
+                && kept.original == tool.original
+                && kept.server_id() == tool.server_id()
+        })
+    }
+
+    /// Calls exactly the tool [`Self::ui_tool`] found: a list that changed since then and no
+    /// longer holds it under both names refuses the call instead of naming another tool.
+    pub(crate) async fn call_admitted_ui_tool(
+        &self,
+        admitted: &McpTool,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, McpUiError> {
+        const METHOD: &str = "tools/call";
+        let server = self.ui_server(admitted.server_id())?;
         let ready = server
             .ready
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|r| {
-                // Only the server's own tools: the resource tools WithNav adds are not
-                // `tools/call` names on the server.
                 let tool = r
                     .tools
                     .iter()
                     .find(|t| {
                         t.kind == tool::Kind::Call
-                            && (t.original == tool_name || t.wire == tool_name)
+                            && t.original == admitted.original
+                            && t.wire == admitted.wire
                     })
                     .map(|t| t.original.clone());
                 (r.peer.clone(), r.disconnected.clone(), tool)

@@ -83,7 +83,7 @@ Module._load = originalLoad;
 
 let nextServer = 0;
 function freshApp(overrides = {}) {
-  return { callId: "c1", server: `srv${nextServer++}`, tool: "draw", html: "<p>app</p>", ...overrides };
+  return { sessionId: "S1", callId: "c1", server: `srv${nextServer++}`, tool: "draw", html: "<p>app</p>", ...overrides };
 }
 
 function backend(name = "b") {
@@ -95,8 +95,8 @@ function backend(name = "b") {
       calls.push({ kind: "frame", server, source });
       return `http://127.0.0.1:4321/mcp-app/${name}`;
     },
-    callMcpTool: async (server, tool, args) => {
-      calls.push({ kind: "tool", server, tool, args });
+    callMcpTool: async (session, server, tool, args, approval) => {
+      calls.push({ kind: "tool", session, server, tool, args, approval });
       return { ok: name };
     },
     readMcpResource: async (server, uri) => {
@@ -242,7 +242,194 @@ test("a panel closed during a pending read is not written to", async () => {
   assert.doesNotMatch(created[0].html, /LATE/);
 });
 
-const defaultApp = { callId: "c1", server: "excalidraw", tool: "draw", resourceUri: "ui://excalidraw/app.html", args: {}, metadata: {} };
+// ---- the Captain's permission rules ----
+
+const { JSDOM } = require("jsdom");
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const REFUSED = { code: -32000, message: "The Captain refused this tool call." };
+
+/** A backend whose server asks for each call that carries no approval. */
+function askingBackend() {
+  const b = backend();
+  b.callMcpTool = async (session, server, tool, args, approval) => {
+    b.calls.push({ session, tool, args, approval });
+    if (!approval) {
+      throw Object.assign(new Error("this MCP App tool call needs the Captain's approval"), {
+        reason: "mcp_approval_required",
+        question: { server, tool, permission: `mcp__${server}__${tool}`, why: "no permission rule covers this call" },
+      });
+    }
+    return { ran: tool };
+  };
+  return b;
+}
+const callOf = (id, name = "save", args = { x: id }) => ({ type: "rpc", id, method: "tools/call", params: { name, arguments: args } });
+const questions = panel => panel.posted.filter(m => m.type === "question").map(m => m.question);
+const replies = panel => panel.posted.filter(m => m.type === "rpcReply");
+const approvals = b => b.calls.filter(c => c.tool).map(c => [c.tool, c.approval]);
+async function opened(over = {}) {
+  const b = askingBackend();
+  const app = freshApp(over);
+  await openMcpAppPanel(b, app);
+  b.calls.length = 0;
+  const panel = created[0];
+  const answer = async reply => {
+    const question = questions(panel).at(-1);
+    await panel.messages.fire({ type: "answer", id: question.id, answer: reply });
+    await settle();
+  };
+  // Not awaited to its end: a call waits for the Captain.
+  const call = async (...args) => { void panel.messages.fire(callOf(...args)); await settle(); };
+  return { b, app, panel, answer, call };
+}
+
+test("a call names the session the app was opened from and runs without a question when the server lets it", async () => {
+  const b = backend();
+  await openMcpAppPanel(b, freshApp({ server: "draw-direct" }));
+  await created[0].messages.fire(callOf(1));
+  assert.deepEqual(b.calls.at(-1), { kind: "tool", session: "S1", server: "draw-direct", tool: "save", args: { x: 1 }, approval: undefined });
+  assert.deepEqual(questions(created[0]), []);
+});
+
+test("a question names the server, the tool and its arguments, and Once runs that call only", async () => {
+  const { b, app, panel, answer, call } = await opened();
+  await call(1);
+  const first = questions(panel)[0].id;
+  assert.deepEqual(questions(panel), [{ id: first, server: app.server, tool: "save", why: "no permission rule covers this call", arguments: '{\n  "x": 1\n}', hidden: 0 }]);
+  assert.deepEqual(replies(panel), []);
+  await answer("once");
+  assert.equal(questions(panel).at(-1), null);
+  assert.deepEqual(replies(panel), [{ type: "rpcReply", id: 1, result: { ran: "save" } }]);
+  await call(2);
+  assert.equal(questions(panel).at(-1).id, first + 1, "the next call asks again");
+  assert.deepEqual(approvals(b), [["save", undefined], ["save", "once"], ["save", undefined]]);
+});
+
+test("an answer for the tool holds while the app stays open, a reload included, and for no other opening", async () => {
+  const { b, app, panel, answer, call } = await opened();
+  await call(1);
+  await call(2);
+  await answer("while_open");
+  assert.equal(questions(panel).at(-1), null, "the second call of the tool is covered too");
+  assert.deepEqual(replies(panel).map(r => r.id).sort(), [1, 2]);
+  await panel.messages.fire({ type: "reload" });
+  await call(3);
+  assert.deepEqual(approvals(b).at(-1), ["save", "while_open"]);
+  assert.equal(questions(panel).at(-1), null);
+  await call(4, "delete");
+  assert.equal(questions(panel).at(-1).tool, "delete");
+  await answer("refused");
+  await openMcpAppPanel(b, { ...app });
+  await call(5);
+  assert.equal(questions(panel).at(-1).tool, "save");
+});
+
+test("a refusal gives the app an error, the server the refusal, and runs nothing", async () => {
+  const { b, panel, answer, call } = await opened();
+  await call(1);
+  await answer("refused");
+  assert.deepEqual(replies(panel), [{ type: "rpcReply", id: 1, error: REFUSED }]);
+  assert.deepEqual(approvals(b), [["save", undefined], ["save", "refused"]]);
+});
+
+test("calls waiting at once are asked one after the other while the bridge keeps answering", async () => {
+  const { panel, answer, call } = await opened();
+  await call(1, "first");
+  await call(2, "second");
+  assert.deepEqual(questions(panel).map(q => q.tool), ["first"]);
+  await panel.messages.fire(rpcRead);
+  assert.ok(replies(panel).find(r => r.id === rpcRead.id).result);
+  await answer("refused");
+  assert.equal(questions(panel).at(-1).tool, "second");
+  await answer("once");
+  assert.equal(questions(panel).at(-1), null);
+  // An answer to a question already settled changes nothing.
+  await panel.messages.fire({ type: "answer", id: questions(panel)[0].id, answer: "once" });
+  await settle();
+  assert.deepEqual(replies(panel).filter(r => r.id === 1), [{ type: "rpcReply", id: 1, error: REFUSED }]);
+});
+
+test("a reload refuses what waits, before the new document can hear the reply", async () => {
+  const { b, panel, call } = await opened();
+  await call(1);
+  await call(2);
+  const seen = [];
+  const post = panel.webview.postMessage;
+  panel.webview.postMessage = message => { if (message.type === "rpcReply") seen.push([message.id, message.error, panel.html]); return post(message); };
+  const before = panel.html;
+  await panel.messages.fire({ type: "reload" });
+  await settle();
+  assert.deepEqual(seen, [[1, REFUSED, before], [2, REFUSED, before]]);
+  assert.deepEqual(approvals(b).slice(2), [["save", "refused"], ["save", "refused"]]);
+});
+
+test("closing the panel refuses what waits and writes nothing to it", async () => {
+  const { b, panel, call } = await opened();
+  await call(1);
+  const posted = panel.posted.length;
+  panel.dispose();
+  await settle();
+  assert.equal(panel.posted.length, posted, "a disposed webview throws when it is written to");
+  assert.deepEqual(approvals(b), [["save", undefined], ["save", "refused"]]);
+});
+
+/** The panel page itself, with the VS Code API and the app's frame as stand-ins. */
+function page(t) {
+  const sent = [];
+  const html = renderMcpAppHtml("n", freshApp(), "about:blank");
+  const dom = new JSDOM(html, { runScripts: "dangerously", beforeParse(window) { window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m) }); } });
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  const frame = document.getElementById("mcp-frame");
+  const receive = (data, source = null) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data, source }));
+  return { dom, document, frame, sent, receive, box: document.getElementById("question") };
+}
+const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', hidden: 0, ...over });
+
+test("the page draws the question outside the frame, takes the focus on no button and gives it back", t => {
+  const { document, frame, sent, receive, box } = page(t);
+  assert.equal(box.hidden, true);
+  frame.focus();
+  receive({ type: "question", question: question() });
+  assert.equal(box.hidden, false);
+  assert.equal(box.getAttribute("role"), "group");
+  assert.equal(box.getAttribute("aria-label"), "Permission: the app of draw wants to use <b>save</b>");
+  assert.match(box.textContent, /no permission rule covers this call/);
+  assert.equal(box.querySelector("pre").textContent, '{"x":"<img src=x>"}');
+  assert.equal(box.querySelector("b, img"), null, "what the app sent is text, never markup");
+  assert.equal(document.activeElement, box, "a key typed in the app must not answer");
+  assert.deepEqual([...box.querySelectorAll("button")].map(b => b.textContent), ["Allow once", "Allow for this tool while this app is open", "Reject"]);
+  for (const [at, answer] of [[0, "once"], [1, "while_open"], [2, "refused"]]) {
+    receive({ type: "question", question: question({ id: 7 + at }) });
+    box.querySelectorAll("button")[at].click();
+    assert.deepEqual({ ...sent.at(-1) }, { type: "answer", id: 7 + at, answer });
+    assert.equal([...box.querySelectorAll("button")].every(b => b.disabled), true, "one answer per question");
+  }
+  receive({ type: "question", question: null });
+  assert.equal(box.hidden, true);
+  assert.equal(document.activeElement, frame);
+});
+
+test("the page says how much of long arguments is not shown", t => {
+  const { receive, box } = page(t);
+  receive({ type: "question", question: question({ hidden: 1234 }) });
+  assert.match(box.textContent, /Arguments shortened: 1,234 more characters are not shown\./);
+});
+
+test("neither the app nor a frame inside it can draw or remove a question", t => {
+  const { frame, receive, box } = page(t);
+  receive({ type: "question", question: question() }, frame.contentWindow);
+  assert.equal(box.hidden, true);
+  const inner = frame.contentDocument.createElement("iframe");
+  frame.contentDocument.body.append(inner);
+  receive({ type: "question", question: question() }, inner.contentWindow);
+  assert.equal(box.hidden, true);
+  receive({ type: "question", question: question() });
+  receive({ type: "question", question: null }, inner.contentWindow);
+  assert.equal(box.hidden, false);
+});
+
+const defaultApp = { sessionId: "S1", callId: "c1", server: "excalidraw", tool: "draw", resourceUri: "ui://excalidraw/app.html", args: {}, metadata: {} };
 
 test("opening the same app twice keeps one message listener and asks the server for a fresh document each time", async () => {
   let frames = 0;

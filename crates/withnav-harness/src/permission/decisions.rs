@@ -276,6 +276,15 @@ mod tests {
     }
 
     #[test]
+    fn the_history_line_says_a_call_came_from_an_mcp_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut row = decision("session", Outcome::Allowed, dir.path());
+        assert_eq!(scores_summary(&row), "");
+        row.turn_id = MCP_APP_TURN.into();
+        assert_eq!(scores_summary(&row), "from an MCP App");
+    }
+
+    #[test]
     fn forgetting_one_conversation_leaves_the_other_conversations_rows() {
         let dir = tempfile::tempdir().unwrap();
         let store = PermissionStore::open(dir.path()).unwrap();
@@ -419,6 +428,10 @@ impl Outcome {
     }
 }
 
+/// The `turn_id` of a decision about a tool call made by an MCP App: such a call belongs to no
+/// turn of the conversation, and this marks where it came from.
+pub const MCP_APP_TURN: &str = "mcp_app";
+
 /// The exact serialized arguments, bounded on record to 4 KiB of UTF-8.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallSnapshot {
@@ -453,8 +466,12 @@ pub struct Decision {
 }
 
 /// The scores behind a decision on one line, e.g.
-/// `protected_check failed 0.25; permission-default requested 0.04 read_only 0.01`.
+/// `protected_check failed 0.25; permission-default requested 0.04 read_only 0.01`. No flow
+/// judges the call of an MCP App: the line says where that call came from instead.
 pub fn scores_summary(decision: &Decision) -> String {
+    if decision.turn_id == MCP_APP_TURN {
+        return "from an MCP App".into();
+    }
     decision
         .flow_trace
         .as_ref()

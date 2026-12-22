@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import type { ChatBackend, McpAppDescriptor } from "./chatProtocol";
+import type { ChatBackend, McpAppDescriptor, OpenMcpApp } from "./chatProtocol";
+import { McpAppCalls } from "./mcpAppCalls";
 
 // One entry per open panel. The panel has a single message receiver, registered
 // when the panel is created; it reads `backend` and `app` from this entry, so a
@@ -8,13 +9,46 @@ import type { ChatBackend, McpAppDescriptor } from "./chatProtocol";
 interface PanelEntry {
   panel: vscode.WebviewPanel;
   backend: ChatBackend;
-  app: McpAppDescriptor;
+  app: OpenMcpApp;
+  // The calls of the document on screen, and the tools the Captain allowed while the app is open.
+  calls: McpAppCalls;
+  allowed: Set<string>;
+  // Writing to a disposed webview throws.
+  disposed: boolean;
   // Incremented by every open; a render whose resource read was overtaken by a
   // newer open drops its HTML instead of replacing the newer one.
   render: number;
 }
 
 const activePanels = new Map<string, PanelEntry>();
+
+/** Characters of a call's arguments the page draws; the rest is announced, never dropped silently. */
+const ARGUMENT_CHARS = 20_000;
+
+function post(entry: PanelEntry, message: unknown): void {
+  if (!entry.disposed) void entry.panel.webview.postMessage(message);
+}
+
+/** The calls of one document of the app, whose questions the panel page draws outside its frame. */
+function documentCalls(entry: PanelEntry): McpAppCalls {
+  const { backend, app } = entry;
+  return new McpAppCalls(
+    async (name, args, approval) => {
+      if (!backend.callMcpTool) throw new Error("MCP tool calls are not supported by this backend");
+      return backend.callMcpTool(app.sessionId, app.server, name, args, approval);
+    },
+    entry.allowed,
+    asked => {
+      if (!asked) return post(entry, { type: "question", question: null });
+      const text = JSON.stringify(asked.arguments, null, 2);
+      const { id, server, tool, why } = asked;
+      post(entry, {
+        type: "question",
+        question: { id, server, tool, why, arguments: text.slice(0, ARGUMENT_CHARS), hidden: Math.max(0, text.length - ARGUMENT_CHARS) },
+      });
+    },
+  );
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -30,7 +64,7 @@ function randomNonce(): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-export async function openMcpAppPanel(backend: ChatBackend, app: McpAppDescriptor): Promise<void> {
+export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Promise<void> {
   const key = `${app.server}:${app.resourceUri ?? app.url ?? app.tool}`;
   const title = `MCP App · ${app.server} (${app.tool})`;
   let entry = activePanels.get(key);
@@ -44,12 +78,15 @@ export async function openMcpAppPanel(backend: ChatBackend, app: McpAppDescripto
       vscode.ViewColumn.Beside ?? vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    const created: PanelEntry = { panel, backend, app, render: 0 };
+    const created = { panel, backend, app, render: 0, allowed: new Set<string>(), disposed: false } as PanelEntry;
+    created.calls = documentCalls(created);
     entry = created;
     activePanels.set(key, created);
     const sub = panel.webview.onDidReceiveMessage((msg: unknown) => handlePanelMessage(created, msg));
     panel.onDidDispose(() => {
       sub.dispose();
+      created.disposed = true;
+      created.calls.close();
       if (activePanels.get(key) === created) activePanels.delete(key);
     });
   }
@@ -71,24 +108,36 @@ export async function openMcpAppPanel(backend: ChatBackend, app: McpAppDescripto
 
   // Closed while the resource was read, or overtaken by a newer open.
   if (activePanels.get(key) !== entry || entry.render !== render) return;
+  // What the replaced document still waits for is refused, and the replies leave before the switch:
+  // the new document must not hear them.
+  entry.calls.close();
+  await new Promise(resolve => setImmediate(resolve));
+  if (entry.disposed || entry.render !== render) return;
+  // A reload keeps what the Captain allowed for this app; another opening starts with nothing.
+  if (entry.app !== app || entry.backend !== backend) entry.allowed = new Set();
   // Switch the context together with the HTML: until then the displayed app's
   // RPCs keep going to the backend that opened it.
   entry.backend = backend;
   entry.app = app;
+  entry.calls = documentCalls(entry);
   entry.panel.webview.html = renderMcpAppHtml(randomNonce(), app, frameUrl, loadError);
 }
 
 async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
   if (!msg || typeof msg !== "object") return;
   // Snapshot the context: a reopen during an await must not mix backends.
-  const { panel, backend, app } = entry;
+  const { backend, app, calls } = entry;
+  if (msg.type === "answer") {
+    if (["once", "while_open", "refused"].includes(msg.answer)) calls.answer(msg.id, msg.answer);
+    return;
+  }
   if (msg.type === "openExternal" && typeof msg.url === "string") {
     if (msg.url.startsWith("http://") || msg.url.startsWith("https://")) {
       try {
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        void panel.webview.postMessage({ type: "hostError", message: `Could not open the browser: ${reason}` });
+        post(entry, { type: "hostError", message: `Could not open the browser: ${reason}` });
       }
     }
     return;
@@ -101,16 +150,15 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
     const { id, method, params } = msg;
     try {
       if (method === "tools/call") {
-        if (!backend.callMcpTool) throw new Error("MCP tool calls are not supported by this backend");
         const name = typeof params?.name === "string" ? params.name : "";
         const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-        const result = await backend.callMcpTool(app.server, name, args);
-        void panel.webview.postMessage({ type: "rpcReply", id, result });
+        const result = await calls.call(name, args);
+        post(entry, { type: "rpcReply", id, result });
       } else if (method === "resources/read") {
         if (!backend.readMcpResource) throw new Error("MCP resource reads are not supported by this backend");
         const uri = typeof params?.uri === "string" ? params.uri : "";
         const res = await backend.readMcpResource(app.server, uri);
-        void panel.webview.postMessage({
+        post(entry, {
           type: "rpcReply",
           id,
           result: {
@@ -126,7 +174,7 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
         });
       }
     } catch (error) {
-      void panel.webview.postMessage({
+      post(entry, {
         type: "rpcReply",
         id,
         error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
@@ -197,6 +245,14 @@ export function renderMcpAppHtml(
     .actions { display: flex; gap: 6px; }
     button { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-button-secondaryForeground, inherit); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3)); border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer; }
     .error { padding: 14px; color: var(--vscode-errorForeground, #f44); }
+    #question { margin: 8px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.4)); border-left: 3px solid var(--vscode-editorWarning-foreground, var(--vscode-focusBorder, #b80)); border-radius: 6px; overflow-wrap: anywhere; }
+    #question[hidden] { display: none; }
+    #question .kicker { font-weight: 600; }
+    #question h3 { margin: 2px 0 4px; font-size: 1em; }
+    #question p { margin: 4px 0; color: var(--vscode-descriptionForeground, inherit); }
+    #question pre { margin: 6px 0; padding: 8px; max-height: 35vh; overflow: auto; white-space: pre-wrap; background: var(--vscode-textCodeBlock-background, rgba(128,128,128,0.12)); font-family: var(--vscode-editor-font-family, monospace); }
+    #question .answers { display: flex; flex-wrap: wrap; gap: 6px; }
+    #question .answers button:first-child { background: var(--vscode-button-background, #06c); color: var(--vscode-button-foreground, #fff); }
     iframe { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
   </style>
 </head>
@@ -210,6 +266,7 @@ export function renderMcpAppHtml(
   </div>
   ${loadError && !showUrl ? `<div class="error">${escapeHtml(loadError)}</div>` : ""}
   <div class="error" id="host-error" role="alert" hidden></div>
+  <div id="question" role="group" tabindex="-1" hidden></div>
   ${frameSrc ? `<iframe id="mcp-frame" sandbox="${sandbox}" ${srcAttr}></iframe>` : ""}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
@@ -217,10 +274,64 @@ export function renderMcpAppHtml(
     const frame = document.getElementById("mcp-frame");
     document.getElementById("reload")?.addEventListener("click", () => vscode.postMessage({ type: "reload" }));
     document.getElementById("open-ext")?.addEventListener("click", () => app.url && vscode.postMessage({ type: "openExternal", url: app.url }));
+    // Whether a message comes from the app, or from a frame the app put in its own page: neither may
+    // speak for the extension.
+    const fromApp = (source) => {
+      for (let at = source; at && frame; at = at.parent) {
+        if (at === frame.contentWindow) return true;
+        if (at === at.parent) break;
+      }
+      return false;
+    };
+    const card = document.getElementById("question");
+    let focusBefore = null;
+    const add = (tag, text, parent = card) => {
+      const node = parent.appendChild(document.createElement(tag));
+      node.textContent = text;
+      return node;
+    };
+    // The focus goes to the card and not to a button: the app chooses when it calls, and a key the
+    // Captain was typing in it must not answer.
+    const drawQuestion = (question) => {
+      // Given back only if the Captain has not moved it elsewhere himself.
+      const held = card.contains(document.activeElement) || document.activeElement === document.body;
+      if (card.hidden) focusBefore = document.activeElement;
+      card.replaceChildren();
+      card.hidden = !question;
+      if (!question) {
+        if (held && focusBefore && focusBefore.isConnected) focusBefore.focus();
+        return;
+      }
+      const title = "The app of " + question.server + " wants to use " + question.tool;
+      card.setAttribute("aria-label", "Permission: the app of " + question.server + " wants to use " + question.tool);
+      add("div", "Permission needed").className = "kicker";
+      add("h3", title);
+      add("p", question.why);
+      if (question.hidden) add("p", "Arguments shortened: " + question.hidden.toLocaleString("en") + " more characters are not shown.");
+      const args = add("pre", question.arguments);
+      args.tabIndex = 0;
+      args.setAttribute("role", "region");
+      args.setAttribute("aria-label", "Arguments");
+      const answers = add("div", "");
+      answers.className = "answers";
+      for (const [label, answer] of [["Allow once", "once"], ["Allow for this tool while this app is open", "while_open"], ["Reject", "refused"]]) {
+        const button = add("button", label, answers);
+        button.type = "button";
+        button.addEventListener("click", () => {
+          for (const other of answers.children) other.disabled = true;
+          vscode.postMessage({ type: "answer", id: question.id, answer });
+        });
+      }
+      card.focus();
+    };
     window.addEventListener("message", (event) => {
       const data = event.data;
       if (!data || typeof data !== "object") return;
-      if (data.type === "hostError" && event.source !== frame?.contentWindow) {
+      if (data.type === "question") {
+        if (!fromApp(event.source)) drawQuestion(data.question);
+        return;
+      }
+      if (data.type === "hostError" && !fromApp(event.source)) {
         const box = document.getElementById("host-error");
         box.textContent = String(data.message || "");
         box.hidden = false;

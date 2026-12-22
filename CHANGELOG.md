@@ -6,6 +6,18 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Fixed
+
+- A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
+  does: a `deny` rule stops it before it reaches the MCP server, an `allow` rule, bypass or yolo lets
+  it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
+  with the server, the tool and its arguments: once, for this tool while the app stays open, or
+  reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
+  marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
+  resume it.
+- `POST /v1/mcp/{server}/call` requires `session_id` and accepts `approval` (`once`, `while_open`,
+  `refused`); it answers 409 `mcp_approval_required` when you must be asked.
+
 ## [0.11.0] - 2026-12-22
 
 ### Changed

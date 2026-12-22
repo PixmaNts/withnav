@@ -1,7 +1,9 @@
 import { ArrowsInSimple, ArrowsOutSimple, ArrowClockwise, ArrowSquareOut, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { McpAppDescriptor } from "../api/types";
+import type { OpenMcpApp } from "../api/types";
+import { McpAppCalls, type AskedCall } from "../lib/mcpAppCalls";
+import { McpAppQuestionCard } from "./McpAppQuestion";
 
 export function McpAppHost({
   app,
@@ -9,7 +11,7 @@ export function McpAppHost({
   onToggleExpand,
   onClose,
 }: {
-  app: McpAppDescriptor;
+  app: OpenMcpApp;
   expanded: boolean;
   onToggleExpand: () => void;
   onClose: () => void;
@@ -19,6 +21,10 @@ export function McpAppHost({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [asked, setAsked] = useState<AskedCall | null>(null);
+  const calls = useRef<McpAppCalls | null>(null);
+  // Kept across a reload: the app stays open. Another opening starts with nothing allowed.
+  const allowed = useMemo(() => new Set<string>(), [app]);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,8 +67,11 @@ export function McpAppHost({
     };
   }, [app.server, app.resourceUri, app.html, reloadKey]);
 
-  // Standard MCP Apps JSON-RPC 2.0 postMessage bridge for ui:// resources.
+  // Standard MCP Apps JSON-RPC 2.0 postMessage bridge for ui:// resources. One per document: a
+  // reload refuses what the replaced document still waits for.
   useEffect(() => {
+    const appCalls = new McpAppCalls((name, args, approval) => api.mcpCall(app.sessionId, app.server, name, args, approval), allowed, setAsked);
+    calls.current = appCalls;
     const onMessage = (event: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
@@ -131,8 +140,8 @@ export function McpAppHost({
           reply(msg.id, undefined, { code: -32602, message: "Missing tool name" });
           return;
         }
-        void api
-          .mcpCall(app.server, name, args)
+        void appCalls
+          .call(name, args)
           .then((result) => reply(msg.id, result))
           .catch((err) =>
             reply(msg.id, undefined, {
@@ -172,8 +181,11 @@ export function McpAppHost({
       }
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [app]);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      appCalls.close();
+    };
+  }, [app, allowed, reloadKey]);
 
   const showUrlFallback = !html && !loading && !!app.url;
 
@@ -226,6 +238,7 @@ export function McpAppHost({
           </button>
         </div>
       </div>
+      {asked && <McpAppQuestionCard key={asked.id} asked={asked} onAnswer={(answer) => calls.current?.answer(asked.id, answer)} />}
       {loading && <div className="panel-empty">Loading MCP App ({app.server})…</div>}
       {error && !showUrlFallback && <div className="panel-empty bad">{error}</div>}
       {html && (

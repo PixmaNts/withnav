@@ -316,15 +316,15 @@ test("mcp app: a browser that fails to open shows a panel error instead of escap
   try {
     await openMcpAppPanel({}, { server: "s", tool: "t", callId: "c", html: "<p>app</p>", url: "https://example.com" });
     await assert.doesNotReject(createdPanel.receive({ type: "openExternal", url: "https://example.com" }));
-    assert.deepEqual(createdPanel.posted, [{ type: "hostError", message: "Could not open the browser: no browser found" }]);
+    assert.deepEqual(createdPanel.posted.map(({ key, ...message }) => message), [{ type: "hostError", message: "Could not open the browser: no browser found" }]);
   } finally { vscode.env.openExternal = original; }
-  const dom = new JSDOM(renderMcpAppHtml("n", { server: "s", tool: "t", callId: "c" }), {
+  const dom = new JSDOM(renderMcpAppHtml("n", { server: "s", tool: "t", callId: "c" }, "key"), {
     runScripts: "dangerously",
     beforeParse(window) { window.acquireVsCodeApi = () => ({ postMessage() {} }); },
   });
   const box = dom.window.document.getElementById("host-error");
   assert.equal(box.hidden, true, "no error before one is reported");
-  dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: { type: "hostError", message: "Could not open the browser: no browser found" } }));
+  dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: { type: "hostError", key: "key", message: "Could not open the browser: no browser found" } }));
   assert.equal(box.hidden, false);
   assert.equal(box.textContent, "Could not open the browser: no browser found");
   dom.window.close();
@@ -1034,14 +1034,14 @@ test("mcp app: tool row renders inline media preview and Open App button posts o
   assert.equal(posted.app.url, "http://127.0.0.1:3000");
   // The app's document is served by WithNav, never inlined into the panel.
   const frameUrl = "http://127.0.0.1:4321/mcp-app/abc";
-  const html = renderMcpAppHtml("nonce1", { ...posted.app, html: "<script>alert(1)</script>" }, frameUrl);
+  const html = renderMcpAppHtml("nonce1", { ...posted.app, html: "<script>alert(1)</script>" }, "key", frameUrl);
   assert.match(html, /<iframe id="mcp-frame" sandbox="allow-scripts allow-forms" src="http:\/\/127\.0\.0\.1:4321\/mcp-app\/abc">/);
   assert.doesNotMatch(html, /srcdoc|alert\(1\)/, "resource HTML never reaches the panel document");
   const csp = html.match(/Content-Security-Policy" content="([^"]*)"/)[1];
   assert.match(csp, /frame-src http:\/\/127\.0\.0\.1:4321;/, "the panel may embed only the app's own origin");
   assert.match(csp, /script-src 'nonce-nonce1';/, "the host script is the only script the panel runs");
   assert.doesNotMatch(csp, /unsafe-inline'?;?\s*$|script-src[^;]*unsafe-inline/);
-  const failed = renderMcpAppHtml("nonce1", { ...posted.app, url: undefined }, undefined, "no app");
+  const failed = renderMcpAppHtml("nonce1", { ...posted.app, url: undefined }, "key", undefined, "no app");
   assert.doesNotMatch(failed, /<iframe/);
   assert.match(failed, /frame-src 'none'/);
   dom.window.close();

@@ -354,7 +354,7 @@ export function registerChatView(
             break;
           case "openMcpApp":
             if (message.app && typeof message.app.server === "string") {
-              void openMcpAppPanel(backend, message.app).catch(showError);
+              void openMcpAppPanel(backend, { ...message.app, sessionId: backend.currentConversationId() ?? "" }).catch(showError);
             }
             break;
           case "selectModel":
@@ -450,7 +450,7 @@ function mountChildPanel(context: vscode.ExtensionContext, panel: vscode.Webview
       post({ type: "history", items: child.history(), generation: child.currentGeneration() });
       child.resumePermissionReads();
     } else if (m.type === "openMcpApp" && m.app && typeof m.app.server === "string") {
-      void openMcpAppPanel(child, m.app).catch(showError);
+      void openMcpAppPanel(child, { ...m.app, sessionId: childId }).catch(showError);
     } else if (m.type === "controlChild" && m.parentId === parentId && m.childId === childId && ["stop", "continue"].includes(m.action)) {
       try {
         const descriptor = parent.captureChildControl(parentId, childId, m.action, m.generation);

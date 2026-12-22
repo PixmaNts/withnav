@@ -7,7 +7,7 @@ A workflow can stop to ask you for a choice. The **« Étape à confirmer »** (
 1. Read the data shown.
 2. Click the answer you want, or **« Refuser »** (refuse).
 
-The run resumes at once. Without an answer within the hour, the question counts as refused and the workflow follows the path planned for a refusal. At night, the hour is counted from the end of quiet hours.
+The run resumes at once. Without an answer within the hour, the question counts as refused and the workflow follows the path planned for a refusal. At night, the hour is counted from the end of quiet hours, except for a question the workflow marked as urgent.
 
 ## Choose the right command
 
@@ -47,7 +47,7 @@ Retiring it and putting it back in service is not enough.
 
 ## Limit the number of runs
 
-Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The card shows the limit. Once it is reached, later starts are ignored until midnight. It does not apply to workflows started by an HTTP source.
+Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The card shows the limit. Once it is reached, later starts are ignored until midnight.
 
 ## Erasing of details
 

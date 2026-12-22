@@ -162,6 +162,10 @@ def get_prompt(identifier, params):
 
 def call(identifier, params):
     name = params["name"]
+    if os.environ.get("CALLS_LOG"):
+        # One line per `tools/call` received: a test proves a refused call never got here.
+        with lock, open(os.environ["CALLS_LOG"], "a") as log:
+            log.write(name + "\n")
     rpc_error = params.get("arguments", {}).get("rpc_error")
     if rpc_error:
         # A string is the error message itself; `true` sends the configured COMPOSITE secret.

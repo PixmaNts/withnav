@@ -57,6 +57,8 @@ Le téléphone doit joindre la machine par un réseau privé, par exemple Tailsc
 
 Laissez l’assistant sur `127.0.0.1` et suivez [Mettre l’assistant derrière un proxy HTTPS](behind-a-proxy.md).
 
+Avec cette option, l’assistant ne reçoit plus les [appels webhook](triggers.md#un-programme-de-la-machine).
+
 ## Déconnecter un appareil
 
 1. Ouvrez « Administration », puis « Appareils ».

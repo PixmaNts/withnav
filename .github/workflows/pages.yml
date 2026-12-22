@@ -59,9 +59,11 @@ jobs:
             cp -R "book-assistant/$lang/build/." "public/docs/assistant/$lang/"
           done
           cp book-assistant/index.html public/docs/assistant/
-          python3 book/check-links.py public/docs
-          python3 book/check-links.py public/docs/assistant/fr --prefix /docs/assistant/fr/
-          python3 book/check-links.py public/docs/assistant/en --prefix /docs/assistant/en/
+          for page in index docs/index docs/assistant/index docs/assistant/fr/index docs/assistant/en/index; do
+            test -s "public/$page.html"
+          done
+          # The whole site at once: the landing page and the three books link to each other.
+          python3 book/check-links.py public --prefix /
           # GitHub Pages serves the custom domain from this file.
           echo withnav.dev > public/CNAME
           touch public/.nojekyll

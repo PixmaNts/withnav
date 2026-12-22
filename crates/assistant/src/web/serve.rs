@@ -172,9 +172,8 @@ pub async fn serve(
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
     // run in the background once the listener is bound, so the web app is served meanwhile; a
     // tool step waits there, within its own time, for its persona's MCP server to be ready.
-    // The same pass runs again once the claims a stopped server left have expired. Only the
-    // runs of demonstration events and owner's notes are driven; a run is claimed by one drain
-    // at a time, whichever starts it.
+    // The same pass runs again once the claims a stopped server left have expired. A run is
+    // claimed by one drain at a time, whichever starts it.
     let startup_drain = tokio::spawn({
         let engine = engine.clone();
         async move {
@@ -215,8 +214,9 @@ pub async fn serve(
     // The runs the webhook source's events started, stored by their admission: driven after each
     // admission commits and at start, never inside the request that sent the event.
     let webhook = tokio::spawn(engine.clone().run_webhook());
-    // The runs of notes and demonstration events, resumed as soon as an ask card is answered and
-    // expiring overdue cards on the same tick: no other worker drives these runs.
+    // The runs of notes, demonstration events and persona calls, and every run that waited,
+    // whatever started it: resumed as soon as its question is answered or the workflow it called
+    // ends. Overdue questions expire on the same tick.
     let events = tokio::spawn(engine.clone().run_event_runs());
     let missions = tokio::spawn(personas.run_missions(engine));
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on

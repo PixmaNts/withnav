@@ -21,7 +21,7 @@ L’intervalle le plus court est d’une minute. Dites ce qu’il faut faire des
 
 ## Une date précise
 
-La date doit être dans moins de 366 jours. La carte doit être approuvée avant l’heure prévue. Si l’assistant est arrêté à ce moment-là, le workflow part une fois à son retour.
+La date doit être dans 366 jours au plus. La carte doit être approuvée avant l’heure prévue. Si l’assistant est arrêté à ce moment-là, le workflow part une fois à son retour.
 
 ## Une tâche terminée
 

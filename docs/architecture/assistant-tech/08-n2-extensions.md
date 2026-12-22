@@ -1,7 +1,6 @@
 # Technical specification 8: N2 extensions
 
-Status: **postponed** by the owner on 2026-12-21. **None of this is built**: `assistant-launcher` only prints
-that it is not implemented. This is the design to start from, written on 2026-12-08. Product specification:
+Status: **postponed** by the owner on 2026-12-21. **None of this is built**. This is the design to start from, written on 2026-12-08. Product specification:
 [assistant-engine.md](../assistant-engine.md) (sections 2.2, 3.1, 7.4, 7.5, 8).
 
 It relies on four other documents, named below by one word: [execution](01-execution-core.md),

@@ -695,6 +695,32 @@ test("host routes slash commands before editor context or permission confirmatio
   delete vscode.window.activeTextEditor;
 });
 
+test("an MCP App opens for the conversation on screen, whatever session the page names", async () => {
+  let receive, inPanel;
+  const posted = [];
+  const called = [];
+  const backend = {
+    currentGeneration: () => 2,
+    currentConversationId: () => "S",
+    subscribe: () => () => {},
+    mcpAppFrame: async () => "http://127.0.0.1:4321/mcp-app/x",
+    callMcpTool: async (...args) => { called.push(args); return {}; },
+  };
+  const createWebviewPanel = vscode.window.createWebviewPanel;
+  vscode.window.createWebviewPanel = () => ({
+    webview: { postMessage: async message => posted.push(message), onDidReceiveMessage(listener) { inPanel = listener; return noopDisposable(); } },
+    reveal() {}, onDidDispose() {},
+  });
+  try {
+    registerChatView({ extensionUri: "extension", globalState: memento() }, backend);
+    provider.resolveWebviewView({ webview: { cspSource: "test", asWebviewUri: value => value, postMessage() {}, onDidReceiveMessage(listener) { receive = listener; return noopDisposable(); } }, onDidDispose() {} });
+    receive({ type: "openMcpApp", tab: "main", generation: 2, app: { sessionId: "other", callId: "c", server: "draw", tool: "show", html: "<p>" } });
+    await new Promise(resolve => setImmediate(resolve));
+    await inPanel({ type: "rpc", id: 1, method: "tools/call", params: { name: "save", arguments: {} } });
+    assert.deepEqual(called, [["S", "draw", "save", {}, undefined]]);
+  } finally { vscode.window.createWebviewPanel = createWebviewPanel; }
+});
+
 test("late-created and recreated views receive current session identity before replay", () => {
   let cancelled = 0;
   const backend = {

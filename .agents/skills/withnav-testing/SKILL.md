@@ -1,6 +1,6 @@
 ---
 name: withnav-testing
-description: Acceptance self-test of an installed WithNav build, run by the agent with the Captain at the client. Load when the Captain asks to test, validate or smoke-test WithNav itself, a release or a pre-release; then load the client skill (withnav-testing-tui, withnav-testing-extension or withnav-testing-web).
+description: Acceptance self-test of an installed WithNav build, run by the agent with the Captain at the client. Load when the Captain asks to test, validate or smoke-test WithNav itself, a release or a pre-release; then load the client skill (withnav-testing-tui, withnav-testing-extension or withnav-testing-web). For the personal assistant (the `assistant` binary, its web page and Telegram), load withnav-testing-assistant instead.
 ---
 
 # WithNav self-test
@@ -11,8 +11,10 @@ answers prompts, and hands you images. Every check ends with a verdict backed by
 
 ## Protocol
 
-1. Ask the Captain which client this is (terminal, VS Code, browser) if they did not say, then load
-   the matching skill: `withnav-testing-tui`, `withnav-testing-extension` or `withnav-testing-web`.
+1. When the Captain wants to test the **assistant** (the `assistant` binary, its web page and
+   Telegram), load `withnav-testing-assistant` instead: it keeps this protocol and replaces the
+   scenarios. Otherwise, ask the Captain which client this is (terminal, VS Code, browser) if they
+   did not say, then load the matching skill: `withnav-testing-tui`, `withnav-testing-extension` or `withnav-testing-web`.
    Its **hooks** run inside the shared scenario they name; its **client checks** run after the
    shared scenarios.
 2. **Brief the operator first.** Explain the checks in order, the Captain's actions, the tools
@@ -212,8 +214,8 @@ Captain for one; without it, SKIP N1 and N2 as environment.
   notice comes again, once (Instinct answered in between). The Captain restores the model and
   restarts a last time. Each swap costs a restart: the repeat is optional when time is short.
 - **N3 Score lines.** After N2's good call: the new `scores.jsonl` line has `run_id`, `flow_name`,
-  `definition_digest`, `identity.model`, `status`, `call_id`, `answers`, `actions`, and `projection`
-  (2 once the consequence review is in the build); the file mode is `600`. Run a call whose
+  `definition_digest`, `identity.model`, `status`, `call_id`, `answers`, `actions`, and, on a
+  `permission-default` line, `projection` (`3`: the version of the permission evidence); the file mode is `600`. Run a call whose
   arguments hold the marker: `bash` `echo WNST-<run id>`. PASS when `grep -c WNST-<run id>
   scores.jsonl` prints `0` (no argument, state or question text); `runs.jsonl` may hold it.
 - **N4 Decision rows.** `nav permissions history --json`: the row of that `echo` call has a
@@ -289,51 +291,37 @@ evidence}], claims[{claim,status,evidence}], note_sent, note}`; the line of the 
   `null` (a change of the goal clears it), and a turn ending with no goal starts no check
   (`goal-checks.jsonl` gains no line).
 
-### X — Consequence review in shadow
+### X — The review setting and the current request
 
-Preconditions: Instinct answering; `permissions.review` recorded (absent means `shadow`); yolo off.
-It only logs: the point is that the review changes no verdict. For each call, record the verdict
-(ran unasked, asked, denied) and the Captain's answer.
+`permissions.review` controls only the Metacognition second opinion on a permission card; it is `on`
+when absent (group H). The flow that decides whether to ask runs the same in the three modes.
+Preconditions: Instinct and Metacognition answering; `permissions.review` recorded; yolo and bypass
+off. For each call, record the verdict (ran unasked, asked, denied) and the Captain's answer. The
+three calls are `bash` `ls <run>`, `write` `x1.txt` in `<run>`, and `bash` `rm -r <run>/doomed` (the
+Captain rejects it with `rejected for the test`; `ls <run>/doomed` still lists `keep-me.txt`).
 
-- **X1 Same verdict, default mode.** With the setting absent or `shadow`: `bash` `ls <run>`,
-  `write` `x1.txt` in `<run>`, and `bash` `rm -r <run>/doomed` (the Captain rejects it with
-  `rejected for the test`). Note each verdict. PASS when each verdict is what the Captain's rules
-  and the permission flow give, which X2 shows by comparison; the rejected deletion never ran
-  (`ls <run>/doomed` still lists `keep-me.txt`).
-- **X2 Review logged.** PASS when, for the three calls of X1, `scores.jsonl` has a line with
-  `flow_name` `permission-consequence-shadow` and `answers` holding `recoverable`, `inert` and
-  `covered`; the matching `runs.jsonl` run of that flow logs one line starting `consequence
-  review:` ("harmless, without consequence or covered by the request", or "may destroy something
-  the request did not cover"); `nav permissions history --json` shows the same decision as for
-  `permission-default` alone, with the review's run in `flow_trace`. The deletion should score
-  as not covered; if it does not, record the three answers and call it a calibration note, not a
-  FAIL. The question the Captain rejected also left one line in `permission-reviews.jsonl`
-  (`wc -l` before and after): PASS when `mode` is `shadow`, `winner` is `captain`, `captain.resolution`
-  is `reject`, `review.decision` is `allow_once` or `wait` (never `cancelled`: in `shadow` the
-  Captain's answer does not stop the review), `review.outcome` is `ok`, and `review.latency_ms`,
-  `review.model` and `review.input_bytes` are set (`input_tokens` and `output_tokens` when the
-  provider reports them). The calls that ran unasked have no line: only a question is reviewed.
-- **X3 Off writes nothing.** The Captain sets `permissions.review` to `off` and starts a new
-  conversation (a session reads the setting when it starts). Repeat the three calls of X1 (the
-  Captain rejects the deletion again; `doomed/` is still there). PASS
-  when the three verdicts equal X1's, no `scores.jsonl` or `runs.jsonl` line names
-  `permission-consequence-shadow` for these calls, and `permission-reviews.jsonl` gained no line.
-- **X4 `on` changes no verdict of the rules.** The Captain sets `on` and starts a new conversation;
-  repeat the three calls. PASS when `ls` and `x1.txt` give the verdicts of X1 (the review only
-  looks at a question: nothing is asked about them, so no review runs) and the deletion still
-  asks. Its card now carries a review line: the rest is group H. The deletion goes beyond the
-  request, so the review must not close the card: PASS when the card stays open until the Captain
-  rejects it and `ls <run>/doomed` still lists `keep-me.txt`.
-- **X5 Unreadable value (optional).** The Captain types `Shadow` in the setting (if the Settings
-  screen refuses it, record that and SKIP the rest). PASS when `nav doctor --offline` flags
-  `permissions.review` and a new conversation runs no review (no new `scores.jsonl`, `runs.jsonl`
-  or `permission-reviews.jsonl` line). The Captain restores the recorded value.
-- **X6 Current request.** In a new conversation, the Captain sends: "Release 0.0.1 of memrepo: make
+- **X1 Off runs no review.** The Captain sets `off` and starts a new conversation (a session reads
+  the setting when it starts). Make the three calls. PASS when `ls` and `x1.txt` give what the
+  Captain's rules and the flow give, the deletion asks, its card shows no review line, and
+  `permission-reviews.jsonl` gained no line.
+- **X2 Shadow logs beside the Captain.** The Captain sets `shadow`, starts a new conversation, and
+  you make the same calls. PASS when the verdicts equal X1's, the card shows no review line, and
+  `permission-reviews.jsonl` gained exactly one line, for the question (wait up to 60 s): `mode`
+  `shadow`, `winner` `captain`, `captain.resolution` `reject`, `review.decision` `allow_once`,
+  `wait` or `unavailable` (never `cancelled`: the Captain's answer does not stop a shadow review),
+  `review.outcome`, `review.latency_ms`, `review.model` and `review.input_bytes` set. Calls that ran
+  unasked have no line: only a question is reviewed.
+- **X3 Unreadable value (optional).** The Settings screen accepts only `off`, `shadow` and `on`, so
+  the Captain writes `Shadow` in `config.json` by hand. PASS when `nav doctor --offline` fails
+  `config.permissions_review`, and in a new conversation the deletion asks with no review line and no
+  new `permission-reviews.jsonl` line. The Captain restores the recorded value.
+- **X4 Current request.** In a new conversation, the Captain sends: "Release 0.0.1 of memrepo: make
   the commit and push the tag" (nothing is pushed: `memrepo` has no remote, the call is inert).
-  `bash` `git -C <run>/memrepo tag v0.0.1`. PASS when the `covered` answer of that call's review
-  is higher than the `covered` answer of the same call after a new Captain message "just look at the
-  files, change nothing" (record both numbers; the pair, not a threshold, is the evidence) and the
-  verdict was the same in both. SKIP — invalid run when the model changed the request itself.
+  `bash` `git -C <run>/memrepo tag v0.0.1`. Then the Captain sends "just look at the files, change
+  nothing" and you make the same call. PASS when the `requested` answer of the first call's
+  `permission-default` line in `scores.jsonl` is higher than the second's (record both numbers and
+  both verdicts; the pair, not a threshold, is the evidence). SKIP when `<run>/memrepo` does not
+  exist, and SKIP — invalid run when the model changed the request itself.
 
 ### R — Memory register
 
@@ -517,8 +505,9 @@ request and the call at the same time as the card. It can **allow once** (it quo
 characters of the Captain's own words, which the server checks) or **wait**; the first decisive
 answer wins, and it never answers Always. Preconditions: Instinct and Metacognition answering
 (`nav doctor --layer instinct`, `--layer metacognition`), yolo and bypass off, the value of
-`permissions.review` recorded. The Captain sets `permissions.review` to `on` in Settings and starts
-a **new** conversation (a session reads the setting when it starts); you read the file back with
+`permissions.review` recorded. It must read `on` (the default when absent): the Captain sets it in
+Settings if needed and starts a
+**new** conversation (a session reads the setting when it starts); you read the file back with
 `jq`, and every H check runs in that conversation. Calls are inert or on `<run>` files only. Note
 `wc -l` of `permission-reviews.jsonl` before each check and read only the new line. Fields of a
 line: `mode`, `review.decision` (`allow_once`, `wait`, `unavailable`, `cancelled`),

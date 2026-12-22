@@ -57,6 +57,8 @@ From now on, add `--url http://100.64.0.10:8711` to every `pair` command in this
 
 Leave the assistant on `127.0.0.1` and follow [Put the assistant behind an HTTPS proxy](behind-a-proxy.md).
 
+With this option, the assistant no longer receives [webhook calls](triggers.md#a-program-on-the-machine).
+
 ## Disconnect a device
 
 1. Open **« Administration »**, then **« Appareils »**.

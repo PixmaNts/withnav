@@ -24,9 +24,10 @@ Keep three things in mind:
 
    ```sh
    systemctl --user stop withnav-assistant
-   mv ~/assistant-home ~/assistant-before
-   ls ~/assistant-before/backups
+   mv -T ~/assistant-home ~/assistant-before && ls ~/assistant-before/backups
    ```
+
+   If `mv` answers that the folder is not empty, an earlier restore is still there. Stop, give `~/assistant-before` another name, then start again.
 
 2. Restore the copy you chose. Replace `NAME` with a name from the list:
 
@@ -40,14 +41,27 @@ Keep three things in mind:
    mv ~/assistant-before/bin ~/assistant-home/bin
    ```
 
-4. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links:
+4. Unplug the MCP servers of the backup while you check the permissions. If `mv` answers that the file does not exist, go on.
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
+   ```
+
+   As soon as the assistant starts, the workflows that were active in the backup run again, with the permissions of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
+
+5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links:
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-5. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back.
+6. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back. Do not change **« Serveurs MCP »** (MCP servers) for now.
+7. Plug the MCP servers back in. If `mv` answers that the file does not exist, the backup had none:
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json && systemctl --user restart withnav-assistant
+   ```
 
 If the password was on, it still works, as it was on the day of the backup.
 
@@ -59,12 +73,12 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
 
 ## Restore on a new machine
 
-1. Download and check the archive, steps 1 and 2 of the [installation](install.md).
+1. Stop the assistant of the old machine, if it still works: both would answer the same Telegram bot. Then download and check the archive, steps 1 and 2 of the [installation](install.md).
 2. Unpack it into a temporary folder and restore. Replace `BACKUP_PATH` with the folder of the backup:
 
    ```sh
    mkdir ~/assistant-restore
-   tar -xzf ~/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
+   tar -xzf ~/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
    ~/assistant-restore/assistant restore BACKUP_PATH --home ~/assistant-home
    ```
 
@@ -75,7 +89,9 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
    install -m 600 KEY_PATH ~/.config/withnav-assistant/vault.key
    ```
 
-No device is connected on the new machine: pair yours after the start.
+5. Before step 7, which starts the assistant, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
+6. Finish the installation, then [pair your browser](devices.md#the-first-browser): the restore disconnected all devices.
+7. Check the permissions, then plug the MCP servers back in, as in steps 6 and 7 above.
 
 ## Update
 

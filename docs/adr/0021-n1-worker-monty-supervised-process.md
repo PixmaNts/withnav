@@ -38,6 +38,9 @@ is a bound on a hostile program by itself.
   `20379539` rather than splitting the crate's MSRV. The launch does not shell out
   to CPython: the fallback in the specification stays unimplemented until its own
   confinement is demonstrated.
+  A throwaway trial of 2026-12-08 ran 15 transform programs of the kinds the product
+  needs, and all 15 passed. Their expected results came from CPython; it did not test
+  programs written by the owner, nor the output limit.
 - **One task per process.** The binary reads one JSON task on stdin, writes one
   JSON reply on stdout, exits. No state, no module cache, no pool, no reuse. The
   protocol is `{"source", "program", "limits"}` in and

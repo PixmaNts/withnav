@@ -232,6 +232,10 @@ async function stillConnected(page) {
   await kept.goto(url)
   await shell(kept).waitFor()
   check("the browser connected before the flag is still connected", (await kept.locator("[data-section=no-authentication]").count()) === 0)
+  const other = await stranger(page)
+  await other.goto(url)
+  await heading(other, "Se connecter").waitFor()
+  check("a new browser is asked to sign in again", (await shell(other).count()) === 0)
 }
 
 async function main() {

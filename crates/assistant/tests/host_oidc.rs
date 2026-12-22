@@ -1373,6 +1373,18 @@ async fn a_secret_serves_only_the_client_it_was_given_for() {
     stored_client(&home, CLIENT);
     assert_eq!(home.ways().await, link_and_oidc());
 
+    // The same client identifier at another provider.
+    let elsewhere = Provider::start().await;
+    let other = Home::new();
+    let owner = other.pair().await;
+    other.save(&owner, settings(&elsewhere)).await;
+    let own = secrets::get(&home.dirs().config_dir, VAULT_NAME).unwrap();
+    let foreign = secrets::get(&other.dirs().config_dir, VAULT_NAME).unwrap();
+    secrets::set(&home.dirs().config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
+    assert_eq!(home.ways().await, link_only());
+    secrets::set(&home.dirs().config_dir, VAULT_NAME, &own.unwrap()).unwrap();
+    assert_eq!(home.ways().await, link_and_oidc());
+
     // The secret of another client, stored while a sign-in is under way.
     let other = Home::new();
     let elsewhere = other.pair().await;

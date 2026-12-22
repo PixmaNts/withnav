@@ -229,6 +229,9 @@ async function identityProvider(page) {
   await theirs.getByText("Cette identité n’est pas celle liée à Bosco.").waitFor()
   check("another identity of the provider is refused with its message", (await shell(theirs).count()) === 0)
   check("a refusal leaves no code or state in the address bar", addressIsClean(theirs), theirs.url())
+  await theirs.reload()
+  await heading(theirs, "Se connecter").waitFor()
+  check("the refused browser is not signed in", (await shell(theirs).count()) === 0)
 }
 
 const NO_ANSWER = "Le fournisseur ne répond pas."

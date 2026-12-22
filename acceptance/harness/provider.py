@@ -2,7 +2,7 @@
 
 It knows one confidential client and the callback addresses registered for it, and refuses what a
 real provider refuses: another client or secret, another callback address, a code used twice, a
-missing or wrong PKCE verifier. Its authorization page has one button per identity.
+missing, short or wrong PKCE verifier, a parameter given twice. Its authorization page has one button per identity.
 
 Its address says `localhost` while the assistant's says `127.0.0.1`, so that the browser comes back
 from another site, as it does from a real provider.
@@ -13,6 +13,7 @@ import hashlib
 import html
 import http.server
 import json
+import re
 import secrets
 import subprocess
 import threading
@@ -65,9 +66,14 @@ class Provider:
             def serve(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 path, _, query = self.path.partition("?")
-                sent = dict(urllib.parse.parse_qsl(body or query))
+                pairs = urllib.parse.parse_qsl(body or query)
+                sent = dict(pairs)
                 provider.requests.append(f"{self.command} {path}")
                 try:
+                    if len(sent) != len(pairs):
+                        raise ValueError("a parameter is given twice")
+                    if (self.command == "POST") != (path == "/token"):
+                        raise ValueError(f"unexpected {self.command}")
                     status, headers, answer = provider.answer(path, self.headers, sent)
                 except Exception as error:  # noqa: BLE001 - reported by the journey
                     provider.errors.append(f"provider, {path}: {type(error).__name__}: {error}")
@@ -131,7 +137,7 @@ class Provider:
         expected = {"client_id": CLIENT, "response_type": "code", "code_challenge_method": "S256"}
         wrong = [name for name, value in expected.items() if asked.get(name) != value]
         wrong += [name for name in ("state", "nonce", "code_challenge") if not asked.get(name)]
-        if "openid" not in asked.get("scope", "").split():
+        if asked.get("scope") != "openid":
             wrong.append("scope")
         if asked.get("redirect_uri") not in self.callbacks:
             wrong.append(f"redirect_uri {asked.get('redirect_uri')}")
@@ -161,6 +167,10 @@ class Provider:
         basic = "Basic " + base64.b64encode(f"{CLIENT}:{SECRET}".encode()).decode()
         if headers.get("Authorization") != basic:
             raise ValueError("token asked without the client's identifier and secret")
+        if headers.get("Content-Type") != "application/x-www-form-urlencoded":
+            raise ValueError(f"token asked with {headers.get('Content-Type')}")
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", sent.get("code_verifier", "")):
+            raise ValueError("a PKCE verifier has 43 to 128 letters, digits and -._~")
         if sent.get("grant_type") != "authorization_code":
             raise ValueError(f"grant_type {sent.get('grant_type')}")
         grant = self._codes.pop(sent["code"])

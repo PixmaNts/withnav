@@ -224,7 +224,8 @@ Each call is decided by your rules for that tool, in the conversation the app wa
 `deny` rule stops it, an `allow` rule, bypass or yolo lets it run. Otherwise you are asked, next to
 the app and never inside it: **Once**, for this tool while the app stays open (nothing is saved), or
 **Reject**. The permission flow is not consulted: you made no request it could compare the call with.
-Closing or reloading the app rejects what waits. `nav permissions history` marks these decisions
+**Reject** also refuses the calls of that tool already waiting. Closing or reloading the app rejects
+everything that waits. `nav permissions history` marks these decisions
 `from an MCP App`.
 
 ## Validated skills and flows

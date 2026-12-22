@@ -223,14 +223,16 @@
           machine.succeed("systemctl stop bosco")
           version = machine.succeed(f"{engine} 'PRAGMA user_version'").strip()
           machine.succeed(f"{engine} 'PRAGMA user_version = 9999'")
-          kept = machine.succeed(f"sha256sum {HOME}/data/engine.db")
+          # The rows, not the file: SQLite counts there each time it is opened to write.
+          kept = machine.succeed(f"{engine} .dump | sha256sum")
           machine.execute("systemctl start bosco")
           machine.wait_until_succeeds(
               "journalctl -u bosco | grep 'database version 9999 is newer than supported'", timeout=30
           )
           machine.fail(f"curl -sf {URL}/api/v1/health")
           machine.succeed("systemctl stop bosco")
-          t.assertEqual(machine.succeed(f"sha256sum {HOME}/data/engine.db"), kept)
+          t.assertEqual(machine.succeed(f"{engine} .dump | sha256sum"), kept)
+          t.assertEqual(machine.succeed(f"{engine} 'PRAGMA user_version'").strip(), "9999")
           machine.succeed(f"{engine} 'PRAGMA user_version = {version}'")
 
       with subtest("a backup is restored as the guide says; its browsers must sign in again"):

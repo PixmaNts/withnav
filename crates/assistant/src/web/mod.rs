@@ -18,6 +18,8 @@ mod admin;
 mod auto_tasks;
 mod backups;
 mod browser;
+mod conversation_attachments;
+mod conversation_search;
 mod conversations;
 mod events;
 mod handlers;
@@ -40,7 +42,8 @@ mod timers;
 mod update;
 mod webhook;
 
-pub use conversations::Conversations;
+use conversation_attachments::ConfirmedFolders;
+pub use conversations::{ConversationLimits, Conversations};
 pub use serve::serve;
 
 use std::net::{IpAddr, SocketAddr};
@@ -49,14 +52,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use assistant_engine::Engine;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Router, middleware::from_fn_with_state};
+use withnav_harness::session::attachments::MAX_IMAGE_BYTES;
 
 use crate::auth;
+use crate::persona_files::MAX_FILE_BYTES;
 
 /// The credential a route accepts and the checks it adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +91,11 @@ const fn route(method: &'static str, path: &'static str, class: Class) -> Route 
 const CONVERSATIONS: &str = "/api/v1/personas/{persona}/conversations";
 const CONVERSATION: &str = "/api/v1/personas/{persona}/conversations/{id}";
 const MESSAGES: &str = "/api/v1/personas/{persona}/conversations/{id}/messages";
+const ATTACHMENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments";
+const ATTACHMENT: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}";
+const FILES: &str = "/api/v1/personas/{persona}/conversations/{id}/files";
+const PERSONA_FILES: &str = "/api/v1/personas/{persona}/files";
+const SEARCH: &str = "/api/v1/conversations/search";
 const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
 const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
 const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
@@ -251,11 +261,17 @@ pub const ROUTES: &[Route] = &[
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
+    route("GET", PERSONA_FILES, Class::Owner),
+    route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
     route("POST", CONVERSATIONS, Class::Owner),
     route("GET", CONVERSATION, Class::Read),
     route("DELETE", CONVERSATION, Class::Owner),
     route("POST", MESSAGES, Class::Owner),
+    route("POST", ATTACHMENTS, Class::Owner),
+    route("GET", ATTACHMENT, Class::Owner),
+    route("POST", FILES, Class::Owner),
+    route("DELETE", FILES, Class::Owner),
     route("POST", STOP, Class::Owner),
     route("POST", MODEL, Class::Owner),
     route("POST", PERMISSION, Class::Owner),
@@ -540,6 +556,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", CONVERSATION) => get(conversations::get),
         ("DELETE", CONVERSATION) => delete(conversations::delete),
         ("POST", MESSAGES) => post(conversations::send),
+        // Their own limits: every other route keeps axum's 2 MiB.
+        ("POST", ATTACHMENTS) => post(conversation_attachments::upload_image)
+            .layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
+        ("GET", ATTACHMENT) => get(conversation_attachments::read_image),
+        ("POST", FILES) => {
+            post(conversation_attachments::attach_file).layer(DefaultBodyLimit::max(MAX_FILE_BYTES))
+        }
+        ("DELETE", FILES) => delete(conversation_attachments::remove_file),
+        ("GET", PERSONA_FILES) => get(conversation_attachments::used),
+        ("GET", SEARCH) => get(conversation_search::search),
         ("POST", STOP) => post(conversations::stop),
         ("POST", MODEL) => post(conversations::select_model),
         ("POST", PERMISSION) => post(conversations::answer_permission),

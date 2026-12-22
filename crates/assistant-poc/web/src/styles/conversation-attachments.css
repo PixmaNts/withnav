@@ -1,0 +1,105 @@
+/* Images and files in the Conversation tab's shadow root, on top of nav's stylesheet and conversation.css: the
+   previews of what a message will carry, its notice, the image shown full size and the message a search opened. */
+.composer-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.chip.model {
+  max-width: 100%;
+}
+.pending-images {
+  max-height: 116px;
+  overflow: auto;
+}
+.pending-images .chip {
+  max-width: 100%;
+  min-height: 32px;
+}
+.pending-images img {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip-x {
+  min-width: 28px;
+  min-height: 28px;
+}
+/* A computer has no camera to point at a document: the control is for phones and tablets. */
+.chip-camera {
+  display: none;
+}
+/* The notices and the attachments scroll on their own rather than push the message and Send out of a phone's view. */
+.attach-notices {
+  display: grid;
+  gap: 8px;
+  max-height: min(38vh, 190px);
+  margin-bottom: 8px;
+  overflow: auto;
+}
+.attach-note {
+  color: var(--mu);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.attach-note p {
+  margin: 0 0 2px;
+}
+.attach-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--or) 55%, var(--bd));
+  border-radius: 10px;
+  background: var(--sf);
+}
+.attach-notice p {
+  flex: 1 1 220px;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attach-notice a {
+  color: var(--bl);
+}
+.image-dialog {
+  place-self: center;
+  width: min(960px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--pn);
+  overflow-wrap: anywhere;
+}
+.image-dialog .btn {
+  float: right;
+  min-height: 32px;
+  margin: 0 0 8px 12px;
+}
+[data-found] {
+  outline: 2px solid var(--ac);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+@media (pointer: coarse) {
+  .chip-camera {
+    display: inline-flex;
+  }
+  .composer-row > button,
+  .attach-notice .btn,
+  .image-dialog .btn,
+  .chip-x {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}

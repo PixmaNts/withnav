@@ -1,11 +1,19 @@
-# The `nav` binary and the VS Code extension, built from this checkout.
+# The `nav` binary, the VS Code extension and Bosco, built from this checkout.
 { pkgs, src }:
 let
-  inherit (pkgs) lib rustPlatform buildNpmPackage importNpmLock;
+  inherit (pkgs)
+    lib
+    rustPlatform
+    buildNpmPackage
+    importNpmLock
+    ;
   manifest = lib.importTOML "${src}/Cargo.toml";
   # The root package inherits its version (`version.workspace = true`).
   version = manifest.workspace.package.version;
   rustVersion = manifest.package.rust-version;
+  # What Cargo names Bosco's program. The worker's name and the variables the program reads
+  # (`<NAME>_TOKEN`) follow from it.
+  boscoProgram = "assistant";
 in
 assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   "WithNav needs Rust ${rustVersion} or later and this nixpkgs has ${pkgs.rustc.version}: do not make its nixpkgs input follow an older one.";
@@ -21,6 +29,48 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
     meta = {
       description = "Pair-programming agent with a navigator for VS Code";
       mainProgram = "nav";
+      platforms = lib.platforms.linux;
+    };
+  };
+
+  # The personal assistant and the worker it looks for beside its own file. Its page is embedded from
+  # the committed bundle. Without a release version in its environment the program knows it is not a
+  # release, and never offers to replace itself: the system's configuration does that.
+  bosco = rustPlatform.buildRustPackage {
+    pname = "bosco";
+    inherit version;
+    # Only what Cargo reads, so that a change of the module or of a document compiles nothing again.
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../build.rs
+        ../build_version.rs
+        ../crates
+        ../src
+        ../tools
+      ];
+    };
+    cargoLock.lockFile = ../Cargo.lock;
+    cargoBuildFlags = [
+      "--package=assistant"
+      "--package=assistant-n1-worker"
+    ];
+    # Several tests need the network or a systemd session, which the Nix sandbox has not.
+    doCheck = false;
+    postInstall = lib.optionalString (boscoProgram != "bosco") ''
+      mv $out/bin/${boscoProgram} $out/bin/bosco
+    '';
+    passthru.environmentPrefix = lib.toUpper boscoProgram;
+    meta = {
+      description = "Self-hosted personal assistant: personas, tasks, workflows and a web page";
+      homepage = "https://withnav.dev";
+      license = with lib.licenses; [
+        mit
+        asl20
+      ];
+      mainProgram = "bosco";
       platforms = lib.platforms.linux;
     };
   };

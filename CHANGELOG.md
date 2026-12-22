@@ -45,6 +45,9 @@ requests land in `develop`.
   only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
   and the password are kept for the day you turn it back on. An older release refuses a file that holds
   the key: remove it before going back.
+- Bosco on NixOS: the flake has a package `bosco` and a module, `services.bosco`, with the public address,
+  the trusted proxies, the vault's key, the backups and the folders open to personas. `sudo bosco pair`
+  gives the first link. A backup is written before a new version starts. The guide has a page.
 
 ### Changed
 
@@ -65,6 +68,8 @@ requests land in `develop`.
 - Assistant: Nginx with its default configuration held a conversation back until its end; the
   stream now tells it to pass each event on.
 - Assistant: the log of a service or in a file no longer holds colour codes.
+- Assistant: a systemd credential given to a system service that runs as its own user was refused, because
+  systemd leaves the file to root and opens it with an access rule.
 
 ### Removed
 

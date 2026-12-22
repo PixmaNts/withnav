@@ -33,6 +33,7 @@ Puis demandez-lui son état :
 | Ce que vous voyez | Cause et solution |
 |---|---|
 | « Appairer ce navigateur » | La connexion a expiré ou a été retirée. [Demandez un lien](devices.md#le-premier-navigateur). |
+| « E-mail ou mot de passe incorrect. » | Réessayez, ou [remplacez le mot de passe](sign-in.md#mot-de-passe-oublié). |
 | « Lecture échouée », ou un encadré rouge avec « Réessayer » | L’assistant ne répond pas. Regardez s’il tourne. |
 | L’écran du premier lancement revient | Le modèle par défaut n’est plus utilisable. Vérifiez « Fournisseurs », puis « Rôles ». |
 | « Coffre verrouillé : clé absente. » | Remettez `~/.config/withnav-assistant/vault.key`, ou créez le coffre. |

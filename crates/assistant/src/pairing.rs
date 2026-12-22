@@ -1,9 +1,14 @@
-//! Durable, single-use browser pairing and revocable browser sessions.
+//! Durable, single-use browser pairing, revocable browser sessions, and the optional account a
+//! browser may sign in with ([`account`]).
 
 use std::{path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
+
+mod account;
+
+pub use account::{Access, Account, AccountSet};
 
 /// Lifetime of a pairing code in milliseconds.
 pub const CODE_TTL: i64 = 5 * 60 * 1000;
@@ -12,6 +17,35 @@ pub const SESSION_TTL: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How old a browser's recorded last use may be before a request writes it again: the page asks
 /// for several things a second, and each must not become a write.
 const LAST_USE_STEP: i64 = 5 * 60 * 1000;
+
+/// How a browser session was opened. A new way to sign in adds its variant here and opens its
+/// session through [`open_session`], which lists, limits and revokes it like the others.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Opening {
+    /// A link the command line printed.
+    TerminalLink,
+    /// A link made by a browser already connected.
+    BrowserLink,
+    Password,
+}
+
+impl Opening {
+    const ALL: [Self; 3] = [Self::TerminalLink, Self::BrowserLink, Self::Password];
+
+    /// The word stored in `browser.db` and given by the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TerminalLink => "terminal_link",
+            Self::BrowserLink => "browser_link",
+            Self::Password => "password",
+        }
+    }
+
+    /// `None` for a word of a later release.
+    fn read(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|way| way.as_str() == word)
+    }
+}
 
 /// One paired browser, without its secret or the stored hash of it.
 #[derive(Clone, Debug)]
@@ -24,6 +58,8 @@ pub struct Device {
     pub last_used_at: Option<i64>,
     pub expires_at: i64,
     pub current: bool,
+    /// `None` for a session opened by a release that did not keep it.
+    pub opened_with: Option<Opening>,
 }
 
 /// A pairing code just minted from the page.
@@ -79,7 +115,9 @@ impl PairingStore {
             "CREATE TABLE IF NOT EXISTS pairing_codes (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS browser_devices (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, name TEXT, last_used_at INTEGER);
-             CREATE TABLE IF NOT EXISTS pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT);",
+             CREATE TABLE IF NOT EXISTS pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT);
+             CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS password_account (id INTEGER PRIMARY KEY CHECK (id = 1), email TEXT NOT NULL, hash TEXT NOT NULL);",
         )?;
         Ok(Self(db))
     }
@@ -151,26 +189,28 @@ impl PairingStore {
     ) -> anyhow::Result<Option<(String, i64)>> {
         let tx = self.write()?;
         prune(&tx, now)?;
-        if tx.execute("DELETE FROM pairing_codes WHERE hash = ?1", [hash(code)])? == 0 {
+        // A code no browser is named for was printed by the command line.
+        let by_browser: Option<bool> = tx
+            .query_row(
+                "SELECT l.minted_by IS NOT NULL
+                 FROM pairing_codes c LEFT JOIN pairing_links l ON l.hash = c.hash WHERE c.hash = ?1",
+                [hash(code)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(by_browser) = by_browser else {
             tx.commit()?;
             return Ok(None);
-        }
-        let session = secret()?;
-        let expires_at = now.saturating_add(SESSION_TTL);
-        tx.execute(
-            "INSERT INTO browser_sessions VALUES (?1, ?2, ?3)",
-            params![hash(&session), now, expires_at],
-        )?;
-        tx.execute(
-            "INSERT INTO browser_devices (hash, id, name, last_used_at) VALUES (?1, ?2, ?3, ?4)",
-            params![hash(&session), secret()?, name, now],
-        )?;
-        tx.execute_batch("DELETE FROM browser_sessions WHERE rowid IN (
-            SELECT rowid FROM browser_sessions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 64
-        );")?;
-        drop_leftovers(&tx)?;
+        };
+        tx.execute("DELETE FROM pairing_codes WHERE hash = ?1", [hash(code)])?;
+        let opening = if by_browser {
+            Opening::BrowserLink
+        } else {
+            Opening::TerminalLink
+        };
+        let opened = open_session(&tx, name, opening, now)?;
         tx.commit()?;
-        Ok(Some((session, expires_at)))
+        Ok(Some(opened))
     }
 
     /// The paired browsers, the one holding `session` first, then the most recently paired, and
@@ -185,8 +225,9 @@ impl PairingStore {
         name_missing(&tx)?;
         let devices = tx
             .prepare(
-                "SELECT d.id, d.name, s.created_at, d.last_used_at, s.expires_at, s.hash = ?1
+                "SELECT d.id, d.name, s.created_at, d.last_used_at, s.expires_at, s.hash = ?1, o.way
                  FROM browser_sessions s JOIN browser_devices d ON d.hash = s.hash
+                 LEFT JOIN browser_openings o ON o.hash = s.hash
                  ORDER BY s.hash = ?1 DESC, s.created_at DESC, s.rowid DESC",
             )?
             .query_map([&session], |row| {
@@ -197,6 +238,9 @@ impl PairingStore {
                     last_used_at: row.get(3)?,
                     expires_at: row.get(4)?,
                     current: row.get(5)?,
+                    opened_with: row
+                        .get::<_, Option<String>>(6)?
+                        .and_then(|way| Opening::read(&way)),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -260,12 +304,9 @@ impl PairingStore {
         if !live(&tx, &session, now)? {
             return Ok(None);
         }
-        prune(&tx, now)?;
-        let sessions = tx.execute("DELETE FROM browser_sessions WHERE hash <> ?1", [&session])?;
-        let codes = tx.execute("DELETE FROM pairing_codes", [])?;
-        drop_leftovers(&tx)?;
+        let removed = remove_others(&tx, &session, now)?;
         tx.commit()?;
-        Ok(Some((sessions, codes)))
+        Ok(Some(removed))
     }
 
     /// Record that the browser holding `secret` is in use, unless that was done in the last five
@@ -340,6 +381,54 @@ impl PairingStore {
     }
 }
 
+/// Create the session of a browser that proved it may enter, listed under `name`, and drop those
+/// beyond 64; returns its secret and expiry.
+fn open_session(
+    tx: &Transaction<'_>,
+    name: Option<&str>,
+    opening: Opening,
+    now: i64,
+) -> anyhow::Result<(String, i64)> {
+    let session = secret()?;
+    let expires_at = now.saturating_add(SESSION_TTL);
+    tx.execute(
+        "INSERT INTO browser_sessions VALUES (?1, ?2, ?3)",
+        params![hash(&session), now, expires_at],
+    )?;
+    tx.execute(
+        "INSERT INTO browser_devices (hash, id, name, last_used_at) VALUES (?1, ?2, ?3, ?4)",
+        params![hash(&session), secret()?, name, now],
+    )?;
+    tx.execute(
+        "INSERT INTO browser_openings (hash, way) VALUES (?1, ?2)",
+        params![hash(&session), opening.as_str()],
+    )?;
+    tx.execute_batch(
+        "DELETE FROM browser_sessions WHERE rowid IN (
+            SELECT rowid FROM browser_sessions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 64
+        );",
+    )?;
+    drop_leftovers(tx)?;
+    Ok((session, expires_at))
+}
+
+/// Remove every session but the one stored as `session_hash`, and every pending code; returns the
+/// (sessions, codes) removed.
+fn remove_others(
+    tx: &Transaction<'_>,
+    session_hash: &str,
+    now: i64,
+) -> rusqlite::Result<(usize, usize)> {
+    prune(tx, now)?;
+    let sessions = tx.execute(
+        "DELETE FROM browser_sessions WHERE hash <> ?1",
+        [session_hash],
+    )?;
+    let codes = tx.execute("DELETE FROM pairing_codes", [])?;
+    drop_leftovers(tx)?;
+    Ok((sessions, codes))
+}
+
 fn prune(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM pairing_codes WHERE expires_at <= ?1", [now])?;
     tx.execute("DELETE FROM browser_sessions WHERE expires_at <= ?1", [now])?;
@@ -364,6 +453,7 @@ fn drop_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              SELECT hash FROM pairing_links
              WHERE minted_by IS NOT NULL AND minted_by NOT IN (SELECT hash FROM browser_sessions));
          DELETE FROM browser_devices WHERE hash NOT IN (SELECT hash FROM browser_sessions);
+         DELETE FROM browser_openings WHERE hash NOT IN (SELECT hash FROM browser_sessions);
          DELETE FROM pairing_links WHERE hash NOT IN (SELECT hash FROM pairing_codes);",
     )
 }

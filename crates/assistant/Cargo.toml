@@ -53,6 +53,8 @@ subtle = { version = "2.6", default-features = false }
 # Authenticated encryption for the secrets vault; ring is already in Cargo.lock (rustls).
 ring = "0.17.14"
 zeroize = "1.9.1"
+# Password hashing (Argon2id); `zeroize` clears its working memory after each hash.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 # Minisign verification of release archives: Ed25519 signatures, BLAKE2b-512 prehash, base64.
 ed25519-dalek = "2.2.0"
 blake2 = "0.10.6"

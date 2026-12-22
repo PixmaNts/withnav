@@ -27,7 +27,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
-| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name and the last use of each browser. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password. |
 | `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
@@ -63,7 +63,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
-  Appareils does the same for the others. It needs a home `serve` already created.
+  Appareils does the same for the others. It needs a home `serve` already created. A browser opened
+  by this link may replace a forgotten password without the current one; `--revoke-all` keeps the
+  password.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -193,6 +195,15 @@ whoever opens it first. The screen lists the paired browsers (name, paired on, l
 disconnects one, or all the others with every pending link; a disconnected browser is refused at its
 next request and its open conversation streams close. The link uses the address the page is open at,
 so it reaches a phone only if that address does.
+
+Administration › Connexion turns on an optional second way in, off by default: one e-mail and one
+password (12 characters at least). The link keeps working. Changing the password asks for the current
+one, except in a browser opened by a link of `assistant pair`, disconnects the other browsers and
+cancels the pending links; turning it off erases it and disconnects nobody. Failed tries slow down the
+next ones of the same address, up to four seconds, and nothing locks the account. The password can be
+neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, link-local, unique-local)
+or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. See
+[ADR 0042](../../docs/adr/0042-optional-password-login.md).
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass

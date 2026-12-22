@@ -6,6 +6,14 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Assistant, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
+  new browser without asking for a link. **Off by default**, and links work as before. Changing the
+  password disconnects the other browsers; a forgotten one is replaced after opening a link printed
+  by `assistant pair`. It is refused over plain HTTP at a public address. Appareils says which
+  browsers signed in with it, and health says only whether it is on (`password_sign_in`).
+
 ## [0.11.0] - 2026-12-22
 
 ### Changed

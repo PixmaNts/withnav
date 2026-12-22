@@ -1159,7 +1159,7 @@ export async function deleteBackup(name: string): Promise<void> {
 }
 
 /** One paired browser; `name` is `null` when the service does not know it. */
-export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean }
+export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean; opened_with?: string | null }
 export type AdminDevices = { devices: AdminDevice[]; pending_links: { id: string; expires_in_seconds: number }[] }
 /** The one answer that holds a pairing link's code. */
 export type PairingLink = { id: string; code: string; expires_in_seconds: number }
@@ -1193,4 +1193,27 @@ export async function disconnectDevice(id: string): Promise<void> {
 export async function disconnectOtherDevices(): Promise<number> {
   const o = objectValue(await callAdmin("POST", `${DEVICES}/disconnect-others`))
   return typeof o?.disconnected === "number" ? o.disconnected : 0
+}
+
+/** The password as the owner's page may know it: never the e-mail. */
+export type AdminPassword = { on: boolean; allowed_here: boolean; current_password_needed: boolean }
+export type AdminSignIn = { password: AdminPassword }
+
+const SIGN_IN = "/api/v1/admin/sign-in"
+
+export async function getSignIn(): Promise<AdminSignIn> {
+  const o = objectValue(await callAdmin("GET", SIGN_IN))
+  const password = objectValue(o?.password)
+  if (password && [password.on, password.allowed_here, password.current_password_needed].every((v) => typeof v === "boolean")) return o as unknown as AdminSignIn
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Turns the password on or changes it; returns how many other browsers were disconnected. */
+export async function setSignInPassword(account: { email?: string; password: string; current_password?: string }): Promise<number> {
+  const o = objectValue(await callAdmin("PUT", `${SIGN_IN}/password`, account))
+  return typeof o?.disconnected === "number" ? o.disconnected : 0
+}
+
+export async function turnPasswordOff(current_password?: string): Promise<void> {
+  await callAdmin("POST", `${SIGN_IN}/password/off`, { current_password })
 }

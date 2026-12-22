@@ -13,7 +13,8 @@
 //!   origin ([`events`]).
 //!
 //! Pairing codes are minted by the local `assistant pair` command and, for a browser already
-//! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one.
+//! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
+//! sign in with the owner's e-mail and password once the owner turned that on ([`sign_in`]).
 
 mod admin;
 mod auto_tasks;
@@ -40,6 +41,7 @@ mod rights;
 mod rollback;
 mod serve;
 mod settings;
+mod sign_in;
 mod simulation;
 mod telegram;
 mod timers;
@@ -139,6 +141,11 @@ const ADMIN_DEVICE: &str = "/api/v1/admin/devices/{id}";
 const ADMIN_DEVICE_LINKS: &str = "/api/v1/admin/devices/links";
 const ADMIN_DEVICE_LINK: &str = "/api/v1/admin/devices/links/{id}";
 const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
+const SIGN_IN: &str = "/api/v1/sign-in";
+const SIGN_IN_PASSWORD: &str = "/api/v1/sign-in/password";
+const ADMIN_SIGN_IN: &str = "/api/v1/admin/sign-in";
+const ADMIN_PASSWORD: &str = "/api/v1/admin/sign-in/password";
+const ADMIN_PASSWORD_OFF: &str = "/api/v1/admin/sign-in/password/off";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
@@ -175,6 +182,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/health", Class::Public),
     route("GET", "/api/v1/health/detail", Class::Read),
     route("POST", "/api/v1/pair/exchange", Class::Public),
+    route("GET", SIGN_IN, Class::Public),
+    route("POST", SIGN_IN_PASSWORD, Class::Public),
     route("GET", "/api/v1/session", Class::Read),
     route("POST", "/api/v1/logout", Class::Owner),
     route("GET", "/api/v1/tasks", Class::Read),
@@ -229,6 +238,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_DEVICE_LINKS, Class::Owner),
     route("DELETE", ADMIN_DEVICE_LINK, Class::Owner),
     route("POST", ADMIN_DEVICES_OTHERS, Class::Owner),
+    route("GET", ADMIN_SIGN_IN, Class::Owner),
+    route("PUT", ADMIN_PASSWORD, Class::Owner),
+    route("POST", ADMIN_PASSWORD_OFF, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
     route("GET", ADMIN_TIMEZONE, Class::Owner),
@@ -365,6 +377,8 @@ pub struct HostState {
     origins: Arc<[String]>,
     secure_cookies: bool,
     public_limit: Arc<limit::RateLimit>,
+    /// What every check of the owner's password goes through.
+    passwords: Arc<sign_in::PasswordGate>,
     /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
     conversations: Option<Conversations>,
@@ -417,6 +431,7 @@ impl HostState {
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            passwords: Default::default(),
             conversations: None,
             owner_turns: Default::default(),
             auto_turns: Default::default(),
@@ -503,6 +518,10 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/health") => get(handlers::health),
         ("GET", "/api/v1/health/detail") => get(handlers::health_detail),
         ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
+        ("GET", SIGN_IN) => get(sign_in::ways),
+        ("POST", SIGN_IN_PASSWORD) => {
+            post(sign_in::with_password).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
         ("GET", "/api/v1/session") => get(handlers::session),
         ("POST", "/api/v1/logout") => post(handlers::logout),
         ("GET", "/api/v1/tasks") => get(handlers::tasks),
@@ -562,6 +581,13 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_DEVICE_LINKS) => post(devices::mint),
         ("DELETE", ADMIN_DEVICE_LINK) => delete(devices::cancel),
         ("POST", ADMIN_DEVICES_OTHERS) => post(devices::disconnect_others),
+        ("GET", ADMIN_SIGN_IN) => get(sign_in::state),
+        ("PUT", ADMIN_PASSWORD) => {
+            put(sign_in::set_password).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
+        ("POST", ADMIN_PASSWORD_OFF) => {
+            post(sign_in::password_off).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
         ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),

@@ -285,6 +285,8 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** For a try refused for now, the seconds the server asks to wait. */
+  retryAfter?: number
   /** For a refused invoice, each field out of bounds. */
   fields: InvoiceProblem[] = []
   /** For a refused administration write at a moved revision: the fresh state to show instead. */
@@ -352,6 +354,30 @@ export async function exchange(code: string): Promise<void> {
     })
   } catch { throw new EngineError(null, null) }
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
+}
+
+/** The ways a browser can sign in now, by name; one this page does not know is the caller's to ignore. */
+export async function signInWays(): Promise<string[]> {
+  const body = await getOne("/api/v1/sign-in")
+  if (!body || !Array.isArray(body.ways)) throw new EngineError(200, "réponse illisible")
+  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [way.kind] : []))
+}
+
+/** Trade the owner's e-mail and password for the session cookie. */
+export async function signInWithPassword(email: string, password: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/sign-in/password", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ email, password }),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.status === 204) return
+  const error = new EngineError(response.status, await problemCode(response))
+  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
+  throw error
 }
 
 export async function logout(): Promise<void> {

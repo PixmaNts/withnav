@@ -50,6 +50,14 @@ describe("devices", () => {
     expect(document.querySelector("[data-device=a1] button")).toBeNull()
   })
 
+  it("says which browsers signed in with the password", async () => {
+    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_with: "terminal_link" }, { ...PHONE, opened_with: "password" }, OLD] }))
+    await open()
+    expect(document.querySelector("[data-device=a1]")!.textContent).toMatch(/Appairé le/)
+    expect(document.querySelector("[data-device=b2]")!.textContent).toMatch(/Connecté avec le mot de passe le .*2026/)
+    expect(document.querySelector("[data-device=c3]")!.textContent).toMatch(/Appairé le/)
+  })
+
   it("shows a name as text, never as markup", async () => {
     serve(() => ({ ...LISTED, devices: [HERE, { ...PHONE, name: "<img src=x>" }] }))
     await open()

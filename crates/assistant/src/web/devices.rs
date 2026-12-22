@@ -82,7 +82,7 @@ fn seconds_left(expires_at: i64, now: i64) -> i64 {
 
 /// Runs `operation` with the caller's session secret. `None` from it is a session revoked since
 /// the credential check: `401`, as for any other request of that browser.
-async fn as_owner<T: Send + 'static>(
+pub(super) async fn as_owner<T: Send + 'static>(
     state: &HostState,
     headers: &HeaderMap,
     operation: impl FnOnce(&mut PairingStore, &str, i64) -> anyhow::Result<Option<T>> + Send + 'static,
@@ -115,6 +115,7 @@ pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> 
                     last_used_at: device.last_used_at.map(rfc3339),
                     expires_at: rfc3339(device.expires_at),
                     current: device.current,
+                    opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
                 })
                 .collect(),
             pending_links: listing

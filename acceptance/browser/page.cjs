@@ -1,5 +1,6 @@
 // Drives Bosco's page in a real Chromium. Reads one JSON argument, prints one JSON line per
 // check (`{name, ok, detail}`), then `{done: true}`: a run cut off before that line is a failure.
+const { writeFileSync } = require("node:fs")
 const { chromium } = require("playwright-core")
 
 const input = JSON.parse(process.argv[2])
@@ -238,6 +239,78 @@ async function stillConnected(page) {
   check("a new browser is asked to sign in again", (await shell(other).count()) === 0)
 }
 
+/** The website's pictures (`site/screenshots/take.py`): WebP files of parts of a screen, in both themes. */
+async function pictures(page) {
+  const { out, names, conversation } = input
+  await page.goto(link)
+  await shell(page).waitFor()
+  const storageState = await page.context().storageState()
+  const encoder = await page.context().newPage()
+  for (const theme of ["light", "dark"]) {
+    // Tall, so that nothing scrolls inside the page; two device pixels per CSS pixel.
+    const open = async (hash, width) => {
+      const other = await stranger(page, { storageState, colorScheme: theme, reducedMotion: "reduce", deviceScaleFactor: 2, viewport: { width, height: 4000 } })
+      await other.goto(`${url}/#${hash}`)
+      await shell(other).waitFor()
+      return other
+    }
+    /** Not `settled`: a conversation keeps its event stream open, so the network never idles. */
+    const save = async (shot, name, clip) => {
+      await shot.evaluate(() => document.fonts.ready)
+      await shot.waitForTimeout(1000)
+      const png = await shot.screenshot({ clip: await clip() })
+      const webp = await encoder.evaluate(async (data) => {
+        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+        const canvas = new OffscreenCanvas(image.width, image.height)
+        canvas.getContext("2d").drawImage(image, 0, 0)
+        const blob = await canvas.convertToBlob({ type: "image/webp", quality: 0.86 })
+        const bytes = new Uint8Array(await blob.arrayBuffer())
+        return { data: btoa(bytes.reduce((text, byte) => text + String.fromCharCode(byte), "")), width: image.width, height: image.height }
+      }, png.toString("base64"))
+      const file = `bosco-${name}-${theme}.webp`
+      writeFileSync(`${out}/${file}`, Buffer.from(webp.data, "base64"))
+      check(`${file}, ${webp.width}×${webp.height}`, true)
+    }
+    /** The rectangle around every one of `parts`, `margin` pixels wider. */
+    const around = (shot, parts, margin = 0) => async () => {
+      const boxes = []
+      for (const part of parts) boxes.push(await shot.locator(part).first().boundingBox())
+      const x = Math.min(...boxes.map((b) => b.x)) - margin
+      const y = Math.min(...boxes.map((b) => b.y)) - margin
+      return {
+        x, y,
+        width: Math.max(...boxes.map((b) => b.x + b.width)) + margin - x,
+        height: Math.max(...boxes.map((b) => b.y + b.height)) + margin - y,
+      }
+    }
+    if (names.includes("today")) {
+      const today = await open("aujourdhui", 390)
+      await today.locator("section[aria-labelledby=e-cards] article").first().waitFor()
+      await save(today, "today-narrow", around(today, ["main header", "section[aria-labelledby=e-cards]"], 16))
+      // The home page's, and the phones': the count and the first thing that waits.
+      await save(today, "today-short", around(today, ["main header", "section[aria-labelledby=e-cards] article >> nth=0"], 10))
+    }
+    if (names.includes("tools")) {
+      // What a persona cannot do at the start: read the web, run a command.
+      const persona = await open("personas/budget", 390)
+      const rights = persona.locator("section", { has: heading(persona, "Droits (outils)") })
+      for (const name of ["Web", "Shell"])
+        await rights.getByRole("group", { name: new RegExp(`^${name}`) }).evaluate((group, end) => group.setAttribute("data-picture", end), name)
+      await save(persona, "tools", around(persona, ["[data-picture=Web]", "[data-picture=Shell]"], 2))
+    }
+    if (names.includes("card")) {
+      // Wide to open the card from the conversation's side column, then as narrow as a phone.
+      const talk = await open(`conversation/coordinator/${conversation}`, 1280)
+      await talk.locator("button[data-action=card-open]").first().click()
+      await talk.locator("article[data-card-id]").waitFor()
+      for (const [size, width] of [["wide", 560], ["narrow", 390]]) {
+        await talk.setViewportSize({ width, height: 4000 })
+        await save(talk, `card-${size}`, around(talk, ["article[data-card-id]"]))
+      }
+    }
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath })
   try {
@@ -246,7 +319,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { firstStart, mainScreens, password, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { pictures, firstStart, mainScreens, password, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

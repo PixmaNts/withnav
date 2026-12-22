@@ -373,11 +373,20 @@ curl -N -H @&lt;(auth) <span class="k">$url/v1/sessions/&lt;id&gt;/events</span>
     <section id="bosco" class="band" aria-labelledby="bosco-title">
       <div class="wrap section">
         <div class="bosco-intro">
-          <div class="bosco-intro__mark" aria-hidden="true">
-            <svg class="mark"><use href="#bosco-mark"/></svg>
-            <svg class="word"><use href="#bosco-word"/></svg>
-          </div>
+          <figure class="shot shot--home">
+            <picture class="shot__frame on-light">
+              <img src="/assets/img/bosco-today-short-light.webp" width="756" height="840" loading="lazy" alt="Bosco’s Today screen, headed “3 things are waiting for you”: a workflow has stopped to ask whether to keep a backup or start it again, with a button for each answer and one to refuse.">
+            </picture>
+            <picture class="shot__frame on-dark">
+              <img src="/assets/img/bosco-today-short-dark.webp" width="756" height="840" loading="lazy" alt="Bosco’s Today screen, headed “3 things are waiting for you”: a workflow has stopped to ask whether to keep a backup or start it again, with a button for each answer and one to refuse.">
+            </picture>
+            <figcaption>A workflow has stopped to ask you a question; Bosco’s interface is in French.</figcaption>
+          </figure>
           <div class="stack">
+            <div class="bosco-lockup" aria-hidden="true">
+              <svg class="mark"><use href="#bosco-mark"/></svg>
+              <svg class="word"><use href="#bosco-word"/></svg>
+            </div>
             <p class="kicker kicker--bosco">Also in the project</p>
             <h2 id="bosco-title" class="h2">Bosco, a personal assistant you host.</h2>
             <p class="lead">On a ship, the bosun runs the deck while the Captain decides. Bosco keeps your tasks and runs the workflows you approved: a task to water the plants every morning, a task when a service you host has a new version. No workflow becomes active before you accept it on a card.</p>

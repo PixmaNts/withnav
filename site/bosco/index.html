@@ -115,20 +115,16 @@
         </ul>
       </div>
 
-      <figure class="approval">
-        <div class="approval__card" lang="fr">
-          <div class="approval__pills"><span class="pill pill--accent">Changement à approuver</span><span class="pill">nouveau workflow arroser-plantes · version 1</span></div>
-          <p class="approval__say">Chaque jour à 08:00 (Europe/Paris) : vous crée une tâche «&nbsp;'Arroser les plantes'&nbsp;» (maison).</p>
-          <p>Droits demandés : aucun</p>
-          <div class="approval__start">
-            <b>Départ récurrent</b>
-            <span><code>0 8 * * *</code> · fuseau <code>Europe/Paris</code></span>
-            <span class="approval__small">Si Bosco était arrêté, une seule exécution part à son retour, pour l’occurrence la plus récente manquée.</span>
-          </div>
-          <p class="approval__small">Réponse attendue avant 12 janv. 2027, 19:04.</p>
-          <div class="approval__keys"><span class="key key--go">Activer</span><span class="key">Refuser</span></div>
-        </div>
-        <figcaption>Drawing of an approval card, shortened. The app is in French. This card says: every day at 8:00, create the task “Water the plants” for you, no permission needed. <span lang="fr">Activer</span> means activate, <span lang="fr">Refuser</span> means refuse.</figcaption>
+      <figure class="shot shot--today">
+        <picture class="shot__frame on-light">
+          <source media="(max-width: 640px)" srcset="/assets/img/bosco-today-short-light.webp" width="756" height="840">
+          <img src="/assets/img/bosco-today-narrow-light.webp" width="780" height="1576" loading="lazy" alt="The Today screen, headed “3 things are waiting for you”. A workflow has stopped to ask whether to keep a backup that is half the size of the previous one, or start it again. Below are two tasks to do, one of them created by a workflow when a plumber’s invoice was marked as paid.">
+        </picture>
+        <picture class="shot__frame on-dark">
+          <source media="(max-width: 640px)" srcset="/assets/img/bosco-today-short-dark.webp" width="756" height="840">
+          <img src="/assets/img/bosco-today-narrow-dark.webp" width="780" height="1576" loading="lazy" alt="The Today screen, headed “3 things are waiting for you”. A workflow has stopped to ask whether to keep a backup that is half the size of the previous one, or start it again. Below are two tasks to do, one of them created by a workflow when a plumber’s invoice was marked as paid.">
+        </picture>
+        <figcaption>The “Today” screen puts first what waits for you: here, a question from a workflow that is running. The app is in French.</figcaption>
       </figure>
     </section>
 
@@ -162,7 +158,23 @@
             <div class="step__shot"><span class="step__task"><svg aria-hidden="true"><use href="#b-box"/></svg>Water the plants</span><span class="dim">home · to do</span></div>
           </li>
         </ol>
-        <p class="muted">To change it, ask again. A new card shows the difference line by line, and the old version stays active until you accept the new one.</p>
+        <div class="split">
+          <div class="stack">
+            <p class="lead">The first line of the card says it in a sentence. The rest is there for you to check: the exact definition, the permissions, the start.</p>
+            <p class="muted">To change it, ask again. A new card shows the difference line by line, and the old version stays active until you accept the new one.</p>
+          </div>
+          <figure class="shot shot--card">
+            <picture class="on-light">
+              <source media="(max-width: 640px)" srcset="/assets/img/bosco-card-narrow-light.webp" width="714" height="1794">
+              <img src="/assets/img/bosco-card-wide-light.webp" width="958" height="1590" loading="lazy" alt="Approval card for the new workflow “arroser-plantes”, version 1: every day at 08:00, Paris time, create the task “Water the plants”. It shows the start of the definition line by line, says no permission is requested, gives the time limit to answer, and has two buttons, Activate and Refuse.">
+            </picture>
+            <picture class="on-dark">
+              <source media="(max-width: 640px)" srcset="/assets/img/bosco-card-narrow-dark.webp" width="714" height="1794">
+              <img src="/assets/img/bosco-card-wide-dark.webp" width="958" height="1590" loading="lazy" alt="Approval card for the new workflow “arroser-plantes”, version 1: every day at 08:00, Paris time, create the task “Water the plants”. It shows the start of the definition line by line, says no permission is requested, gives the time limit to answer, and has two buttons, Activate and Refuse.">
+            </picture>
+            <figcaption>The whole card, in the conversation. <span lang="fr">Activer</span> means activate, <span lang="fr">Refuser</span> means refuse.</figcaption>
+          </figure>
+        </div>
       </div>
     </section>
 
@@ -207,7 +219,18 @@
             <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>Told to compare, not to buy</div>
           </li>
       </ul>
-      <p class="muted">A role is an instruction, not a lock. What a persona can do depends on the tools you tick: at the start, none can read the web or run a command. An MCP server, a program that brings tools, can add more: a web search, or a mailbox, for example.</p>
+      <div class="split">
+        <p class="muted">A role is an instruction, not a lock. What a persona can do depends on the tools you tick: at the start, none can read the web or run a command. An MCP server, a program that brings tools, can add more: a web search, or a mailbox, for example.</p>
+        <figure class="shot shot--tools">
+          <picture class="on-light">
+            <img src="/assets/img/bosco-tools-light.webp" width="724" height="1108" loading="lazy" alt="Permissions of the persona Budget: the box “fetch”, to read a web address, and the box “bash”, to run commands, are both unticked. Under each, the app explains what ticking it would allow.">
+          </picture>
+          <picture class="on-dark">
+            <img src="/assets/img/bosco-tools-dark.webp" width="724" height="1108" loading="lazy" alt="Permissions of the persona Budget: the box “fetch”, to read a web address, and the box “bash”, to run commands, are both unticked. Under each, the app explains what ticking it would allow.">
+          </picture>
+          <figcaption>A persona’s permissions are boxes you tick: for Budget, reading a web address and running commands are both unticked at the start.</figcaption>
+        </figure>
+      </div>
     </section>
 
     <!-- Control -->

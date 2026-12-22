@@ -53,3 +53,5 @@ the screenshots. Folders go under `TMPDIR`. Exit code 2: the binary or its worke
    behaviour.
 
 Browser steps go in `browser/page.cjs` as a new scenario, called with `drive` from `harness/browser.py`.
+
+The website's screenshots use the same harness (`site/screenshots/README.md`).

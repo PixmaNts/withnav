@@ -388,36 +388,31 @@ a.badge:hover { text-decoration: none; color: var(--tx); border-color: var(--mu)
 .btn--bosco { background: var(--bosco); color: var(--bg); border-color: var(--bosco); }
 .btn--bosco:hover { border-color: var(--bosco); background: color-mix(in srgb, var(--bosco) 86%, var(--tx)); }
 .site-nav a[aria-current="page"] { color: var(--tx); text-decoration: underline; text-decoration-color: var(--bosco); text-decoration-thickness: 2px; text-underline-offset: 6px; }
-.bosco-intro { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 48px; align-items: center; }
-.bosco-intro__mark {
-  border: 1px solid var(--bd); border-radius: 14px; background: var(--pn); color: var(--tx);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 30px 24px 22px;
-}
-.bosco-intro__mark .mark { width: 112px; height: 112px; }
-.bosco-intro__mark .word { width: 116px; height: 52px; fill: currentColor; }
+.bosco-intro { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: 48px; align-items: center; }
 .bosco-intro .stack { gap: 16px; }
 .bosco-lockup { display: flex; align-items: center; gap: 4px; margin-left: -8px; }
 .bosco-lockup .mark { width: 60px; height: 60px; }
 .bosco-lockup .word { width: 107px; height: 48px; fill: currentColor; }
 
-/* The approval card, redrawn from the app with its French words: an illustration, not a screenshot. */
-.approval { margin: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.approval__card {
-  background: var(--sf); border: 1px solid var(--bd); border-radius: 12px; padding: 18px;
-  display: flex; flex-direction: column; gap: 12px; font-size: 14.5px; line-height: 1.5;
-  box-shadow: 0 24px 60px -30px var(--shadow);
+/* Screenshots of Bosco, one per theme: the same switch as the theme button's two icons. */
+.shot { margin: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; width: 100%; max-width: 470px; }
+.shot picture { display: block; }
+.shot img { width: 100%; height: auto; border-radius: 12px; }
+.shot__frame img { border: 1px solid var(--bd); }
+.shot figcaption { font-size: 13.5px; color: var(--mu); text-wrap: pretty; }
+.shot--card { max-width: 440px; justify-self: center; }
+.shot--today { max-width: 390px; justify-self: center; }
+.shot--tools { max-width: 362px; justify-self: center; }
+.shot--home { max-width: 380px; }
+.shot picture.on-light, :root[data-theme="light"] .shot picture.on-dark { display: none; }
+:root[data-theme="light"] .shot picture.on-light { display: block; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .shot picture.on-dark { display: none; }
+  :root:not([data-theme="dark"]) .shot picture.on-light { display: block; }
 }
-.approval__pills { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12.5px; color: var(--mu); }
-.pill { border-radius: 12px; padding: 1px 9px; font-weight: 500; background: var(--pn); }
-.pill--accent { background: color-mix(in srgb, var(--bosco) 14%, transparent); color: var(--bosco); }
-.approval__say { font-size: 17px; font-weight: 600; line-height: 1.4; }
-.approval__start { border: 1px solid var(--bd); border-radius: 8px; background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
-.approval__start b { font-weight: 500; }
-.approval__small { font-size: 13px; color: var(--mu); }
 .approval__keys { display: flex; gap: 8px; flex-wrap: wrap; }
 .key { border: 1px solid var(--bd); border-radius: 7px; padding: 4px 13px; font-size: 14px; font-weight: 500; }
 .key--go { background: var(--bosco); border-color: var(--bosco); color: var(--bg); }
-.approval figcaption { font-size: 13.5px; color: var(--mu); text-wrap: pretty; }
 
 /* From a sentence to a running workflow, in four steps. */
 .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; counter-reset: step; }
@@ -476,13 +471,10 @@ a.badge:hover { text-decoration: none; color: var(--tx); border-color: var(--mu)
 }
 @media (max-width: 720px) {
   .bosco-intro { grid-template-columns: 1fr; gap: 28px; }
-  .bosco-intro__mark { flex-direction: row; gap: 10px; padding: 18px; justify-content: flex-start; }
-  .bosco-intro__mark .mark { width: 60px; height: 60px; }
-  .bosco-intro__mark .word { width: 98px; height: 44px; }
   .starts > div { grid-template-columns: 1fr; }
 }
 @media (forced-colors: active) {
-  .key, .pill { border: 1px solid; }
+  .key { border: 1px solid; }
   .place + .place::before { background: CanvasText; }
 }
 

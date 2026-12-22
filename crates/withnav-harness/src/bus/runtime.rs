@@ -237,7 +237,7 @@ pub struct RuntimeStatus {
     /// For a child: the snapshot of its parent's Captain messages, taken when it
     /// was created and refreshed when the parent steers it.
     pub parent_captain: crate::agent::actor::ParentCaptain,
-    pub watchdog_fallback_notice: std::sync::atomic::AtomicBool,
+    pub watchdog_fallback_notice: std::sync::Mutex<Option<String>>,
     pub root_supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub awaiting_fresh_captain: std::sync::atomic::AtomicBool,
     pub activity: progress::Activity,
@@ -1994,12 +1994,14 @@ async fn runtime_loop(
         let task_id = *active_task_id.get_or_insert_with(Ulid::generate);
         let turn_id = Ulid::generate();
         let mut turn = TurnPublisher::new(sequencer.clone(), status.clone(), turn_id, task_id);
-        if status
+        let fallback_notice = status
             .watchdog_fallback_notice
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(message) = fallback_notice {
             turn.publish(EventKind::CommandResult, serde_json::json!({
-                "name":"watchdog", "ok":true, "operation_id":Ulid::generate(), "data":{"message":"Instinct unavailable: watchdog cannot judge progress. This session falls back to a renewable 500-step cap; partial work is kept when the budget parks."}
+                "name":"watchdog", "ok":true, "operation_id":Ulid::generate(), "data":{"message":message}
             }));
         }
 

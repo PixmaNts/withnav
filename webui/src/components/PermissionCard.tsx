@@ -134,7 +134,7 @@ export function PermissionCard({
             }
             setError(null);
             setMessage(event.target.value);
-          }} /><span className="muted" role="status">{words.bytes(new TextEncoder().encode(message).length)}</span></div>
+          }} /><span className="muted" role="status">{message ? words.bytes(new TextEncoder().encode(message).length) : ""}</span></div>
           {canHold && (
             <button type="button" className="btn ghost" disabled={!!sending} onClick={() => void hold()}>
               {words.hold}

@@ -494,6 +494,9 @@ pub(crate) struct RootWatchdog {
     clock: Arc<dyn Clock>,
     judge: Option<Arc<dyn DecisionModel>>,
     reviewer: Option<Arc<dyn ProgressReviewer>>,
+    /// What the first turn tells the Captain when the watchdog cannot judge: set only when
+    /// instinct is configured and cannot run.
+    pub notice: Option<String>,
     /// Where the session's events are stored, so a review reads the session ledger.
     history: crate::session::store::HistoryStore,
 }
@@ -620,7 +623,20 @@ impl Service {
             }
             None => (clock, judge, reviewer),
         };
+        let notice = (interval != 0 && judge.is_none())
+            .then(|| {
+                crate::provider::layers::instinct_problem(&self.config.config_dir, models.as_ref())
+            })
+            .flatten()
+            .map(|reason| {
+                format!(
+                    "Instinct cannot run: {reason}. The watchdog cannot judge progress; this \
+                     session falls back to a renewable 500-step cap and partial work is kept when \
+                     the budget parks."
+                )
+            });
         Ok(RootWatchdog {
+            notice,
             interval,
             clock,
             judge,

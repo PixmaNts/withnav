@@ -51,20 +51,25 @@ impl FlowEffects for Effects {
                 .map_err(ApplyError)
         })
     }
-    fn instinct_unavailable(&self) {
-        self.notice(json!({"warning":"instinct unavailable"}));
+    fn instinct_unavailable(&self, message: &str) {
+        self.notice(message, json!({"warning":"instinct unavailable"}));
     }
     fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
-        self.notice(json!({"warning":"instinct rejected","status":status,"reason":reason}));
+        let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+        self.notice(
+            &format!("Instinct refused the request (HTTP {status}){why}"),
+            json!({"warning":"instinct rejected","status":status,"reason":reason}),
+        );
     }
 }
 impl Effects {
     /// Tell the Captain's clients about Instinct through a failed
     /// `command.result` named `flow_notice`, the one shape they render for it.
-    fn notice(&self, data: serde_json::Value) {
+    /// Clients show `error` as the text of a failed result.
+    fn notice(&self, error: &str, data: serde_json::Value) {
         let _ = self.sequencer.publish(crate::bus::sequencer::Candidate::new(
             crate::bus::event::EventKind::CommandResult,
-            json!({"operation_id":ulid::Ulid::generate(),"name":"flow_notice","ok":false,"data":data}),
+            json!({"operation_id":ulid::Ulid::generate(),"name":"flow_notice","ok":false,"error":error,"data":data}),
         ));
     }
 }
@@ -260,6 +265,10 @@ mod tests {
                 .await;
         assert_eq!(payload["name"], "flow_notice");
         assert_eq!(payload["ok"], false);
+        assert_eq!(
+            payload["error"],
+            "Instinct refused the request (HTTP 400): model x has no systemone API"
+        );
         assert!(payload["operation_id"].is_string());
         assert_eq!(
             payload["data"],
@@ -279,7 +288,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_outage_notice_keeps_its_payload() {
-        let payload = notice(|effects| effects.instinct_unavailable()).await;
+        let payload = notice(|effects| {
+            effects.instinct_unavailable("Instinct did not answer: provider unreachable")
+        })
+        .await;
+        assert_eq!(
+            payload["error"],
+            "Instinct did not answer: provider unreachable"
+        );
         assert_eq!(payload["name"], "flow_notice");
         assert_eq!(payload["ok"], false);
         assert_eq!(payload["data"], json!({"warning": "instinct unavailable"}));

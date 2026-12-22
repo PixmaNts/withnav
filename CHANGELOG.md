@@ -46,6 +46,13 @@ requests land in `develop`.
 
 ### Changed
 
+- First use of `nav` and the VS Code extension: an Instinct layer that is not configured raises no
+  notice, and one that cannot run says why; without a `models.json`, the error names the file to
+  create and the quick start; VS Code says why the extension is off in an untrusted folder. The
+  button is "Allow once" everywhere outside the terminal, a rule's refusal reads "Denied by your
+  rule", an MCP App closed while its question waits is recorded as cancelled, and the byte counter
+  appears once you type. The site draws no ligatures in commands and file names, and the guide gives
+  the commands to install `nav` and to trust a folder.
 - **The assistant is now called Bosco**, on its page, in Telegram, in the terminal and in its guide. The
   Coordinator keeps its name. Its technical names follow: the programs `bosco` and `bosco-n1-worker`, the
   archives `bosco-…`, the service `bosco.service`, the folders `~/.config/bosco`, `~/.local/share/bosco`

@@ -229,7 +229,7 @@ test("real webview initializes with frozen VS Code API, renders history and post
   assert.match(dom.window.document.querySelector(".transcript").textContent, /Hello from history/);
   assert.ok(dom.window.document.querySelector(".message.captain"));
   receive({ type: "permission", generation: 2, card: { requestId: "RA", callId: "C", tool: "bash", agent: "build", scope: { kind: "folder", value: "/a" }, reason: "Review", call: "pwd" } });
-  [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Allow").click();
+  [...dom.window.document.querySelectorAll("button")].find(button => button.textContent === "Allow once").click();
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { type: "answerPermission", sessionId: "A", requestId: "RA", decision: "allow_once", generation: 2 });
   assert.ok(![...dom.window.document.querySelectorAll("button")].some(button => button.textContent === "Allow WithNav config for this session"));
   assert.ok(![...dom.window.document.querySelectorAll("button")].some(button => button.textContent.startsWith("Always")));
@@ -238,6 +238,15 @@ test("real webview initializes with frozen VS Code API, renders history and post
   assert.equal(posts.at(-1).decision, "allow_always");
   receive({ type: "permission", generation: 2, card: { requestId: "RR", callId: "CR", tool: "bash", agent: "build", scope: { kind: "folder", value: "/a" }, reason: "Review", call: "pwd" } });
   const rejectCard = [...dom.window.document.querySelectorAll(".permission-card")].at(-1);
+  // The byte counter appears once something is typed.
+  const message = rejectCard.querySelector("textarea");
+  assert.doesNotMatch(rejectCard.textContent, /UTF-8 bytes/);
+  message.value = "é";
+  message.dispatchEvent(new dom.window.Event("input"));
+  assert.match(rejectCard.textContent, /2 \/ 2048 UTF-8 bytes/);
+  message.value = "";
+  message.dispatchEvent(new dom.window.Event("input"));
+  assert.doesNotMatch(rejectCard.textContent, /UTF-8 bytes/);
   rejectCard.querySelector("textarea").value = "Use a safer command";
   [...rejectCard.querySelectorAll("button")].find(button => button.textContent === "Reject").click();
   assert.equal(posts.at(-1).decision, "reject");

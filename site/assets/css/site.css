@@ -125,6 +125,9 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--at); outline-offset: 3px; border-radius: 4px; }
 img, svg { display: block; }
 code, pre, kbd { font-family: var(--mono); }
+/* Commands and file names are read character by character: the font's ligatures would draw
+   `-<` and `>-` as arrows. */
+code, pre, kbd, .cmd, .step__shot--code { font-variant-ligatures: none; }
 p code, li code { font-size: .88em; }
 h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; }
 p { margin: 0; }

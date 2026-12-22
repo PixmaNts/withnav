@@ -3440,13 +3440,13 @@ impl Service {
         status
             .awaiting_fresh_captain
             .store(awaiting_fresh_captain, std::sync::atomic::Ordering::Release);
-        status.watchdog_fallback_notice.store(
-            root_watchdog
-                .as_ref()
-                .is_some_and(|watchdog| watchdog.unavailable())
-                && actor.max_steps == crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS,
-            std::sync::atomic::Ordering::Release,
-        );
+        *status
+            .watchdog_fallback_notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = root_watchdog
+            .as_ref()
+            .filter(|_| actor.max_steps == crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS)
+            .and_then(|watchdog| watchdog.notice.clone());
         if child_parent.is_none() {
             let pending_history = self.history.clone();
             let eligible_history = self.history.clone();

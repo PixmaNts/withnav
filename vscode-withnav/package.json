@@ -19,6 +19,12 @@
   "categories": [
     "Other"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "WithNav reads the folder, runs commands in it and starts its MCP servers, so it stays off until you trust the folder."
+    }
+  },
   "activationEvents": [
     "onStartupFinished"
   ],

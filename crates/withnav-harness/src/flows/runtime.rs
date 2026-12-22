@@ -1998,7 +1998,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
         }
-        fn instinct_unavailable(&self) {
+        fn instinct_unavailable(&self, _: &str) {
             self.unavailable.fetch_add(1, Ordering::SeqCst);
         }
         fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
@@ -2354,7 +2354,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
         }
-        fn instinct_unavailable(&self) {
+        fn instinct_unavailable(&self, _: &str) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -2991,7 +2991,9 @@ pub trait FlowEffects: Send + Sync {
         action: &'a ProposedAction,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ApplyError>>;
-    fn instinct_unavailable(&self) {}
+    /// Instinct did not answer, or cannot run at all: `message` says which and why. Raised
+    /// once per episode by [`Outage::observe`], never when the layer is not configured.
+    fn instinct_unavailable(&self, _message: &str) {}
     /// Instinct refused a decision request (HTTP 4xx): a configuration fault
     /// the Captain can fix (model id, API, key), raised once per episode by
     /// [`Outage::observe`]. `reason` is the provider's own text, already
@@ -3184,7 +3186,13 @@ impl Outage {
     /// failure is this window's own echo, not new evidence, so it neither renews
     /// the window (that would push the probe back on every call and hide a
     /// recovered endpoint for as long as the turn keeps calling) nor reports it.
-    fn observe(&self, outcome: &RunOutcome, effects: &dyn FlowEffects, suppressed: bool) {
+    fn observe(
+        &self,
+        outcome: &RunOutcome,
+        effects: &dyn FlowEffects,
+        instinct: &InstinctSetup,
+        suppressed: bool,
+    ) {
         if suppressed {
             return;
         }
@@ -3200,7 +3208,19 @@ impl Outage {
         ) || outcome.provider_outage)
             && self.record()
         {
-            effects.instinct_unavailable();
+            match instinct {
+                InstinctSetup::Unset => {}
+                InstinctSetup::Broken(reason) => {
+                    effects.instinct_unavailable(&format!("Instinct cannot run: {reason}"))
+                }
+                InstinctSetup::Ready => {
+                    let why = match &outcome.result {
+                        RunResult::Failure { message, .. } => message,
+                        _ => "a decision failed",
+                    };
+                    effects.instinct_unavailable(&format!("Instinct did not answer: {why}"))
+                }
+            }
         }
         if let Some(rejection) = &outcome.provider_rejection
             && self.record_rejection()
@@ -3253,7 +3273,19 @@ impl DecisionClient for OutageClient {
     }
 }
 
+/// Whether Instinct can be dialled, which decides what a failed decision tells the Captain.
+#[derive(Clone, Default)]
+pub enum InstinctSetup {
+    #[default]
+    Ready,
+    /// No model is assigned to the layer: nothing failed, so nothing is said.
+    Unset,
+    /// A model is assigned and no client could be built for it, for this reason.
+    Broken(String),
+}
+
 pub struct FlowRuntime {
+    instinct: InstinctSetup,
     pub store: Arc<FlowStore>,
     client: Arc<dyn DecisionClient>,
     effects: std::sync::RwLock<Arc<dyn FlowEffects>>,
@@ -3269,7 +3301,12 @@ impl FlowRuntime {
             effects: std::sync::RwLock::new(effects),
             outage: self.outage.clone(),
             records: self.records.clone(),
+            instinct: self.instinct.clone(),
         })
+    }
+    pub fn with_instinct(mut self, instinct: InstinctSetup) -> Self {
+        self.instinct = instinct;
+        self
     }
     /// Editor hosts can replace the no-op sink without replacing the workspace runtime.
     pub fn set_effects(&self, effects: Arc<dyn FlowEffects>) {
@@ -3335,6 +3372,7 @@ impl FlowRuntime {
             effects: std::sync::RwLock::new(effects),
             outage: Arc::new(Outage::new(OUTAGE_COOLDOWN)),
             records: None,
+            instinct: InstinctSetup::Ready,
         }
     }
     pub fn with_records(mut self, records: Arc<super::records::Records>) -> Self {
@@ -3426,6 +3464,7 @@ impl FlowRuntime {
             let cancel = cancel.clone();
             let effects = effects.clone();
             let outage = self.outage.clone();
+            let instinct = self.instinct.clone();
             let name = name.clone();
             let records = self.records.clone();
             let profile = profile.clone();
@@ -3470,7 +3509,7 @@ impl FlowRuntime {
                         outcome.trace.fallback_actions = fallback_actions.clone();
                     }
                 }
-                outage.observe(&outcome, effects.as_ref(), suppressed);
+                outage.observe(&outcome, effects.as_ref(), &instinct, suppressed);
                 if !is_blocking && !cancel.is_cancelled() {
                     let actions = match &outcome.result {
                         RunResult::Success { actions } => actions,
@@ -3558,7 +3597,8 @@ impl FlowRuntime {
                 &cancel,
             )
             .await;
-            self.outage.observe(&outcome, effects.as_ref(), suppressed);
+            self.outage
+                .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
             outcomes.push(outcome);
         }
         outcomes.sort_by(|a, b| a.trace.flow_name.cmp(&b.trace.flow_name));
@@ -3897,7 +3937,8 @@ impl FlowRuntime {
             &cancel,
         )
         .await;
-        self.outage.observe(&outcome, effects.as_ref(), suppressed);
+        self.outage
+            .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
         let result = match &outcome.result {
             RunResult::Success { actions }
                 if actions.iter().any(|a| grants_protected(&outcome, a)) =>

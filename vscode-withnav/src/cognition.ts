@@ -1950,7 +1950,8 @@ export class CognitionBackend implements ChatBackend {
           /* keep the status-line detail */
         }
       }
-      const message = `cognition server: ${detail}`;
+      // A rule's refusal is the Captain's own decision, shown to him as the server says it.
+      const message = reason === "mcp_permission_denied" ? detail : `cognition server: ${detail}`;
       if (scope !== "operation") this.emit({ type: "status", state: "error", message });
       throw new HttpError(response.status, message, reason, question);
     }

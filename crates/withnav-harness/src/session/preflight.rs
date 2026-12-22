@@ -9,9 +9,11 @@ use crate::agent::definitions::{AgentRoots, Agents};
 use crate::agent::instructions::RulesRoots;
 use crate::provider::assignments::{AgentModel, AssignmentResolver, DefaultAgentError};
 use crate::provider::catalog::{ModelCatalog, resolve_chat};
-use crate::provider::config::{ModelsConfig, load_models};
+use crate::provider::config::{ModelsConfig, load_models, resolve_models_path};
 use crate::provider::openai::ClientCache;
 use crate::settings::Settings;
+
+const QUICK_START: &str = "https://withnav.dev/docs/quick-start.html";
 
 /// One settings/catalog snapshot captured after the owning workspace is known.
 pub struct Preflight {
@@ -50,6 +52,16 @@ impl Preflight {
             move || -> anyhow::Result<_> {
                 let settings = crate::settings::load(&config_dir)
                     .context("cannot load startup config.json")?;
+                // Nothing was named and nothing was found: a first run, which needs the file
+                // to create rather than a read error.
+                if models_path.is_none()
+                    && resolve_models_path(None, &workspace, &config_dir).is_none()
+                {
+                    anyhow::bail!(
+                        "no models.json found. Create {}, as the quick start shows: {QUICK_START}",
+                        config_dir.join("models.json").display()
+                    );
+                }
                 let (models, path) = load_models(models_path.as_deref(), &workspace, &config_dir)
                     .context("cannot load startup models.json")?;
                 Ok((settings, models, path))

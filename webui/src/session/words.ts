@@ -125,7 +125,7 @@ export const NAV_WORDS = {
     run: "Run",
     write: "Write",
     edit: "Edit",
-    once: "Once",
+    once: "Allow once",
     reject: "Reject",
     rejectMessage: "Reject message (optional)",
     tooLong: "Reject message must be at most 2048 UTF-8 bytes",

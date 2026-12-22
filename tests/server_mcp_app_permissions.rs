@@ -178,7 +178,7 @@ fn assert_denied(answer: (StatusCode, Value)) {
     assert_eq!(
         body,
         json!({
-            "error": format!("denied by the permission rule {TOOL} *"),
+            "error": format!("Denied by your rule {TOOL} *"),
             "reason": "mcp_permission_denied",
         })
     );
@@ -473,4 +473,21 @@ async fn unreadable_rules_refuse_the_call_even_approved() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["reason"], "mcp_rules_unavailable");
     assert_eq!(f.received(), Vec::<String>::new());
+}
+
+// Given a question the Captain has not answered
+// When the app closes and the client says so
+// Then nothing runs, and the history says cancelled: he took no decision
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_left_open_when_the_app_closes_is_cancelled_not_refused() {
+    let f = Fixture::start().await;
+    assert_asks(f.call(None).await, "no permission rule covers this call");
+    let (status, body) = f.call(Some("closed")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["reason"], "mcp_refused");
+    assert_eq!(f.received(), Vec::<String>::new());
+    let row = f.only_row().await;
+    assert_eq!(row["outcome"], "cancelled");
+    assert_eq!(row["captain_answer"], Value::Null);
+    assert_eq!(row["approved_by"], Value::Null);
 }

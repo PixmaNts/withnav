@@ -52,7 +52,7 @@ diagnostics and user feedback, and hosts the Cognition chat view.
   subagent's read-only transcript in a separate editor tab without leaving the parent chat. Stop or continue a parked subagent
   with confirmation; you answer their permission requests in the parent conversation.
 - **Agent controls in chat**: permission cards show the full reason and command (or a file path
-  and bounded content), with Once / Always / Reject and an optional reject message. Always is
+  and bounded content), with Allow once / Always / Reject and an optional reject message. Always is
   offered only when the call can save a reusable rule. Subagents' requests
   stay in the parent conversation. Sending while approval is pending asks for confirmation.
   Out-of-steps and watchdog pauses offer Continue; watchdog pauses also offer Stop. Subagent

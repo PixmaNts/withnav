@@ -8,13 +8,13 @@ import { api, permissionAnswerError } from "../api/client";
 
 const perm: Permission = { requestId: "r", toolCallId: "c", tool: "bash", agent: "build", reason: "review", scope: { kind: "folder", value: "/workspace" }, arguments: "{}" };
 
-for (const [label, decision] of [["Once", "allow_once"], ["Always (project): bash git push *", "allow_always"], ["Reject", "reject"]]) {
+for (const [label, decision] of [["Allow once", "allow_once"], ["Always (project): bash git push *", "allow_always"], ["Reject", "reject"]]) {
   it(`sends the ${label} answer`, async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     const answer = vi.fn(async () => {});
     await act(async () => root.render(<PermissionCard perm={{ ...perm, alwaysLabel: "Always (project): bash git push *" }} onAnswer={answer} />));
-    expect([...host.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Once", "Always (project): bash git push *", "Reject"]);
+    expect([...host.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Allow once", "Always (project): bash git push *", "Reject"]);
     await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === label)!.click());
     expect(answer).toHaveBeenCalledWith(decision, undefined);
     await act(async () => root.unmount());
@@ -25,7 +25,7 @@ it("hides Always without a label, even for legacy offers", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(async () => root.render(<PermissionCard perm={{ ...perm, tool: "fetch", skillName: "sync" }} onAnswer={async () => {}} />));
-  expect([...host.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Once", "Reject"]);
+  expect([...host.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Allow once", "Reject"]);
   await act(async () => root.unmount());
 });
 
@@ -53,6 +53,8 @@ it("caps reject input by UTF-8 bytes and reports overflow", async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  // The counter is noise until something is typed.
+  expect(host.textContent).not.toContain("UTF-8 bytes");
   await type("é".repeat(1024));
   expect(input.value).toBe("é".repeat(1024));
   expect(host.textContent).toContain("2048 / 2048 UTF-8 bytes");
@@ -89,7 +91,7 @@ describe("parallel review", () => {
     const hold = vi.fn(async () => {});
     const { host, buttons, unmount } = await show({ review: { state: "reviewing" } }, { hold });
     expect(text(host)).toContain("Metacognition is reviewing…");
-    expect(buttons()).toEqual(["Once", "Reject", "Hold for me"]);
+    expect(buttons()).toEqual(["Allow once", "Reject", "Hold for me"]);
     expect([...host.querySelectorAll("button")].every((button) => !button.disabled)).toBe(true);
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Hold for me")!.click());
     expect(hold).toHaveBeenCalledWith("r");
@@ -98,7 +100,7 @@ describe("parallel review", () => {
 
   it("offers no Hold when no one can hold, such as a read-only view", async () => {
     const { buttons, unmount } = await show({ review: { state: "reviewing" } });
-    expect(buttons()).toEqual(["Once", "Reject"]);
+    expect(buttons()).toEqual(["Allow once", "Reject"]);
     await unmount();
   });
 
@@ -132,7 +134,7 @@ describe("parallel review", () => {
     expect(note.textContent).toContain("Relied on: fix the warnings");
     expect(note.textContent).toContain("Consequence: Removes 3 files");
     expect(note.compareDocumentPosition(host.querySelector(".actions")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(buttons()).toEqual(["Once", "Reject"]);
+    expect(buttons()).toEqual(["Allow once", "Reject"]);
     await unmount();
   });
 
@@ -146,7 +148,7 @@ describe("parallel review", () => {
   it("says the card stays the Captain's after Hold for me, without a second Hold", async () => {
     const { host, buttons, unmount } = await show({ review: { state: "held" } }, { hold: async () => {} });
     expect(text(host)).toContain("Held for you: the review stopped.");
-    expect(buttons()).toEqual(["Once", "Reject"]);
+    expect(buttons()).toEqual(["Allow once", "Reject"]);
     await unmount();
   });
 
@@ -154,7 +156,7 @@ describe("parallel review", () => {
     const { host, buttons, unmount } = await show({ review: { state: "unavailable" } });
     expect(text(host)).toContain("No review; your call.");
     expect(host.querySelector(".composer-error, .bad")).toBeNull();
-    expect(buttons()).toEqual(["Once", "Reject"]);
+    expect(buttons()).toEqual(["Allow once", "Reject"]);
     await unmount();
   });
 

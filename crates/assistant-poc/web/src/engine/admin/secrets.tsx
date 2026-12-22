@@ -190,7 +190,7 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
           <p className="m-0 flex gap-2 rounded-lg bg-muted px-3 py-2.5 text-muted-foreground" data-section="telegram-token-note">
             <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span>
-              Le jeton du bot Telegram se saisit dans l’écran Réglages, sous « Configurer Telegram » : il y est rangé dans le secret{" "}
+              Le jeton du bot Telegram se saisit dans l’écran Réglages, sous <a className="text-info underline" href="#administration/reglages/telegram">Configurer Telegram</a> : il y est rangé dans le secret{" "}
               <code className="font-mono">telegram_bot_token</code>. S’il y en a un, l’identifiant systemd <code className="font-mono">telegram-bot-token</code>,
               puis la variable <code className="font-mono">ASSISTANT_TELEGRAM_BOT_TOKEN</code>, passent avant lui.
             </span>

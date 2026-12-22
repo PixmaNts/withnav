@@ -1,7 +1,8 @@
 import { FilePlus, PencilSimple, ShieldCheck, Terminal } from "@phosphor-icons/react";
 import { createContext, useContext, useState } from "react";
 import type { Permission, PermissionReview } from "../session/reducer";
-import { useChatLabels } from "../session/labels";
+import { useChatLabels, useChatWords } from "../session/labels";
+import type { ChatWords } from "../session/words";
 
 type Decision = "allow_once" | "allow_always" | "reject";
 
@@ -13,24 +14,24 @@ type Decision = "allow_once" | "allow_always" | "reject";
 export const PermissionHoldContext = createContext<{ hold: (requestId: string) => Promise<void> } | null>(null);
 
 /** What the call would do, as the Captain reviews it: path and content, or the command. */
-function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
+function preview(perm: Permission, words: ChatWords["permission"]): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let args: any;
   try {
     args = JSON.parse(perm.arguments);
   } catch {
-    return { title: perm.tool, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments shortened by the server; the full call is not shown." };
+    return { title: perm.tool, lines: [{ kind: "ctx", text: perm.arguments }], extra: words.shortened };
   }
   const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "");
   const cap = (text: string) => text.split("\n").slice(0, 40);
   switch (perm.tool) {
     case "bash":
-      return { title: "Run", lines: [{ kind: "ctx", text: `$ ${s("command")}` }] };
+      return { title: words.run, lines: [{ kind: "ctx", text: `$ ${s("command")}` }] };
     case "write":
-      return { title: "Write", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) };
+      return { title: words.write, path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) };
     case "edit":
       return {
-        title: "Edit",
+        title: words.edit,
         path: s("path"),
         lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
       };
@@ -62,11 +63,12 @@ export function PermissionCard({
   onAnswer: (decision: Decision, message?: string) => Promise<void>;
   readOnly?: boolean;
 }) {
+  const words = useChatWords().permission;
   const holder = useContext(PermissionHoldContext);
   const [sending, setSending] = useState<Decision | "hold" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
-  const view = preview(perm);
+  const view = preview(perm, words);
   const Icon = ICONS[perm.tool as keyof typeof ICONS] ?? ShieldCheck;
   const count = addedLines(perm);
   const offersAlways = perm.alwaysLabel !== undefined;
@@ -95,7 +97,7 @@ export function PermissionCard({
   const waiting = !perm.resolution;
   const canHold = waiting && !readOnly && !!holder && perm.review?.state === "reviewing";
   return (
-    <div className={`perm${waiting ? " waiting" : ""}`} role="group" aria-label={`Permission: ${perm.agent} wants to use ${perm.tool}`}>
+    <div className={`perm${waiting ? " waiting" : ""}`} role="group" aria-label={words.group(perm.agent, perm.tool)}>
       <div className="perm-head">
         <Icon size={15} aria-hidden />
         <span>{view.title}</span>
@@ -115,7 +117,7 @@ export function PermissionCard({
       {waiting && !readOnly && (
         <div className="actions">
           <button type="button" className="btn" disabled={!!sending} onClick={() => answer("allow_once")} autoFocus>
-            Once
+            {words.once}
           </button>
           {offersAlways && (
             <button type="button" className="btn ghost" disabled={!!sending} onClick={() => answer("allow_always")}>
@@ -123,40 +125,41 @@ export function PermissionCard({
             </button>
           )}
           <button type="button" className="btn ghost" disabled={!!sending} onClick={() => answer("reject")}>
-            Reject
+            {words.reject}
           </button>
-          <div className="question-custom"><input aria-label="Reject message (optional)" placeholder="Reject message (optional)" value={message} disabled={!!sending} onChange={(event) => {
+          <div className="question-custom"><input aria-label={words.rejectMessage} placeholder={words.rejectMessage} value={message} disabled={!!sending} onChange={(event) => {
             if (new TextEncoder().encode(event.target.value).length > 2048) {
-              setError("Reject message must be at most 2048 UTF-8 bytes");
+              setError(words.tooLong);
               return;
             }
             setError(null);
             setMessage(event.target.value);
-          }} /><span className="muted" role="status">{new TextEncoder().encode(message).length} / 2048 UTF-8 bytes</span></div>
+          }} /><span className="muted" role="status">{words.bytes(new TextEncoder().encode(message).length)}</span></div>
           {canHold && (
             <button type="button" className="btn ghost" disabled={!!sending} onClick={() => void hold()}>
-              Hold for me
+              {words.hold}
             </button>
           )}
-          {sending && <span className="muted">Sending…</span>}
+          {sending && <span className="muted">{words.sending}</span>}
         </div>
       )}
-      {waiting && readOnly && <div className="outcome">Waiting for an answer in the parent conversation.</div>}
+      {waiting && readOnly && <div className="outcome">{words.inParent}</div>}
       {error && <div className="composer-error">{error}</div>}
       {!waiting && <Outcome perm={perm} site={site} />}
       {!waiting && perm.approvedBy === "metacognition" && perm.review && <ReviewText review={perm.review} />}
-      {!waiting && perm.reviewCancelled && <div className="review muted" role="status">Review cancelled: you answered first.</div>}
+      {!waiting && perm.reviewCancelled && <div className="review muted" role="status">{words.reviewCancelled}</div>}
     </div>
   );
 }
 
 /** The review's short conclusion, the part of the request it relied on and the consequence. */
 function ReviewText({ review }: { review: PermissionReview }) {
+  const words = useChatWords().permission;
   return (
     <div className="review-text">
       {review.conclusion && <div>{review.conclusion}</div>}
-      {review.basis && <div className="muted">Relied on: {review.basis}</div>}
-      {review.consequence && <div className="muted">Consequence: {review.consequence}</div>}
+      {review.basis && <div className="muted">{words.reliedOn(review.basis)}</div>}
+      {review.consequence && <div className="muted">{words.consequence(review.consequence)}</div>}
     </div>
   );
 }
@@ -164,20 +167,21 @@ function ReviewText({ review }: { review: PermissionReview }) {
 /** Where the review of a waiting request stands; the Captain's buttons stay active in every state. */
 function ReviewLine({ review }: { review: PermissionReview }) {
   const labels = useChatLabels();
+  const words = useChatWords().permission;
   switch (review.state) {
     case "reviewing":
       return <div className="review muted" role="status"><span className="spin" aria-hidden>⠋</span> {labels.reviewing}</div>;
     case "wait":
       return (
         <div className="review wait" role="status">
-          <span className="bypass-badge">Waiting for you</span>
+          <span className="bypass-badge">{words.waitingForYou}</span>
           <ReviewText review={review} />
         </div>
       );
     case "held":
-      return <div className="review muted" role="status">Held for you: the review stopped.</div>;
+      return <div className="review muted" role="status">{words.held}</div>;
     case "unavailable":
-      return <div className="review muted" role="status">No review; your call.</div>;
+      return <div className="review muted" role="status">{words.noReview}</div>;
     default:
       return null;
   }
@@ -185,29 +189,30 @@ function ReviewLine({ review }: { review: PermissionReview }) {
 
 function Outcome({ perm, site }: { perm: Permission; site: boolean }) {
   const labels = useChatLabels();
+  const words = useChatWords().permission;
   // Metacognition only ever allows a call once, whatever the resolution word says.
   if (perm.approvedBy === "metacognition" && perm.resolution?.startsWith("allow")) {
     return <div className="outcome"><span className="ok">✓</span> {labels.allowedByReview}</div>;
   }
   switch (perm.resolution) {
     case "allow_once":
-      return <div className="outcome"><span className="ok">✓</span> Allowed once.</div>;
+      return <div className="outcome"><span className="ok">✓</span> {words.allowedOnce}</div>;
     case "allow_skill_machine":
-      return <div className="outcome"><span className="ok">✓</span> Allowed this user skill's script on this machine.</div>;
+      return <div className="outcome"><span className="ok">✓</span> {words.allowedSkill}</div>;
     case "allow_config_session":
-      return <div className="outcome"><span className="ok">✓</span> Allowed WithNav config for this session.</div>;
+      return <div className="outcome"><span className="ok">✓</span> {words.allowedConfig}</div>;
     case "allow_folder":
-      return <div className="outcome"><span className="ok">✓</span> Allowed for this {site ? "site" : "folder"}.</div>;
+      return <div className="outcome"><span className="ok">✓</span> {site ? words.allowedSite : words.allowedFolder}</div>;
     case "allow_always":
-      if (perm.alwaysSaved === false) return <div className="outcome"><span className="bad">✕</span> Always not saved: {perm.message ?? "unknown error"}; ran once</div>;
-      return <div className="outcome"><span className="ok">✓</span> Allowed always.</div>;
+      if (perm.alwaysSaved === false) return <div className="outcome"><span className="bad">✕</span> {words.notSaved(perm.message)}</div>;
+      return <div className="outcome"><span className="ok">✓</span> {words.allowedAlways}</div>;
     case "reject":
     case "deny":
-      return <div className="outcome"><span className="bad">✕</span> Denied.{perm.message && perm.message !== "the user denied this tool call" ? ` ${perm.message}` : ` ${labels.deniedFollowUp}`}</div>;
+      return <div className="outcome"><span className="bad">✕</span> {words.denied}{perm.message && perm.message !== "the user denied this tool call" ? ` ${perm.message}` : ` ${labels.deniedFollowUp}`}</div>;
     case "cancelled":
-      return <div className="outcome">Cancelled: the turn stopped before an answer.</div>;
+      return <div className="outcome">{words.cancelled}</div>;
     case "expired":
-      return <div className="outcome">Expired: the session restarted.</div>;
+      return <div className="outcome">{words.expired}</div>;
     default:
       return <div className="outcome">{perm.resolution}</div>;
   }

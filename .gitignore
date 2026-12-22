@@ -64,3 +64,6 @@ __pycache__/
 *.pending-snap
 
 .codegraph/
+
+# cargo-zigbuild cache: left in the tree it marks release packages as built from a dirty checkout
+.zig-cache/

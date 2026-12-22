@@ -1046,7 +1046,7 @@ describe("Réglages", () => {
       telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://assistant.example/", digest_at: null },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
-    expect(await screen.findByText(/appliqué au prochain démarrage/)).toBeTruthy()
+    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez l’assistant pour appliquer ce changement\./))
     await waitFor(() => expect(toast().textContent).toMatch(/Réglages enregistrés/))
   })
 

@@ -11,6 +11,7 @@ import { SecretCard, type SecretActions } from "./SecretCard";
 import { ToolList } from "./ToolList";
 import { Thumbnails } from "./ImageScope";
 import { GoalNoteBlock, RememberedLine } from "./TranscriptLines";
+import { useChatWords } from "../session/labels";
 
 type Answer = (requestId: string, decision: "allow_once" | "allow_always" | "reject", message?: string) => Promise<void>;
 
@@ -61,6 +62,12 @@ function useStickToBottom(dep: unknown, focus: string | undefined) {
   return ref;
 }
 
+/** Who speaks: nav's crew badge, or the product's name for that agent in the badge's place, styled and hidden like it. */
+function Who({ id }: { id: string }) {
+  const name = useChatWords().agentName(id);
+  return name === null ? <Crew id={id} /> : <span className="crew">{name}</span>;
+}
+
 export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus }: Props) {
   // A turn resumed after a permission keeps its key and takes the new turn's id.
   const found = focus ? view.items.find((item) => item.key === focus || (item.kind === "turn" && `turn:${item.turnId}` === focus))?.key : undefined;
@@ -76,14 +83,15 @@ export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChil
 }
 
 function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { item: Item; found?: true } & Omit<Props, "empty" | "focus">) {
+  const words = useChatWords();
   switch (item.kind) {
     case "captain": {
       const { delegated, text } = readDelegation(item.text);
       return (
         <div className="msg-captain" data-found={found}>
           <div className="byline">
-            <Crew id="captain" />{delegated ? " · Delegation" : ""}
-            {item.skill ? ` · skill ${item.skill}` : ""}
+            <Who id="captain" />{delegated ? ` · ${words.transcript.delegation}` : ""}
+            {item.skill ? ` · ${words.transcript.skill(item.skill)}` : ""}
           </div>
           {text && <Markdown text={text} />}
           {item.images && <Thumbnails images={item.images} />}
@@ -131,11 +139,12 @@ function PermissionBlock({ perm, onAnswer, readOnly }: { perm: Permission; onAns
 }
 
 function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, secrets }: { turn: Turn; found?: true; fallbackAgent?: string } & Omit<Props, "agent" | "empty" | "focus">) {
+  const words = useChatWords();
   const agent = turn.agent ?? view.agent ?? fallbackAgent;
   const childCalls: Record<string, number> = {};
   return (
     <div className={`msg-cog${agent === "plan" ? " plan" : ""}`} data-found={found}>
-      <div className="byline"><Crew id={agent ?? "nav"} /></div>
+      <div className="byline"><Who id={agent ?? "nav"} /></div>
       {turn.parts.map((part, i) => {
         switch (part.type) {
           case "reasoning": {
@@ -161,27 +170,28 @@ function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion
           }
           case "question":
             if (part.secret && part.questionCallId) return <SecretCard key={part.questionCallId} question={{ ...part, agent: part.agent ?? agent }} actions={secrets} readOnly={readOnly || !secrets} />;
-            if (part.choices && part.questionCallId) return <QuestionCard key={part.questionCallId} question={part} onAnswer={onAnswerQuestion ?? (async () => { throw new Error("This conversation is read-only."); })} readOnly={readOnly || !onAnswerQuestion} />;
+            if (part.choices && part.questionCallId) return <QuestionCard key={part.questionCallId} question={part} onAnswer={onAnswerQuestion ?? (async () => { throw new Error(words.question.readOnly); })} readOnly={readOnly || !onAnswerQuestion} />;
             return (
               <div className="question" key={`q${i}`}>
-                <div className="label">Question</div>
+                <div className="label">{words.transcript.question}</div>
                 <Markdown text={part.text} />
               </div>
             );
         }
       })}
-      {turn.status === "error" && <div className="turn-error">{turn.error || "The turn failed."}</div>}
-      {turn.status === "interrupted" && <div className="turn-note">Stopped.</div>}
+      {turn.status === "error" && <div className="turn-error">{words.transcript.failed(turn.error)}</div>}
+      {turn.status === "interrupted" && <div className="turn-note">{words.transcript.stopped}</div>}
     </div>
   );
 }
 
 function Reasoning({ text, live }: { text: string; live: boolean }) {
+  const words = useChatWords().transcript;
   return (
     <details className="reasoning">
       <summary>
         <CaretRight size={11} aria-hidden />
-        {live ? "Thinking. This can take a minute." : "Reasoning"}
+        {live ? words.thinking : words.reasoning}
       </summary>
       <div className="body">{text}</div>
     </details>

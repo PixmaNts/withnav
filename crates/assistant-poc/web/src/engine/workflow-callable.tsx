@@ -1,7 +1,7 @@
 import { callableCheck, callableContract, type CallableContract, type EngineCard } from "./api"
 
 /** What activating a callable contract does for the model, and what it does not grant. */
-export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisées. Dès leur prochaine conversation, une persona épinglée reçoit ce workflow comme outil direct ; une autre persona autorisée le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
+export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisés. Dès leur prochaine conversation, un persona épinglé reçoit ce workflow comme outil direct ; un autre persona autorisé le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
 
 type PersonaChanges = { allowAdded: string[]; allowRemoved: string[]; pinAdded: string[]; pinRemoved: string[] }
 
@@ -60,16 +60,16 @@ export function CallableRequest({ card }: { card: EngineCard }) {
             <dd data-callable-input className="m-0 [overflow-wrap:anywhere]">
               {proposed.input.length ? proposed.input.map((field) => `${field.name} (${field.type}${field.optional ? ", facultatif" : ""})`).join(", ") : "aucune entrée"}
             </dd>
-            <dt className="text-muted-foreground">Personas autorisées</dt>
+            <dt className="text-muted-foreground">Personas autorisés</dt>
             <dd data-callable-allow className="m-0 [overflow-wrap:anywhere]">{proposed.allow.join(", ")}</dd>
-            <dt className="text-muted-foreground">Personas épinglées</dt>
+            <dt className="text-muted-foreground">Personas épinglés</dt>
             <dd data-callable-pin className="m-0 [overflow-wrap:anywhere]">{proposed.pin.length ? proposed.pin.join(", ") : "aucune"}</dd>
           </dl>
         </>
       )}
       {baseVersion && (
         <p data-callable-changes className="m-0 [overflow-wrap:anywhere]">
-          Changements : {parts.length ? parts.join(" ; ") : "aucun changement des personas autorisées ou épinglées"}.
+          Changements : {parts.length ? parts.join(" ; ") : "aucun changement des personas autorisés ou épinglés"}.
         </p>
       )}
       <p className="m-0 text-meta text-muted-foreground" data-callable-limits>{CALLABLE_LIMITS}</p>

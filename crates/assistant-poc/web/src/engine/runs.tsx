@@ -13,7 +13,7 @@ export function ErasedNotice({ run }: { run: RunItem }) {
   return (
     <Callout title={<>Détail effacé le {dateFr(run.detail_erased_at)}</>}>
       L’événement reçu, les données et les résultats des étapes et les réponses des outils ont été effacés
-      définitivement, selon la durée choisie dans Administration › Réglages. Le chemin, les dates, l’état, les sorties
+      définitivement, selon la durée choisie dans <a className="text-info underline" href="#administration/reglages/conservation">Administration › Réglages</a>. Le chemin, les dates, l’état, les sorties
       déclarées et l’état des envois sont gardés.
     </Callout>
   )

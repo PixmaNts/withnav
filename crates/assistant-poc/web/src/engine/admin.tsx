@@ -54,7 +54,9 @@ const NAV: { id: Tab; label: string }[] = [
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Tab>> = { "mises-a-jour": "updates", droits: "rights", roles: "roles", "serveurs-mcp": "mcp" }
+const SCREEN_OF_ARG: Partial<Record<string, Tab>> = {
+  fournisseurs: "providers", modeles: "models", roles: "roles", secrets: "secrets", droits: "rights", "serveurs-mcp": "mcp", "mises-a-jour": "updates",
+}
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
@@ -173,10 +175,14 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   }, [])
   const arg = useHashArg()
   useEffect(() => {
-    const target = SCREEN_OF_ARG[arg]
+    // `#administration/reglages/<part>` opens Réglages on that part.
+    const target = arg === "reglages" || arg.startsWith("reglages/") ? "settings" : SCREEN_OF_ARG[arg]
     if (target) go(target)
   }, [arg, go])
   const update = useUpdateOffer(onSignedOut)
+  // On a phone the sub-navigation scrolls sideways: a screen opened by its address still shows its own entry.
+  const current = useRef<HTMLButtonElement>(null)
+  useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) }, [screen, load.status])
 
   // The toast's « Annuler » outlives the render that created it: it reads the latest flags, never the ones it closed over.
   const latest = useRef({ busy, assignmentsDirty })
@@ -458,13 +464,20 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           <ul className="m-0 flex list-none gap-1 overflow-x-auto p-0 pb-1 @3xl:flex-col @3xl:overflow-visible @3xl:pb-0">
             {NAV.map(({ id, label }) => {
               const badge = badges[id]
-              const current = screen === id
+              const here = screen === id
               return (
                 <li key={id} className="shrink-0">
-                  <button type="button" aria-current={current ? "page" : undefined} data-admin-nav={id} onClick={() => go(id)}
+                  <button type="button" ref={here ? current : undefined} aria-current={here ? "page" : undefined} data-admin-nav={id} onClick={() => {
+                    go(id)
+                    // Leaving a part's address behind, so that the same link opens it again.
+                    if (id !== "settings" && arg.startsWith("reglages/")) {
+                      history.replaceState(null, "", "#administration")
+                      window.dispatchEvent(new HashChangeEvent("hashchange"))
+                    }
+                  }}
                     title={badge ? `${badge.count} ${badge.what}` : undefined}
                     className={cn("flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-md border-0 px-2.5 py-1.5 text-left text-foreground hover:bg-foreground/6 pointer-coarse:min-h-11",
-                      current ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
+                      here ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
                     <span className="min-w-0 flex-1 whitespace-nowrap">{label}</span>
                     {badge && (
                       <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : badge.tone === "acc" ? "bg-primary text-primary-foreground" : "bg-warn/18 text-warn")}>{badge.count}</span>

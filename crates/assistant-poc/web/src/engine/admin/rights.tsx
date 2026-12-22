@@ -81,7 +81,7 @@ function ruleConsequence(rule: RuleGrant, rules: RuleGrant[]): ReactNode {
         de nouveau et peut vous demander une carte.
       </p>
       {rule.affects.length > 0 && (
-        <p className="m-0">Une exécution sans vous ne peut pas répondre à une carte : {named(rule.affects)} peut échouer à son étape d’outil.</p>
+        <p className="m-0">Une exécution sans vous ne peut pas répondre à une carte : {named(rule.affects)} peut échouer à l’étape qui utilise cet outil.</p>
       )}
       <p className="m-0">Un appel déjà lancé n’est pas annulé.</p>
     </>

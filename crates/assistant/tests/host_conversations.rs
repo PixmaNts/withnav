@@ -7987,6 +7987,16 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
         json!(["prix"]),
         "withdrawing the rule stops this workflow: the screen says so"
     );
+    let mut watching = native_workflow("veille", "fetch", "url");
+    watching["outputs"] = json!({});
+    watching["steps"] = json!([{"id": "lire", "agent": {"goal": "Lire la page.", "arguments": {},
+        "tools": ["fetch"], "max_turns": 2, "max_output_tokens": 100, "timeout_s": 30}}]);
+    assert_eq!(host.activate(&watching).await, Vec::<String>::new());
+    assert_eq!(
+        host.rights().await["rules"][0]["affects"],
+        json!(["prix", "veille"]),
+        "an agent step's fetch runs on the same rules"
+    );
     assert_eq!(
         host.note("prix", &page("/page")).await,
         Ok(

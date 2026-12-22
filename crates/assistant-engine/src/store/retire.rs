@@ -214,7 +214,17 @@ fn return_refusal(
             )),
         )));
     }
-    let missing = super::definitions::missing_capabilities(&facts.definition, host);
+    let mut missing = super::definitions::missing_capabilities(&facts.definition, host);
+    for callee in super::grants::callees(&facts.definition) {
+        let in_service: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='enabled')",
+            [&callee],
+            |r| r.get(0),
+        )?;
+        if !in_service {
+            missing.push(format!("le workflow {callee}, qui n’est pas en service"));
+        }
+    }
     Ok((!missing.is_empty()).then(|| {
         (
             "capability_missing",

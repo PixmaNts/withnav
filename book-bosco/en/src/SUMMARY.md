@@ -5,7 +5,6 @@
 # Get started
 
 - [Install Bosco](install.md)
-- [Coming from 0.11](from-0-11.md)
 - [Open Bosco in a browser](devices.md)
 - [Sign in with a password](sign-in.md)
 - [Put Bosco behind an HTTPS proxy](behind-a-proxy.md)

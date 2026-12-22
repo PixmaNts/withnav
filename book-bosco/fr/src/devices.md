@@ -1,4 +1,4 @@
-# Ouvrir Bosco dans un navigateur <a id="ouvrir-lassistant-dans-un-navigateur"></a>
+# Ouvrir Bosco dans un navigateur
 
 Un navigateur doit être **appairé**, c’est-à-dire reconnu par Bosco, avant de l’ouvrir. Bosco donne pour cela un lien qui ne sert qu’une fois. Vous pourrez ensuite [activer un mot de passe](sign-in.md), si vous le voulez.
 
@@ -17,7 +17,7 @@ L’écran du premier lancement s’affiche. Le navigateur reste connecté 30 jo
 
 Si vous lisez « Appairage refusé », le lien a expiré ou a déjà servi. Refaites l’étape 1. L’écran « Appairer ce navigateur » montre une commande sans `--home` : gardez celle de ce guide.
 
-## Bosco est sur un serveur <a id="lassistant-est-sur-un-serveur"></a>
+## Bosco est sur un serveur
 
 L’adresse `127.0.0.1` ne marche que sur la machine elle-même. Depuis votre ordinateur, le plus simple est un tunnel SSH :
 

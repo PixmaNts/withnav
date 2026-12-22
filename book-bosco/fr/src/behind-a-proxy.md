@@ -1,4 +1,4 @@
-# Mettre Bosco derrière un proxy HTTPS <a id="mettre-lassistant-derrière-un-proxy-https"></a>
+# Mettre Bosco derrière un proxy HTTPS
 
 Un proxy HTTPS reçoit les navigateurs sur une adresse comme `https://bosco.example.com` et transmet à Bosco. Bosco reste sur `127.0.0.1` : personne ne le joint sans passer par le proxy.
 
@@ -84,7 +84,7 @@ Le proxy ne doit pas non plus garder les réponses en mémoire, ni couper une r�
 
 Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. Faites écouter Bosco sur une adresse privée que le proxy atteint, avec `--listen`, et mettez cette adresse dans la configuration du proxy. Le proxy de confiance est alors l’adresse d’où il se connecte : celle de l’autre machine, ou la plage du réseau de conteneurs, par exemple `172.18.0.0/16`.
 
-## Donner l’adresse à Bosco <a id="donner-ladresse-à-lassistant"></a>
+## Donner l’adresse à Bosco
 
 1. Sur la machine de Bosco, écrivez l’adresse publique et le proxy dans le service :
 
@@ -146,7 +146,5 @@ systemctl --user restart bosco
 **Les réponses arrivent d’un seul coup.** Un proxy garde la réponse jusqu’à la fin. Vérifiez que votre configuration n’ignore pas `X-Accel-Buffering` et ne met pas les réponses en mémoire.
 
 **`install-service` répond « cannot be kept for certain ».** Le fichier du service a été modifié à la main d’une façon que la commande ne sait pas lire. Elle n’a rien changé et affiche la ligne : relancez-la avec les options demandées.
-
-**Vous revenez à une version plus ancienne.** La 0.11 ne connaît pas ces réglages et ne démarrerait pas. Videz-les d’abord dans la page, puis lancez `install-service --from-settings --force`. Pour revenir à la 0.11, suivez aussi [Venir de la 0.11](from-0-11.md#revenir-à-la-011).
 
 Suite : [connecter un modèle](first-start.md).

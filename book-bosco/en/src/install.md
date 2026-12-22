@@ -1,10 +1,8 @@
-# Install Bosco <a id="install-the-assistant"></a>
+# Install Bosco
 
 At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.12.0 on `x86_64`. On `aarch64`, replace this word in the file names.
 
 Everything lives in one folder, `~/bosco-home`. All the commands in this guide name it with `--home`. **Never forget this option**: without it, the program looks for its data elsewhere and does not find it.
-
-If you already run version 0.11, follow [Coming from 0.11](from-0-11.md) instead. Your folder is then `~/assistant-home`: keep it, and read `~/assistant-home` wherever this guide writes `~/bosco-home`.
 
 ## 1. Download the archive
 

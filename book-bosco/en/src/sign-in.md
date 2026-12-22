@@ -63,7 +63,7 @@ This is optional too, with or without a password. You enter with the account you
 
 Bosco must be open at an address where a password would be accepted, and the provider must use `https`.
 
-### Declare Bosco in Authelia <a id="declare-the-assistant-in-authelia"></a>
+### Declare Bosco in Authelia
 
 1. In Bosco, open **« Administration »**, then **« Connexion »** (sign-in). Copy the **« Adresse de retour à déclarer chez le fournisseur »** (callback address to register at the provider).
 2. Make a secret. Keep the “Random Password” for Bosco, and the “Digest” for Authelia:
@@ -97,7 +97,7 @@ Use `authorization_policy: 'two_factor'` if your Authelia accounts have a second
 
 If Authelia has no client yet, it first needs a key and an `hmac_secret`: see [its documentation](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/).
 
-### Set it up in Bosco <a id="set-it-up-in-the-assistant"></a>
+### Set it up in Bosco
 
 1. In **« Connexion »**, type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click **« Vérifier »** (check).
 2. Type the client identifier, `bosco`, and the “Random Password”. It goes to the [secrets vault](first-start.md) and is never shown again.

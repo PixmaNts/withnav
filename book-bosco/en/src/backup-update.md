@@ -101,8 +101,6 @@ Keep `~/bosco-before` until everything works. Never run both folders at the same
 
 Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
 
-Version 0.11 does not see later versions: to move to 0.12, follow [Coming from 0.11](from-0-11.md).
-
 The page looks for a new version once a day and never installs anything without you. Updates are offered only if Bosco runs as a [service](install.md#4-prepare-the-service).
 
 Next: [known limits](known-limits.md).

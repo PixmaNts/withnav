@@ -101,8 +101,6 @@ Gardez `~/bosco-before` jusqu’à ce que tout marche. Ne faites jamais tourner 
 
 Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
 
-La 0.11 ne voit pas les versions suivantes : pour passer à la 0.12, suivez [Venir de la 0.11](from-0-11.md).
-
 La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
 
 Suite : [limites connues](known-limits.md).

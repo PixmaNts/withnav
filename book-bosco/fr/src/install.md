@@ -1,10 +1,8 @@
-# Installer Bosco <a id="installer-lassistant"></a>
+# Installer Bosco
 
 À la fin de cette page, Bosco tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.12.0 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
 
 Tout tient dans un seul dossier, `~/bosco-home`. Toutes les commandes de ce guide le nomment avec `--home`. **N’oubliez jamais cette option** : sans elle, le programme cherche ses données ailleurs et ne les trouve pas.
-
-Si Bosco est déjà installé en 0.11, suivez plutôt [Venir de la 0.11](from-0-11.md). Votre dossier s’appelle alors `~/assistant-home` : gardez-le, et lisez `~/assistant-home` partout où ce guide écrit `~/bosco-home`.
 
 ## 1. Télécharger l’archive
 

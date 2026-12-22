@@ -1,4 +1,4 @@
-# Put Bosco behind an HTTPS proxy <a id="put-the-assistant-behind-an-https-proxy"></a>
+# Put Bosco behind an HTTPS proxy
 
 An HTTPS proxy receives browsers at an address such as `https://bosco.example.com` and passes them on to Bosco. Bosco stays on `127.0.0.1`: nobody reaches it without going through the proxy.
 
@@ -84,7 +84,7 @@ The proxy must not buffer answers either, nor cut an answer that stays silent fo
 
 In a container or on another machine, the proxy cannot reach `127.0.0.1`. Make Bosco listen on a private address the proxy can reach, with `--listen`, and put this address in the proxy’s configuration. The trusted proxy is then the address it connects from: that of the other machine, or the range of the container network, for example `172.18.0.0/16`.
 
-## Give the address to Bosco <a id="give-the-address-to-the-assistant"></a>
+## Give the address to Bosco
 
 1. On Bosco’s machine, write the public address and the proxy in the service:
 
@@ -146,7 +146,5 @@ systemctl --user restart bosco
 **Answers arrive all at once.** A proxy keeps the answer until its end. Check that your configuration does not ignore `X-Accel-Buffering` and does not buffer answers.
 
 **`install-service` answers “cannot be kept for certain”.** The service file was edited by hand in a way the command cannot read. It changed nothing and shows the line: run it again with the options it asks for.
-
-**You go back to an older version.** Version 0.11 does not know these settings and would not start. Empty them in the page first, then run `install-service --from-settings --force`. To return to 0.11, also follow [Coming from 0.11](from-0-11.md#go-back-to-011).
 
 Next: [connect a model](first-start.md).

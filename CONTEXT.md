@@ -17,14 +17,13 @@ _Avoid_: copilot, assistant, agent (for the whole system)
 
 ## Layers
 
-The layer, model and agent vocabulary below describes the implementation prepared for **v0.5.0**;
-see [ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md). It does not describe which
-version is installed on the Captain's machine.
+The layer, model and agent vocabulary follows
+[ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md).
 
 **Layer**:
 One of four cognitive roles: reflex, instinct, metacognition and cognition. The first three each
-have one configured model at a time; cognition runs agents in parallel sessions. Configurable
-flows are planned for 0.6.
+have one configured model at a time; cognition runs agents in parallel sessions. What Instinct
+decides is set by flows (see [Flows](#flows)).
 _Avoid_: model tier, model alias
 
 **Reflex · Completion**:
@@ -282,7 +281,9 @@ _Avoid_: thinking level, mode, profile
 
 **Session command**:
 A `/name` the server runs on a conversation: `/help`, `/model`, `/new`, `/stop`, `/context`,
-`/variant`, `/compact`, `/agent`. A command has a result, shown in the conversation. While a permission request is pending, `/stop`
+`/variant`, `/compact`, `/agent`, `/bypass`, `/goal`, `/remember`, `/memory`, `/forget`. The prompts
+of an MCP server are listed after them, as `/<server>:<prompt>`. A command has a result, shown in the
+conversation. While a permission request is pending, `/stop`
 runs (and cancels the request) and every other command is refused. While an `ask` is pending, every
 command is refused, `/stop` included; the stop endpoint (`POST /v1/sessions/{id}/stop`) still works. `//text` sends the literal text `/text`. The
 terminal client also has its own commands (`/sessions`, `/theme`, `/quit`). `/model <gateway/id>`
@@ -367,10 +368,11 @@ change. A resumed session starts off. Not a sandbox: bash keeps its ambient acce
 _Avoid_: auto-approve, allow all, yolo (yolo is a different control level)
 
 **Scratch directory**:
-Two independently checked roots default to private `$XDG_RUNTIME_DIR/withnav` (fallback
-`~/.cache/withnav/scratch`) then shared `<temp_dir>/withnav`. `permissions.scratch_dirs` is an
-ordered absolute-path list; `[]` disables both. Each must be a real directory owned by the current
-user, mode 0700; a write into one is bound to its inode and mode. Scratch counts as part of the
+Folders for temporary files, writable by the agent. By default there are two: the private
+`$XDG_RUNTIME_DIR/withnav` (fallback `~/.cache/withnav/scratch`), then the shared
+`<temp_dir>/withnav`. `permissions.scratch_dirs` is an
+ordered absolute-path list; `[]` disables both. Each is created with mode 0700 on Unix and kept as
+its canonical path; a write into one is an ordinary file write. Scratch counts as part of the
 project, is inherited by children, and never overlaps WithNav's configuration directory.
 
 **Pending interaction**:
@@ -563,8 +565,9 @@ _Avoid_: on timeout (a timeout is one kind of failure), default action
 
 **Reload**:
 The flow engine reading the flow files again. Saving a flow only writes its file; what runs
-changes at the next reload (an explicit command, or a restart). A reload in which any file is
-invalid changes nothing and reports the errors.
+changes at the next reload (asked from the Studio, or a restart). A flow not validated at its current
+content is left out. When a reload fails, only the built-in flows run until one succeeds, and the
+errors are reported.
 _Avoid_: activate, deploy, publish
 
 **Flow definition**:

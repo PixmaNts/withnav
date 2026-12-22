@@ -1,5 +1,7 @@
 # Editor flow migration
 
+> **Historical** (October 2026): how the first pipeline became flows. The converter is now in `crates/withnav-harness/src/flows/migrate.rs`.
+
 The legacy engine was removed on 2026-10-08 after the Captain replayed their real decision log:
 18 comparable triggers, 0 changed actions. Four older entries lacked question provenance; a
 separate input-limit correction addresses the 25.7 KiB context capture. This removal does not

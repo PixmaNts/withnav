@@ -1,20 +1,26 @@
 # WithNav v0.1 Specification (original design)
 
-**Status:** The original design, partly built. Read the notes under each section heading.  
+**This is the first design of WithNav, kept for history. It is not kept up to date and does not
+describe the code.** Many things it calls "not built" exist today, and others were built differently.
+Do not implement from it. Look here instead:
+
+- what the code does and where new code goes: [`ARCHITECTURE.md`](../ARCHITECTURE.md);
+- the vocabulary: [`CONTEXT.md`](../CONTEXT.md);
+- the decisions and their reasons: [`docs/adr/`](adr/);
+- every other document: [`docs/README.md`](README.md).
+
 **Audience:** Pixma and coding agents implementing the project  
 **Repository:** https://github.com/PixmaNts/withnav  
 **Primary artifact:** A headless, single-binary Rust coding-agent core with an event API  
 **Delivery model:** Four vertical phases, each a demonstrable end-to-end slice
 
-> **How to read this file.** It is the first design of the agent core. It is **not** a description of the code. WithNav grew in a different direction: the terminal client, the VS Code navigator (Language Server, four model layers), build and plan agents, permission rules with a permission flow (ADR 0015), skills, rules, the model catalog, variants, the context budget, compaction, subagents and stdio MCP servers were built. Plugins, hot reload and the co-agent were not.
->
-> - **What the code does:** [`ARCHITECTURE.md`](../ARCHITECTURE.md) (modules and flows) and [`CONTEXT.md`](../CONTEXT.md) (vocabulary). The decisions are in [`docs/adr/`](adr/).
-> - **Status of each section** is the line that starts with "Status" under its heading: *built*, *partly built*, *not built*, *superseded*, *historical* or *direction*. Sections 9, 10.3, 17, 18, 20, 21, 22, 24 and 27 were rewritten to match the code. The others keep their original wording; where a statement is not true of the code, the status line says so.
-> - Sections 11 to 14 and 16 are kept as design references for work that is not built. They are not a promise.
+> **How to read this file.** A "Status" line under a heading was true when it was written and may name
+> a path that has moved: the engine is now in `crates/withnav-harness/src/`. *Historical* means the
+> section says nothing about the code of today.
 
 ## 1. Vision
 
-> **Status: direction.** The vision holds; the plugin, MCP and co-agent parts of it are not built.
+> **Status: direction.**
 
 WithNav is a personal, minimal-but-complete coding agent inspired by `pi` and `oh-my-pi`, but not constrained by compatibility with either. It must remain understandable, fast, reliable, and cooperative with its operator. The core agent loop should be approximately 200 lines of direct orchestration: call a model, execute requested tools, append results, and either continue, finish, or yield to the human.
 
@@ -24,7 +30,7 @@ The design deliberately leaves judgment to the model when judgment does not need
 
 ## 2. Goals
 
-> **Status: partly built.** Built: items 1, 2, 4 to 6, 9 (as one actor, no subagents), 10, 11 and 14. Item 3 became eight tools plus `skill`. Not built: 7 (plugins), 8 (MCP), 12 (hot reload), 13 (co-agent), and non-blocking subagents.
+> **Status: historical.** The goals of the first design.
 
 Version 0.1 SHALL provide:
 
@@ -45,7 +51,7 @@ Version 0.1 SHALL provide:
 
 ## 3. Non-Goals
 
-> **Status: still in force.** Added since: no WebUI, and no automatic compaction yet.
+> **Status: historical.** The limits of the first design.
 
 Version 0.1 SHALL NOT attempt to provide:
 
@@ -165,7 +171,7 @@ When a plugin rewrites a prompt, modifies tool arguments, changes a tool result,
 
 ## 6. Architecture Overview
 
-> **Status: partly built.** The loop, bus, server, SQLite subscriber and clients exist (`nav serve`, `nav tui`, `nav run`, plus `nav lsp`). The plugin supervisor, MCP supervisor and co-agent in the diagram do not exist. See `ARCHITECTURE.md`.
+> **Status: historical.** For the architecture of today see `ARCHITECTURE.md`.
 
 ### 6.1 System Diagram
 
@@ -339,7 +345,7 @@ stateDiagram-v2
 
 ## 8. Agent Loop
 
-> **Status: built.** `StepOutcome` is in `src/agent/response.rs`. A fourth outcome, a held permission request, is handled as a yield (`RunOutcome::PermissionRequired`). The step budget is 50 (`WITHNAV_MAX_STEPS`); running out yields, never forces a continuation.
+> **Status: historical.** For the loop of today see `agent/` in `ARCHITECTURE.md`.
 
 ### 8.1 Loop Outcomes
 
@@ -569,7 +575,7 @@ A plain-text assistant question may still result in `Done`, but personas SHOULD 
 
 ## 9. Tools
 
-> **Status: built, and larger than first specified.** The registry holds eight tools (`read`, `write`, `edit`, `bash`, `grep`, `glob`, `fetch`, `ask`), and a ninth, `skill`, is added per session. The permission decision (9.4) was not in the first design. Code: `src/tools/`, `src/agent/authorize.rs`, `src/permission/`.
+> **Status: historical.** For the tools of today see `tools/` in `ARCHITECTURE.md`; for the permission decision see ADR 0015.
 
 ### 9.1 Registry Tools
 
@@ -618,7 +624,7 @@ An agent's limits are rules with `agent` scope; WithNav seeds none (ADR 0015 rep
 
 ## 10. Event Bus
 
-> **Status: partly built.** The envelope (10.1) and sequencing are built. Hook processing (10.2) is not. The catalog (10.3) was rewritten to match the code.
+> **Status: historical.** For the events of today see `bus/` in `ARCHITECTURE.md`.
 
 ### 10.1 Event Envelope
 
@@ -670,7 +676,7 @@ A hook mutates the candidate payload before the finalized event is published. It
 
 ### 10.3 Event Catalog
 
-> **Status: built, without hooks.** The code emits 24 kinds (`src/bus/event.rs`, `EVENT_KIND_COUNT`). Every event is observe-only: no hook can modify or deny one. All kinds are stored and replayed except `llm.delta` and `context.updated`, which are live-only. The envelope is unchanged since version 1; its `actor_id` is always `agent:main`.
+> **Status: historical.** The current event kinds are in `crates/withnav-client-api/src/event.rs`.
 
 | Event | Fired when | Payload shape |
 |---|---|---|
@@ -1095,9 +1101,7 @@ The agent may explain the denial, choose a safer command, or use `ask`. It MUST 
 
 ## 13. MCP Integration
 
-> **Status: stdio and Streamable HTTP clients delivered.** `src/mcp/` uses `rmcp` with its
-> reqwest Streamable HTTP client (rustls, static headers, no OAuth). Live tool refresh is a
-> follow-up.
+> **Status: historical.** For MCP today see `mcp/` in `ARCHITECTURE.md`.
 
 The core is an MCP client using `rmcp`.
 
@@ -1184,7 +1188,7 @@ MCP covers external tools. The mini hook protocol covers inverse control flow wh
 
 ## 14. Subagents
 
-> **Status: not built.** Only the agent definitions it relies on exist (section 18.2): `vigie` and `lux` are defined and cannot be started yet. The current design for background child sessions lives in the maintainers' working notes, not in this file.
+> **Status: historical.** Subagents were built to another design: ADR 0009.
 
 ### 14.1 Definition
 
@@ -1426,7 +1430,7 @@ If the co-agent rewrites a user prompt:
 
 ## 17. Persistence
 
-> **Status: partly built.** Conversations persist in one SQLite file, written by a subscriber of the event bus. The design below the code is simpler than the first spec: two tables, no actors, no inbox table, no plugin state. Code: `src/session/store.rs`, `src/session/store/read.rs`.
+> **Status: historical.** For the storage of today see "State on disk" in `ARCHITECTURE.md`.
 
 ### 17.1 Model
 
@@ -1564,7 +1568,7 @@ Behaviour is still inspectable as files, so an agent can edit them; the change i
 
 ## 19. Core Versus Plugin Rule
 
-> **Status: direction.** Applies to the parts that exist. Hook validation, MCP transport and process supervision are not built.
+> **Status: direction.**
 
 The core owns:
 
@@ -1830,7 +1834,7 @@ The parser MUST NOT assume that one HTTP byte chunk equals one SSE event.
 
 ## 22. Stack
 
-> **Status: built, with a different set of crates.** `rmcp` supports stdio MCP; `notify` is not a dependency. See `Cargo.toml` for exact versions.
+> **Status: historical.** See `Cargo.toml` for the dependencies of today.
 
 | Concern | Choice |
 |---|---|
@@ -1897,7 +1901,7 @@ Until then, direct ownership is simpler.
 
 ## 24. Context Management and Compaction
 
-> **Status: partly built.** The context budget and manual compaction are built. Automatic compaction is not. Plugin compaction through `context.pre_compact` is not built and no longer planned. Code: `src/agent/context.rs`, `src/agent/compaction.rs`, `src/agent/compaction/summary.rs`, `src/bus/runtime/compact.rs`. Terms are in `CONTEXT.md` (Context budget, Checkpoint).
+> **Status: historical.** For the context budget and compaction of today see `ARCHITECTURE.md`, and `CONTEXT.md` for the terms.
 
 ### 24.1 Context Budget
 
@@ -1928,7 +1932,7 @@ When a request is over the input budget the status shows it; the Captain compact
 
 ## 25. Security and Reliability Boundaries
 
-> **Status: partly built.** Local bind, bounded sizes, path normalization, process-group cancellation and the permission decision are built (sections 9 and 20). Plugin environment rules apply to plugins, which are not built. Persistence is queued; stored permission decisions are redacted and bounded, conversation events are not (section 17).
+> **Status: historical.** For the permission model see ADR 0015; for the server see ADR 0041.
 
 ### 25.1 Trusted Personal Agent
 
@@ -1972,7 +1976,7 @@ Real OS sandboxing may be added later through Bubblewrap, containers, or platfor
 
 ## 26. Open Questions and Risks
 
-> **Status: partly outdated.** The context compaction row is now: manual `/compact` only (section 24). Steer is downgraded to next-turn (section 15). Plugin rows apply to plugins, which are not built.
+> **Status: historical.** The questions and risks of the first design.
 
 These questions do not block the architecture, but implementation must make their defaults explicit.
 
@@ -2004,7 +2008,7 @@ The hardest practical areas are expected to be:
 
 ## 27. Repository Layout
 
-> **Status: superseded by `ARCHITECTURE.md`**, which maps every module and says where new code goes. This is the top level of the tree today. The first design's `plugins/`, `persistence/`, `config/`, `agents/`, `skills/` and `tools/mcp.rs` do not exist.
+> **Status: superseded by `ARCHITECTURE.md`**, which maps every module and says where new code goes.
 
 ```text
 nav/
@@ -2040,7 +2044,7 @@ Modules SHOULD remain small and explicit. The project SHOULD avoid creating gene
 
 ## 28. Vertical-Phase MVP Roadmap
 
-> **Status: historical.** Phase 1 and the server slice of phase 2 are built. Plugins, MCP, subagents, hot reload and the co-agent were not. The TUI exists. The terminal client and the navigator were built instead of the plugin layer.
+> **Status: historical.** The original roadmap.
 
 The roadmap is a sequence of vertical slices. Each phase ends with a usable or demonstrable system. A phase is not complete merely because types compile.
 
@@ -2203,7 +2207,7 @@ If a planned feature cannot be expressed through the four primitives, the first 
 
 ## 30. Definition of v0.1 Complete
 
-> **Status: historical.** Items 3, 7 to 10 and 12 were not met; see the status of each section above.
+> **Status: historical.** The original completion criteria.
 
 Version 0.1 is complete when all of the following are true:
 

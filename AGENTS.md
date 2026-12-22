@@ -8,6 +8,9 @@ Guidance for AI agents working in WithNav (formerly Navai / `rust-agent`).
 new code goes. Check its "Where new code goes" list before writing a helper or a test harness: the
 one you need probably exists.
 
+[`docs/README.md`](docs/README.md): the index of every other document, with its state (current,
+specification or historical).
+
 ## Branches and pull requests
 
 - `main`: releases only, each one tagged `vX.Y.Z`. Never commit to it directly.
@@ -27,11 +30,27 @@ one you need probably exists.
 - Parallel agents work in separate git worktrees, one branch each, and never edit another
   branch's files.
 
+## Working rules of the project
+
+- **Before 1.0 there is one user and nothing to migrate for others.** Breaking changes are fine. Delete
+  code that no longer serves, with its tests. The data formats of a released version still upgrade.
+- **Trust the owner and the model by default** ([ADR 0015](docs/adr/0015-permission-rules-and-instinct-flow.md)).
+  The risk worth designing for is untrusted input, such as a mail or a web page, that steers an agent
+  holding tools. A finding that needs an attacker already on the owner's machine is a note, not a
+  blocker. One review round.
+- **The assistant and nav are one platform**; nav is its specialization for code. Reuse the harness.
+  When both need something, move it to a shared crate.
+- **Ask the owner first.** Publishing a release, merging into `main` and installing on his servers need
+  his explicit agreement.
+- **Never run `git stash`.** The stash is shared by every worktree.
+- **Finish, show, stop.** No endless polishing.
+
 ## Agent skills
 
 ### Issue tracker
 
-Issues and specs live as local markdown files under `.scratch/<feature-slug>/`, ignored by git. See `docs/agents/issue-tracker.md`.
+GitHub issues hold what must be followed and published. Drafts are local markdown files under
+`.scratch/<feature-slug>/`, ignored by git. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

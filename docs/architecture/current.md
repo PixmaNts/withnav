@@ -1,7 +1,13 @@
 # WithNav 0.8 — current state
 
-Diagrams of the code as it stands on `develop` (8 November 2026, after 0.8.2: images, secrets,
-MCP Apps, subagent budget renewal). The target it moves towards: [`v1/`](v1/README.md).
+> **Historical.** This page shows the code of 8 November 2026, before the engine moved out of the root
+> crate into `crates/withnav-harness`. It is not kept up to date: sizes, paths and module lists have
+> changed. For the code of today read [`ARCHITECTURE.md`](../../ARCHITECTURE.md); for every other
+> document, [`docs/README.md`](../README.md).
+
+Diagrams of the code as it stood on `develop` (8 November 2026, after 0.8.2: images, secrets,
+MCP Apps, subagent budget renewal). The target design drawn at the same time, whose future is not
+decided: [`v1/`](v1/README.md).
 Reference prose: [`ARCHITECTURE.md`](../../ARCHITECTURE.md); decisions: [`docs/adr/`](../adr/).
 
 ## 1. Processes, crates and layers

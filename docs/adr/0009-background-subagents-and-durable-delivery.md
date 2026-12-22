@@ -88,6 +88,8 @@ They build on the separate role and permission rules of ADR 0008.
   Recovery holds a stale owner's lock while terminalizing its unfinished children.
   It leaves live owners alone and is conservative if ownership cannot be checked.
   Unconditional recovery was rejected: several servers can share one database.
+  Note, 2026-12-22: since 0.8.4 a single server owns a database
+  ([ADR 0041](0041-one-server-per-data-directory.md)).
   Locks under the configurable data directory were rejected: different directories can still
   refer to the same database.
 - **SQLite write transactions acquire the write lock first.** Writer and outbox transactions use

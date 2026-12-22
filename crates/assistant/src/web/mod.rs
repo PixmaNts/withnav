@@ -141,6 +141,7 @@ const ADMIN_DEVICE: &str = "/api/v1/admin/devices/{id}";
 const ADMIN_DEVICE_LINKS: &str = "/api/v1/admin/devices/links";
 const ADMIN_DEVICE_LINK: &str = "/api/v1/admin/devices/links/{id}";
 const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
+const PAIR_EXCHANGE: &str = "/api/v1/pair/exchange";
 const SIGN_IN: &str = "/api/v1/sign-in";
 const SIGN_IN_PASSWORD: &str = "/api/v1/sign-in/password";
 const ADMIN_SIGN_IN: &str = "/api/v1/admin/sign-in";
@@ -181,7 +182,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/assets/{*path}", Class::Public),
     route("GET", "/api/v1/health", Class::Public),
     route("GET", "/api/v1/health/detail", Class::Read),
-    route("POST", "/api/v1/pair/exchange", Class::Public),
+    route("POST", PAIR_EXCHANGE, Class::Public),
     route("GET", SIGN_IN, Class::Public),
     route("POST", SIGN_IN_PASSWORD, Class::Public),
     route("GET", "/api/v1/session", Class::Read),
@@ -320,7 +321,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", CONTEXT, Class::Read),
 ];
 
-/// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
+/// Requests a client address may make per [`PUBLIC_WINDOW`] in each group of [`PublicLimits`].
 pub const PUBLIC_BUDGET: u32 = 120;
 pub const PUBLIC_WINDOW: Duration = Duration::from_secs(60);
 
@@ -355,6 +356,34 @@ impl HostConfig {
     }
 }
 
+/// The request budgets of the public routes. Those a stranger has a reason to repeat are apart:
+/// behind one proxy he may share the owner's address, and his tries at the password must leave
+/// the owner the page and the link, the way in that always works.
+struct PublicLimits {
+    link: limit::RateLimit,
+    password: limit::RateLimit,
+    others: limit::RateLimit,
+}
+
+impl PublicLimits {
+    fn new(budget: u32, window: Duration) -> Self {
+        let limit = || limit::RateLimit::new(budget, window);
+        Self {
+            link: limit(),
+            password: limit(),
+            others: limit(),
+        }
+    }
+
+    fn of(&self, path: &str) -> &limit::RateLimit {
+        match path {
+            PAIR_EXCHANGE => &self.link,
+            SIGN_IN_PASSWORD => &self.password,
+            _ => &self.others,
+        }
+    }
+}
+
 /// What every route shares.
 #[derive(Clone)]
 pub struct HostState {
@@ -376,7 +405,7 @@ pub struct HostState {
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
-    public_limit: Arc<limit::RateLimit>,
+    public_limits: Arc<PublicLimits>,
     /// What every check of the owner's password goes through.
     passwords: Arc<sign_in::PasswordGate>,
     /// The owner's conversations with the personas; `None` answers their routes
@@ -430,7 +459,7 @@ impl HostState {
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
-            public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            public_limits: Arc::new(PublicLimits::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             passwords: Default::default(),
             conversations: None,
             owner_turns: Default::default(),
@@ -498,7 +527,7 @@ impl HostState {
 
     /// Replace the public request budget (tests).
     pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
-        self.public_limit = Arc::new(limit::RateLimit::new(budget, window));
+        self.public_limits = Arc::new(PublicLimits::new(budget, window));
         self.events_limit = Arc::new(limit::RateLimit::new(budget, window));
         self
     }
@@ -517,7 +546,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/assets/{*path}") => get(page::asset),
         ("GET", "/api/v1/health") => get(handlers::health),
         ("GET", "/api/v1/health/detail") => get(handlers::health_detail),
-        ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
+        ("POST", PAIR_EXCHANGE) => post(handlers::exchange),
         ("GET", SIGN_IN) => get(sign_in::ways),
         ("POST", SIGN_IN_PASSWORD) => {
             post(sign_in::with_password).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
@@ -741,7 +770,8 @@ fn client(request: &Request) -> Option<IpAddr> {
 }
 
 async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    match state.public_limit.admit(client(&request), Instant::now()) {
+    let limit = state.public_limits.of(request.uri().path());
+    match limit.admit(client(&request), Instant::now()) {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }

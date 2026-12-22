@@ -63,9 +63,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
-  Appareils does the same for the others. It needs a home `serve` already created. A browser opened
-  by this link may replace a forgotten password without the current one; `--revoke-all` keeps the
-  password.
+  Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
+  browser opened by this link may replace a forgotten password once without the current one;
+  `--revoke-all` keeps the password.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -198,16 +198,18 @@ so it reaches a phone only if that address does.
 
 Administration › Connexion turns on an optional second way in, off by default: one e-mail and one
 password (12 characters at least). The link keeps working. Changing the password asks for the current
-one, except in a browser opened by a link of `assistant pair`, disconnects the other browsers and
+one, except once in the ten minutes after a link of `assistant pair` opened the browser, disconnects the other browsers and
 cancels the pending links; turning it off erases it and disconnects nobody. Failed tries slow down the
 next ones of the same address, up to four seconds, and nothing locks the account. The password can be
 neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, link-local, unique-local)
-or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. See
+or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. This is judged on the address the browser
+uses: opened directly at another address than the service's own, the page offers the link only. See
 [ADR 0042](../../docs/adr/0042-optional-password-login.md).
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
-`--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
+`--public-origin https://<name>`: the session cookie is then `Secure`. The proxy must forward the `Host`
+header the browser sent (Nginx: `proxy_set_header Host $http_host;`): without it the password is not offered. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
 
 ## Persona tools

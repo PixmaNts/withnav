@@ -134,6 +134,10 @@ impl Home {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
+        // As a browser at the home's own address, unless the test names another one.
+        if !headers.iter().any(|(name, _)| *name == "host") {
+            request = request.header("host", self.origin.split_once("://").unwrap().1);
+        }
         let mut request = request.body(Body::from(body.to_owned())).unwrap();
         request
             .extensions_mut()
@@ -522,15 +526,14 @@ async fn a_password_is_taken_exactly_as_typed() {
     let home = Home::new();
     let owner = home.pair().await;
     let long = "é".repeat(512);
-    for password in ["twelve chars", " spaces around ", long.as_str()] {
-        let set = home
-            .set(&owner, json!({"email": EMAIL, "password": password}))
-            .await;
+    let mut current = None;
+    for password in ["twelve chars", long.as_str(), " spaces around "] {
+        let account = json!({"email": EMAIL, "password": password, "current_password": current});
+        let set = home.set(&owner, account).await;
         assert_eq!(set.status(), StatusCode::OK);
         cookie_of(&home.sign_in(EMAIL, password).await);
+        current = Some(password);
     }
-    home.set(&owner, json!({"password": " spaces around "}))
-        .await;
     let trimmed = home.sign_in(EMAIL, "spaces around").await;
     assert_code(trimmed, StatusCode::UNAUTHORIZED, "unauthenticated").await;
 }
@@ -546,7 +549,10 @@ async fn changing_the_password_asks_for_the_current_one() {
     for browser in [&phone, &tablet] {
         assert_eq!(
             home.admin(browser).await["password"],
-            json!({"on": true, "allowed_here": true, "current_password_needed": true})
+            json!({
+                "on": true, "allowed_here": true, "current_password_needed": true,
+                "replace_seconds_left": null
+            })
         );
         let missing = home.set(browser, json!({"password": OTHER})).await;
         assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -594,6 +600,177 @@ async fn the_terminals_link_replaces_a_forgotten_password() {
     let old = home.sign_in(EMAIL, OTHER).await;
     assert_code(old, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     cookie_of(&home.sign_in("new@example.org", OTHER).await);
+}
+
+// Given a session opened by the terminal's link
+// When it replaces the password once, then tries again; or tries after ten minutes; or turns the
+//   password off and on
+// Then only one replacement goes without the current password, and only within ten minutes; the
+//   current password still works, and so does a new link
+#[tokio::test(start_paused = true)]
+async fn the_terminals_right_serves_once_and_ends_after_ten_minutes() {
+    let (home, owner) = Home::with_password().await;
+    let aged = |cookie: &str, minutes: i64| {
+        let hash = hex::encode(Sha256::digest(cookie.split_once('=').unwrap().1.as_bytes()));
+        let changed = Connection::open(home.dir.path().join("browser.db"))
+            .unwrap()
+            .execute(
+                "UPDATE browser_sessions SET created_at = ?1 WHERE hash = ?2",
+                params![now_ms() - minutes * 60_000, hash],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    };
+    let needs_current = async |cookie: &str| {
+        let state = home.admin(cookie).await;
+        assert_eq!(state["password"]["current_password_needed"], true);
+        assert_eq!(state["password"]["replace_seconds_left"], Value::Null);
+        for refused in [
+            home.set(cookie, json!({"password": PASSWORD})).await,
+            home.off(cookie, json!({})).await,
+        ] {
+            assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                body(refused).await["errors"][0]["path"],
+                "/current_password"
+            );
+        }
+    };
+    // The first password was no replacement: the right is still there, then used up.
+    let left = home.admin(&owner).await["password"]["replace_seconds_left"].clone();
+    assert!((590..=600).contains(&left.as_i64().unwrap()), "{left}");
+    assert_eq!(
+        home.set(&owner, json!({"password": OTHER})).await.status(),
+        StatusCode::OK
+    );
+    needs_current(&owner).await;
+    let with_current = json!({"password": PASSWORD, "current_password": OTHER});
+    assert_eq!(
+        home.set(&owner, with_current).await.status(),
+        StatusCode::OK
+    );
+
+    let late = home.pair().await;
+    aged(&late, 9);
+    let left = home.admin(&late).await["password"]["replace_seconds_left"].clone();
+    assert!((50..=60).contains(&left.as_i64().unwrap()), "{left}");
+    aged(&late, 10);
+    needs_current(&late).await;
+
+    // Turning it off uses the right too; the next password is a first one, from any browser.
+    let back = home.pair().await;
+    assert_eq!(
+        home.off(&back, json!({})).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let first = home
+        .set(&late, json!({"email": EMAIL, "password": PASSWORD}))
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    needs_current(&back).await;
+}
+
+// Given a home listening on every address, with a public HTTPS address and the password on
+// When a browser comes straight to the machine: at its private address, under the public name on
+//   the machine's own port, with no host or two
+// Then it gets the link only and no password is taken, set or used there, whatever `Origin` says;
+//   at the public address all of it works
+#[tokio::test(start_paused = true)]
+async fn a_direct_visit_gets_the_link_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::over(
+        dir,
+        &config("0.0.0.0:8711", Some("https://assistant.example")),
+    );
+    let owner = home.pair().await;
+    let account = json!({"email": EMAIL, "password": PASSWORD}).to_string();
+    let from = [192, 168, 1, 20];
+    let as_owner = [
+        ("cookie", owner.as_str()),
+        ("origin", "https://assistant.example"),
+        ("x-assistant-request", "1"),
+    ];
+    let direct = [
+        "192.168.1.5:8711",
+        "127.0.0.1:8711",
+        "assistant.example:8711",
+        "x@assistant.example",
+        "",
+    ];
+    for host in direct {
+        let headers = [&as_owner[..], &[("host", host)]].concat();
+        let state = body(home.send(from, "GET", ADMIN, "", &headers).await).await;
+        assert_eq!(state["password"]["allowed_here"], false, "{host}");
+        let refused = home.send(from, "PUT", ACCOUNT, &account, &headers).await;
+        assert_code(refused, StatusCode::CONFLICT, "plain_http").await;
+    }
+    for host in ["assistant.example", "Assistant.Example:443"] {
+        let headers = [&as_owner[..], &[("host", host)]].concat();
+        let state = body(home.send(from, "GET", ADMIN, "", &headers).await).await;
+        assert_eq!(state["password"]["allowed_here"], true, "{host}");
+    }
+    let on = home.send(from, "PUT", ACCOUNT, &account, &as_owner).await;
+    assert_eq!(on.status(), StatusCode::OK);
+    let phone = cookie_of(&home.sign_in(EMAIL, PASSWORD).await);
+    for host in direct {
+        let host = ("host", host);
+        let ways = home.send(from, "GET", WAYS, "", &[host]).await;
+        assert_eq!(body(ways).await, only_link(), "{host:?}");
+        for origin in ["http://192.168.1.5:8711", "https://assistant.example"] {
+            let headers = [host, ("origin", origin)];
+            let refused = home.send(from, "POST", SIGN_IN, &account, &headers).await;
+            assert_code(refused, StatusCode::NOT_FOUND, "not_found").await;
+        }
+        let headers = [&as_owner[1..], &[host, ("cookie", phone.as_str())]].concat();
+        let current = json!({"current_password": PASSWORD}).to_string();
+        let refused = home.send(from, "POST", OFF, &current, &headers).await;
+        assert_code(refused, StatusCode::CONFLICT, "plain_http").await;
+    }
+    let two = [("host", "assistant.example"), ("host", "192.168.1.5:8711")];
+    let ways = home.send(from, "GET", WAYS, "", &two).await;
+    assert_eq!(body(ways).await, only_link());
+    assert_eq!(home.ways().await, link_and_password());
+}
+
+// Given a stranger who used up the tries of the address he shares with the owner
+// When the owner opens a new link from there, and a stranger tries links until refused
+// Then the page, the ways and the link still answer; and links in turn keep nobody else out
+#[tokio::test(start_paused = true)]
+async fn password_tries_never_use_up_the_links_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    let config = config("127.0.0.1:8711", None);
+    let state = HostState::new(
+        engine.clone(),
+        dir.path().join("browser.db"),
+        TOKEN.into(),
+        &config,
+    )
+    .unwrap()
+    .with_public_budget(3, Duration::from_secs(60));
+    let home = Home {
+        app: router(state),
+        engine,
+        origin: ORIGIN.into(),
+        dir,
+    };
+    for _ in 0..3 {
+        let off = home.sign_in(EMAIL, OTHER).await;
+        assert_eq!(off.status(), StatusCode::NOT_FOUND);
+    }
+    let over = home.sign_in(EMAIL, OTHER).await;
+    assert_code(over, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    let page = home.send([127, 0, 0, 1], "GET", "/", "", &[]).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(home.ways().await, only_link());
+    home.pair().await;
+    for _ in 0..2 {
+        let wrong = home.exchange("wrong").await;
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    }
+    let over = home.exchange("wrong").await;
+    assert_code(over, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    assert_eq!(home.ways().await, only_link());
 }
 
 // Given several browsers and a pending link
@@ -779,9 +956,11 @@ async fn only_a_connected_browser_manages_the_password() {
     let foreign = [("origin", "http://evil.example")];
     let refused = home.send(from, "POST", SIGN_IN, &body, &foreign).await;
     assert_code(refused, StatusCode::FORBIDDEN, "origin").await;
-    // A script sends no origin, as for a link.
-    cookie_of(&home.send(from, "POST", SIGN_IN, &body, &[]).await);
-    let malformed = home.send(from, "POST", SIGN_IN, "{}", &[]).await;
+    // Unlike a link, a password is taken from a page only.
+    let script = home.send(from, "POST", SIGN_IN, &body, &[]).await;
+    assert_code(script, StatusCode::FORBIDDEN, "origin").await;
+    let own = [("origin", ORIGIN)];
+    let malformed = home.send(from, "POST", SIGN_IN, "{}", &own).await;
     assert_code(malformed, StatusCode::BAD_REQUEST, "malformed").await;
 }
 
@@ -925,7 +1104,7 @@ async fn the_account_is_never_answered_or_logged() {
         home.owner(&owner, "GET", ADMIN, "").await,
         home.owner(&owner, "GET", "/api/v1/admin/devices", "").await,
         home.send([127, 0, 0, 1], "GET", WAYS, "", &[]).await,
-        home.off(&owner, json!({})).await,
+        home.off(&owner, json!({"current_password": OTHER})).await,
     ] {
         answered.push_str(&format!("{:?}", answer.headers()));
         answered.push_str(&text(answer).await);

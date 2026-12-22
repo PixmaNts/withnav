@@ -16,8 +16,8 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
 | `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, retired_workflows, last_cron_admission?, last_automatic_backup?, password_sign_in, telegram: {configured, chat_id_set, enabled, running, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; `disabled_workflows` counts the workflows stopped after three failures (`invalid`), `retired_workflows` those the owner retired, which is not a problem; `last_automatic_backup` is when the last nightly backup succeeded, absent before the first; `password_sign_in` is whether the owner's password is on; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
 | `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
-| `GET /api/v1/sign-in` | Public | `{ways: [{kind}]}`: the ways a browser can sign in now. `link` is always there, `password` while the owner has it on and this host may take one (see Password). Nothing else is said; ignore a `kind` you do not know |
-| `POST /api/v1/sign-in/password` | Public | body `{"email", "password"}`; `204` with the same session cookie as a link; `401 unauthenticated` for a wrong e-mail or a wrong password, alike; `404 not_found` whenever `GET /api/v1/sign-in` does not list `password`; `403 origin`; `400 malformed`, over 16 KiB included; `429 rate_limited` when earlier tries of this address are still waiting and `503 busy` when too many are being checked, both with `Retry-After` |
+| `GET /api/v1/sign-in` | Public | `{ways: [{kind}]}`: the ways a browser can sign in now. `link` is always there, `password` while the owner has it on and this request came where one may travel (see Password). Nothing else is said; ignore a `kind` you do not know |
+| `POST /api/v1/sign-in/password` | Public | body `{"email", "password"}`; `204` with the same session cookie as a link; `401 unauthenticated` for a wrong e-mail or a wrong password, alike; `404 not_found` whenever `GET /api/v1/sign-in` does not list `password`; `403 origin` without an allowed `Origin`, a missing one included; `400 malformed`, over 16 KiB included; `429 rate_limited` when earlier tries of this address are still waiting and `503 busy` when too many are being checked, both with `Retry-After` |
 | `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>", "timezone": "<IANA name>"}` (the owner's zone) or `{"via": "bearer"}` |
 | `POST /api/v1/logout` | Owner | `204`, revokes the session, cancels the links it minted and clears the cookie (`Max-Age=0`) |
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
@@ -77,8 +77,8 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `DELETE /api/v1/admin/devices/links/{id}` | Owner | cancels a pending link: `204`; `404` once used, expired or cancelled |
 | `DELETE /api/v1/admin/devices/{id}` | Owner | disconnects one browser and cancels the links it minted: `204` (what it already had in progress may finish, see Pairing); `404`; `409 current_device` for the caller's own, which uses `/api/v1/logout` |
 | `POST /api/v1/admin/devices/disconnect-others` | Owner | disconnects every browser but the caller's and cancels every pending link, the command line's included: `{disconnected, links_cancelled}` |
-| `GET /api/v1/admin/sign-in` | Owner | `{password: {on, allowed_here, current_password_needed}}`: whether the password is on, whether this host may take one (see Password), and whether this browser must give the current one to change it or turn it off. The e-mail is never returned |
-| `PUT /api/v1/admin/sign-in/password` | Owner | body `{"email"?, "password", "current_password"?}`, turns the password on or changes it; without `email` the known one is kept. `200 {disconnected, links_cancelled}`: both 0 when it was off, else every other browser and every pending link. `422 invalid` at `/email` (`email`), `/password` (`too_short` under 12 characters, `too_long` over 1,024 bytes) or `/current_password` (`required`); `403 wrong_current_password`; `409 plain_http`; `409 account_changed` when it changed meanwhile; `400`, `429` and `503` as for signing in |
+| `GET /api/v1/admin/sign-in` | Owner | `{password: {on, allowed_here, current_password_needed, replace_seconds_left}}`: whether the password is on, whether one may travel the way this request came (see Password), whether this browser must give the current one to change it or turn it off, and the seconds a browser opened by a link of the command line may still do so without it (`null` otherwise). The e-mail is never returned |
+| `PUT /api/v1/admin/sign-in/password` | Owner | body `{"email"?, "password", "current_password"?}`, turns the password on or changes it; without `email` the known one is kept. `200 {disconnected, links_cancelled}`: both 0 when it was off, else every other browser and every pending link. `422 invalid` at `/email` (`email`), `/password` (`too_short` under 12 characters, `too_long` over 1,024 bytes) or `/current_password` (`required`, also when the terminal's right ended meanwhile); `403 wrong_current_password`; `409 plain_http`; `409 account_changed` when it changed meanwhile; `400`, `429` and `503` as for signing in |
 | `POST /api/v1/admin/sign-in/password/off` | Owner | body `{"current_password"?}`, erases the e-mail and the password; connected browsers stay. `204`; `404 not_found` when it is off; the refusals of the row above, `409 plain_http` only where the current password is needed |
 | `GET /api/v1/admin/conversations` | Owner | the settings of `config/config.json` each conversation reads: `{revision, review, compaction_writer, chunk_tokens, defaults: {review, compaction_writer, chunk_tokens}, set: [name], chunk_tokens_min, problems: [diagnostic], metacognition_assigned, applies: "new_conversations"}`; `409 config_unreadable` for a file that is not a JSON object |
 | `PUT /api/v1/admin/conversations` | Owner | `{revision, review, compaction_writer, chunk_tokens, confirm_review}`: `review` `off`, `shadow` or `on`; `compaction_writer` `metacognition` or `session`; `chunk_tokens` at least 20000 (`chunk_tokens_min`; a lower value the file already holds is kept when sent back unchanged); `null` removes the key (the default). Written atomically under `config.json.lock`, every other key kept; `200` with the state; `400 invalid` naming the field; `409 settings_changed` on a moved revision; `409 confirmation_required` when the review changes to `off` or `on` without `confirm_review`. Applies to conversations opened or resumed afterwards |
@@ -151,7 +151,8 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/personas/{persona}/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
 | `GET /api/v1/personas/{persona}/conversations/{id}/context` | Read | the estimate of the next request's context |
 
-- **Public**: no credential; at most 120 requests per minute per client address
+- **Public**: no credential; at most 120 requests per minute per client address, counted apart for
+  exchanging a link, for signing in with the password and for all the others
   (`429 rate_limited` with `Retry-After`).
 - **Read**: the paired browser cookie or `Authorization: Bearer $ASSISTANT_TOKEN`; `GET` only.
 - **Owner**: the paired browser cookie only; a bearer gets `403 owner_only`. Every non-`GET`
@@ -218,10 +219,13 @@ it from the address bar and exchanges it. A code is never logged, listed or repe
 surrounding spaces, the password exactly. The first failure of a client address makes its next try wait
 0.5 s, then 1, 2 and 4 s at most; a try that would wait longer because others are waiting is refused.
 A success, or 15 minutes without a try, ends the wait. One hash runs at a time and eight are held at most.
-The current password is asked for unless the caller's session was opened by a link of the command line.
-A host takes a password when each of its allowed origins is `https://`, `localhost`, or a loopback,
-private, link-local or Tailscale (100.64.0.0/10) address; elsewhere setting one is `409 plain_http`,
-and one already set is not offered. Neither the password, its hash nor the e-mail is logged or returned.
+The current password is asked for, except in the ten minutes after a link of the command line opened the
+caller's session, for one change or one turning off. Setting the first password never asks for one.
+A request may carry a password when its `Host` is the authority of an allowed origin (the default port may
+be left out) and that origin is `https://`, `localhost`, or a loopback, private, link-local or Tailscale
+(100.64.0.0/10) address. Any other, such as a direct visit to a service whose public address is set or
+one through a proxy that does not forward `Host`, is not offered it, and gets `409 plain_http` for setting
+one. Neither the password, its hash nor the e-mail is logged or returned.
 
 **Revoking a browser.** Its credential is checked when a request arrives. A request or an upload
 already admitted when its browser is revoked may finish, with its effects; the next one is refused.

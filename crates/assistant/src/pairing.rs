@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 mod account;
 
-pub use account::{Access, Account, AccountSet};
+pub use account::{Access, Account, AccountChange, Proof, REPLACE_TTL};
 
 /// Lifetime of a pairing code in milliseconds.
 pub const CODE_TTL: i64 = 5 * 60 * 1000;
@@ -116,7 +116,7 @@ impl PairingStore {
              CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS browser_devices (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, name TEXT, last_used_at INTEGER);
              CREATE TABLE IF NOT EXISTS pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT);
-             CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS password_account (id INTEGER PRIMARY KEY CHECK (id = 1), email TEXT NOT NULL, hash TEXT NOT NULL);",
         )?;
         Ok(Self(db))

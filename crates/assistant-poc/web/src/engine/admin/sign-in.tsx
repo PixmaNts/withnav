@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword } from "../admin-api"
 import { EmailField, PasswordField } from "../password-field"
+import { passwordMayTravel, type Address } from "../transport"
 import { Group, PageHead } from "./parts"
 import { describe } from "./shared"
 
@@ -15,7 +16,7 @@ const REFUSED: Record<string, string> = {
   rate_limited: "Trop d’essais à la suite. Attendez quelques secondes, puis réessayez.",
   busy: "Le serveur est occupé. Réessayez dans un instant.",
   account_changed: "Le compte a changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.",
-  plain_http: "Refusé : à cette adresse, le mot de passe circulerait en clair.",
+  plain_http: "Refusé : l’assistant ne prend pas de mot de passe à cette adresse. Rien n’a changé.",
 }
 /** A field the server refused, by the problem's path and code. */
 const FIELD: Record<string, string> = {
@@ -32,7 +33,7 @@ type Note = { bad: boolean; text: string }
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
  * give it back.
  */
-export function SignInScreen({ onSignedOut }: { onSignedOut: () => void }) {
+export function SignInScreen({ onSignedOut, address = location }: { onSignedOut: () => void; address?: Address }) {
   const [password, setPassword] = useState<AdminPassword | null>(null)
   const [note, setNote] = useState<Note | null>(null)
 
@@ -60,18 +61,36 @@ export function SignInScreen({ onSignedOut }: { onSignedOut: () => void }) {
       </Group>
       {!password && !note && <Loading rows={2} label="Connexion" />}
       {!password && note?.bad && <div><Button size="sm" onClick={() => { setNote(null); void read() }}>Réessayer</Button></div>}
-      {password && <PasswordGroup password={password} read={read} say={setNote} onSignedOut={onSignedOut} />}
+      {password && <PasswordGroup password={password} safe={passwordMayTravel(address)} read={read} say={setNote} onSignedOut={onSignedOut} />}
     </div>
   )
 }
 
-function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPassword; read: () => Promise<boolean>; say: (note: Note | null) => void; onSignedOut: () => void }) {
-  const { on, allowed_here: allowed, current_password_needed: currentNeeded } = password
+/** The time left to use the terminal's right, as one would say it. */
+const timeLeft = (ms: number) => (ms < 60_000 ? "moins d’une minute" : plural(Math.floor(ms / 60_000), "minute"))
+
+/** `safe`: the page's own address may carry a password. The server says the same of the address it was asked at. */
+function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: AdminPassword; safe: boolean; read: () => Promise<boolean>; say: (note: Note | null) => void; onSignedOut: () => void }) {
+  const { on } = password
+  const allowed = safe && password.allowed_here
+  // Counted from the last read. The server counts too: this only shows the field in time.
+  const [now, setNow] = useState(() => Date.now())
+  const until = useMemo(() => (password.replace_seconds_left === null ? null : Date.now() + password.replace_seconds_left * 1000), [password])
+  const left = until === null ? 0 : Math.max(0, until - now)
+  const currentNeeded = password.current_password_needed || (on && left === 0)
+  const ticking = left > 0
+  useEffect(() => {
+    if (!ticking) return
+    const clock = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(clock)
+  }, [ticking])
   const [email, setEmail] = useState("")
   const [next, setNext] = useState("")
   const [current, setCurrent] = useState("")
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
+  // Set before React draws the disabled button: a second submit in the same instant finds it.
+  const sending = useRef(false)
   const [asked, setAsked] = useState(false)
   const form = useRef<HTMLFormElement>(null)
 
@@ -83,6 +102,8 @@ function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPa
   }
   /** `done` is the sentence said once the action succeeded and the state was read again. */
   const run = async (action: () => Promise<string>) => {
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
     say(null)
     try {
@@ -98,7 +119,11 @@ function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPa
         const text = FIELD[`${field.path} ${field.message.split(" ")[0]}`]
         if (text) placed[field.path] = text
       }
-      if (Object.keys(placed).length > 0) refuse(placed)
+      if (Object.keys(placed).length > 0) {
+        // The right to go without the current password ended first: read again, so that its field shows.
+        if (placed["/current_password"] && !currentNeeded) await read()
+        refuse(placed)
+      }
       else if (error instanceof EngineError && error.unknown) {
         await read()
         say({ bad: true, text: "Issue inconnue : la réponse s’est perdue. Vérifiez l’état ci-dessous avant de recommencer." })
@@ -107,6 +132,7 @@ function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPa
         say({ bad: true, text: REFUSED[code] ?? `Refusé : ${describe(error)}` })
       }
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
@@ -142,17 +168,33 @@ function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPa
         </p>
         {!allowed && (
           <Callout tone="warn" title={on ? "Le mot de passe ne sert pas à cette adresse" : "Impossible à cette adresse"}>
-            <p className="m-0">
-              L’assistant est servi en http simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair.
-              Servez-le en https, derrière un proxy, avec <code className="font-mono [overflow-wrap:anywhere]">assistant serve --public-origin https://VOTRE_ADRESSE</code>.
-              Ou faites-le écouter sur une adresse privée ou Tailscale.
-            </p>
+            {safe ? (
+              <p className="m-0">
+                Cette page n’est pas ouverte à l’adresse déclarée de l’assistant, ou celle-ci est en http simple. Ouvrez-la à l’adresse
+                donnée à <code className="font-mono">--public-origin</code> ou, sans elle, à <code className="font-mono">--listen</code>.
+                Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code>.
+              </p>
+            ) : (
+              <p className="m-0">
+                Cette page est ouverte en http simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair.
+                Ouvrez l’assistant en https, derrière un proxy, avec <code className="font-mono [overflow-wrap:anywhere]">assistant serve --public-origin https://VOTRE_ADRESSE</code>.
+                Ou faites-le écouter sur une adresse privée ou Tailscale.
+              </p>
+            )}
           </Callout>
         )}
         {allowed && !asked && (
           <form ref={form} method="post" noValidate onSubmit={save} className="flex max-w-md flex-col gap-4" aria-label={on ? "Changer le mot de passe" : "Activer le mot de passe"}>
-            {on && !currentNeeded && <p className="m-0">Ce navigateur a été ouvert par un lien du terminal : l’ancien mot de passe n’est pas demandé.</p>}
-            {on && currentNeeded && currentField("Mot de passe actuel")}
+            {on && !currentNeeded && <p className="m-0">Ce navigateur a été ouvert par un lien du terminal : vous pouvez choisir un nouveau mot de passe, ou le désactiver, sans donner l’ancien, une seule fois. Il vous reste {timeLeft(left)}.</p>}
+            {on && currentNeeded && (
+              <>
+                {currentField("Mot de passe actuel")}
+                <p className="m-0 text-meta text-muted-foreground">
+                  Vous l’avez oublié ? Sur la machine de l’assistant, lancez <code className="font-mono">assistant pair</code> et ouvrez le lien dans
+                  ce navigateur : vous aurez dix minutes pour en choisir un autre sans donner l’ancien.
+                </p>
+              </>
+            )}
             <div data-path="/email">
               <EmailField id="email" label={on ? "Nouvel e-mail (facultatif)" : "E-mail"} required={!on} value={email} problem={errors["/email"]}
                 help={on ? "Laissez vide pour garder le même." : "Il sert d’identifiant : aucun message n’y est envoyé."} onChange={(value) => { setEmail(value); setErrors({}) }} />
@@ -169,7 +211,7 @@ function PasswordGroup({ password, read, say, onSignedOut }: { password: AdminPa
       {on && (
         <div className="flex flex-col gap-3 px-4 py-3">
           {!allowed && currentNeeded ? (
-            <p className="m-0">Pour le désactiver ici, ouvrez l’assistant avec un lien du terminal (<code className="font-mono">assistant pair</code>) : l’ancien mot de passe ne sera pas demandé.</p>
+            <p className="m-0">Pour le désactiver ici, ouvrez l’assistant avec un lien du terminal (<code className="font-mono">assistant pair</code>) : pendant dix minutes, l’ancien mot de passe n’est pas demandé.</p>
           ) : asked ? (
             <form ref={form} method="post" noValidate className="flex max-w-md flex-col gap-3" aria-label="Désactiver le mot de passe" onSubmit={(event) => {
               event.preventDefault()

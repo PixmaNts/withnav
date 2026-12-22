@@ -119,11 +119,12 @@ class Assistant:
     def run(self, *arguments):
         return self.world.run("--home", self.home, *arguments, env=self.env)
 
-    def start(self):
+    def start(self, *options):
+        """`serve` on a free port, with more of its `options`."""
         already = self.log.stat().st_size if self.log.exists() else 0
         with self.log.open("ab") as log:
             self.child = self.world.spawn(
-                [self.world.binary, "--home", self.home, "serve", "--listen", "127.0.0.1:0"],
+                [self.world.binary, "--home", self.home, "serve", "--listen", "127.0.0.1:0", *options],
                 self.env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -179,10 +180,10 @@ class Assistant:
             raise AssertionError(f"{method} {route}: {error.code} {detail}") from None
         return json.loads(raw) if raw else None
 
-    def status(self, method, route, body=None):
+    def status(self, method, route, body=None, headers=None):
         """The HTTP status alone, for a request that may be refused."""
         try:
-            with self.open(method, route, body) as response:
+            with self.open(method, route, body, headers) as response:
                 return response.status
         except urllib.error.HTTPError as error:
             return error.code

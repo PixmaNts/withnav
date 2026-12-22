@@ -21,9 +21,11 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, extract::Query};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
+use withnav_client_api::attachment::ImageRef;
 use withnav_harness::bus::command::ContentBlock;
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::error::ServerError;
+use withnav_harness::session::attachments::AttachmentError;
 use withnav_harness::session::{AnswerOutcome, Service};
 use withnav_session_http::create::{SessionStart, create_session};
 use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
@@ -31,6 +33,7 @@ use withnav_session_http::request::{
     PostMessageRequest, build_command, parse_mode, parse_session_id, present_or_null,
 };
 
+use super::conversation_attachments::image_problem;
 use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
@@ -42,16 +45,53 @@ use crate::personas::Persona;
 #[derive(Clone)]
 pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
-    chats: std::sync::Arc<[Chat]>,
+    pub(super) chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
     memory: crate::persona_memory::PersonaMemory,
+    /// The files each conversation stored since this host started, by their path: the only ones
+    /// the page may remove. Held while one is removed and while a message that names one is
+    /// accepted, so a file is never removed under a message.
+    pub(super) attached: std::sync::Arc<tokio::sync::Mutex<AttachedFiles>>,
+    /// Where the owner agreed to write attached files outside the assistant's own folders.
+    pub(super) outside_confirmed: std::sync::Arc<std::sync::Mutex<super::ConfirmedFolders>>,
+    pub(super) limits: ConversationLimits,
+    pub(super) searches: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(super) uploads: std::sync::Arc<tokio::sync::Semaphore>,
 }
+
+/// What this host does at once for the owner's conversations, and the space it leaves on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationLimits {
+    /// Searches reading the conversation databases.
+    pub searches: usize,
+    /// Images and files being received, each held in memory until it is stored.
+    pub uploads: usize,
+    /// How long one more of either waits for a place before it is refused.
+    pub wait: std::time::Duration,
+    /// Free bytes an image or a file must leave on the disk it goes to.
+    pub keep_free: u64,
+}
+
+impl Default for ConversationLimits {
+    fn default() -> Self {
+        Self {
+            searches: 2,
+            uploads: 2,
+            wait: std::time::Duration::from_secs(10),
+            // The engine stops admitting work below this much.
+            keep_free: 500_000_000,
+        }
+    }
+}
+
+pub(super) type AttachedFiles =
+    std::collections::HashMap<(Ulid, String), crate::persona_files::Stored>;
 
 /// One persona's conversations.
 #[derive(Clone)]
-struct Chat {
-    persona: Persona,
-    service: Service,
+pub(super) struct Chat {
+    pub(super) persona: Persona,
+    pub(super) service: Service,
     workspace: PathBuf,
     /// The definitions in effect, the persona's among them.
     roster: std::sync::Arc<LiveRoster>,
@@ -77,12 +117,40 @@ impl Conversations {
             chats,
             editor: host.editor(),
             memory: host.memory(),
+            attached: Default::default(),
+            outside_confirmed: Default::default(),
+            limits: ConversationLimits::default(),
+            searches: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+            uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
         }
+        .with_limits(ConversationLimits::default())
+    }
+
+    /// These conversations under other limits.
+    pub fn with_limits(mut self, limits: ConversationLimits) -> Self {
+        self.limits = limits;
+        self.searches = std::sync::Arc::new(tokio::sync::Semaphore::new(limits.searches));
+        self.uploads = std::sync::Arc::new(tokio::sync::Semaphore::new(limits.uploads));
+        self
+    }
+
+    /// A place among `places`, waited for as long as the limits say; `None` when none came free.
+    pub(super) async fn place(
+        &self,
+        places: &std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let place = std::sync::Arc::clone(places).acquire_owned();
+        tokio::time::timeout(self.limits.wait, place)
+            .await
+            .ok()?
+            .ok()
     }
 
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
-    /// persona this host did not start are unknown.
+    /// persona this host did not start are unknown, and so is one the owner deleted since, whose
+    /// service only ends with the process.
     fn chat(&self, id: &str) -> Option<&Chat> {
+        self.host.live.current().persona(id)?;
         self.chats.iter().find(|chat| chat.persona.id() == id)
     }
 }
@@ -90,7 +158,7 @@ impl Conversations {
 impl Chat {
     /// `id` when it names a root conversation of this persona's workspace; any other id,
     /// stored or not, is unknown to this host.
-    async fn reachable(&self, id: String) -> Result<Ulid, ServerError> {
+    pub(super) async fn reachable(&self, id: String) -> Result<Ulid, ServerError> {
         let id = parse_session_id(id)?;
         let summary = self.service.session_summary(id).await?;
         if summary.parent_session_id.is_some() || Path::new(&summary.workspace) != self.workspace {
@@ -99,7 +167,7 @@ impl Chat {
         Ok(id)
     }
 
-    fn workspace_text(&self) -> Result<&str, ServerError> {
+    pub(super) fn workspace_text(&self) -> Result<&str, ServerError> {
         self.workspace
             .to_str()
             .ok_or_else(|| ServerError::History("the workspace path is not UTF-8".into()))
@@ -109,7 +177,7 @@ impl Chat {
 /// A refusal decided before the operation runs; boxed, since a response is large.
 pub(super) type Refused = Box<Response>;
 
-fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
+pub(super) fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
     state.conversations.as_ref().ok_or_else(|| {
         Box::new(problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -119,8 +187,39 @@ fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
     })
 }
 
+/// The running host, for what concerns a whole persona.
+pub(super) fn host(
+    state: &HostState,
+) -> Result<std::sync::Arc<crate::persona_host::HostCore>, Refused> {
+    Ok(conversations(state)?.host.clone())
+}
+
+/// Refuses new work for a persona the owner paused, with the reason: the engine starts nothing
+/// for it either.
+async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refused> {
+    let id = persona.id().to_owned();
+    let paused = super::handlers::engine_read(state.engine.clone(), move |engine| {
+        Ok(engine.paused_personas()?.contains(&id))
+    })
+    .await
+    .map_err(|failure| Box::new(failure.into_response()))?;
+    if !paused {
+        return Ok(());
+    }
+    Err(Box::new(problem::problem(
+        StatusCode::CONFLICT,
+        "persona_paused",
+        vec![assistant_api::web::Diagnostic {
+            code: "persona_paused".to_owned(),
+            path: String::new(),
+            step_id: None,
+            message: crate::persona_lifecycle::PAUSED.to_owned(),
+        }],
+    )))
+}
+
 /// The persona the path names, among those served; any other is `404 not_found`.
-fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
+pub(super) fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
     conversations(state)?
         .chat(persona)
         .ok_or_else(|| Box::new(problem::not_found()))
@@ -128,7 +227,7 @@ fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
 
 /// A session failure as a problem. Client mistakes carry their message; server faults are
 /// logged and answer `500 internal` without detail.
-fn session_problem(error: ServerError) -> Response {
+pub(super) fn session_problem(error: ServerError) -> Response {
     let (status, code) = match &error {
         ServerError::SessionNotFound(_) | ServerError::ChildReadOnly => {
             return problem::not_found();
@@ -247,19 +346,37 @@ macro_rules! try_response {
         }
     };
 }
+pub(super) use try_response;
 
-/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order.
+/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order, each with
+/// its displayed name when it has one and `paused` while it is.
 pub(super) async fn personas(State(state): State<HostState>) -> Response {
     let chats = try_response!(conversations(&state));
     #[derive(Serialize)]
     struct Listed<'a> {
         id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        paused: bool,
     }
+    let paused =
+        super::handlers::engine_read(state.engine.clone(), |engine| engine.paused_personas()).await;
+    let paused = match paused {
+        Ok(paused) => paused,
+        Err(failure) => return failure.into_response(),
+    };
+    let live = chats.host.live.current();
     let personas: Vec<_> = chats
         .chats
         .iter()
-        .map(|chat| Listed {
-            id: chat.persona.id(),
+        .filter_map(|chat| {
+            let definition = live.definition(&chat.persona)?;
+            Some(Listed {
+                id: chat.persona.id(),
+                name: definition.name.as_deref(),
+                paused: paused.contains(chat.persona.id()),
+            })
         })
         .collect();
     Json(serde_json::json!({ "personas": personas })).into_response()
@@ -484,6 +601,7 @@ pub(super) async fn create(
                 resume: Some(id),
             }
         }
+        None if let Err(refused) = not_paused(&state, &chat.persona).await => return *refused,
         None => SessionStart {
             workspace: chat.workspace.clone(),
             model: request.model,
@@ -538,7 +656,8 @@ pub(super) async fn delete(
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which
-/// is always the conversation's root agent. Content is text and at most one skill.
+/// is always the conversation's root agent. Content is text, images already uploaded to this
+/// conversation and at most one skill.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnerMessage {
@@ -561,6 +680,7 @@ struct OwnerMessage {
 enum OwnerBlock {
     Text(TextBlock),
     Skill(SkillBlock),
+    Image(ImageBlock),
 }
 
 #[derive(Debug, Deserialize)]
@@ -573,6 +693,13 @@ struct TextBlock {
 #[serde(deny_unknown_fields)]
 struct SkillBlock {
     name: String,
+}
+
+/// An image by the id its upload answered; what else is known of it is read from the store.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageBlock {
+    attachment_id: Ulid,
 }
 
 /// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
@@ -607,6 +734,10 @@ pub(super) async fn send(
     if let Err(error) = chat.service.routable_handle(id).await {
         return session_problem(error);
     }
+    // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
+    if request.answer.is_none() {
+        try_response!(not_paused(&state, &chat.persona).await);
+    }
     let mode = match parse_mode(request.mode.as_deref()) {
         Ok(mode) => mode,
         Err(error) => return session_problem(error),
@@ -614,6 +745,16 @@ pub(super) async fn send(
     let content = match owner_content(request.content, request.answer.is_some()) {
         Ok(content) => content,
         Err(error) => return session_problem(error),
+    };
+    if let Err(refused) = known_images(chat, id, &content).await {
+        return *refused;
+    }
+    let names_a_file = content.iter().any(|block| {
+        matches!(block, ContentBlock::Text { text } if text.contains(crate::persona_files::FOLDER))
+    });
+    let _files = match (names_a_file, conversations(&state)) {
+        (true, Ok(served)) => Some(served.attached.lock().await),
+        _ => None,
     };
     let command = build_command(
         id,
@@ -628,9 +769,32 @@ pub(super) async fn send(
     json(chat.service.send(command).await)
 }
 
+/// Refuses, as unknown, an image this very conversation does not hold. The harness checks it again
+/// when it accepts the message, but as a malformed one; here it is `404` like its other routes.
+async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result<(), Refused> {
+    let ids: Vec<String> = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image(image) => Some(image.attachment_id.clone()),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let Some(store) = chat.service.attachments() else {
+        return Err(Box::new(session_problem(ServerError::AttachmentStore)));
+    };
+    tokio::task::spawn_blocking(move || store.meta(&id.to_string(), &ids))
+        .await
+        .unwrap_or_else(|error| Err(AttachmentError::Db(error.to_string())))
+        .map(drop)
+        .map_err(|error| Box::new(image_problem(error)))
+}
+
 /// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
-/// take in this crate, and at most one skill is named. Anything else (images, tool blocks) is
-/// refused before the conversation sees it.
+/// take in this crate, and at most one skill is named. Anything else (tool blocks) is refused
+/// before the conversation sees it.
 fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBlock>, ServerError> {
     let mut content = Vec::with_capacity(blocks.len());
     let mut skills = 0;
@@ -651,14 +815,26 @@ fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBl
                 }
                 content.push(ContentBlock::Skill { name });
             }
+            OwnerBlock::Image(ImageBlock { attachment_id }) => {
+                content.push(ContentBlock::Image(ImageRef {
+                    attachment_id: attachment_id.to_string(),
+                    media_type: String::new(),
+                    name: String::new(),
+                    size: 0,
+                    width: 0,
+                    height: 0,
+                }));
+            }
         }
     }
     if !answers
         && !content
             .iter()
-            .any(|b| matches!(b, ContentBlock::Text { .. }))
+            .any(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
     {
-        return Err(ServerError::MalformedBody("a message needs text".into()));
+        return Err(ServerError::MalformedBody(
+            "a message needs text or an image".into(),
+        ));
     }
     Ok(content)
 }

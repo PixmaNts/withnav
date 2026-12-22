@@ -3850,3 +3850,145 @@ fn callable_mixed_event_input_must_match_the_subscribed_payload_schema() {
         );
     }
 }
+
+/// A workflow on an invoice whose first step is `tool`, then an output `found` written by `read`.
+fn tool_text_document(tool: serde_json::Value, read: &str) -> Vec<u8> {
+    let steps =
+        serde_json::json!([{"id": "page", "tool": tool}, {"id": "out", "output": {"found": read}}]);
+    document(
+        &steps.to_string(),
+        r#"{"found":{"type":"boolean"}}"#,
+        INVOICE,
+    )
+}
+
+/// The codes and paths refusing `tool` for a persona holding the MCP tool `shop/stock` and the
+/// native tools `read` and `fetch`.
+fn tool_text_errors(tool: serde_json::Value, read: &str) -> Vec<shape::Diagnostic> {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let input = serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}},
+        "required": ["path"], "additionalProperties": false});
+    let tools = [
+        Tool {
+            server: "shop",
+            name: "stock",
+            input_schema: None,
+        },
+        Tool {
+            server: NATIVE_SERVER,
+            name: "read",
+            input_schema: Some(&input),
+        },
+    ];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "tool"];
+    ctx.tools = &tools;
+    validate(&tool_text_document(tool, read), &ctx)
+}
+
+// Given a persona that may call an MCP tool
+// When a step declares the tool's text as its result, with a size and what to do past it
+// Then later steps read `text` as a string and `truncated` as a boolean, and nothing else; a
+//   missing or unknown choice, a size out of bounds, both kinds of result or none are refused
+#[test]
+fn a_tool_step_declares_its_answer_as_bounded_text() {
+    let tool = |text: serde_json::Value| serde_json::json!({"server": "shop", "name": "stock", "arguments": {}, "text": text});
+    for choice in ["refuse", "truncate"] {
+        for max in [1, MAX_TOOL_TEXT_BYTES] {
+            assert_eq!(
+                tool_text_errors(
+                    tool(serde_json::json!({"max_bytes": max, "too_long": choice})),
+                    "page.text != '' and not page.truncated"
+                ),
+                vec![]
+            );
+        }
+    }
+    let good = || serde_json::json!({"max_bytes": 10, "too_long": "refuse"});
+    let mut both = tool(good());
+    both["result"] = serde_json::json!({"ok": {"type": "boolean"}});
+    let mut none = tool(good());
+    none.as_object_mut().unwrap().remove("text");
+    for (step, read, code) in [
+        (tool(good()), "page.ok", "n0.unknown_field"),
+        (tool(good()), "page.text", "output_type_mismatch"),
+        (
+            tool(serde_json::json!({"max_bytes": 0, "too_long": "refuse"})),
+            "True",
+            "tool_text_bounds",
+        ),
+        (
+            tool(serde_json::json!({"max_bytes": MAX_TOOL_TEXT_BYTES + 1, "too_long": "refuse"})),
+            "True",
+            "tool_text_bounds",
+        ),
+        (
+            tool(serde_json::json!({"max_bytes": 10, "too_long": "summarize"})),
+            "True",
+            "tool_text_too_long",
+        ),
+        (tool(serde_json::json!({"max_bytes": 10})), "True", "schema"),
+        (
+            tool(serde_json::json!({"too_long": "refuse"})),
+            "True",
+            "schema",
+        ),
+        (both, "True", "schema"),
+        (none, "True", "schema"),
+    ] {
+        let errors = tool_text_errors(step.clone(), read);
+        assert!(errors.iter().any(|e| e.code == code), "{step}: {errors:?}");
+    }
+}
+
+// Given a persona holding the native tool `read`
+// When a step names it, then one the persona does not hold, then tools that write or run
+//   commands, then `read` beside a server or with structured fields
+// Then only the first is accepted; a tool that is not read-only is named with the ones a step
+//   may call, whether or not the persona holds it
+#[test]
+fn a_tool_step_names_only_a_read_only_native_tool() {
+    let native = |name: &str| {
+        serde_json::json!({"native": name, "arguments": {"path": "'notes.md'"},
+            "text": {"max_bytes": 100, "too_long": "refuse"}})
+    };
+    assert_eq!(tool_text_errors(native("read"), "page.text != ''"), vec![]);
+    let errors = tool_text_errors(native("fetch"), "True");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "unavailable_tool" && e.path == "/steps/0/tool"),
+        "{errors:?}"
+    );
+    for name in ["write", "edit", "bash", "task", ""] {
+        let errors = tool_text_errors(native(name), "True");
+        let refused = errors
+            .iter()
+            .find(|e| e.code == "native_tool_not_read_only" && e.path == "/steps/0/tool/native")
+            .unwrap_or_else(|| panic!("{name}: {errors:?}"));
+        assert!(
+            refused.message.contains(&format!("{name:?}"))
+                && refused.message.contains("read, grep, glob, fetch"),
+            "{}",
+            refused.message
+        );
+    }
+    let mut missing = native("read");
+    missing["arguments"] = serde_json::json!({});
+    let mut unknown = native("read");
+    unknown["arguments"]["colour"] = serde_json::json!("'red'");
+    let mut server = native("read");
+    server["server"] = serde_json::json!("shop");
+    let mut structured = native("read");
+    structured["result"] = serde_json::json!({"ok": {"type": "boolean"}});
+    for (step, code) in [
+        (missing, "missing_tool_argument"),
+        (unknown, "unknown_tool_argument"),
+        (server, "schema"),
+        (structured, "schema"),
+    ] {
+        let errors = tool_text_errors(step.clone(), "True");
+        assert!(errors.iter().any(|e| e.code == code), "{step}: {errors:?}");
+    }
+}

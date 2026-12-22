@@ -473,3 +473,31 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
         "the token never appears in the server's output"
     );
 }
+
+// `fetch` converts a page in a child started from the running program: without this command a page
+// reaches a persona or a workflow flattened, without its headings and links.
+#[test]
+fn the_program_answers_the_page_converter_command() {
+    use std::io::Write as _;
+    let mut child = Command::new(BIN)
+        .args(["internal-html-convert", "--format", "markdown"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"<h1>Tarif</h1><p><a href=\"https://example.test/a\">12 euros</a></p>")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("# Tarif"), "{text}");
+    assert!(
+        text.contains("[12 euros](https://example.test/a)"),
+        "{text}"
+    );
+}

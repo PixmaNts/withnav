@@ -1,16 +1,19 @@
 import { Crew } from "./Crew";
-import { ArrowUp, Image as ImageIcon, Stop, X } from "@phosphor-icons/react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { ArrowUp, Camera, File as FileIcon, Image as ImageIcon, Paperclip, Stop, X } from "@phosphor-icons/react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
-import { humanSize } from "./ImageScope";
-import { useChatLabels } from "../session/labels";
+import { useAttachmentLabels, useChatLabels } from "../session/labels";
+import { isRasterImage } from "../session/uploads";
 
-/** Most images one message carries; the server refuses more. */
+/** Most images one message carries; the server refuses more. Files count with them. */
 const MAX_IMAGES = 8;
 /** Largest image the server stores (`MAX_IMAGE_BYTES` in `src/session/attachments.rs`): it refuses a bigger upload. */
-const MAX_IMAGE_BYTES = 3_932_160;
+export const MAX_IMAGE_BYTES = 3_932_160;
+
+/** Largest file the server stores beside images (`MAX_FILE_BYTES` in `crates/assistant/src/persona_files.rs`). */
+const MAX_FILE_BYTES = 20_000_000;
 
 /** Image files among `files`: the server decides the real type from the bytes. */
 function pictures(files: Iterable<File>): File[] {
@@ -24,6 +27,12 @@ function pictures(files: Iterable<File>): File[] {
 export interface ComposerCapabilities {
   /** Images attached, pasted or dropped. */
   images: boolean;
+  /** Any other file attached, pasted or dropped; what is not an image a model reads is then a file. */
+  files: boolean;
+  /** Each image to send shown as a thumbnail. */
+  previews: boolean;
+  /** A control that opens the device's camera; the product's styles say on which devices. */
+  camera: boolean;
   /** Switching the agent (the chip, Tab on an empty message, `/new <agent>`). */
   agents: boolean;
   /** `/theme`. */
@@ -34,7 +43,7 @@ export interface ComposerCapabilities {
   serverCommands: boolean;
 }
 
-const EVERYTHING: ComposerCapabilities = { images: true, agents: true, themes: true, delegate: true, serverCommands: true };
+const EVERYTHING: ComposerCapabilities = { images: true, files: false, previews: false, camera: false, agents: true, themes: true, delegate: true, serverCommands: true };
 
 const notHere = (name: string) => `/${name} is not a command here. Start the line with // to send it as text.`;
 
@@ -42,7 +51,14 @@ export interface ComposerHandle {
   focus: () => void;
   fill: (text: string) => void;
   toggleDelegate: () => void;
+  /** Adds files to the message as they are, past `prepareFiles`. */
+  attach: (files: File[]) => void;
+  /** Takes a file out of whichever draft carries it. */
+  detach: (file: File) => void;
 }
+
+/** A draft without attachments: one array, so effects on it settle. */
+const NO_FILES: File[] = [];
 
 interface Props {
   agent: string;
@@ -57,6 +73,19 @@ interface Props {
   /** Everything when absent (nav web). */
   capabilities?: Partial<ComposerCapabilities>;
   error: string | null;
+  /** Shown above the message: why it cannot go, or what to know before sending it. */
+  notice?: ReactNode;
+  /** Send is held back; `notice` says why. */
+  blocked?: boolean;
+  /**
+   * The conversation the draft's attachments belong to: another one shows its own, and these come
+   * back with theirs. The text being written is not concerned. Absent: one draft for all.
+   */
+  scope?: string;
+  /** Turns the files just chosen into those to attach, to the draft of `scope`, before any is refused. */
+  prepareFiles?: (files: File[], scope: string) => Promise<File[]>;
+  /** What the message would carry now. */
+  onAttachments?: (files: File[]) => void;
   onOpenModels: () => void;
   onToggleAgent: () => void;
   onSend: (content: import("../api/types").ContentBlock[], files?: File[]) => Promise<boolean>;
@@ -85,10 +114,22 @@ function gate(routed: Routed, caps: ComposerCapabilities): Routed {
   return routed;
 }
 
+/** An image about to be sent, from the file itself. */
+function Preview({ file }: { file: File }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const made = URL.createObjectURL(file);
+    setUrl(made);
+    return () => URL.revokeObjectURL(made);
+  }, [file]);
+  return url ? <img src={url} alt="" /> : null;
+}
+
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(props, ref) {
   const { agent, modelLabel, pickerOpen, running, disabled, context, serverCommands, error } = props;
   const caps = { ...EVERYTHING, ...props.capabilities };
   const labels = useChatLabels();
+  const words = useAttachmentLabels();
   const [text, setText] = useState("");
   const [delegate, setDelegate] = useState(false);
   const [sending, setSending] = useState(false);
@@ -96,19 +137,41 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const [slashDismissed, setSlashDismissed] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [files, setFiles] = useState<File[]>([]);
+  const documents = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const scope = props.scope ?? "";
+  const [drafts, setDrafts] = useState<Record<string, File[]>>({});
+  const files = drafts[scope] ?? NO_FILES;
+  const change = (of: string, next: (current: File[]) => File[]) => setDrafts((all) => ({ ...all, [of]: next(all[of] ?? NO_FILES) }));
   const [dragging, setDragging] = useState(false);
-  const addFiles = (incoming: File[]) => {
+  const { onAttachments } = props;
+  useEffect(() => onAttachments?.(files), [files, onAttachments]);
+  const taken = (list: Iterable<File>) => (caps.files ? [...list] : pictures(list));
+  const asImage = (f: File) => !caps.files || isRasterImage(f);
+  const add = (to: string, incoming: File[]) => {
     // Refused before the upload: the server would answer 413 only once the message is sent.
-    const tooLarge = incoming.filter((f) => f.size > MAX_IMAGE_BYTES);
-    const accepted = incoming.filter((f) => f.size <= MAX_IMAGE_BYTES);
+    const names = (list: File[]) => list.map((f) => f.name || "image").join(", ");
+    const tooLarge = incoming.filter((f) => asImage(f) && f.size > MAX_IMAGE_BYTES);
+    const tooLong = incoming.filter((f) => !asImage(f) && f.size > MAX_FILE_BYTES);
+    const empty = incoming.filter((f) => caps.files && f.size === 0);
+    const refused = new Set([...tooLarge, ...tooLong, ...empty]);
+    const accepted = incoming.filter((f) => !refused.has(f));
     // The updater stays pure (StrictMode runs it twice): the notice is raised here, once.
     const notices: string[] = [];
-    if (tooLarge.length) notices.push(`${tooLarge.map((f) => f.name || "image").join(", ")}: larger than 3.75 MiB, not attached.`);
-    if (files.length + accepted.length > MAX_IMAGES) notices.push(`A message carries at most ${MAX_IMAGES} images.`);
+    if (tooLarge.length) notices.push(words.imageTooLarge(names(tooLarge)));
+    if (tooLong.length) notices.push(words.fileTooLarge(names(tooLong)));
+    if (empty.length) notices.push(words.emptyFile(names(empty)));
+    if ((drafts[to] ?? NO_FILES).length + accepted.length > MAX_IMAGES) notices.push(words.tooMany(MAX_IMAGES));
     if (notices.length) props.onError(notices.join(" "));
     if (!accepted.length) return;
-    setFiles((current) => [...current, ...accepted].slice(0, MAX_IMAGES));
+    change(to, (current) => [...current, ...accepted].slice(0, MAX_IMAGES));
+  };
+  // Prepared files arrive later: they are counted against the draft as it is then.
+  const latestAdd = useRef(add);
+  latestAdd.current = add;
+  const addFiles = (incoming: File[]) => {
+    if (!props.prepareFiles) return add(scope, incoming);
+    void props.prepareFiles(incoming, scope).then((ready) => ready.length && latestAdd.current(scope, ready));
   };
 
   useImperativeHandle(ref, () => ({
@@ -121,6 +184,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       });
     },
     toggleDelegate: () => caps.delegate && setDelegate((d) => !d),
+    attach: (more: File[]) => add(scope, more),
+    detach: (file: File) => setDrafts((all) => Object.fromEntries(Object.entries(all).map(([of, held]) => [of, held.filter((f) => f !== file)]))),
   }));
 
   // Grows with its content up to the CSS max-height.
@@ -141,7 +206,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   useEffect(() => setSlashIndex(0), [slash.length]);
 
   const submit = async (line = text) => {
-    if ((!line.trim() && !files.length) || sending || disabled) return;
+    if ((!line.trim() && !files.length) || sending || disabled || props.blocked) return;
     props.onError(null);
     const routed = gate(route(line, delegate && caps.delegate), caps);
     if (routed.type === "refused") {
@@ -149,7 +214,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       return;
     }
     if (files.length && routed.type !== "message") {
-      props.onError("Images go with a message, not with a command.");
+      props.onError(words.notWithCommand);
       return;
     }
     if (routed.type === "client") {
@@ -168,7 +233,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
         if (await props.onSend(content, files)) {
           setText("");
-          setFiles([]);
+          change(scope, () => []);
           setDelegate(false);
         }
       }
@@ -246,6 +311,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           ))}
         </div>
       )}
+      {props.notice}
       <div
         className={`composer${dragging ? " dropping" : ""}`}
         onDragOver={(e) => {
@@ -260,18 +326,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           // Without images the drop is still taken, so the browser does not open the file instead of the page.
           e.preventDefault();
           if (!caps.images) {
-            props.onError("This conversation takes text only: images are not sent.");
+            props.onError(words.textOnly);
             return;
           }
-          addFiles(pictures(e.dataTransfer.files));
+          addFiles(taken(e.dataTransfer.files));
         }}
       >
         {files.length > 0 && (
-          <ul className="pending-images" aria-label="Images to send">
+          <ul className="pending-images" aria-label={words.pending}>
             {files.map((file, i) => (
               <li key={`${file.name}:${i}`} className="chip">
-                <ImageIcon size={13} aria-hidden /> {file.name || "image"} · {humanSize(file.size)}
-                <button type="button" className="chip-x" aria-label={`Remove ${file.name || "image"}`} onClick={() => setFiles((f) => f.filter((_, j) => j !== i))}>
+                {caps.previews && asImage(file) ? <Preview file={file} /> : asImage(file) ? <ImageIcon size={13} aria-hidden /> : <FileIcon size={13} aria-hidden />}{" "}
+                <span className="chip-name">{file.name || "image"} · {words.size(file.size)}</span>
+                <button type="button" className="chip-x" aria-label={words.remove(file.name || "image")} onClick={() => change(scope, (f) => f.filter((_, j) => j !== i))}>
                   <X size={11} />
                 </button>
               </li>
@@ -295,7 +362,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           onKeyDown={onKey}
           onPaste={(e) => {
             if (!caps.images) return;
-            const pasted = pictures(e.clipboardData.files);
+            const pasted = taken(e.clipboardData.files);
             if (!pasted.length) return;
             e.preventDefault();
             addFiles(pasted);
@@ -304,18 +371,49 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         {caps.images && <input
           ref={picker}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+          accept={`image/png,image/jpeg,image/gif,image/webp${caps.files ? "" : ",image/svg+xml"}`}
           multiple
           hidden
           onChange={(e) => {
-            addFiles(pictures(e.target.files ?? []));
+            addFiles(taken(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />}
+        {caps.camera && <input
+          ref={camera}
+          type="file"
+          accept="image/jpeg,image/png"
+          capture="environment"
+          hidden
+          onChange={(e) => {
+            addFiles(taken(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />}
+        {caps.files && <input
+          ref={documents}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles(taken(e.target.files ?? []));
             e.target.value = "";
           }}
         />}
         <div className="composer-row">
           {caps.images && (
-            <button type="button" className="chip" onClick={() => picker.current?.click()} disabled={!!disabled} title="Attach images (or paste or drop them in the message)" aria-label="Attach images">
+            <button type="button" className="chip" onClick={() => picker.current?.click()} disabled={!!disabled} title={words.attachImagesHint} aria-label={words.attachImages}>
               <ImageIcon size={14} />
+            </button>
+          )}
+          {caps.camera && (
+            <button type="button" className="chip chip-camera" onClick={() => camera.current?.click()} disabled={!!disabled} title={words.takePhoto} aria-label={words.takePhoto}>
+              <Camera size={14} />
+            </button>
+          )}
+          {caps.files && (
+            <button type="button" className="chip" onClick={() => documents.current?.click()} disabled={!!disabled} title={words.attachFiles} aria-label={words.attachFiles}>
+              <Paperclip size={14} />
             </button>
           )}
           {caps.agents && (
@@ -362,7 +460,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               className="send"
               style={running ? { marginLeft: 0 } : undefined}
               onClick={() => void submit()}
-              disabled={(!text.trim() && !files.length) || sending || !!disabled}
+              disabled={(!text.trim() && !files.length) || sending || !!disabled || !!props.blocked}
               title={running ? labels.queued : undefined}
             >
               <ArrowUp size={12} aria-hidden /> Send

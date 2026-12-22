@@ -153,7 +153,7 @@ Workflows read the engine, and Tasks says who created each task and can mark an 
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
 are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
 Coordinator by default: the persona picker beside New conversation switches to another
-persona's own list (list, new, resume, send, stream, model and skill choice; see `API.md`), and
+persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
 it: another persona's, one in another workspace, and the child conversations of delegated
 tasks, answer `404` and are not listed. nav web shows children under their parent; the
@@ -304,6 +304,14 @@ its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
 
+A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
+workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
+ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
+(`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
+the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
+Markdown, or as plain text after a note when it cannot be converted. See the
+[native tool contract](assets/skills/workflow-steps/SKILL.md#read-a-file-or-a-page-with-a-native-tool).
+
 A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
 commit add this key to the set?), `add` records it and exposes `added` (`true` when it was new).
 The key is an N0 text of 1 to 200 characters after trimming, else the run fails
@@ -450,6 +458,41 @@ a minute after its lock expired. `GET /api/v1/auto-tasks` reads each persona's s
 tasks and starts this hour; a running task says who started it (`started_by`) and a `todo` task
 assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
 one model turn the owner does not watch, which may incur charges.
+
+The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
+from an empty template or a copy of another one (never a right only the Coordinator may hold) and
+is served from the next start. The displayed name (`name:` in the definition) can change; the id
+never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
+it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
+Telegram; a running turn or workflow step ends normally. A workflow run already queued, or between
+two steps, waits and goes on at the resume without losing its allowance.
+
+Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
+active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
+its open tasks become the owner's. Its data is erased at the next start, before any persona is
+served, because its conversation database stays open until the process ends: conversations,
+remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills the
+assistant installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
+is never erased: any other `root`, a `persona_roots` moved in `assistant.json`, a symbolic link, a
+folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
+or put in the place of the confirmed one; links inside the folder are removed without being
+followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
+left in place.
+
+`config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
+holds the confirmation of that same deletion: after `assistant restore`, or for a file written by
+hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
+deletion cut short is finished at the next start, and for a built-in persona the file stays so it
+does not come back until restored from the page. Earlier backups and technical logs keep what they
+hold.
+
+Going back to a release that knows no deletion while one is pending: the definition waits as
+`config/personas/<id>.md.deleted`, which such a release ignores, so a persona of the owner's is not
+served. A built-in one is: that release writes its default definition again and finds its old
+conversations. Start this release once after confirming, before going back, to have them erased; a
+finished deletion of a built-in persona comes back there too, without its data.
+See `docs/adr/0036-persona-lifecycle.md`.
 
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
 tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
@@ -677,6 +720,19 @@ names: the harness never offers them to a persona's sessions), a granted tool no
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
+
+The owner can attach images and files to a message. An image is kept with the conversation and
+shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
+in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
+the message names its path: the persona reads it with its own file tools, so it needs `read`, and
+opens only what those tools can read: `read` shows plain text and images, and the page says when a
+file is neither and which granted tool might open it. When the root is outside `persona_roots`, the page asks once
+per conversation before writing there. The files stay when the conversation is deleted. A file stored
+for a message that did not go can be deleted from the page. An image over 3.9 MB is reduced in the
+browser, which drops its metadata; a lighter one is sent as it is, metadata included.
+
+The field above the conversation list searches the titles and the messages of every persona's
+conversations, without case or accents.
 
 A conversation is reached in its persona's root: moving a root leaves the persona's earlier
 conversations in its database, but they are no longer listed or resumable.
@@ -1007,7 +1063,7 @@ assistant serve                 # adopts the files on the first start, then serv
 
 Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
 « Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
-use), the MCP tools an approved workflow's steps may call, and the personas allowed to execute a
+use), the MCP and native tools an approved workflow's steps may call, and the personas allowed to execute a
 workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
 next call, without a restart. A call already sent is not undone.
 

@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { callsNative } from "./workflow-tool-text"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
@@ -21,7 +22,8 @@ const KINDS = new Map([
   ["wait", { label: "Attendre", icon: ClockIcon, tone: "text-muted-foreground", idle: "Attend" }],
   ["schedule", { label: "Planifier", icon: BellIcon, tone: "text-sub", idle: "Planifie un rappel" }],
 ])
-export const kindOf = (kind: string) => KINDS.get(kind) ?? { label: "Étape", icon: FlowArrowIcon, tone: "text-muted-foreground", idle: "Étape du workflow" }
+const NATIVE_TOOL = { label: "Outil natif", icon: MagnifyingGlassIcon, tone: "text-info", idle: "Lit avec un outil natif" }
+export const kindOf = (kind: string, step?: ObjectValue) => (kind === "tool" && callsNative(step) ? NATIVE_TOOL : KINDS.get(kind)) ?? { label: "Étape", icon: FlowArrowIcon, tone: "text-muted-foreground", idle: "Étape du workflow" }
 
 export function PersonaMark({ persona, dotOnly }: { persona: string; dotOnly?: boolean }) {
   const label = nameOf(persona)
@@ -95,7 +97,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   const effect = toolEffect(node, trace, run)
   if (effect) {
     if (effect.state === "sent") {
-      if (trace.reached.has(node.id)) return "Appel envoyé, résultat enregistré"
+      if (trace.reached.has(node.id)) return effect.text_truncated ? "Appel envoyé, texte coupé à la taille déclarée" : "Appel envoyé, résultat enregistré"
       if (["failed", "timed_out", "stopped"].includes(run.state)) return "Appel envoyé, réponse inutilisable : l’étape a échoué"
     }
     const words = TOOL_EFFECT[effect.state] ?? `appel : ${effect.state}`
@@ -215,7 +217,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
             data-edge-label={edge.label} data-loop-edge={edge.label === "each" ? "iteration" : undefined} data-trace={trace?.wires.has(edge) ? "taken" : trace ? "off" : undefined} />)}
         </svg>
         {nodes.map((node) => {
-          const kind = kindOf(node.kind)
+          const kind = kindOf(node.kind, steps.get(node.id))
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
           const failure = run?.path.findLast((step) => step.node_id === node.id)?.failure

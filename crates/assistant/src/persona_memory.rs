@@ -73,6 +73,66 @@ pub(crate) fn active_facts(store: &MemoryStore, persona: &Persona) -> Vec<String
     }
 }
 
+/// How many facts of `persona` the register holds, those the owner removed included: removing one
+/// keeps its text there.
+pub(crate) fn count_all(
+    store: &MemoryStore,
+    persona: &Persona,
+) -> Result<u64, withnav_harness::memory::Error> {
+    let items = store.list(&ItemFilter {
+        status: None,
+        ..filter(persona)
+    })?;
+    Ok(items.len() as u64)
+}
+
+/// Erases every fact of `persona` for good, its history included. The register refuses to drop a
+/// version, so that no code loses the owner's history by accident; deleting the persona is the
+/// owner asking for exactly that, so the refusal is lifted for these rows alone, in the
+/// transaction that drops them.
+pub(crate) fn erase_all(data_dir: &std::path::Path, persona: &Persona) -> Result<(), MemoryError> {
+    let failed = |error: String| MemoryError::Store(error);
+    // Creates the tables when this home never remembered anything.
+    drop(MemoryStore::open(data_dir).map_err(|e| failed(e.to_string()))?);
+    let Scope::Session(reference) = scope(persona) else {
+        unreachable!("a persona's facts are in a session scope");
+    };
+    let erase = || -> rusqlite::Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut db = rusqlite::Connection::open(data_dir.join("withnav.db"))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // The freed pages are overwritten, not only unlinked.
+        db.pragma_update(None, "secure_delete", "ON")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let guard: Option<String> = tx
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='memory_versions_no_delete'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if guard.is_some() {
+            tx.execute_batch("DROP TRIGGER memory_versions_no_delete")?;
+        }
+        tx.execute(
+            "DELETE FROM memory_versions WHERE item_id IN
+               (SELECT id FROM memory_items WHERE scope='session' AND scope_ref=?1)",
+            [&reference],
+        )?;
+        tx.execute(
+            "DELETE FROM memory_items WHERE scope='session' AND scope_ref=?1",
+            [&reference],
+        )?;
+        if let Some(guard) = guard {
+            tx.execute_batch(&guard)?;
+        }
+        tx.commit()?;
+        // The write-ahead log still holds the old pages until it is emptied.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    };
+    erase().map_err(|e| failed(e.to_string()))
+}
+
 /// The block a session of `persona` reads its facts in; `None` without a fact. Each fact is
 /// one line, its angle brackets replaced so it cannot close the block.
 pub(crate) fn block(persona: &Persona, facts: &[String]) -> Option<String> {

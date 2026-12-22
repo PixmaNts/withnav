@@ -76,6 +76,8 @@ export interface ModelEntry {
   provider_group: string;
   upstream_id: string;
   api: string;
+  /** Whether the model takes images; absent when unknown or from an older server. */
+  images?: boolean | null;
   supports_tools: boolean;
   supports_parallel_tool_calls: boolean | null;
   context_window: number | null;

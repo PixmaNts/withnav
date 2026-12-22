@@ -54,9 +54,14 @@ export interface SessionClient {
   bypass: boolean;
   /** nav only: the agents a session may run as. */
   agents?: (sessionId?: string) => Promise<AgentsBody>;
-  /** nav only: stores an image for a message. */
+  /** Stores an image for a message; absent where the server takes none. */
   upload?: (id: string, file: File) => Promise<ImageRef>;
-  /** nav only: an attachment's bytes. */
+  /**
+   * Stores a file that is not an image where the agent can read it, and resolves to the line of
+   * the message that names it. Absent: every attached file is sent as an image.
+   */
+  attachFile?: (id: string, file: File) => Promise<string>;
+  /** An image attachment's bytes. */
   attachment?: (id: string, attachmentId: string) => Promise<Blob>;
 }
 

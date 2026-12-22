@@ -42,6 +42,7 @@ mod definitions;
 mod delegation;
 mod missions;
 mod owner_done_wake;
+mod persona;
 mod retention;
 mod retire;
 mod rights;
@@ -64,6 +65,7 @@ pub use delegation::{
     DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use retention::{ClockConfirmed, RetentionSaved};
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};

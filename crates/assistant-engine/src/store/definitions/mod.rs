@@ -9,7 +9,8 @@
 //! step other than `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and
 //! nothing is stored. A `tool` step names an MCP tool its persona may call now, as the host
 //! describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
-//! approving it grants exactly those calls to that version. An optional `callable` contract names
+//! approving it grants exactly those calls to that version. A step naming one of the host's
+//! read-only native tools is held to the same rules, under a right `native:<name>`. An optional `callable` contract names
 //! personas allowed to execute the workflow and the separate pinned subset; the card lists each
 //! allowed persona as an `execute:<persona>` right, approval writes that version's execute grants,
 //! and the pinned subset stays a context choice. A workflow reads the event only from an approved
@@ -26,6 +27,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
+use super::effects::tool::ToolTarget;
 use super::grants;
 use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
@@ -164,8 +166,11 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
     blocks::all(&definition["steps"])
         .into_iter()
         .filter_map(|step| {
-            let server = step.pointer("/tool/server")?.as_str()?;
-            let name = step.pointer("/tool/name")?.as_str()?;
+            let tool = step.get("tool")?;
+            let (server, name) = match tool.get("native") {
+                Some(native) => (rights::NATIVE_SERVER, native.as_str()?),
+                None => (tool["server"].as_str()?, tool["name"].as_str()?),
+            };
             let described = tools.describe(persona, server, name)?;
             Some(DescribedTool {
                 server: server.to_owned(),
@@ -1363,28 +1368,28 @@ fn activate(
             [&change.target_id],
         )?;
     }
-    // The version's right to call each MCP tool its steps name: what the dispatch of every call
+    // The version's right to call each tool its steps name: what the dispatch of every call
     // checks, so a later version, or a revocation, never inherits it.
-    for (server, name) in rights::tools(definition) {
-        let tool = format!("{server}/{name}");
-        let kind = WorkflowRightKind::Tool;
+    for target in ToolTarget::all(definition) {
+        let (target_kind, tool) = target.right();
+        let (kind, name) = (WorkflowRightKind::Tool, target.name());
         // Born revoked when the owner withdrew this tool from the workflow, unless the card
         // approved now named it.
         let revoked_at = if restored
             .iter()
-            .any(|right| right.kind == kind && right.target == tool)
+            .any(|right| right.kind == kind && right.target == name)
         {
             None
         } else {
-            grants::withdrawn_at(tx, &change.target_id, kind, &tool)?
+            grants::withdrawn_at(tx, &change.target_id, kind, &name)?
         };
         tx.execute(
             "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version,revoked_at)
              VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6,?7)",
             params![
-                format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, crate::store::effects::tool::TOOL_TARGET),
+                format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, target_kind),
                 change.target_id,
-                crate::store::effects::tool::TOOL_TARGET,
+                target_kind,
                 tool,
                 crate::store::effects::tool::CALL,
                 change.proposed_version,
@@ -1427,4 +1432,93 @@ fn activate(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Given a workflow holding the rights to read natively and to call an MCP tool, both withdrawn
+    //   by the owner under the names the rights screen gives them
+    // When a later version needing both is activated without either being given back, then one
+    //   that gives back only the native right
+    // Then the first is born with both revoked, and the second with the MCP one alone
+    #[tokio::test]
+    async fn a_version_is_born_without_the_tools_the_owner_withdrew() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("engine.db")).unwrap();
+        let definition = json!({"persona": "budget", "steps": [
+            {"id": "a", "tool": {"native": "read"}},
+            {"id": "b", "tool": {"server": "docs", "name": "get"}}
+        ]});
+        for (version, given_back) in [(1, None), (2, None), (3, Some("native:read"))] {
+            let definition = definition.clone();
+            store
+                .write(move |tx| {
+                    tx.execute(
+                        "INSERT INTO definition_version VALUES ('workflow','w',?1,?2,'{}')",
+                        params![version, format!("hash-{version}")],
+                    )?;
+                    let change = ChangeRow {
+                        target_kind: TARGET.into(),
+                        target_id: "w".into(),
+                        base_version: (version > 1).then_some(version - 1),
+                        proposed_version: version,
+                        proposed_hash: String::new(),
+                        stored_hash: String::new(),
+                        definition: String::new(),
+                        request: String::new(),
+                        binding: String::new(),
+                    };
+                    let restored: Vec<_> = given_back
+                        .into_iter()
+                        .map(|target: &str| WithdrawnRight {
+                            kind: WorkflowRightKind::Tool,
+                            target: target.into(),
+                            withdrawn_at: 5,
+                        })
+                        .collect();
+                    activate(tx, &change, &definition, &restored)
+                })
+                .await
+                .unwrap();
+            if version == 1 {
+                for target in ["native:read", "docs/get"] {
+                    let withdrawn = store
+                        .withdraw_workflow_right(
+                            "w".into(),
+                            WorkflowRightKind::Tool,
+                            target.into(),
+                            5,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(withdrawn, "{target}");
+                }
+            }
+        }
+        let held = store
+            .read(|tx| {
+                tx.prepare(
+                    "SELECT definition_version, target_kind, revoked_at IS NULL FROM grant_right
+                     ORDER BY definition_version, target_kind",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()
+            })
+            .unwrap();
+        let row = |version, kind: &str, held| (version, kind.to_owned(), held);
+        assert_eq!(
+            held,
+            [
+                row(1, "mcp_tool", false),
+                row(1, "native_tool", false),
+                row(2, "mcp_tool", false),
+                row(2, "native_tool", false),
+                row(3, "mcp_tool", false),
+                row(3, "native_tool", true),
+            ]
+        );
+    }
 }

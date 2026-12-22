@@ -988,6 +988,15 @@ impl McpTool {
     }
 }
 
+/// The text of a direct call's reply ([`DirectOutcome::Answered`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectText {
+    /// Its text blocks joined by line breaks, redacted as a session's output is.
+    pub text: String,
+    /// Only the beginning is here: the whole text exceeds what one reply may hand over.
+    pub cut: bool,
+}
+
 /// What one direct call of an admitted tool came to ([`McpTool::call_direct`]). Only
 /// [`DirectOutcome::NotSent`] proves the server received nothing; the variants say what is
 /// known, never whether the tool changed anything: that is the caller's to classify.
@@ -999,10 +1008,12 @@ pub enum DirectOutcome {
     /// The server answered the call. `structured` is its `structuredContent`, or when that is
     /// absent or null and the reply is not an error, the JSON object a single text block holds;
     /// redacted and bounded as a session's structured content is. `None` when it sent none, or
-    /// when it was dropped, and then `omitted` says why. `is_error` is the server's own
-    /// `isError`.
+    /// when it was dropped, and then `omitted` says why. `text` is the text blocks of a reply
+    /// that is not an error, whatever `structured` holds; `None` without any text block.
+    /// `is_error` is the server's own `isError`.
     Answered {
         structured: Option<Value>,
+        text: Option<DirectText>,
         is_error: bool,
         omitted: Option<String>,
     },
@@ -1065,10 +1076,33 @@ impl McpTool {
         let (structured, omitted) = direct_structured(&value, is_error, &self.server.secrets());
         DirectOutcome::Answered {
             structured,
+            text: direct_text(&value, is_error, &self.server.secrets()),
             is_error,
             omitted,
         }
     }
+}
+
+/// The text blocks of a direct call's reply, joined by line breaks: redacted first, so a secret
+/// at the limit is never left in halves, then cut to the size of a session's output. An error's
+/// text is the server's own message, which a direct caller is not given.
+fn direct_text(value: &Value, is_error: bool, secrets: &[String]) -> Option<DirectText> {
+    if is_error {
+        return None;
+    }
+    let blocks: Vec<&str> = value["content"]
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if blocks.is_empty() {
+        return None;
+    }
+    let mut text = super::redaction::redact(&blocks.join("\n"), secrets);
+    let cut = text.len() > DEFAULT_MAX_OUTPUT_BYTES;
+    text.truncate(text.floor_char_boundary(DEFAULT_MAX_OUTPUT_BYTES));
+    Some(DirectText { text, cut })
 }
 
 /// The structured reply of a direct call: its `structuredContent`, or when that is absent or
@@ -1812,6 +1846,10 @@ mod tests {
             outcome,
             DirectOutcome::Answered {
                 structured: Some(json!({"results": [{"title": "a", "url": "u"}]})),
+                text: Some(DirectText {
+                    text: r#"{"results": [{"title": "a", "url": "u"}]}"#.into(),
+                    cut: false,
+                }),
                 is_error: false,
                 omitted: None,
             }
@@ -1855,6 +1893,57 @@ mod tests {
         }));
         assert_eq!(structured, None);
         assert_eq!(omitted, None);
+    }
+
+    // Given replies of a server: two text blocks around a picture, text beside structured content,
+    //   an empty text, no text, an error, a secret at the size limit and a text over it
+    // When a direct call reads their text
+    // Then the text blocks are joined and nothing else is described; an error or a reply without
+    //   text gives none; a secret is redacted before the cut; a longer text keeps its beginning,
+    //   whole characters, and says it is cut
+    #[test]
+    fn a_direct_reply_hands_over_its_bounded_text() {
+        let text = |value: Value, secrets: &[String]| {
+            let is_error = value["isError"] == true;
+            direct_text(&value, is_error, secrets).map(|text| (text.text, text.cut))
+        };
+        let block = |text: &str| json!({"type": "text", "text": text});
+        let whole = |text: &str| Some((text.to_owned(), false));
+        let picture = json!({"type": "image", "mimeType": "image/png", "data": "AA=="});
+        assert_eq!(
+            text(
+                json!({"content": [block("un"), picture, block("deux")]}),
+                &[]
+            ),
+            whole("un\ndeux")
+        );
+        assert_eq!(
+            text(
+                json!({"content": [block("mots")], "structuredContent": {"a": 1}}),
+                &[]
+            ),
+            whole("mots")
+        );
+        assert_eq!(text(json!({"content": [block("")]}), &[]), whole(""));
+        assert_eq!(text(json!({"content": [picture]}), &[]), None);
+        assert_eq!(
+            text(json!({"content": [block("non")], "isError": true}), &[]),
+            None
+        );
+        let secret = "TOKEN-SENTINEL".to_owned();
+        let start = "a".repeat(DEFAULT_MAX_OUTPUT_BYTES - 5);
+        let (kept, cut) = text(
+            json!({"content": [block(&format!("{start}{secret}"))]}),
+            std::slice::from_ref(&secret),
+        )
+        .unwrap();
+        assert!(cut && !kept.contains("TOKEN"), "{}", &kept[start.len()..]);
+        let (kept, cut) = text(
+            json!({"content": [block(&"é".repeat(DEFAULT_MAX_OUTPUT_BYTES))]}),
+            &[],
+        )
+        .unwrap();
+        assert!(cut && kept.len() <= DEFAULT_MAX_OUTPUT_BYTES && kept.chars().all(|c| c == 'é'));
     }
 
     #[test]

@@ -69,6 +69,9 @@ fn label(step: &Value, persona: &str) -> String {
             agent["timeout_s"]
         );
     }
+    if let Some(name) = step.pointer("/tool/native").and_then(Value::as_str) {
+        return format!("outil natif {name}");
+    }
     if let Some(tool) = step.get("tool") {
         return format!(
             "outil {}/{}",
@@ -456,6 +459,18 @@ mod tests {
         assert_eq!(
             sentence(&definition, &subscriptions),
             "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures)."
+        );
+    }
+
+    #[test]
+    fn a_native_tool_step_reads_as_its_exact_tool() {
+        let definition = json!({"steps": [{"id": "page", "tool": {"native": "read",
+            "arguments": {"path": "'notes.md'"},
+            "text": {"max_bytes": 10, "too_long": "refuse"}}}]});
+        assert_eq!(graph(&definition, &[]).nodes[1].label, "outil natif read");
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Quand un autre workflow l’appelle : appelle l’outil natif read."
         );
     }
 

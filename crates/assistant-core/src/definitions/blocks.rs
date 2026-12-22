@@ -86,7 +86,8 @@ pub fn readable(id: &str) -> bool {
 ///   for, so a later step can name the same task again;
 /// - an `if` step: `condition`, the value it took;
 /// - an `output` step: each output it wrote, typed from the declared output schema;
-/// - a `tool` step: each field its `result` declares, as the step stored it;
+/// - a `tool` step: each field its `result` declares, as the step stored it; when it declares
+///   `text` instead, `text`, the tool's bounded text, and `truncated`, whether it was cut;
 /// - a `transform` step: each field its `result` declares, as the worker returned it;
 /// - a `seen` step: `seen` for mode `check`, `added` for mode `add`, a boolean each;
 /// - an `agent` step: `answer`, the persona's finished text; when it declares a `result`, only
@@ -126,6 +127,11 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         // answer is stored as its node result so the run history shows which option the owner
         // picked, but no expression reads it under the step's id.
         return None;
+    } else if step.pointer("/tool/text").is_some() {
+        BTreeMap::from([
+            ("text".to_owned(), schema::Type::Str),
+            ("truncated".to_owned(), schema::Type::Bool),
+        ])
     } else if let Some(result) = step.pointer("/tool/result") {
         result
             .as_object()?

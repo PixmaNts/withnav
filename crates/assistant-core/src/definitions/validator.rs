@@ -1,8 +1,8 @@
 //! Provisional document-level validation for the workflow and source schema subsets.
 
 use super::{
-    blocks, declarations, expressions::N0Checker, references, schema_validation, scope, shape,
-    source,
+    blocks, declarations, expressions::N0Checker, references, rights::NATIVE_SERVER,
+    schema_validation, scope, shape, source,
 };
 use crate::n0::{schema, syntax};
 use serde_json::Value;
@@ -23,12 +23,12 @@ pub struct Context<'a> {
     pub event_schemas: &'a [(&'a str, &'a Value)],
     pub other_workflows: &'a [references::Workflow<'a>],
     pub supported_kinds: &'a [&'a str],
-    /// The MCP tools the workflow's persona may call now, as its host describes them.
+    /// The MCP and native tools the workflow's persona may call now, as its host describes them.
     pub tools: &'a [Tool<'a>],
 }
 
-/// An MCP tool a workflow's persona may call: its server id, its own name there, and the
-/// input schema the server advertises for it, when it does.
+/// A tool a workflow's persona may call: its server id ([`NATIVE_SERVER`] for a native tool), its
+/// own name there, and the input schema advertised for it, when there is one.
 #[derive(Clone, Copy, Debug)]
 pub struct Tool<'a> {
     pub server: &'a str,
@@ -83,6 +83,17 @@ pub const AGENT_NATIVE_TOOLS: [&str; 7] = {
 /// approval card says so. Workflow tools are in the same class: the callee's own steps decide what
 /// it touches.
 pub const AGENT_OUTSIDE_NATIVE_TOOLS: [&str; 4] = ["fetch", "write", "edit", "bash"];
+/// The native tools a `tool` step may call: those that only read, on the machine or on the web.
+/// Closed: the step runs with nobody watching and no model judging, so a tool that writes or runs
+/// commands is refused when the version is proposed.
+pub const STEP_NATIVE_TOOLS: [&str; 4] = {
+    let [read, grep, glob] = AGENT_READ_ONLY_TOOLS;
+    [read, grep, glob, "fetch"]
+};
+/// The most bytes of a tool's text a `tool` step may keep. The step's stored result is limited to
+/// 64 KiB of JSON, where a line break or a quote takes two bytes, so half of it holds any ordinary
+/// text; one made of control characters can still exceed it, and then fails the step.
+pub const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
 /// What an `agent` step's tool entry starts with to name a callable workflow instead of a native
 /// tool.
 pub const AGENT_WORKFLOW_TOOL_PREFIX: &str = "workflow:";
@@ -1575,9 +1586,33 @@ fn check_result_field(
     }
 }
 
-/// Check a `tool` step the schema shaped: a tool the persona may call now, scalar arguments
-/// compatible with its advertised input schema, and a result of named primitive, array or
-/// object fields nested at most three containers.
+/// Check the bounded text a `tool` step declares as its answer: a size within the engine's bound
+/// and an explicit choice for a longer text, never a default the owner did not read.
+fn tool_text(text: &Value, path: &str, id: &str, errors: &mut Vec<shape::Diagnostic>) {
+    if !text["max_bytes"]
+        .as_i64()
+        .is_some_and(|n| (1..=MAX_TOOL_TEXT_BYTES).contains(&n))
+    {
+        errors.push(diag(
+            "tool_text_bounds",
+            &ptr(path, "max_bytes"),
+            Some(id),
+            &format!("a tool's text keeps 1 to {MAX_TOOL_TEXT_BYTES} bytes"),
+        ));
+    }
+    if !matches!(text["too_long"].as_str(), Some("refuse" | "truncate")) {
+        errors.push(diag(
+            "tool_text_too_long",
+            &ptr(path, "too_long"),
+            Some(id),
+            "say what happens to a longer text: \"refuse\" fails the step, \"truncate\" keeps its beginning",
+        ));
+    }
+}
+
+/// Check a `tool` step the schema shaped: an MCP or read-only native tool the persona may call
+/// now, scalar arguments compatible with its advertised input schema, and either a result of
+/// named primitive, array or object fields nested at most three containers, or a bounded text.
 fn tool_call(
     walker: &Walker<'_>,
     tool: &serde_json::Map<String, Value>,
@@ -1585,8 +1620,28 @@ fn tool_call(
     id: &str,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
-    let server = tool["server"].as_str().unwrap_or_default();
-    let name = tool["name"].as_str().unwrap_or_default();
+    let native = tool.get("native").and_then(Value::as_str);
+    if let Some(name) = native
+        && !STEP_NATIVE_TOOLS.contains(&name)
+    {
+        errors.push(diag(
+            "native_tool_not_read_only",
+            &ptr(path, "native"),
+            Some(id),
+            &format!(
+                "a tool step cannot call {name:?}: only the read-only native tools {} are allowed",
+                STEP_NATIVE_TOOLS.join(", ")
+            ),
+        ));
+        return;
+    }
+    let (server, name) = match native {
+        Some(name) => (NATIVE_SERVER, name),
+        None => (
+            tool["server"].as_str().unwrap_or_default(),
+            tool["name"].as_str().unwrap_or_default(),
+        ),
+    };
     let known = walker
         .context
         .tools
@@ -1597,7 +1652,11 @@ fn tool_call(
             "unavailable_tool",
             path,
             Some(id),
-            "the workflow's persona has no such tool now: name its exact server id and the tool's own name on that server",
+            if native.is_some() {
+                "the workflow's persona does not hold this native tool now"
+            } else {
+                "the workflow's persona has no such tool now: name its exact server id and the tool's own name on that server"
+            },
         ));
     }
     let input = known.and_then(|t| t.input_schema);
@@ -1673,6 +1732,10 @@ fn tool_call(
                 &format!("the tool requires the argument {required:?}"),
             ));
         }
+    }
+    if let Some(text) = tool.get("text") {
+        tool_text(text, &ptr(path, "text"), id, errors);
+        return;
     }
     let result_path = ptr(path, "result");
     for (field, declared) in tool["result"].as_object().expect("schema checked") {

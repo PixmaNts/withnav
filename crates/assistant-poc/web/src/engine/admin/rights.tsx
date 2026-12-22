@@ -4,6 +4,7 @@ import { Callout, Loading } from "../../ui"
 import { EngineError } from "../api"
 import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { getRights, withdrawRule, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
+import { toolWords } from "../workflow-tool-text"
 import { dateLabel, describe } from "./shared"
 
 const ORIGIN: Record<string, string> = {
@@ -41,7 +42,7 @@ function consequence(right: WorkflowRight): ReactNode {
     <>
       {right.kind === "tool" ? (
         <p className="m-0">
-          {subject} ne pourra plus appeler {right.target}.
+          {subject} ne pourra plus appeler {toolWords(right.target)}.
           {right.steps?.length ? ` Ses étapes ${named(right.steps)} échoueront (« droit retiré »).` : " Ses prochains appels seront refusés."}
           {runs > 0 && ` ${runs} ${runs === 1 ? "exécution non terminée sera refusée" : "exécutions non terminées seront refusées"} en arrivant à cet appel.`}
         </p>
@@ -187,7 +188,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
     <Right key={rightKey(item)} {...controls(rightKey(item))} confirm={() => void run(() => withdrawWorkflowRight(item), "Droit retiré : le refus vaut dès le prochain appel.")}
       label={item.kind === "tool" ? `Retirer l’outil ${item.target} au workflow ${item.workflow}` : `Retirer à ${item.target} l’exécution de ${item.workflow}`}
       title={item.kind === "tool"
-        ? <>{item.workflow} : appeler <code className="font-mono">{item.target}</code></>
+        ? <>{item.workflow} : appeler <code className="font-mono">{toolWords(item.target)}</code></>
         : <>{item.target} : lancer le workflow {item.workflow}</>}
       facts={<>{given(item)}{item.steps?.length ? ` Étapes : ${item.steps.join(", ")}.` : ""}{item.pinned ? " Outil épinglé." : ""}{item.state === "enabled" ? "" : " Workflow inactif."}</>}
       warning={consequence(item)} />
@@ -256,7 +257,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
               <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
                 {withdrawn.map((item) => (
                   <li key={rightKey(item)} data-right={rightKey(item)} className="[overflow-wrap:anywhere]">
-                    {item.kind === "tool" ? `${item.workflow} : appeler ${item.target}` : `${item.target} : lancer ${item.workflow}`}. Retiré le {when(item.withdrawn_at!)}.
+                    {item.kind === "tool" ? `${item.workflow} : appeler ${toolWords(item.target)}` : `${item.target} : lancer ${item.workflow}`}. Retiré le {when(item.withdrawn_at!)}.
                   </li>
                 ))}
               </ul>

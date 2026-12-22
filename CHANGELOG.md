@@ -12,6 +12,38 @@ requests land in `develop`.
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a
   pause), and coming back catches up on nothing. Retired workflows are folded under « Retirés ».
+- Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
+  the workflow's persona. The right is granted to the approved version, files stay in the persona's
+  folder, and what would ask the owner is refused. Tools that write or run commands are refused.
+  The right is listed and withdrawn in Administration › Droits like an MCP tool's. `fetch` gives an
+  HTML page as Markdown.
+- Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
+  cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
+  run page says when a text was cut.
+- Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
+  previewed and removed before sending, and seen again in the history. The page says so before
+  sending when the conversation's model does not declare images, and leads to the model choice.
+  A photo over 3.9 MB is reduced in the browser (2,048 px at most, the right way up, without its
+  metadata) and the page gives both sizes; one the browser cannot read, HEIC for example, can be
+  attached as a file.
+- Assistant, Conversation: any other file can be attached, 20 MB at most. It is stored as it came in
+  the persona's own folder, under `pieces-jointes/<date>/`, and the message names its path. The page
+  says when the persona may not read files, and asks once per conversation before writing in a
+  folder outside the assistant's own. It also says what the persona's granted tools can do with a
+  file that is not plain text, how much its attached files take, and offers to delete a file stored
+  for a message that did not go. The host receives two uploads at once and refuses them when the
+  disk is nearly full.
+- Assistant, Conversation: a search field over the conversations of every persona, titles and
+  messages alike, without case or accents, which opens the conversation at the message found
+  (`GET /api/v1/conversations/search`).
+- Assistant, Personas: a persona can be created from the page (empty or copied from another one),
+  given a displayed name, paused, resumed and deleted. The name is also shown in Work and
+  Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait
+  between two steps and go on at the resume. Deleting one, after typing its id, erases its
+  conversations, memory, own folder and model assignment at the next start and gives its open tasks
+  to you; a folder you chose is never erased, the page lists what was left in place, the
+  Coordinator cannot be deleted, and a deleted built-in persona can be restored. A pending deletion
+  brought by a restored backup erases nothing until you confirm it again.
 - Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
   may call and the personas allowed to execute them are listed and can be withdrawn, with a
   confirmation that says what will stop working. A withdrawal applies at the next call. A

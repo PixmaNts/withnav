@@ -158,8 +158,8 @@ describe("the cookie client's routes", () => {
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools?conversation=s%2F1", null])
   })
 
-  it("offers none of nav's extra routes", () => {
-    expect([client.agents, client.upload, client.attachment, client.bypass]).toEqual([undefined, undefined, undefined, false])
+  it("offers neither nav's agents nor its bypass", () => {
+    expect([client.agents, client.bypass]).toEqual([undefined, false])
   })
 })
 

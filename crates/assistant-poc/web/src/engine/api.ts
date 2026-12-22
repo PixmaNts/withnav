@@ -1,6 +1,8 @@
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
+import { isNativeRight, textCall, textRight, type TextCall } from "./workflow-tool-text"
+
 export type Party = { kind: string; id?: string }
 export type Provenance = "owner" | "persona" | "workflow" | "external"
 /** One task another task waits for: its id, title and current state. */
@@ -748,15 +750,16 @@ export function toolCall(step: unknown): McpCall | null {
 }
 
 /**
- * The persona and MCP calls of a workflow definition's `tool` steps, at any depth (condition branches included, and
+ * The persona and calls of a workflow definition's `tool` steps, those keeping a text apart (`texts`), at any depth (condition branches included, and
  * any other branch, so a call the page would not list is never activated); null when the text is not a definition
  * object or a tool step is not in the shape the engine validates.
  */
-export function mcpCalls(definition: string): { persona?: string; calls: McpCall[] } | null {
+export function mcpCalls(definition: string): { persona?: string; calls: McpCall[]; texts: TextCall[] } | null {
   let parsed: unknown
   try { parsed = JSON.parse(definition) } catch { return null }
   if (!isObject(parsed)) return null
   const calls: McpCall[] = []
+  const texts: TextCall[] = []
   let malformed = false
   const block = (steps: unknown) => {
     if (steps === undefined) return
@@ -765,8 +768,10 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
       if (!isObject(step)) { malformed = true; continue }
       if ("tool" in step) {
         const call = toolCall(step)
-        if (!call) { malformed = true; continue }
-        calls.push(call)
+        const text = textCall(step)
+        if (call) calls.push(call)
+        else if (text) texts.push(text)
+        else { malformed = true; continue }
       }
       const decide = isObject(step.decide) ? step.decide : undefined
       const ask = isObject(step.ask) ? step.ask : undefined
@@ -777,7 +782,7 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
     }
   }
   block(parsed.steps)
-  return malformed ? null : { persona: str(parsed.persona), calls }
+  return malformed ? null : { persona: str(parsed.persona), calls, texts }
 }
 
 /**
@@ -847,7 +852,7 @@ export function stepFailureWords(code: string | undefined) {
   if (code === "agent_output_limit") return "Limite de jetons de sortie atteinte"
   if (code === "agent_result_mismatch") return "Réponse non conforme au schéma déclaré"
   if (code === "effect_unknown") return "Effet de l’appel inconnu ; aucun nouvel essai automatique"
-  const words: Record<string, string> = { transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture" }
+  const words: Record<string, string> = { tool_text_too_long: "Texte de l’outil plus long que la limite de l’étape", tool_text_missing: "L’outil a répondu sans texte", transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture" }
   return code ? words[code] ?? code : "Échec de l’étape"
 }
 /** The historical name kept for the first callers of the failure vocabulary. */
@@ -1142,12 +1147,12 @@ export function sourceRightsCheck(c: EngineCard): { kind: "ok" } | { kind: "mism
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
 /**
- * What the rights a change card asks for are, checked against the definition it shows: `none`, exactly the MCP calls
- * of its tool steps (`tools`), or `mismatch` with the reason. Anything but these exact `mcp:<server>/<tool>` rights,
+ * What the rights a change card asks for are, checked against the definition it shows: `none`, exactly the calls
+ * of its tool steps (`tools`), or `mismatch` with the reason. Anything but these exact `mcp:<server>/<tool>` and `native:<tool>` rights,
  * in the engine's sorted and distinct form, the same in the bound request, is a mismatch the page cannot approve.
  */
-export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[]; removed: string[] } | { kind: "mismatch"; why: string }
-const sortedRights = (calls: McpCall[]) => [...new Set(calls.map(mcpRight))].sort()
+export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[]; texts: TextCall[]; removed: string[] } | { kind: "mismatch"; why: string }
+const sortedRights = (read: { calls: McpCall[]; texts: TextCall[] }) => [...new Set([...read.calls.map(mcpRight), ...read.texts.map(textRight)])].sort()
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
 const sortedExecute = (contract: CallableContract | undefined) => (contract?.allow ?? []).map(executeRight).sort()
 
@@ -1158,16 +1163,16 @@ export function rightsCheck(c: EngineCard): RightsCheck {
   if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
   const proposed = callableContract(c.change.definition)
   if (proposed === null) return { kind: "mismatch", why: "le contrat d’outil de la définition affichée est illisible" }
-  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right) && !isExecuteRight(right))
+  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right) && !isNativeRight(right) && !isExecuteRight(right))
   if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
-  const after = sortedRights(read.calls)
+  const after = sortedRights(read)
   let before: string[] = []
   let baseContract: CallableContract | undefined
   if (c.change.base_version !== undefined) {
     if (!c.change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
     const previous = mcpCalls(c.change.base_definition)
     if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
-    before = sortedRights(previous.calls)
+    before = sortedRights(previous)
     const parsed = callableContract(c.change.base_definition)
     if (parsed === null) return { kind: "mismatch", why: "la version précédente est illisible ou son contrat d’outil est mal formé" }
     baseContract = parsed
@@ -1190,7 +1195,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
     return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
   }
   if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
-  return { kind: "tools", persona: read.persona, calls: read.calls, removed: mcpRemoved }
+  return { kind: "tools", persona: read.persona, calls: read.calls, texts: read.texts, removed: mcpRemoved }
 }
 
 /** Whether a callable contract's execute rights on `c` match `allow` and its base version. */
@@ -1229,7 +1234,7 @@ export function callableCheck(c: EngineCard): CallableCheck {
 
 /**
  * Whether the page may offer Activer on `c`: a pending change card for a new workflow, with the server's rendering of
- * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the MCP calls its
+ * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the calls its
  * tool steps declare ([rightsCheck]), and every agent step readable so the card shows what it asks ([agentsReadable]).
  */
 export const activatable = (c: EngineCard) => {
@@ -1329,7 +1334,9 @@ export type RunDetail = RunItem & {
   path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
-  effects: { node_id: string; iteration: number; attempt: number; class: string; state: string }[]
+  effects: { node_id: string; iteration: number; attempt: number; class: string; state: string
+    /** The step kept only the beginning of the tool's text, as its definition says. */
+    text_truncated?: boolean }[]
 }
 
 /** One resource, or null for 404 not_found. */
@@ -1398,7 +1405,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
       decision: str(s.decision), failure: str(s.failure) })),
     truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
-    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),
+    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined })),
   }
 }
 
@@ -1666,12 +1673,12 @@ export const listNotices = async () => (await getList("/api/v1/notices?state=unr
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null): Promise<T> {
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-assistant-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
   try {
-    response = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
     const lost = new EngineError(null, null)
     lost.unknown = true
@@ -1690,6 +1697,60 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
   error.fields = problem && Array.isArray(problem.errors) ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" })) : []
   error.unknown = problem === null && [502, 503, 504].includes(response.status)
   throw error
+}
+
+const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(persona)}`
+
+/** A folder deleting a persona erases, counted without following its links. */
+export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
+/** Something left in place, and why (`code`, as in persona_erase.rs). */
+export type KeptFolder = { path: string; code: string; detail: string }
+/** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
+export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
+/** `GET .../deletion`: what deleting the persona would erase, move and leave (persona_lifecycle.rs). */
+export type PersonaDeletion = {
+  persona: string; builtin: boolean; conversations: number; facts: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
+}
+/**
+ * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
+ * or left something in place, or a built-in one that can be restored.
+ */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "pending_restart" | "failed" | "unmatched" | "kept" | "deleted" | (string & {}); kept: KeptFolder[]; error?: string }
+
+const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
+
+const paused = (v: unknown) => isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, released: num(v.released_runs) ?? 0 } : null
+/** Nothing new starts as the persona until it is resumed; at once, and across restarts. */
+export const pausePersona = (persona: string) => ownerPost(`${personaPath(persona)}/pause`, undefined, paused)
+export const resumePersona = (persona: string) => ownerPost(`${personaPath(persona)}/resume`, undefined, paused)
+
+/** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
+export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
+  const v = await getOne(`${personaPath(persona)}/deletion`)
+  if (!v) throw new EngineError(404, "not_found")
+  const folder = isObject(v.folder) ? v.folder : null
+  const counts = [v.conversations, v.facts, v.open_tasks]
+  if (!counts.every((n) => typeof n === "number") || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
+    || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) throw new EngineError(200, "réponse illisible")
+  return {
+    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, facts: num(v.facts) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
+    folder: folder && { path: String(folder.path), files: num(folder.files) ?? 0, bytes: num(folder.bytes) ?? 0, links: num(folder.links) ?? 0 },
+    kept: keptOf(v.kept),
+    blockers: objects(v.blockers).map((b) => ({ code: str(b.code) ?? "", message: str(b.message) ?? "", items: objects(b.items).map((i) => ({ id: str(i.id) ?? "", title: str(i.title) ?? "" })) })),
+  }
+}
+/** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
+export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
+  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && v.state === "pending_restart" ? { tasks: num(v.tasks) ?? 0 } : null))
+/** Keeps a persona whose deletion was not confirmed in this home, or marks a finished deletion's report as read. */
+export const dismissDeletion = (persona: string) => ownerPost(`${personaPath(persona)}/deletion`, undefined, (v) => (isObject(v) ? true : null), "DELETE")
+/** A deleted built-in persona is served again, with its default definition, from the next start. */
+export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
+/** The personas created, restored or deleted that wait for a restart; none from an older host. */
+export async function personaChanges(): Promise<PersonaChange[]> {
+  const body = await getOne("/api/v1/persona-changes")
+  return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, kept: keptOf(c.kept), error: str(c.error) }] : [])
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */

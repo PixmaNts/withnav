@@ -70,6 +70,16 @@ describe("a workflow started once by the clock, before activation", () => {
   })
 })
 
+it("says that a new version of a retired workflow starts nothing", async () => {
+  const retired = cardOf(definition)
+  retired.change!.sentence += " Ce workflow est retiré : approuver cette version ne le remet pas en service."
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...retired, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
+  const outcome = await answerAndDescribe(retired, "approve", () => {})
+  expect(outcome).toMatchObject({ bad: false, workflow: "clock-out" })
+  expect(outcome!.text).toContain("Le workflow reste retiré")
+  expect(outcome!.text).not.toContain("est activé")
+})
+
 describe("a clock workflow after activation", () => {
   it("reads the engine's clock state from the workflow list", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [

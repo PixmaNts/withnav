@@ -1,15 +1,17 @@
+import { nameOf } from "./persona-names"
 import { useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, allSteps, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpCalls, mcpRight, rightsCheck, seenSteps, shown, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowPreview } from "./workflow-simulation"
 import { WorkflowTestReport } from "./workflow-test-report"
+import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-text"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -123,6 +125,48 @@ export function McpCallFacts({ call }: { call: McpCall }) {
       <dt className="text-muted-foreground">Garde</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
     </dl>
+  )
+}
+
+/** One call whose answer is kept as text: the exact tool, what it sends, how much is kept and what a longer text does. */
+export function TextCallFacts({ call }: { call: TextCall }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      {call.server !== undefined && <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd></>}
+      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code>{call.server === undefined && " (outil natif, lecture seule)"}</dd>
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
+      <dt className="text-muted-foreground">Envoie</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dt className="text-muted-foreground">Garde</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.step}.text</code>, au plus {call.maxBytes} octets ; un texte plus long {call.truncates ? <>est coupé et <code className="font-mono">{call.step}.truncated</code> vaut vrai</> : "fait échouer l’étape"}</dd>
+    </dl>
+  )
+}
+
+/** What a native tool may do in a workflow run, where nobody can answer a question. */
+export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
+
+/** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
+export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
+
+/** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
+function TextRequest({ card }: { card: EngineCard }) {
+  if (!card.change || card.change.target_kind !== "workflow") return null
+  const calls = textCalls(card.change.definition)
+  if (!calls.length) return null
+  const persona = mcpCalls(card.change.definition)?.persona
+  return (
+    <section data-section="card-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Textes lus par des outils</p>
+      {persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={persona} /></p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {calls.map((call) => <li key={call.step} data-text-call={textRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><TextCallFacts call={call} /></li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.</p>
+      {calls.some((call) => call.server === undefined) && <p className="m-0 text-meta text-muted-foreground">{NATIVE_LIMITS}</p>}
+      {calls.some((call) => call.server === undefined && call.name === "fetch") && <p className="m-0 text-meta text-muted-foreground">{FETCH_LIMITS}</p>}
+      {calls.some((call) => call.server !== undefined) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+    </section>
   )
 }
 
@@ -457,7 +501,7 @@ function WaitsRequest({ card }: { card: EngineCard }) {
         {read.autoStarts.map(({ step, persona }) => (
           <li key={`auto-${step}`} data-auto-start-step={step} className="border-t pt-2 first:border-t-0 first:pt-0">
             <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
-            <p className="m-0">Démarrage automatique demandé : {persona} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
+            <p className="m-0">Démarrage automatique demandé : {nameOf(persona)} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
           </li>
         ))}
         {read.resultRequests.map(({ step }) => (
@@ -542,6 +586,9 @@ function SourceRequest({ card }: { card: EngineCard }) {
   )
 }
 
+const RemovedRights = ({ removed }: { removed: string[] }) =>
+  <p data-rights-removed className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Retire : {removed.join(", ")}</p>
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
   if (!card.change?.rights_delta || card.change.target_kind !== "workflow") return null
@@ -550,6 +597,8 @@ function ToolRequest({ card }: { card: EngineCard }) {
   if (check.kind === "mismatch") {
     return <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette carte.</p>
   }
+  // The calls that keep a text are described by [TextRequest]; only what is dropped is said here for them.
+  if (!check.calls.length && check.texts.length) return check.removed.length ? <RemovedRights removed={check.removed} /> : null
   return (
     <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
@@ -557,7 +606,7 @@ function ToolRequest({ card }: { card: EngineCard }) {
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      {check.removed.length > 0 && <p data-rights-removed className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Retire : {check.removed.join(", ")}</p>}
+      {check.removed.length > 0 && <RemovedRights removed={check.removed} />}
       <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
     </section>
   )
@@ -584,7 +633,7 @@ function WithdrawnRequest({ card }: { card: EngineCard }) {
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
         {withdrawn.map((right) => (
           <li key={`${right.kind}:${right.target}`} className="[overflow-wrap:anywhere]">
-            <span className="font-medium">{right.kind === "tool" ? `${card.change!.target_id} : appeler ${right.target}` : `${right.target} : lancer ${card.change!.target_id}`}</span>
+            <span className="font-medium">{right.kind === "tool" ? `${card.change!.target_id} : appeler ${toolWords(right.target)}` : `${right.target} : lancer ${card.change!.target_id}`}</span>
             <br />
             Vous aviez retiré ce droit le {dateTimeFr(new Date(right.withdrawn_at).toISOString())} ; approuver cette version le redonne.
           </li>
@@ -634,6 +683,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <LoopRequest card={card} />
           <DecisionRequest card={card} />
            <ToolRequest card={card} />
+           <TextRequest card={card} />
            <CallableRequest card={card} />
            <AgentRequest card={card} />
            <TransformRequest card={card} />
@@ -735,6 +785,10 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
     if (answered.state === "approved" && card.change) {
       if (card.change.target_kind === "extension") {
         return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
+      }
+      // The engine's sentence says when the workflow is retired: its new version starts nothing.
+      if (card.change.sentence.includes("Ce workflow est retiré")) {
+        return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow: card.change.target_id }
       }
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)

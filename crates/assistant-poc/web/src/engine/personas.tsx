@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
-import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, WarningIcon } from "@phosphor-icons/react"
+import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { HttpError, type SessionListEntry } from "@withnav/chat"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -15,18 +15,21 @@ import { Textarea } from "@/components/ui/textarea"
 import { Markdown } from "../lib/markdown"
 import { Callout, Loading } from "../ui"
 import { useHashArg } from "../app"
-import { EngineError, getAutoTasks, type AutoTasksStatus } from "./api"
+import { EngineError, getAutoTasks, personaChanges, type AutoTasksStatus, type PersonaChange } from "./api"
 import {
   assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition,
-  type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
+  type DefinitionGroup, type DefinitionServer, type DefinitionView,
 } from "./conversation-client"
-import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
+import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
+import { nameOf, setName, setNames } from "./persona-names"
+import { CREATE, CreatePersona } from "./persona-create"
+import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, limitError, mcpAdds, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
-  type Draft, type GroupState, type ServerDraft,
+  MAX_NAME_CHARS, type Draft, type DraftField, type GroupState, type Named, type ServerDraft,
 } from "./persona-draft"
 
 /** One persona's editor state: the definition as last read or saved, the owner's draft on it, and what happened last. */
@@ -36,7 +39,7 @@ type Entry =
   | { status: "ready"; view: DefinitionView; base: Draft; draft: Draft; notice: Notice | null; saving: boolean }
 
 type Notice =
-  | { kind: "saved"; at: Date; fresh: DefinitionField[]; restart: DefinitionField[]; mcpAdded: boolean }
+  | { kind: "saved"; at: Date; now: DraftField[]; fresh: DraftField[]; restart: DraftField[]; mcpAdded: boolean }
   | { kind: "changed" }
   | { kind: "invalid"; field: string; message: string }
   | { kind: "failed"; message: string }
@@ -58,7 +61,7 @@ const store = {
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
 /** Every unsaved change of a persona: its definition's fields, and « memory » for staged facts too. */
-const unsavedOf = (id: string): DefinitionField[] => {
+const unsavedOf = (id: string): DraftField[] => {
   const fields = dirtyOf(store.get(id))
   return memoryDirty(id) && !fields.includes("memory") ? [...fields, "memory"] : fields
 }
@@ -93,30 +96,45 @@ if (typeof window !== "undefined") window.addEventListener(DEFINITION_SAVED, (e)
   if (typeof id === "string" && entries.has(id)) void load(id, () => {})
 })
 
-type Roster = { status: "loading" } | { status: "ready"; ids: string[] } | { status: "error"; error: string }
+type Listed = { id: string; name?: string; paused?: boolean }
+type Roster = { status: "loading" } | { status: "ready"; list: Listed[] } | { status: "error"; error: string }
 
 /**
  * Personas: each persona's definition file, edited as the design reference draws it. The list on the left; on the right
  * the identity and role (Markdown, with a preview), the model, the rights by group, the MCP grants and the working
- * folder. Edits wait for Save, which names the revision they were made on. Nothing here creates or deletes a persona.
+ * folder. Edits wait for Save, which names the revision they were made on. Creating a persona, pausing it, deleting it
+ * and restoring a built-in one act at once, each apart from Save (persona-create.tsx, persona-lifecycle.tsx).
  */
 export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void }) {
   const arg = useHashArg()
   const [roster, setRoster] = useState<Roster>({ status: "loading" })
+  const [changes, setChanges] = useState<PersonaChange[]>([])
   useStoreVersion()
-  useEffect(() => {
-    let live = true
-    listPersonas(onUnauthorized).then(
-      (list) => {
-        if (!live) return
-        const ids = list.map((p) => p.id)
-        setRoster({ status: "ready", ids })
-        for (const id of ids) void load(id, onUnauthorized)
-      },
-      (e) => { if (live) setRoster({ status: "error", error: message(e) }) },
-    )
-    return () => { live = false }
+  const readChanges = useCallback(async () => {
+    try {
+      setChanges(await personaChanges())
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) onUnauthorized()
+    }
   }, [onUnauthorized])
+  const live = useRef(true)
+  const readRoster = useCallback(async () => {
+    try {
+      const list = await listPersonas(onUnauthorized) as Listed[]
+      if (!live.current) return
+      setNames(list)
+      setRoster({ status: "ready", list })
+      for (const { id } of list) void load(id, onUnauthorized)
+    } catch (e) {
+      if (live.current) setRoster({ status: "error", error: message(e) })
+    }
+  }, [onUnauthorized])
+  useEffect(() => {
+    live.current = true
+    void readRoster()
+    void readChanges()
+    return () => { live.current = false }
+  }, [readRoster, readChanges])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if ([...entries.keys()].some((id) => unsavedOf(id).length > 0)) e.preventDefault()
@@ -128,21 +146,31 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   if (roster.status === "error") return (
     <div className="p-6"><Callout tone="bad" title="Personas illisibles"><p className="m-0 [overflow-wrap:anywhere]">{roster.error}</p></Callout></div>
   )
-  const ids = roster.ids
+  const ids = roster.list.map((p) => p.id)
+  const paused = new Set(roster.list.filter((p) => p.paused).map((p) => p.id))
   // « #personas/<id> », or « #personas/<id>/outils » to open that persona at its rights, as the conversation's tool count links.
   const [wanted, place] = arg.split("/")
+  const creating = wanted === CREATE
   const picked = ids.includes(wanted) ? wanted : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
   return (
-    <div className="@container flex min-h-full flex-[1_0_auto]">
+    <div className="@container flex min-h-full flex-[1_0_auto] flex-col">
+      <PersonaChanges changes={changes} onChanged={() => void readChanges()} onUnauthorized={onUnauthorized} />
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
         <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
             Personas<span className="num ml-auto font-normal tracking-normal normal-case">{ids.length}</span>
           </h2>
-          {ids.map((id) => <RosterItem key={id} id={id} current={id === picked} />)}
-          <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition. Cette version ne crée ni ne supprime de persona.</p>
+          {ids.map((id) => <RosterItem key={id} id={id} current={!creating && id === picked} paused={paused.has(id)} />)}
+          <a href={`#personas/${CREATE}`} aria-current={creating ? "page" : undefined}
+            className={cn("flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg border border-dashed px-2.5 py-2 font-medium text-foreground no-underline hover:bg-foreground/5", creating && "bg-card shadow-xs")}>
+            <PlusIcon aria-hidden className="size-4 shrink-0" />Créer un persona
+          </a>
+          <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition.</p>
         </nav>
-        {picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized} /> : (
+        {creating ? <CreatePersona ids={ids} onUnauthorized={onUnauthorized} onCreated={() => void readChanges()} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized}
+          paused={paused.has(picked)} onRenamed={() => setRoster((r) => ({ ...r }))}
+          onPaused={(on) => setRoster((r) => (r.status === "ready" ? { ...r, list: r.list.map((p) => (p.id === picked ? { ...p, paused: on } : p)) } : r))}
+          onDeleted={() => { entries.delete(picked); discardMemory(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
           <div className="p-6 text-muted-foreground">Aucun persona servi par l’assistant.</div>
         )}
       </div>
@@ -172,7 +200,7 @@ function revealSideways(el: HTMLElement) {
   if (delta !== 0) roster.scrollTo?.({ left: roster.scrollLeft + delta })
 }
 
-function RosterItem({ id, current }: { id: string; current: boolean }) {
+function RosterItem({ id, current, paused }: { id: string; current: boolean; paused: boolean }) {
   useMemoryVersion()
   const e = store.get(id)
   const dirty = unsavedOf(id).length > 0
@@ -200,6 +228,7 @@ function RosterItem({ id, current }: { id: string; current: boolean }) {
             <span className="truncate">{view.model.effective ?? "aucun modèle"}</span>
           </span>
         )}
+        {paused && <span className="text-meta font-medium text-warn">En pause</span>}
         {counts && <span className="text-meta text-muted-foreground">{counts.native === 0 && counts.mcp === 0 ? "Aucun outil" : `${counts.native} outil${counts.native > 1 ? "s" : ""}${counts.mcp ? ` · ${counts.mcp} MCP` : ""}`}</span>}
         {e?.status === "error" && <span className="text-meta text-destructive">Illisible</span>}
       </span>
@@ -216,7 +245,9 @@ const sectionOf = (field: string) => {
   return section.startsWith("auto_tasks") ? "auto_tasks" : section
 }
 
-function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRights?: boolean; onUnauthorized: () => void }) {
+function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onUnauthorized }: {
+  persona: string; atRights?: boolean; paused: boolean; onPaused: (paused: boolean) => void; onDeleted: () => void; onRenamed: () => void; onUnauthorized: () => void
+}) {
   useStoreVersion()
   useMemoryVersion()
   const e = store.get(persona)
@@ -316,10 +347,13 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
     if (invalidLimit) return
     const mcpAdded = mcpAdds(base, draft)
     try {
-      const saved = await putDefinition(persona, editOf(view, draft), onUnauthorized)
+      const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
+      setName(persona, saved.name)
+      onRenamed()
+      const now = (saved.applied as { now?: DraftField[] } | undefined)?.now ?? []
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
-        notice: { kind: "saved", at: new Date(), fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [], mcpAdded } })
+        notice: { kind: "saved", at: new Date(), now, fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [], mcpAdded } })
     } catch (err) {
       const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
         : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
@@ -370,12 +404,17 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
         )}
       </div>
 
-      <Section id="pz-h-id" title="Identité et rôle" invalid={invalid === "description" || invalid === "role"}>
+      <Section id="pz-h-id" title="Identité et rôle" invalid={invalid === "name" || invalid === "description" || invalid === "role"}>
         <div className="grid gap-3.5 @min-[40rem]:grid-cols-2">
           <Field>
             <FieldLabel>Identifiant</FieldLabel>
             <p className="m-0 flex min-h-9 items-center gap-2 rounded-md border border-dashed bg-muted px-2.5 font-mono text-muted-foreground"><LockSimpleIcon aria-hidden className="size-3.5" />{persona}</p>
-            <FieldDescription>Fixe : c’est le nom du fichier.</FieldDescription>
+            <FieldDescription>L’identifiant ne change jamais : ses conversations, ses tâches, ses droits, ses workflows et ses topics Telegram le désignent par lui.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="pz-given">Nom affiché</FieldLabel>
+            <Input id="pz-given" value={draft.name} maxLength={MAX_NAME_CHARS} placeholder={persona} aria-invalid={invalid === "name" || undefined} onChange={(ev) => { const v = ev.currentTarget.value; edit((d) => ({ ...d, name: v })) }} />
+            <FieldDescription>Le nom que vous lisez ici. Vide : celui de l’identifiant.</FieldDescription>
           </Field>
           <Field className="@min-[40rem]:col-span-2">
             <FieldLabel htmlFor="pz-desc">Description courte</FieldLabel>
@@ -392,7 +431,7 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
 
       <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
         aside={<RightsCount view={view} draft={draft} />}>
-        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation.</p>
+        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation. Les accords donnés avec « Toujours » se retirent dans <a className="text-info" href="#administration/droits">Administration › Droits</a>.</p>
         <div className="flex flex-wrap gap-x-4.5 gap-y-2 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><StatePill state="all" />comprend les outils ajoutés plus tard</span>
           <span className="inline-flex items-center gap-1.5"><StatePill state="some" />seulement les outils cochés</span>
@@ -470,6 +509,9 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
         )}
         <p className="m-0 text-meta text-muted-foreground">Enregistrer ne touche à aucune conversation : leur historique reste, et celles en cours gardent la version avec laquelle elles ont commencé.</p>
       </Section>
+
+      <PauseSection persona={persona} paused={paused} onPaused={onPaused} onUnauthorized={onUnauthorized} />
+      <DeleteSection persona={persona} onDeleted={onDeleted} onUnauthorized={onUnauthorized} />
     </article>
   )
 }
@@ -497,6 +539,7 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
   if (!notice) return null
   if (notice.kind === "saved") {
     const parts = [
+      notice.now.length > 0 && `En vigueur : ${fieldsFr(notice.now)}.`,
       notice.fresh.length > 0 && `S’applique aux nouvelles conversations : ${fieldsFr(notice.fresh)} ; celles en cours gardent la version d’avant.`,
       // A withdrawn MCP grant is refused from its next use; only an added one waits for the start.
       restartLine(notice),

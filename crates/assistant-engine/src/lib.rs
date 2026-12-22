@@ -30,14 +30,15 @@ pub use engine::{
     AutoTaskLimits, AutoTaskWaitReason, CancelTimer, CardAnswered, CatalogueConsent,
     CheckedMission, ClaimedMission, ClockConfirmed, DelegatedTask, DelegationEnd, Edit, Engine,
     EngineError, Finish, ImportOutcome, InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS,
-    MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND, NewMission, NewTask, NewTimer, NoteRun,
-    NoteSubmitted, PersonaAutoTaskCounts, PersonaAutoTaskLimits, Proposal, ReplacementWrite,
-    ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
-    ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
-    ReplayTaskEffectKind, ResolvedAutoTaskLimits, RetentionSaved, StopMission, TaskEdit,
-    TestCasesOutcome, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
-    WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome,
-    WorkflowRetirementAction, WorkflowRetirementOutcome, local_today,
+    MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse, NewMission, NewTask, NewTimer,
+    NoteRun, NoteSubmitted, PersonaAutoTaskCounts, PersonaAutoTaskLimits, PersonaResumed,
+    PersonaRetired, PersonaUse, Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport,
+    ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
+    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits,
+    RetentionSaved, StopMission, TaskEdit, TestCasesOutcome, TimerCreator, UNKNOWN_VERSION,
+    WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall, WorkflowCallState,
+    WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction, WorkflowRetirementOutcome,
+    local_today,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

@@ -720,7 +720,32 @@ impl PersonaHost {
     }
 }
 
+/// A persona's working folder, resolved.
+pub(crate) struct OwnFolder {
+    pub(crate) path: PathBuf,
+    /// The owner pointed it, by the definition's `root` or a link, at a folder outside the one
+    /// the assistant keeps its personas' folders in.
+    pub(crate) outside: bool,
+}
+
 impl HostCore {
+    /// Whether `persona` may read files now, by the grants its gate reads; not when they cannot
+    /// be read.
+    pub(crate) fn reads_files(&self, persona: &Persona) -> bool {
+        self.grants
+            .granted(persona)
+            .is_ok_and(|granted| granted.contains("read"))
+    }
+
+    /// The folder `persona`'s sessions work in.
+    pub(crate) fn own_folder(&self, persona: &Persona) -> Option<OwnFolder> {
+        let path = self.files.get(persona)?.canonical_root().to_path_buf();
+        // Compared resolved, so a link in place of a default folder counts as outside.
+        let outside = std::fs::canonicalize(&self.dirs.persona_roots)
+            .map_or(true, |ours| path == ours || !path.starts_with(ours));
+        Some(OwnFolder { path, outside })
+    }
+
     /// Whether `persona` is served in `roster`: its definition is in effect there and its
     /// service runs.
     pub(crate) fn serves_in(&self, roster: &Roster, persona: &str) -> bool {
@@ -960,7 +985,7 @@ pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills
 
 /// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
 /// granted `bash`.
-fn shipped_skills(
+pub(crate) fn shipped_skills(
     persona: &Persona,
     definition: Option<&crate::personas::Definition>,
 ) -> Vec<(&'static str, &'static str)> {

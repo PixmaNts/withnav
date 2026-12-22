@@ -78,12 +78,18 @@ fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, V
     )
 }
 
-/// The action a workflow tool right is called under.
+/// The action a workflow tool right is called under, when a written rule is what lets it run: an
+/// MCP tool, or the native `fetch`. The other native tools read inside the persona's folder, where
+/// no rule is needed, and are refused elsewhere whatever the rules say.
 fn called_action(right: &WorkflowRightItem) -> Option<String> {
-    (right.kind == WorkflowRightKind::Tool)
-        .then(|| right.target.split_once('/'))
-        .flatten()
-        .map(|(server, tool)| format!("mcp__{server}__{tool}"))
+    if right.kind != WorkflowRightKind::Tool {
+        return None;
+    }
+    if right.target == "native:fetch" {
+        return Some("fetch".into());
+    }
+    let (server, tool) = right.target.split_once('/')?;
+    Some(format!("mcp__{server}__{tool}"))
 }
 
 fn rule_item(

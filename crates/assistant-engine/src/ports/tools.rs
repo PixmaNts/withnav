@@ -1,19 +1,23 @@
-//! The host's MCP tools as a workflow's persona may call them: what the host says a tool is now,
+//! The host's MCP and read-only native tools as a workflow's persona may call them: what the host says a tool is now,
 //! and one call of it through the permit-gated actuator boundary.
 //!
 //! The host decides, at every call, whether the persona may call the tool (its live grants,
 //! its tool ceiling, the permission rules); the engine decides whether the workflow's approved
 //! version may ([`crate::store`]'s first effect commit). Nothing here says whether a tool
-//! changes anything: the engine records every call as non-idempotent and never repeats one
-//! whose outcome is unknown.
+//! changes anything: the engine records every MCP call as non-idempotent and never repeats one
+//! whose outcome is unknown. A native tool a step may name only reads (the closed list of
+//! `assistant_core::definitions::validator::STEP_NATIVE_TOOLS`), so its call may be repeated
+//! after a crash.
 
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use super::actuator::Actuator;
+use super::actuator::{Actuator, ActuatorFuture, EffectOutcome};
+use crate::Permit;
 
-/// One call of `name` on `server`, as `persona`, for `requester` (the run).
+/// One call of `name` on `server`, as `persona`, for `requester` (the run). `server` is
+/// `assistant_core::definitions::rights::NATIVE_SERVER` for a native tool.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolRequest {
     pub persona: String,
@@ -29,6 +33,16 @@ pub struct ToolRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolAnswer {
     pub structured: Option<Value>,
+    pub is_error: bool,
+}
+
+/// A tool's answer read as text: outside data, never parsed here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextAnswer {
+    /// The answer's text, which may be empty; `None` when it holds no text at all.
+    pub text: Option<String>,
+    /// The tool itself left part of its answer out (a listing limited to its first matches).
+    pub cut: bool,
     pub is_error: bool,
 }
 
@@ -56,7 +70,7 @@ pub struct ToolDescription {
     pub input_schema: Option<Value>,
 }
 
-/// The host's MCP tools. `describe` is read while a definition is checked (proposal and
+/// The host's tools. `describe` is read while a definition is checked (proposal and
 /// approval), so it never waits on anything.
 pub trait PersonaTools:
     Actuator<Request = ToolRequest, Response = ToolAnswer, Error = ToolFailure>
@@ -64,4 +78,17 @@ pub trait PersonaTools:
     /// `persona`'s tool `name` on `server`, if exactly one admitted tool is it and the persona
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
+
+    /// The same call as [`Actuator::perform`], under the same checks, read as text.
+    fn perform_text(
+        &self,
+        _permit: Permit,
+        _request: ToolRequest,
+    ) -> ActuatorFuture<'_, TextAnswer, ToolFailure> {
+        Box::pin(async {
+            EffectOutcome::Failed(ToolFailure::Unavailable(
+                "this host reads no tool's answer as text".into(),
+            ))
+        })
+    }
 }

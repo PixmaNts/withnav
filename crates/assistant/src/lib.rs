@@ -24,7 +24,6 @@ pub mod auth;
 pub mod auto_backup;
 pub mod backup;
 pub mod credentials;
-pub mod decision_flows;
 pub(crate) mod decision_models;
 pub mod delegation;
 pub mod demo_home;
@@ -67,4 +66,4 @@ pub mod webhook;
 pub mod workflow_tools;
 
 pub use dirs::AssistantDirs;
-pub use host::{Assistant, HostError, ObservationKind, Reply};
+pub use host::{Assistant, HostError, Reply};

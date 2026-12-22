@@ -84,7 +84,6 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `assistant-core` | the assistant's pure rules: definitions, N0 expressions, kanban, guard; no I/O | `assistant-api` |
 | `assistant-engine` | the assistant's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
 | `assistant-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
-| `assistant-launcher` | a stub for isolated extensions, which are not built: it prints an error and exits | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -916,24 +915,6 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
   (`session/useChat.ts` for nav). Never copy webui code into `crates/assistant-poc/web`.
-
-- The assistant prototype (`crates/assistant-poc`, throwaway) holds only the HTTP server, its
-  axum routes (thin adapters mapping each service's `ErrorKind` to a status), the start-up wiring
-  and the embedded page. Its application services live in `crates/assistant-poc-app`, which has no
-  HTTP server: the shared state and how it is saved, restored and undone on a failed save, manual
-  runs, proposals and their approval, the conversation, mail reading and classification, replay,
-  the digest and `/api/ask`; its `test-support` feature gives the server's route tests a harness
-  with a fake model and a settable clock. Its workflow engine (workflow format,
-  validation before approval, N0 conditions and arguments, simulated tools, run trace) lives in
-  `crates/assistant-poc-engine`, which knows nothing of HTTP, mail or persistence; its saved state lives in `crates/assistant-poc-store` (one private SQLite file under
-  `~/.local/share/withnav-assistant-poc/`, apart from WithNav's databases), which knows nothing of
-  the server's types. Its mail reading lives in `crates/assistant-poc-mail` (mail config, reading
-  several accounts through the assistant's read-only Thunderbird source, de-duplication by message
-  id). The model client (OpenAI-compatible chat call, key leak checks, JSON extraction) and the
-  morning digest prompt and facts live in `crates/assistant-poc-model`; the store also keeps the
-  time-stamped event log the digest reads, and turns it into the times the served state shows
-  (`assistant_poc_store::Times`). New prototype capabilities go in their own
-  `assistant-poc-*` crate.
 
 - The personas are the roster's (`Roster::personas`): the four built-in ones (`Persona` variants,
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner

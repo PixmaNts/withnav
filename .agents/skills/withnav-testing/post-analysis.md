@@ -10,7 +10,7 @@ inconsistent.
 For each FAIL and SKIP of the report, give its cause, one of:
 
 - **product**: WithNav did not do what the check expects, and the check matches the docs
-  (`book/src/`, `docs/SPEC.md`, CHANGELOG). This stays in the report as a bug; quote the doc line.
+  (`book/src/`, `docs/SPEC.md`, `crates/assistant/README.md` for the assistant, CHANGELOG). This stays in the report as a bug; quote the doc line.
 - **skill**: the check was wrong, ambiguous or impossible as written (wrong expected text, a step
   the Captain could not do, an order that broke the run, a question the Captain had to interpret).
 - **environment**: a missing prerequisite (no MCP server, no clipboard tool, text-only model).
@@ -36,7 +36,7 @@ For each **skill** finding and each **none** worth testing, write one proposal:
 
 ```
 ### <new id or existing id> — <fix | new check | remove | reorder>
-Skill: withnav-testing | withnav-testing-tui | withnav-testing-extension | withnav-testing-web
+Skill: withnav-testing | withnav-testing-tui | withnav-testing-extension | withnav-testing-web | withnav-testing-assistant
 Why: <evidence from this run, or the CHANGELOG entry it covers>
 Cost: <Captain actions, minutes, model steps>
 Text:

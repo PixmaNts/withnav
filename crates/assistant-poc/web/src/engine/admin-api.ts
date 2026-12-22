@@ -713,6 +713,76 @@ export async function writeAdminSettings(
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
+/** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
+export type AdminRetention = {
+  revision: number
+  enabled: boolean
+  days: number
+  last_purge: { at: string; runs: number } | null
+  erased_runs: number
+  /** Set while nothing is erased because the machine's date cannot be believed; `clock_at` is that date now. */
+  suspended: { since: string; trusted_at: string; clock_at: string } | null
+}
+
+/** The saved setting, or the number of runs it would erase at once and that the owner has not agreed to yet. */
+export type RetentionSaved = { saved: AdminRetention } | { unconfirmed: number }
+
+function adminRetention(v: unknown): AdminRetention | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "number" || typeof o.enabled !== "boolean" || typeof o.days !== "number" || typeof o.erased_runs !== "number") return null
+  const last = objectValue(o.last_purge)
+  const suspended = objectValue(o.suspended)
+  return {
+    revision: o.revision, enabled: o.enabled, days: o.days, erased_runs: o.erased_runs,
+    last_purge: last && typeof last.at === "string" && typeof last.runs === "number" ? { at: last.at, runs: last.runs } : null,
+    suspended: suspended && typeof suspended.since === "string" && typeof suspended.trusted_at === "string" && typeof suspended.clock_at === "string"
+      ? { since: suspended.since, trusted_at: suspended.trusted_at, clock_at: suspended.clock_at } : null,
+  }
+}
+
+export async function getRetention(): Promise<AdminRetention> {
+  const retention = adminRetention(await readAdmin("/api/v1/admin/retention"))
+  if (retention) return retention
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save the setting at the revision read; `confirmedRuns` is the number of runs the owner agreed to erase at once. */
+export async function writeRetention(revision: number, enabled: boolean, days: number, confirmedRuns: number): Promise<RetentionSaved> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/retention", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, enabled, days, confirmed_runs: confirmedRuns }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const saved = adminRetention(body)
+    if (saved) return { saved }
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  if (response.status === 409 && problem?.code === "retention_unconfirmed" && Array.isArray(problem.errors)) {
+    const runs = Number(objectValue(problem.errors[0])?.message)
+    if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
+  }
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+/** Confirm the machine's date the owner was shown: the purge resumes, or `clock_moved` when the clock has left it. */
+export async function resumeRetention(clockAt: string): Promise<AdminRetention> {
+  const retention = adminRetention(await writeRaw("/api/v1/admin/retention/resume", { clock_at: clockAt }))
+  if (retention) return retention
+  const unreadable = new EngineError(200, "réponse illisible")
+  unreadable.unknown = true
+  throw unreadable
+}
+
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   let response: Response
   try {
@@ -916,4 +986,102 @@ export async function detectTelegram(code: string): Promise<{ ok: boolean; reaso
     return o as { ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }
   }
   throw new EngineError(200, "réponse illisible")
+}
+
+/** The `config.json` settings each conversation reads when it starts. */
+export type ConversationValues = { review: string; compaction_writer: string; chunk_tokens: number }
+export type ConversationSettingsState = ConversationValues & {
+  revision: string
+  defaults: ConversationValues
+  chunk_tokens_min: number
+  set: string[]
+  problems: { path: string; message: string }[]
+  metacognition_assigned: boolean
+  applies: string
+}
+/** `null` removes the key: the setting returns to its default. */
+export type ConversationSettingsWrite = {
+  revision: string
+  review: string | null
+  compaction_writer: string | null
+  chunk_tokens: number | null
+  confirm_review: boolean
+}
+
+function conversationState(v: unknown): ConversationSettingsState {
+  const o = objectValue(v)
+  if (o && typeof o.revision === "string" && typeof o.review === "string" && typeof o.compaction_writer === "string"
+    && typeof o.chunk_tokens === "number" && typeof o.chunk_tokens_min === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
+    return o as unknown as ConversationSettingsState
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** One call of an administration route: the parsed body, or the problem as an `EngineError`. */
+async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string, payload?: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: method === "GET" ? { accept: "application/json" } : { "content-type": "application/json", "x-assistant-request": "1" },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return body
+  // `null`, not `undefined`: a gateway status without a problem body is a reply that was lost.
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) ?? null : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+export async function getConversationSettings(): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("GET", "/api/v1/admin/conversations"))
+}
+
+export async function writeConversationSettings(write: ConversationSettingsWrite): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("PUT", "/api/v1/admin/conversations", write))
+}
+
+/** The one answer that holds the webhook source's token. */
+export type WebhookCreated = { token: string; generation: number; workflow: string; path: string }
+
+/** Create the webhook source, or (with `generation`) replace its token for another new workflow. */
+export async function createWebhookSource(workflow: string, generation: number | null): Promise<WebhookCreated> {
+  const request = generation === null ? { workflow, replace: false } : { workflow, replace: true, generation }
+  const o = objectValue(await callAdmin("POST", "/api/v1/sources/webhook", request))
+  if (o && typeof o.token === "string" && typeof o.generation === "number" && typeof o.workflow === "string" && typeof o.path === "string") {
+    return o as unknown as WebhookCreated
+  }
+  // The source was written and its token is gone with this reply: the outcome is not a refusal.
+  const lost = new EngineError(201, "réponse illisible")
+  lost.unknown = true
+  throw lost
+}
+
+export type NotIncluded = { kind: string; path: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackups = {
+  directory: string
+  vault_key_file: string | null
+  vault_key_credential: string | null
+  not_included: NotIncluded[]
+  backups: AdminBackup[]
+}
+
+export async function listBackups(): Promise<AdminBackups> {
+  const o = objectValue(await callAdmin("GET", "/api/v1/admin/backups"))
+  if (o && typeof o.directory === "string" && Array.isArray(o.backups) && Array.isArray(o.not_included)) return o as unknown as AdminBackups
+  throw new EngineError(200, "réponse illisible")
+}
+
+export async function createBackup(): Promise<void> {
+  await callAdmin("POST", "/api/v1/admin/backups")
+}
+
+export async function deleteBackup(name: string): Promise<void> {
+  await callAdmin("DELETE", `/api/v1/admin/backups/${encodeURIComponent(name)}`)
 }

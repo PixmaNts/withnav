@@ -747,6 +747,29 @@ pub struct Sources {
     pub sources: Vec<SourceItem>,
 }
 
+/// `POST /api/v1/sources/webhook`: create the source for a new workflow, or, with `replace` and
+/// the generation the owner saw, give it a new token for another new workflow.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookCreate {
+    pub workflow: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub generation: Option<i64>,
+}
+
+/// The one answer that holds the source's token; it cannot be read again. No `Debug`, so it is
+/// never written to a log by formatting it.
+#[derive(Serialize)]
+pub struct WebhookCreated {
+    pub token: String,
+    pub generation: i64,
+    pub workflow: String,
+    /// Where events are posted on this server.
+    pub path: String,
+}
+
 /// `GET /api/v1/sources/webhook`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebhookStatus {
@@ -1199,6 +1222,10 @@ pub struct RunItem {
     /// all: no worker is advancing it. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stalled: bool,
+    /// When the retention purge erased this run's detail. Its step results and outputs no longer
+    /// exist, which never means it had none. Absent for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_erased_at: Option<String>,
 }
 
 /// One workflow whose daily run cap stopped something on a Paris day, as the notification loop

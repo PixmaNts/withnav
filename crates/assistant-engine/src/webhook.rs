@@ -4,7 +4,7 @@
 //! sender says it happened and an empty payload. A workflow that needs data reads it itself,
 //! with a tool its approved version may call.
 //!
-//! One source per home, `webhook`, provisioned offline by the host's command line: its row's
+//! One source per home, `webhook`, provisioned by the host's command line or its owner: its row's
 //! configuration holds the SHA-256 verifier of its bearer token (never the token), the
 //! credential generation, the target workflow and whether it is active or stopped. Nothing else
 //! about it is stored, and the token is never stored, logged or returned by the engine.
@@ -14,7 +14,7 @@
 //! rechecks, in the admission transaction, that the presented verifier is the current one, the
 //! source is active and the target's active version is bound to that generation, before it even
 //! answers a duplicate. A stop is persisted by the writer and never undone by a restart; a new
-//! generation, only by an explicit offline replacement, never revives an old approval.
+//! generation, only by an explicit replacement, never revives an old approval.
 
 use serde_json::{Value, json};
 

@@ -18,6 +18,17 @@ requests land in `develop`.
 - Assistant, Conversation: a search field over the conversations of every persona, titles and
   messages alike, without case or accents, which opens the conversation at the message found
   (`GET /api/v1/conversations/search`).
+- Assistant, Administration › Réglages: the conversation settings of `config.json` (permission
+  review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
+  the webhook source can be created, its token replaced and the source stopped from the page, the
+  token shown once (`POST /api/v1/sources/webhook`); backups can be written beside the data,
+  listed and deleted (`/api/v1/admin/backups`); the page says which time zone is used and where.
+  No persona file tool may touch the page's backup folder. The administration now writes
+  `config.json` under the same lock as its other writers, and a rolled-back save keeps the
+  settings written meanwhile.
+  A backup names what it leaves out (persona folders outside `persona_roots`, links) in its
+  manifest, on the page and in the output of `backup` and `restore`; a temporary file that
+  vanishes during the copy no longer fails it.
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm
@@ -26,6 +37,15 @@ requests land in `develop`.
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.
   A catalogue write now refuses a header name stated twice in two cases.
+- Assistant: the detail of finished runs is erased for good after 30 days: event contents, step
+  data and results, tool and model answers. The run stays listed as erased, with its declared
+  outputs; conversations, tasks and workflows are kept, and an old event is still recognised as a
+  duplicate. **On by default, also on an existing home: the first start after the upgrade erases
+  what is older than 30 days.** Administration › Réglages changes the duration (1 to 3650 days) or
+  turns it off, shows the last purge, and asks before a shorter duration erases runs at once.
+  A machine whose date jumps erases nothing until the date is stable for a day or confirmed on the
+  page. An older release refuses the upgraded database: going back means restoring the copy the
+  upgrade makes of it.
 - Assistant, Administration › Rôles: a model can be declared as a decision model and assigned
   without leaving the page; « Tester » asks a saved decision model a fixed question and shows the
   response time or why it failed (`POST /api/v1/admin/models/{alias}/decision-test`); the page says

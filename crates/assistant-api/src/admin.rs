@@ -479,6 +479,141 @@ pub struct AdminSettingsWrite {
     pub applies: Option<String>,
 }
 
+/// The conversation settings of `config.json` the assistant's sessions read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminConversationValues {
+    /// `permissions.review`: `off`, `shadow` or `on`.
+    pub review: String,
+    /// `compaction.writer`: `metacognition` or `session`.
+    pub compaction_writer: String,
+    /// `compaction.chunk_tokens`, at least 1.
+    pub chunk_tokens: u64,
+}
+
+/// `GET /api/v1/admin/conversations`: the values in effect, their defaults and which of them the
+/// file sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminConversationSettings {
+    pub revision: String,
+    #[serde(flatten)]
+    pub values: AdminConversationValues,
+    pub defaults: AdminConversationValues,
+    /// The lowest `chunk_tokens` this route accepts; a file may hold a lower one.
+    pub chunk_tokens_min: u64,
+    /// The names of the values the file sets; the others are at their default.
+    pub set: Vec<String>,
+    /// A value of the file the harness refuses, at its field.
+    pub problems: Vec<crate::web::Diagnostic>,
+    /// Whether a model is assigned to the metacognition layer, which the review and the
+    /// `metacognition` summary writer call.
+    pub metacognition_assigned: bool,
+    pub applies: String,
+}
+
+/// `PUT /api/v1/admin/conversations`: all three settings at the revision read; `null` removes the
+/// key, which returns it to its default.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConversationWrite {
+    pub revision: String,
+    pub review: Option<String>,
+    pub compaction_writer: Option<String>,
+    pub chunk_tokens: Option<u64>,
+    /// Required when the review changes to `off` or to `on`.
+    #[serde(default)]
+    pub confirm_review: bool,
+}
+
+/// Something a backup does not copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotIncluded {
+    /// `persona_root` (a persona's folder outside `persona_roots`), `link` (a symbolic link) or
+    /// `definition` (a persona definition that could not be read, so its folder is unknown).
+    pub kind: String,
+    pub path: String,
+}
+
+/// `GET /api/v1/admin/backups`: where the page's backups are, and each of them.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminBackups {
+    pub directory: String,
+    /// Where the vault key is looked for; no backup carries it.
+    pub vault_key_file: Option<String>,
+    /// The systemd credential giving the vault key, instead of a file.
+    pub vault_key_credential: Option<String>,
+    /// What a backup written now would leave out.
+    pub not_included: Vec<NotIncluded>,
+    pub backups: Vec<AdminBackup>,
+}
+
+/// One backup written from the page.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminBackup {
+    pub name: String,
+    pub created_at: Option<String>,
+    pub size_bytes: u64,
+    /// False for a backup cut off before its manifest: it cannot be restored.
+    pub complete: bool,
+    pub restore_command: String,
+    /// What this backup left out, from its manifest.
+    pub not_included: Vec<NotIncluded>,
+}
+
+/// How long the detail of finished runs is kept, and what the last purge did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetention {
+    /// The revision a write must name; 0 while the setting was never saved.
+    pub revision: u64,
+    pub enabled: bool,
+    /// The detail of a run is erased once it finished more than this many days ago.
+    pub days: u64,
+    /// The last completed purge, absent before the first one.
+    pub last_purge: Option<AdminRetentionPurge>,
+    /// How many runs have had their detail erased since the home exists.
+    pub erased_runs: u64,
+    /// Present while nothing is erased because the machine's date cannot be believed.
+    pub suspended: Option<AdminRetentionSuspension>,
+}
+
+/// Why the purge is suspended, as RFC 3339 instants in UTC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetentionSuspension {
+    /// The date the machine gave when the purge was suspended.
+    pub since: String,
+    /// The last date known to be right.
+    pub trusted_at: String,
+    /// The machine's date now: what the owner confirms.
+    pub clock_at: String,
+}
+
+/// The owner's confirmation that the machine's date is right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminClockConfirmation {
+    /// `suspended.clock_at` as the owner saw it.
+    pub clock_at: String,
+}
+
+/// One completed purge: when it ended (RFC 3339, UTC) and how many runs it erased.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRetentionPurge {
+    pub at: String,
+    pub runs: u64,
+}
+
+/// A write of the retention setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminRetentionWrite {
+    pub revision: u64,
+    pub enabled: bool,
+    pub days: u64,
+    /// How many runs the owner agreed to erase at once, when the setting erases sooner than
+    /// before; the write is refused with the number when it would erase more.
+    #[serde(default)]
+    pub confirmed_runs: u64,
+}
+
 /// The outcome of a key write: the new state, never the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {

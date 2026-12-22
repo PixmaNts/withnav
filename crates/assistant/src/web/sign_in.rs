@@ -418,7 +418,8 @@ fn account_changed() -> Box<Response> {
 
 /// `POST /api/v1/admin/sign-in/password/off`: erases the account. `204`; `404` when it is off
 /// already. The current password is asked for as for a change: otherwise turning it off and on
-/// again would change it without. `409 plain_http` where asking for it would send it in clear.
+/// again would change it without. `409 plain_http` where asking for it would send it in clear, or
+/// it was sent so.
 pub(super) async fn password_off(State(state): State<HostState>, request: Request) -> Response {
     match turn_off(&state, request).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -434,7 +435,7 @@ async fn turn_off(state: &HostState, request: Request) -> Result<(), Box<Respons
         store.account_access(secret, now)
     })
     .await?;
-    if current_needed(&access) && !allowed {
+    if !allowed && (current_needed(&access) || current_password.is_some()) {
         return Err(plain_http());
     }
     let proof = check_current(state, client, &access, current_password).await?;

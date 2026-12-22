@@ -904,6 +904,11 @@ async fn a_password_is_not_taken_over_plain_http_after_a_move() {
     let home = home.restarted(&config("192.168.1.4:8711", None));
     cookie_of(&home.sign_in(EMAIL, PASSWORD).await);
     let home = home.restarted(&config("203.0.113.5:8711", None));
+    // The terminal link asks for none; one given all the same is not read either.
+    let given = home
+        .off(&owner, json!({"current_password": PASSWORD}))
+        .await;
+    assert_code(given, StatusCode::CONFLICT, "plain_http").await;
     let off = home.off(&owner, json!({})).await;
     assert_eq!(off.status(), StatusCode::NO_CONTENT);
 }

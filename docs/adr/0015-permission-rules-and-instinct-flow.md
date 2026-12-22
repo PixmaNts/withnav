@@ -125,7 +125,8 @@ For each tool call, in this order:
 5. **Loop check**: from the third identical call in a row, the call asks, unless a doom-loop rule
    allows or denies it, or the session is in bypass with a permission store.
 6. **Free read or temporary write**: a `read`, `grep` or `glob` inside the readable roots, or a
-   native `write`/`edit` inside a temporary directory, runs without the flow. Today the rules are
+   native `write`/`edit` inside a temporary directory unless a written `ask` rule covers it, runs
+   without the flow. Today the rules are
    not read for a free read, so a written rule does not apply to it yet; a decision of 2026-11-10
    will make written rules apply to reads inside the project as well, which will move this check
    after the rules.

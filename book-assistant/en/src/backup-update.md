@@ -23,9 +23,10 @@ Keep two things in mind:
 
    ```sh
    systemctl --user stop withnav-assistant
-   mv ~/assistant-home ~/assistant-before
-   ls ~/assistant-before/backups
+   mv -T ~/assistant-home ~/assistant-before && ls ~/assistant-before/backups
    ```
+
+   If `mv` answers that the folder is not empty, an earlier restore is still there. Stop, give `~/assistant-before` another name, then start again.
 
 2. Restore the copy you chose. Replace `NAME` with a name from the list:
 
@@ -47,7 +48,7 @@ Keep two things in mind:
 
    **Do not skip this step.** The backup also contains the list of browsers. A device disconnected since then would be accepted again.
 
-5. Start, then pair your browser:
+5. Start, then pair your browser. **As soon as it starts, the workflows that were active in the backup run again, with the permissions of that day.** So do step 6 right away.
 
    ```sh
    systemctl --user start withnav-assistant
@@ -64,7 +65,7 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
 
 ## Restore on a new machine
 
-1. Download and check the archive, steps 1 and 2 of the [installation](install.md).
+1. Stop the assistant of the old machine, if it still works: both would answer the same Telegram bot. Then download and check the archive, steps 1 and 2 of the [installation](install.md).
 2. Unpack it into a temporary folder and restore. Replace `BACKUP_PATH` with the folder of the backup:
 
    ```sh
@@ -85,6 +86,8 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
+
+6. Finish the installation. As soon as it starts, open **« Administration »**, then **« Droits »**, and remove the permissions you had removed since the backup: they have come back, and the workflows already use them.
 
 ## Update
 

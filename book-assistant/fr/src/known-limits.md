@@ -4,7 +4,7 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 
 ## Workflows
 
-**Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin.\
+**Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin, sauf si le workflow a marqué sa question comme urgente. Un workflow prévu à une date précise doit être approuvé avant cette date.\
 → Demandez un workflow quand vous êtes disponible pour l’approuver. Pour une question posée par un workflow, faites prévoir une suite sans danger en cas de refus.
 
 **Un serveur injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. Trois échecs de suite le mettent hors service.\
@@ -28,7 +28,7 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 **Un workflow qui utilise un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\
 → Avant de l’activer, faites utiliser cet outil par le même persona dans une conversation, et acceptez avec le bouton qui commence par `Always`.
 
-**Rien ne lance un workflow tout de suite.**\
+**Aucun bouton ne lance un workflow tout de suite.** Seul un workflow [lancé par une note](triggers.md#une-note-de-vous) part à la demande.\
 → Demandez un départ dans quelques minutes, puis faites corriger l’horaire.
 
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\

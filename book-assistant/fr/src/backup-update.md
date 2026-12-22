@@ -23,9 +23,10 @@ Gardez deux choses en tête :
 
    ```sh
    systemctl --user stop withnav-assistant
-   mv ~/assistant-home ~/assistant-before
-   ls ~/assistant-before/backups
+   mv -T ~/assistant-home ~/assistant-before && ls ~/assistant-before/backups
    ```
+
+   Si `mv` répond que le dossier n’est pas vide, il reste une restauration précédente. Arrêtez-vous, donnez un autre nom à `~/assistant-before`, puis recommencez.
 
 2. Restaurez la copie choisie. Remplacez `NOM` par un nom de la liste :
 
@@ -47,7 +48,7 @@ Gardez deux choses en tête :
 
    **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
 
-5. Démarrez, puis appairez votre navigateur :
+5. Démarrez, puis appairez votre navigateur. **Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là.** Faites donc l’étape 6 tout de suite.
 
    ```sh
    systemctl --user start withnav-assistant
@@ -64,7 +65,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
 
 ## Restaurer sur une nouvelle machine
 
-1. Téléchargez et vérifiez l’archive, étapes 1 et 2 de l’[installation](install.md).
+1. Arrêtez l’assistant de l’ancienne machine, si elle marche encore : les deux répondraient au même bot Telegram. Puis téléchargez et vérifiez l’archive, étapes 1 et 2 de l’[installation](install.md).
 2. Décompressez-la dans un dossier provisoire et restaurez. Remplacez `CHEMIN` par le dossier de la sauvegarde :
 
    ```sh
@@ -85,6 +86,8 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
+
+6. Finissez l’installation. Dès le premier démarrage, ouvrez « Administration », puis « Droits », et retirez ceux que vous aviez retirés depuis la sauvegarde : ils sont revenus, et les workflows s’en servent déjà.
 
 ## Mettre à jour
 

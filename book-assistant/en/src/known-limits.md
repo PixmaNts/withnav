@@ -4,7 +4,7 @@ What may surprise you in version 0.11.0, and what to do instead.
 
 ## Workflows
 
-**A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end.\
+**A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end, unless the workflow marked its question as urgent. A workflow set for a precise date must be approved before that date.\
 → Ask for a workflow when you are free to approve it. For a question asked by a workflow, have it plan a harmless next step in case of refusal.
 
 **An unreachable server stops the run.** A workflow cannot go on after a step fails. Three failures in a row put it out of service.\
@@ -28,7 +28,7 @@ What may surprise you in version 0.11.0, and what to do instead.
 **A workflow that uses an MCP tool fails without a saved rule.** Nobody can answer a permission request during a run.\
 → Before you activate it, have the same persona use this tool in a conversation, and accept with the button that starts with `Always`.
 
-**Nothing starts a workflow right away.**\
+**No button starts a workflow right away.** Only a workflow [started by a note](triggers.md#a-note-from-you) starts on request.\
 → Ask for a start in a few minutes, then have the schedule fixed.
 
 **A decision step needs a special model.** Without a model of type **« Décision »** (decision) in **« Rôles »** (roles), the proposal is refused.\

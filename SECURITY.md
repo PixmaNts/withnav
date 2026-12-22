@@ -58,9 +58,10 @@ Facts that matter when you assess impact:
 - One WithNav server per data directory serves the terminal, the browser, the editor and `nav run`. The
   first client starts it in the background, and it keeps running until `nav serve stop`.
 - That server listens on `127.0.0.1` only. No option makes it listen on another address.
-- It always requires a token, new at each start and stored in `server/owner.json` of the data
+- Every request that reads or changes your data requires a token, new at each start and stored in `server/owner.json` of the data
   directory, readable by your user only. A client checks that the server holds the token before
-  sending it. Requests with a foreign `Host` or `Origin` are refused.
+  sending it. Requests with a foreign `Host` or `Origin` are refused. Only the health check, the greeting,
+  the pairing exchange, the page's own files and the single-use address of an MCP App need no token.
 - `nav web` puts a single-use code in the address, valid 60 seconds. The page trades it for its own
   credential, valid 12 hours, which cannot stop the server or pair another browser.
 - Secrets that nav keeps for a workspace are stored in plain text, in a file only your user can read.

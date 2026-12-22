@@ -37,7 +37,7 @@ let tab: Tab = "open"
 const tabListeners = new Set<() => void>()
 const subscribeTab = (l: () => void) => { tabListeners.add(l); return () => { tabListeners.delete(l) } }
 const setTab = (t: Tab) => { tab = t; tabListeners.forEach((l) => l()) }
-// The board by default (the v4 layout); the list keeps its tabs and filters. The choice survives a detail and back.
+// The board by default; the list keeps its tabs and filters. The choice survives a detail and back.
 type View = "board" | "list"
 let view: View = "board"
 const setView = (v: View) => { view = v; tabListeners.forEach((l) => l()) }

@@ -608,13 +608,13 @@ Detailed entries, as they landed in `develop`:
   `mcp__<server>__read_resource` (one resource by URI; several pieces come back as a numbered
   list). Results are untrusted text, redacted of the server's configured secrets and limited to
   64 KiB; both tools are decided by the ordinary permission rules, like any MCP tool. See
-  [MCP servers](book/src/mcp-servers.md#resources).
+  [MCP servers](https://withnav.dev/docs/mcp-servers.html#resources).
 
 - MCP prompts: each prompt of a server is a `/<server>:<prompt>` command in the terminal client,
   the WebUI and VS Code, listed with its arguments. Running it checks the arguments, asks the
   server for the prompt and sends its messages as your message, inside a block marked as the
   server's untrusted text, redacted and limited to 64 KiB. See
-  [MCP servers](book/src/mcp-servers.md#prompts).
+  [MCP servers](https://withnav.dev/docs/mcp-servers.html#prompts).
 
 - Subagents: a child that uses its step budget (50 by default) no longer waits only for you. It
   pauses, and its parent is woken with a notice giving the steps used, the top-ups used and left,

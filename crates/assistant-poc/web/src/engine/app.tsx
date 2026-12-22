@@ -22,7 +22,7 @@ import { threadHref, useCurrentThread, useFollowConversation } from "./chat-rout
 import "./shell.css"
 
 /**
- * The engine host's screens, in the design reference's order. Mail reading is not served by the engine, so it has no
+ * The engine host's screens, in the order of the nav. Mail reading is not served by the engine, so it has no
  * tab here; the prototype server keeps its own list.
  */
 type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration"
@@ -49,7 +49,7 @@ type Load = { status: "loading" } | { status: "ready"; data: Data; error: string
 const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
 
 /**
- * The page on the engine host, for a paired browser, laid out after design v4: the nav on top by default (or left,
+ * The page on the engine host, for a paired browser: the nav on top by default (or left,
  * right, bottom, as the owner places it), the conversation docked opposite it beside every other screen when the owner
  * keeps it on, and on a phone a header and bottom tabs. The dock is the Conversation screen itself, never a second one:
  * on the Conversation screen there is no dock.
@@ -236,7 +236,7 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
 }
 
 /**
- * The conversation docked beside the screen shown (design v4, « Chat beside »): the Conversation screen itself, on the
+ * The conversation docked beside the screen shown: the Conversation screen itself, on the
  * thread the owner is in. Picking or starting a thread here never moves the screen beside; « Plein écran » opens the
  * Conversation screen on the same thread and hides the dock, so the chat is never on screen twice.
  */

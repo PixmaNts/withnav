@@ -1,5 +1,6 @@
 # Publishes withnav.dev on GitHub Pages: the landing page from site/ at the root and the user
-# guide built from book/ with mdBook under /docs/. Pushing main (releases only) publishes, so the
+# guide built from book/ with mdBook under /docs/, and the assistant guide built from
+# book-assistant/ in French and English under /docs/assistant/. Pushing main (releases only) publishes, so the
 # live docs match the latest release. A pull request touching the site or the book builds it
 # without publishing; a manual run publishes the chosen branch.
 name: pages
@@ -10,6 +11,7 @@ on:
     paths:
       - site/**
       - book/**
+      - book-assistant/**
       - docs/instinct-flow.md
       - vscode-withnav/README.md
       - CHANGELOG.md
@@ -20,6 +22,7 @@ on:
     paths:
       - site/**
       - book/**
+      - book-assistant/**
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -44,10 +47,21 @@ jobs:
       - name: Assemble the site
         run: |
           set -euo pipefail
+          python3 book-assistant/check-sync.py
           mdbook build book
+          mdbook build book-assistant/fr
+          mdbook build book-assistant/en
           mkdir -p public
           cp -R site/. public/
           cp -R book/build/. public/docs/
+          for lang in fr en; do
+            mkdir -p "public/docs/assistant/$lang"
+            cp -R "book-assistant/$lang/build/." "public/docs/assistant/$lang/"
+          done
+          cp book-assistant/index.html public/docs/assistant/
+          python3 book/check-links.py public/docs
+          python3 book/check-links.py public/docs/assistant/fr --prefix /docs/assistant/fr/
+          python3 book/check-links.py public/docs/assistant/en --prefix /docs/assistant/en/
           # GitHub Pages serves the custom domain from this file.
           echo withnav.dev > public/CNAME
           touch public/.nojekyll

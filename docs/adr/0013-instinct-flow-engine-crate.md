@@ -2,7 +2,9 @@
 
 Date: 2026-10-07
 
-Status: Accepted — not implemented. Supersedes [ADR 0012](0012-extractable-system-one-flows.md).
+Status: Accepted — implemented in October 2026 (status corrected on 2026-12-22): the engine is
+`crates/instinct-flow`, its host is `crates/withnav-harness/src/flows/`. Supersedes
+[ADR 0012](0012-extractable-system-one-flows.md) and [ADR 0005](0005-pipeline-is-data-not-code.md).
 Amended by [ADR 0015](0015-permission-rules-and-instinct-flow.md) on 2026-10-13: a flow may allow a
 call, every flow is validated by the Captain, and a failed `tool.pre_call` run applies the rule.
 
@@ -51,6 +53,6 @@ application (events pushed over an API, actions that run code). The Captain's gu
 ## Consequences
 
 Agent-loop hooks (`tool.pre_call`, `message.received`) can now wait on flows, with a whole-run
-budget capped at 2 s. The React WebUI gains its first large dependency, React Flow, for the canvas.
+budget capped at 2 s (note, 2026-12-22: 8 s since 2026-11-25, two calls of 4 s). The React WebUI gains its first large dependency, React Flow, for the canvas.
 Observation of draft flows on real events, persistent variables, sub-flows and the actions that
 change agents or start subagents are deferred.

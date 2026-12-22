@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react"
 
 /**
- * The shell's layout, after design v4 (docs/design/v4): where the nav sits (top by default, as VS Code lets it move
+ * The shell's layout: where the nav sits (top by default, as VS Code lets it move
  * left, right or bottom) and whether the conversation stays docked beside the other screens. Kept in this browser; a
  * missing, unreadable or invalid record falls back to the defaults part by part. Phones ignore both: bottom tabs, no
  * dock.
@@ -16,7 +16,7 @@ export type NavPos = (typeof NAV_POSITIONS)[number]["id"]
 export type Layout = { nav: NavPos; dock: boolean }
 
 export const LAYOUT_KEY = "assistant.layout"
-/** From this width the dock is on by default and 680 px wide, with room for the thread list (design v4, ultrawide). */
+/** From this width the dock is on by default and 680 px wide, with room for the thread list (an ultrawide screen). */
 export const WIDE_PX = 2200
 
 const isNav = (v: unknown): v is NavPos => NAV_POSITIONS.some((p) => p.id === v)

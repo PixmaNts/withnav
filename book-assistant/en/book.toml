@@ -1,0 +1,13 @@
+[book]
+title = "WithNav assistant guide"
+description = "Install the WithNav personal assistant, talk to it and give it workflows."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "build"
+
+[output.html]
+site-url = "/docs/assistant/en/"
+git-repository-url = "https://github.com/PixmaNts/withnav"
+edit-url-template = "https://github.com/PixmaNts/withnav/edit/develop/book-assistant/en/{path}"

@@ -49,6 +49,7 @@ answer only recorded the option without resuming the run. The `waiting` run stat
 - **No N0 result, no Telegram in this phase.** `ask` promises no `ask.answer`; later steps read only
   the outputs the branch writes. Telegram buttons for step cards are a later phase; the web app
   is the only answer surface now, and the existing Telegram path still ignores step cards.
+  (Replaced by the next point for Telegram.)
 
 - **Telegram phase 2.** A pending ask card is also sent to the owner on Telegram: to the
   configured private chat, or to the forum's General topic when no private chat is configured.
@@ -79,5 +80,9 @@ answer only recorded the option without resuming the run. The `waiting` run stat
 - The owner's answer is decoupled from the run: the store only requeues the run, and the host's
   event-run worker (or the next drain) finishes it, so a slow branch never blocks the answer.
 
-Out of scope, documented as limits: Telegram step-card buttons, and `ask` inside a loop body (the
-loop schema does not yet admit it).
+Out of scope when written: Telegram step-card buttons, and `ask` inside a loop body.
+
+## Notes
+
+2026-12-22. Both limits are gone. Telegram sends the buttons, as « Telegram phase 2 » above says, and a loop body
+admits `ask`, with one card per iteration.

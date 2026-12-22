@@ -16,7 +16,7 @@ Still **one process, one binary** (`nav`): modular, not distributed.
 | [sketch/](sketch/) | standalone Rust crate that compiles the core, api and engine design (`cargo test`) |
 | [migration.md](migration.md) | shippable steps, risks, open questions |
 
-Current state for comparison: [`../current.md`](../current.md).
+The code as it is, for comparison: [`ARCHITECTURE.md`](../../../ARCHITECTURE.md).
 
 ## 1. Layers
 
@@ -123,7 +123,7 @@ How today's cycles break:
 | `withnav-providers` | `crates/withnav-provider` | wire, catalog, keys done; one chat wire only (OpenAI-compatible); neutral types not yet in `core` |
 | `instinct-flow` | `crates/instinct-flow` | done |
 | `withnav-core` | none | not started; `ChatMessage` still doubles as transcript and wire type |
-| `withnav-engine`, `withnav-runtime` | `src/agent`, `src/permission`, `src/bus`, `src/session` | not started; the cycles of [`../current.md`](../current.md#2-dependencies-between-root-modules-non-test-crate-imports) are here |
+| `withnav-engine`, `withnav-runtime` | `src/agent`, `src/permission`, `src/bus`, `src/session` | not started; the import cycles between modules are here |
 | `withnav-tools`, `withnav-mcp`, `withnav-storage` | `src/tools`, `src/mcp`, `src/session/store.rs` | not started |
 | `withnav-flows`, `withnav-navigator`, `withnav-server` | `src/flows`, `src/navigator`, `src/server` | not started |
 

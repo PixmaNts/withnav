@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
@@ -79,7 +79,7 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `health` prints, without starting the server or the personas (the engine database is opened
   read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
   migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
-  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state,
+  incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
   material. It exits non-zero on a migration marker or a failed check. The same facts, counts
@@ -111,10 +111,18 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   the new home's defaults), points permission rules written for a persona's folder in the old
   home at the same folder in the new one, and prints the environment the host needs, including
   that the secrets vault key must be provided again (the same key file or systemd credential).
-  A restored home started
-  with `serve` does not redo what was done: cron occurrences already received are not admitted
-  again, keys a workflow remembered stay remembered, pending questions stay answerable, the
-  Telegram channel resumes after the last update it handled. Restored without its key the vault
+  A restored home knows what was done up to its backup, and nothing after it. What was finished
+  then is not done again: cron occurrences received before the backup are not admitted again, keys a
+  workflow remembered stay remembered, pending questions stay answerable, the Telegram channel
+  resumes after the last update it had handled. What was unfinished goes on at the first `serve`,
+  **even if the source home finished it after the backup**, and `restore` prints how many runs that
+  is: a run still queued is run, so an external call the source home made afterwards **is sent a
+  second time**, with nothing asked; a run waiting for an answer keeps waiting, and makes its call
+  again if you answer again; only a run stopped in the middle of an external call never repeats
+  that call: it ends `stopped`, with an incident saying its outcome is unknown. A schedule's
+  occurrence that came after the backup is caught up like one missed while the host was off. When
+  the source home went on working after the backup, look at those runs before you start the copy
+  on anything that writes outside. Restored without its key the vault
   reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
   also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
   Administration › Droits after a restore.
@@ -956,6 +964,31 @@ Administration › Réglages also holds:
   `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
   on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
   effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
+- **Sauvegardes automatiques** ([ADR 0040](../../docs/adr/0040-automatic-backups.md)): on by
+  default, one backup a night at 03:00 in the owner's time zone, the 7 most recent kept; the page
+  sets the hour, the number (1 to 30) and the switch, followed within a minute without a restart.
+  Same code, folder, format and lock as « Sauvegarder maintenant »; their names start with
+  `backup-auto-` and the page says « automatique ».
+  - At most one per local date. If the host was off at that hour, or the backups are turned on
+    after it, it is made about a minute after. A date already served is never served again, whatever
+    the clock or the zone do; a clock that jumped ahead and came back silences nothing. An hour
+    that does not exist when the clocks change is when they change, one that exists twice is the
+    first.
+  - Once a new one is complete and its manifest read back, the oldest automatic ones beyond the
+    number kept are deleted, in the order they were written. Nothing else in the folder ever is: to
+    keep an automatic one for good, rename its folder (`backup-garde-1`). A failed one leaves
+    no partial folder, deletes no older backup and is tried again an hour later. One cut off by a stop counts as
+    a failure, and its remains go at the next attempt.
+  - The page gives the last success, the next one, the last failure with its reason and the space
+    used. Two failures in a row, or three days without a success, are told once on Telegram
+    (`notify` on), until the next success. `health/detail` and `assistant health` give
+    `last_automatic_backup`.
+  - **They are on the same disk as the home and do not survive it**: copy the folder elsewhere by
+    your own means, and the vault key apart from it.
+  - `assistant.json` holds a `backups` key (`{"enabled", "at", "keep"}`) only while a value differs
+    from its default. A release older than this one refuses to start on that key: before going back
+    to it, put back 03:00, 7 and on in the page, or remove the key by hand. It lists the automatic
+    backups among the others and deletes none on its own.
 - **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
   (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
   restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
@@ -1193,7 +1226,9 @@ most every 6 hours while it lasts, and the workflow's next success closes it wit
 fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
 It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
 trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
-(once per stop), when a run stays `running` with its claim expired for more than 5 minutes
+(once per stop), when two nightly backups fail in a row or none succeeds for three days (one line,
+`Sauvegardes automatiques : …`, with the reason, until the next success; the silence is told once it
+was seen for an hour, so a host just started says nothing), when a run stays `running` with its claim expired for more than 5 minutes
 (`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
 runs list), when tool calls of a workflow end with an unknown outcome (one line per workflow, `<workflow> :
 <n> appel(s) d'outil à l'issue inconnue depuis <HH:MM>`, a reminder after 6 hours while unresolved;

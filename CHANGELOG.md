@@ -22,6 +22,17 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Réglages › Sauvegardes: a backup is now written on its own every
+  night, **on by default, also on an existing home**: 03:00 in your time zone, the 7 most recent
+  kept, all adjustable without a restart. A night missed while the machine was off is made after the
+  next start. Only automatic backups are ever deleted, once a new one is complete. The page shows the
+  last success, the next one, the last failure and the space used; two failures in a row or three
+  days without a success are told once on Telegram, and health gives `last_automatic_backup`. They
+  are on the same disk as the assistant: copy the folder elsewhere. Before going back to an older
+  release, put these settings back to their defaults, or it refuses `assistant.json`.
+- Assistant: `restore` says how many unfinished workflow runs the restored home holds. The
+  documentation said such a home does not redo what was done; it now says what a test shows: a run
+  still queued in the backup runs again and may send a second time what the source home sent since.
 - Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a

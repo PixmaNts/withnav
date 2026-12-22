@@ -315,6 +315,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
                  store the telegram_bot_token secret"
             );
+            println!(
+                "  this home holds {} unfinished workflow run(s): they may continue at the first \
+                 start, and send again what the source home sent after this backup",
+                report.unfinished_runs
+            );
             println!("  assistant --home {} serve", report.home.display());
             Ok(ExitCode::SUCCESS)
         }

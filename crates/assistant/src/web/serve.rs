@@ -214,9 +214,15 @@ pub async fn serve(
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
+    // The nightly backup, written off the runtime when one is due.
+    let automatic_backups = state.automatic_backups();
+    let backups = automatic_backups
+        .clone()
+        .map(|backups| tokio::spawn(backups.run()));
     // Once a day, only when this host may update itself; a failed check is logged, never fatal.
     let update_check = tokio::spawn(updates.run_daily());
     let telegram = telegram.map(|channel| {
+        let channel = channel.with_backups(automatic_backups);
         eprintln!("Telegram: {}", channel.summary());
         // Held as long as the channel runs, for health in this or another process.
         let mark = crate::health::mark_telegram_running(&dirs.data_dir)
@@ -267,6 +273,9 @@ pub async fn serve(
     timers.abort();
     missions.abort();
     update_check.abort();
+    if let Some(backups) = backups {
+        backups.abort();
+    }
     if let Some(telegram) = telegram {
         telegram.abort();
     }

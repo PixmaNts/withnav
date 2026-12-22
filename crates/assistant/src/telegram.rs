@@ -42,7 +42,8 @@
 //! incident, with one reminder after six hours and nothing when they are resolved; a workflow
 //! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
 //! source is told once per stop, a running run whose claim expired long ago with no taker is told
-//! once, and terminal task notices are told too: a board-started task's ending line, and the
+//! once, nightly backups that failed twice in a row or gave nothing for three days are told once
+//! until the next success, and terminal task notices are told too: a board-started task's ending line, and the
 //! result of any task whose creation asked for it on Telegram, sent as its own message when the
 //! task ends done with a text answer (its ending line is omitted then). Lines carry no message
 //! text and no data, only ids, counts and causes; events are grouped into one message, and at most
@@ -754,6 +755,8 @@ struct Inner {
     host: Weak<HostCore>,
     /// Where failures are read for notifications; set by [`TelegramChannel::with_engine`].
     engine: OnceLock<Engine>,
+    /// The nightly backups, whose repeated failures are announced like the engine's.
+    backups: OnceLock<Arc<crate::auto_backup::AutoBackups>>,
     /// Held while the state is read, changed and written, so concurrent turns never lose each
     /// other's change.
     io: Mutex<()>,
@@ -921,6 +924,7 @@ impl PersonaHost {
                 state: core.dirs.data_dir.join(STATE_FILE),
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
+                backups: OnceLock::new(),
                 io: Mutex::new(()),
                 busy: Mutex::default(),
                 now: Arc::new(SystemTime::now),
@@ -936,6 +940,15 @@ impl TelegramChannel {
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
+        self
+    }
+
+    /// Gives the channel the nightly backups, whose repeated failures it announces.
+    #[must_use]
+    pub fn with_backups(self, backups: Option<Arc<crate::auto_backup::AutoBackups>>) -> Self {
+        if let Some(backups) = backups {
+            let _ = self.inner.backups.set(backups);
+        }
         self
     }
 
@@ -1328,8 +1341,12 @@ impl Inner {
         let snapshot = self.snapshot_state()?;
         let first_time = snapshot.notified.is_none();
         let cursor = snapshot.finished_cursor;
+        let backups = self.backups.get().cloned();
         let (found, latest, runs) = tokio::task::spawn_blocking(move || {
-            let found = alerts(&engine, web_url.as_deref())?;
+            let mut found = alerts(&engine, web_url.as_deref())?;
+            if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
+                found.lines.push(Alert { key, line });
+            }
             let latest = if first_time {
                 engine
                     .latest_finished_sequence()
@@ -2608,7 +2625,7 @@ fn date_served(last: Option<&str>, today: time::Date) -> bool {
         .any(|date| last == Some(date_text(date).as_str()))
 }
 
-fn hh_mm_minutes(text: &str) -> Option<u32> {
+pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
     let (hour, minute) = text.split_once(':')?;
     Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
 }
@@ -3218,6 +3235,7 @@ mod tests {
             state: path,
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),
@@ -3341,6 +3359,7 @@ mod tests {
             state: dir.path().join(STATE_FILE),
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),
@@ -3465,6 +3484,7 @@ mod tests {
             state,
             host: Weak::new(),
             engine: OnceLock::new(),
+            backups: OnceLock::new(),
             io: Mutex::new(()),
             busy: Mutex::default(),
             now: Arc::new(SystemTime::now),

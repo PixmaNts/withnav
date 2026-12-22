@@ -1,5 +1,5 @@
 //! Backups from the owner's page: `GET`, `POST` and `DELETE` under `/api/v1/admin/backups`, all
-//! Owner routes. A backup is written by the same code as `assistant backup`, beside the data,
+//! Owner routes (`PUT`, the nightly ones' settings, is in [`super::settings`]). A backup is written by the same code as `assistant backup`, beside the data,
 //! one at a time; no route sends an archive to the browser.
 
 use std::path::{Path, PathBuf};
@@ -44,6 +44,7 @@ fn wire(backup: PageBackup) -> AdminBackup {
     AdminBackup {
         restore_command: restore_command(&backup.directory),
         name: backup.name,
+        automatic: backup.automatic,
         created_at: backup.created_at,
         size_bytes: backup.size_bytes,
         complete: backup.complete,
@@ -89,7 +90,8 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
     let Some(dirs) = state.dirs.clone() else {
         return unavailable();
     };
-    let listed = blocking(dirs, |dirs| {
+    let automatic = state.automatic_backups();
+    let listed = blocking(dirs, move |dirs| {
         let backups = crate::backup::list_page_backups(dirs)?;
         let source = crate::vault::status(&dirs.config_dir)
             .ok()
@@ -104,6 +106,14 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
             vault_key_credential,
             not_included: crate::backup::not_included(dirs),
             backups: backups.into_iter().map(wire).collect(),
+            automatic: automatic.and_then(|automatic| {
+                automatic
+                    .view()
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, "the automatic backups' settings are unreadable");
+                    })
+                    .ok()
+            }),
         })
     })
     .await;

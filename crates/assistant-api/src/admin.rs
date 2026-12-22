@@ -575,12 +575,54 @@ pub struct AdminBackups {
     /// What a backup written now would leave out.
     pub not_included: Vec<NotIncluded>,
     pub backups: Vec<AdminBackup>,
+    /// The nightly backups; absent while `assistant.json` cannot be read.
+    pub automatic: Option<AdminAutomaticBackups>,
 }
 
-/// One backup written from the page.
+/// The automatic backups: their settings and what the last attempts came to. Instants are
+/// RFC 3339 in UTC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminAutomaticBackups {
+    /// The revision of `assistant.json` a write must name.
+    pub revision: String,
+    pub enabled: bool,
+    /// `HH:MM` in the owner's time zone.
+    pub at: String,
+    /// How many automatic backups are kept.
+    pub keep: u8,
+    pub running: bool,
+    /// The next attempt, absent while they are off.
+    pub next: Option<String>,
+    pub last_success: Option<String>,
+    /// The last failure, kept after a later success.
+    pub last_failure: Option<AdminBackupFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminBackupFailure {
+    pub at: String,
+    /// `insufficient_space`, `backup_location`, `interrupted` (the host stopped meanwhile) or
+    /// `failed`.
+    pub reason: String,
+    pub message: String,
+}
+
+/// `PUT /api/v1/admin/backups`: the settings of the automatic backups, applied without a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminAutomaticBackupsWrite {
+    pub revision: String,
+    pub enabled: bool,
+    pub at: String,
+    pub keep: u64,
+}
+
+/// One backup of the page's folder.
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminBackup {
     pub name: String,
+    /// Written by the host at night, and deleted by it once enough newer ones exist.
+    pub automatic: bool,
     pub created_at: Option<String>,
     pub size_bytes: u64,
     /// False for a backup cut off before its manifest: it cannot be restored.

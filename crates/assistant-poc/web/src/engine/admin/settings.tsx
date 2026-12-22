@@ -97,7 +97,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [saves, setSaves] = useState(0)
   const [conversationsDirty, setConversationsDirty] = useState(false)
   const [zoneDirty, setZoneDirty] = useState(false)
-  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty
+  const [backupsDirty, setBackupsDirty] = useState(false)
+  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty
   useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
   // Saving the channel or the time zone writes a file these settings share: take its new revision, keep the fields being edited.
@@ -294,7 +295,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
       </Part>
       <Part id="sauvegardes">
-        <BackupList onSignedOut={onSignedOut} />
+        <BackupList onSignedOut={onSignedOut} onDirty={setBackupsDirty} onSaved={() => void channelSaved()} />
       </Part>
       <Part id="telegram">{channel}</Part>
       <Part id="webhook">

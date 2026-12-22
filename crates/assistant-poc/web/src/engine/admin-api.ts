@@ -1120,19 +1120,34 @@ export async function createWebhookSource(workflow: string, generation: number |
 }
 
 export type NotIncluded = { kind: string; path: string }
-export type AdminBackup = { not_included: NotIncluded[]; name: string; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
 export type AdminBackups = {
   directory: string
   vault_key_file: string | null
   vault_key_credential: string | null
   not_included: NotIncluded[]
   backups: AdminBackup[]
+  /** `null` while `assistant.json` cannot be read. */
+  automatic: AutomaticBackups | null
+}
+export type AutomaticBackupsWrite = { revision: string; enabled: boolean; at: string; keep: number }
+/** The nightly backups: their settings, `at` in the owner's zone, and what the last attempts came to. */
+export type AutomaticBackups = AutomaticBackupsWrite & {
+  running: boolean
+  next: string | null
+  last_success: string | null
+  last_failure: { at: string; reason: string; message: string } | null
 }
 
 export async function listBackups(): Promise<AdminBackups> {
   const o = objectValue(await callAdmin("GET", "/api/v1/admin/backups"))
   if (o && typeof o.directory === "string" && Array.isArray(o.backups) && Array.isArray(o.not_included)) return o as unknown as AdminBackups
   throw new EngineError(200, "réponse illisible")
+}
+
+/** Save when the nightly backups are written and how many are kept, at the revision read. */
+export async function writeAutomaticBackups({ revision, enabled, at, keep }: AutomaticBackupsWrite): Promise<void> {
+  await callAdmin("PUT", "/api/v1/admin/backups", { revision, enabled, at, keep })
 }
 
 export async function createBackup(): Promise<void> {

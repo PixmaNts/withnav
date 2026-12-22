@@ -47,6 +47,9 @@ pub struct HealthDetail {
     pub retired_workflows: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cron_admission: Option<String>,
+    /// When the last nightly backup succeeded, absent before the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_automatic_backup: Option<String>,
     pub telegram: TelegramHealth,
     pub vault: VaultHealth,
 }
@@ -94,6 +97,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .try_exists()
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
+    let last_automatic_backup = crate::auto_backup::last_success(data_dir);
     match open_engine_read_only(engine_db) {
         Ok(connection) => {
             let _ = connection.busy_timeout(Duration::from_secs(5));
@@ -159,6 +163,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 disabled_workflows,
                 retired_workflows,
                 last_cron_admission,
+                last_automatic_backup,
                 telegram,
                 vault: vault_health(config_dir),
             }
@@ -176,6 +181,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             disabled_workflows: 0,
             retired_workflows: 0,
             last_cron_admission: None,
+            last_automatic_backup,
             telegram,
             vault: vault_health(config_dir),
         },

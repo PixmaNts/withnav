@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
@@ -26,6 +26,9 @@ pub struct RestoreReport {
     pub files: usize,
     pub rewritten_rules: usize,
     pub unchanged_project_rules: usize,
+    /// The workflow runs the backup holds queued, running or waiting: the first start takes them
+    /// up again, whatever the source home did with them after the backup.
+    pub unfinished_runs: u64,
 }
 
 struct VerifiedFile {
@@ -86,7 +89,26 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         files: count,
         rewritten_rules,
         unchanged_project_rules,
+        unfinished_runs: unfinished_runs(home),
     })
+}
+
+/// The unfinished runs of the restored home; 0 without an engine database or its run table.
+fn unfinished_runs(home: &Path) -> u64 {
+    Connection::open_with_flags(
+        home.join("data/engine.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .and_then(|connection| {
+        connection.query_row(
+            "SELECT count(*) FROM run WHERE state IN ('queued','running','waiting')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+    })
+    .ok()
+    .and_then(|count| u64::try_from(count).ok())
+    .unwrap_or(0)
 }
 
 /// Rewrites every `scope='project'` rule under the recorded source persona roots or source home

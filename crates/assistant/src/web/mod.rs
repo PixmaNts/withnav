@@ -212,6 +212,7 @@ pub const ROUTES: &[Route] = &[
     route("PUT", ADMIN_SETTINGS, Class::Owner),
     route("GET", ADMIN_BACKUPS, Class::Owner),
     route("POST", ADMIN_BACKUPS, Class::Owner),
+    route("PUT", ADMIN_BACKUPS, Class::Owner),
     route("DELETE", ADMIN_BACKUP, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
@@ -336,6 +337,8 @@ pub struct HostState {
     data_dir: Option<PathBuf>,
     /// The home's directories, which a backup from the owner's page copies.
     dirs: Option<Arc<crate::AssistantDirs>>,
+    /// The nightly backups of `dirs`, under the same permit as those of the page.
+    auto_backups: Option<Arc<crate::auto_backup::AutoBackups>>,
     /// One backup is written or deleted at a time.
     backups_busy: Arc<tokio::sync::Semaphore>,
     token: Arc<str>,
@@ -387,6 +390,7 @@ impl HostState {
             config_dir: None,
             data_dir: None,
             dirs: None,
+            auto_backups: None,
             backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
             token: token.into(),
             origins: config.allowed_origins().into(),
@@ -428,8 +432,26 @@ impl HostState {
     pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
         self.config_dir = Some(dirs.config_dir.clone());
         self.data_dir = Some(dirs.data_dir.clone());
-        self.dirs = Some(Arc::new(dirs.clone()));
+        let dirs = Arc::new(dirs.clone());
+        self.auto_backups = Some(Arc::new(crate::auto_backup::AutoBackups::new(
+            dirs.clone(),
+            self.engine.clone(),
+            self.backups_busy.clone(),
+        )));
+        self.dirs = Some(dirs);
         self
+    }
+
+    /// The nightly backups, for the channel that tells the owner when they fail.
+    pub fn automatic_backups(&self) -> Option<Arc<crate::auto_backup::AutoBackups>> {
+        self.auto_backups.clone()
+    }
+
+    /// Writes the nightly backup if one is due now, off the runtime; does nothing otherwise.
+    pub async fn look_at_automatic_backups(&self) {
+        if let Some(backups) = self.automatic_backups() {
+            backups.look().await;
+        }
     }
 
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
@@ -512,6 +534,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
         ("GET", ADMIN_BACKUPS) => get(backups::list),
         ("POST", ADMIN_BACKUPS) => post(backups::create),
+        ("PUT", ADMIN_BACKUPS) => put(settings::put_backups),
         ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),

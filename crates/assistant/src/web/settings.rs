@@ -7,8 +7,9 @@
 //! in `engine.db` with a revision of its own and applied at once.
 
 use assistant_api::admin::{
-    AdminClockConfirmation, AdminConversationWrite, AdminRetentionWrite, AdminSettingsWrite,
-    AdminTimeZone, AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
+    AdminAutomaticBackupsWrite, AdminClockConfirmation, AdminConversationWrite,
+    AdminRetentionWrite, AdminSettingsWrite, AdminTimeZone, AdminTimeZoneWrite, AdminZone,
+    AdminZoneWorkflow,
 };
 use assistant_api::web::{Diagnostic, WorkflowQuery};
 use assistant_core::time::zone;
@@ -23,7 +24,9 @@ use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
 use super::{HostState, problem};
-use crate::settings::{ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome};
+use crate::settings::{
+    BackupsWriteOutcome, ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome,
+};
 
 /// A settings body holds two small objects; anything larger is not this body.
 const MAX_SETTINGS_BODY_BYTES: usize = 64 * 1024;
@@ -187,6 +190,50 @@ pub(super) async fn put_time_zone(
             tracing::error!(%error, "writing the time zone failed");
             problem::internal()
         }
+    }
+}
+
+/// `PUT /api/v1/admin/backups`: when the nightly backups are written and how many are kept,
+/// followed at the host's next look. `400 invalid` naming the field, `409 settings_changed` when
+/// `assistant.json` moved.
+pub(super) async fn put_backups(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (Some(config_dir), Some(backups)) = (state.config_dir.clone(), state.automatic_backups())
+    else {
+        return problem::internal();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminAutomaticBackupsWrite>(&body) else {
+        return problem::malformed();
+    };
+    let _guard = state.settings_lock.lock().await;
+    let written = tokio::task::spawn_blocking(move || {
+        let outcome = crate::settings::write_backups(&config_dir, &request)?;
+        Ok::<_, String>((outcome, backups.view()?))
+    })
+    .await;
+    match written {
+        Ok(Ok((BackupsWriteOutcome::Applied, view))) => Json(view).into_response(),
+        Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => conflict(
+            "settings_changed",
+            "",
+            format!("assistant.json is at revision {current}; read it again before writing"),
+        ),
+        Ok(Ok((BackupsWriteOutcome::Refused(errors), _))) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Ok(Err(error)) => {
+            tracing::error!(%error, "writing the automatic backups' settings failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
     }
 }
 

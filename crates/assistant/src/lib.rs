@@ -21,6 +21,7 @@
 pub mod admin;
 pub mod assets;
 pub mod auth;
+pub mod auto_backup;
 pub mod backup;
 pub mod credentials;
 pub mod decision_flows;

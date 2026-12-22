@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use assistant_api::admin::{
-    AdminAutoTaskSettings, AdminConversationSettings, AdminConversationValues,
-    AdminConversationWrite, AdminSettingsState, AdminSettingsWrite, AdminTelegramSettings,
-    AdminTimeZoneWrite,
+    AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
+    AdminConversationValues, AdminConversationWrite, AdminSettingsState, AdminSettingsWrite,
+    AdminTelegramSettings, AdminTimeZoneWrite,
 };
 use assistant_api::web::Diagnostic;
 use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
@@ -72,11 +72,31 @@ pub fn write_time_zone(
             format!("timezone must be an IANA name such as {DEFAULT_ZONE}, or UTC"),
         )]));
     };
+    if let Some(current) = write_key(
+        config_dir,
+        &request.revision,
+        TIMEZONE,
+        Some(serde_json::json!(name)),
+    )? {
+        return Ok(TimeZoneWriteOutcome::Stale { current });
+    }
+    Ok(TimeZoneWriteOutcome::Applied(name))
+}
+
+/// Writes `key` of `assistant.json`, or removes it, at the revision read; other keys are kept and
+/// a file that would not change is not written. `Some(current)` when the file is at another
+/// revision, nothing written.
+fn write_key(
+    config_dir: &Path,
+    revision: &str,
+    key: &str,
+    value: Option<serde_json::Value>,
+) -> Result<Option<String>, String> {
     let path = config_dir.join(SETTINGS_FILE);
     let old = read_optional(&path)?;
     let current = revision_of(old.as_deref().map(str::as_bytes), None);
-    if request.revision != current {
-        return Ok(TimeZoneWriteOutcome::Stale { current });
+    if revision != current {
+        return Ok(Some(current));
     }
     let mut document: serde_json::Value = match &old {
         Some(text) => serde_json::from_str(text)
@@ -86,12 +106,118 @@ pub fn write_time_zone(
     let Some(object) = document.as_object_mut() else {
         return Err(format!("{SETTINGS_FILE} is not a JSON object"));
     };
-    object.insert(TIMEZONE.to_owned(), serde_json::json!(name));
+    if object.get(key) == value.as_ref() {
+        return Ok(None);
+    }
+    match value {
+        Some(value) => object.insert(key.to_owned(), value),
+        None => object.remove(key),
+    };
     let bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| format!("{SETTINGS_FILE}: cannot encode: {error}"))?;
     crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
     write_private(&path, &bytes)?;
-    Ok(TimeZoneWriteOutcome::Applied(name))
+    Ok(None)
+}
+
+/// The `assistant.json` key holding the automatic backups' settings. A release that does not know
+/// it refuses to start on it, so it is there only while a value differs from its default.
+const BACKUPS: &str = "backups";
+/// The most automatic backups the owner may keep.
+const BACKUPS_KEEP_MAX: u8 = 30;
+
+/// When the automatic backups are written and how many are kept.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupSettings {
+    pub enabled: bool,
+    /// `HH:MM` in the owner's time zone.
+    pub at: String,
+    pub keep: u8,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            at: "03:00".to_owned(),
+            keep: 7,
+        }
+    }
+}
+
+/// The settings a `backups` value holds, each absent field at its default.
+pub(crate) fn backups_of(value: Option<&serde_json::Value>) -> Result<BackupSettings, String> {
+    let Some(value) = value else {
+        return Ok(BackupSettings::default());
+    };
+    let settings: BackupSettings =
+        serde_json::from_value(value.clone()).map_err(|error| format!("backups: {error}"))?;
+    telegram::check_hh_mm("backups.at", &settings.at)?;
+    if !(1..=BACKUPS_KEEP_MAX).contains(&settings.keep) {
+        return Err(format!(
+            "backups.keep must be an integer from 1 to {BACKUPS_KEEP_MAX}"
+        ));
+    }
+    Ok(settings)
+}
+
+/// The automatic backups' settings as `assistant.json` holds them now, and the file's revision.
+pub fn read_backups(config_dir: &Path) -> Result<(BackupSettings, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let settings = match &text {
+        Some(text) => {
+            let document: serde_json::Value = serde_json::from_str(text)
+                .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
+            backups_of(document.get(BACKUPS))?
+        }
+        None => BackupSettings::default(),
+    };
+    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    Ok((settings, revision))
+}
+
+/// What one write of the automatic backups' settings came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BackupsWriteOutcome {
+    Applied,
+    Stale { current: String },
+    Refused(Vec<Diagnostic>),
+}
+
+/// Writes the automatic backups' settings in `assistant.json` at the revision read.
+pub fn write_backups(
+    config_dir: &Path,
+    request: &AdminAutomaticBackupsWrite,
+) -> Result<BackupsWriteOutcome, String> {
+    let mut errors = Vec::new();
+    if let Err(message) = telegram::check_hh_mm("at", &request.at) {
+        errors.push(diagnostic("/at", message));
+    }
+    let keep = u8::try_from(request.keep)
+        .ok()
+        .filter(|keep| (1..=BACKUPS_KEEP_MAX).contains(keep));
+    if keep.is_none() {
+        errors.push(diagnostic(
+            "/keep",
+            format!("keep must be an integer from 1 to {BACKUPS_KEEP_MAX}"),
+        ));
+    }
+    let Some(keep) = keep.filter(|_| errors.is_empty()) else {
+        return Ok(BackupsWriteOutcome::Refused(errors));
+    };
+    let settings = BackupSettings {
+        enabled: request.enabled,
+        at: request.at.clone(),
+        keep,
+    };
+    let value = (settings != BackupSettings::default()).then(|| serde_json::json!(settings));
+    Ok(
+        match write_key(config_dir, &request.revision, BACKUPS, value)? {
+            Some(current) => BackupsWriteOutcome::Stale { current },
+            None => BackupsWriteOutcome::Applied,
+        },
+    )
 }
 
 /// What one settings write came to.

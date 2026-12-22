@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::web::no_authentication;
 use assistant::{Assistant, AssistantDirs};
 use time::OffsetDateTime;
 
@@ -34,6 +35,13 @@ enum Commands {
         /// on a loopback address), and session cookies are not marked `Secure`.
         #[arg(long)]
         public_origin: Option<String>,
+        /// DANGEROUS. Turn authentication off for this run: whoever can reach the address controls
+        /// the assistant, its tools, its files and its secrets. Only sensible when something in
+        /// front already asks for a login, or on a private network of one person.
+        /// `"authentication": "off-anyone-can-take-control"` in `config/assistant.json` does the
+        /// same for every run.
+        #[arg(long)]
+        dangerously_disable_authentication: bool,
     },
     /// Mint a single-use browser pairing code or sign out every browser.
     Pair {
@@ -184,9 +192,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Serve {
             listen,
             public_origin,
+            dangerously_disable_authentication,
         } => {
             let home = explicit_home(cli.home.clone())?;
-            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
+            let mut dirs = dirs(cli.home)?;
+            dirs.authentication_off |= dangerously_disable_authentication;
+            assistant::web::serve(dirs, home, listen, public_origin).await?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -261,6 +272,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
+            if detail.authentication == "off" {
+                eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
+            }
             Ok(if assistant::health::healthy(&detail) {
                 ExitCode::SUCCESS
             } else {
@@ -300,6 +314,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
             );
             print_not_included(&assistant::backup::recorded_not_included(&dir));
+            // An invalid file is refused, and explained, by the first start.
+            if let Ok(restored) =
+                AssistantDirs::under(&report.home).and_then(|dirs| dirs.configured())
+                && restored.authentication_off
+            {
+                eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
+            }
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"

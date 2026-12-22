@@ -13,6 +13,15 @@ requests land in `develop`.
   password disconnects the other browsers; a forgotten one is replaced after opening a link printed
   by `assistant pair`. It is refused over plain HTTP at a public address. Appareils says which
   browsers signed in with it, and health says only whether it is on (`password_sign_in`).
+- Assistant: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
+  controls the assistant, its tools, its files and its secrets.** Only for a home behind something that
+  already asks for a login, or on a private network of one person. Set
+  `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, or pass
+  `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
+  warning, the page shows it on every screen and `assistant health` says it. The assistant then answers
+  only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
+  and the password are kept for the day you turn it back on. An older release refuses a file that holds
+  the key: remove it before going back.
 
 ## [0.11.0] - 2026-12-22
 

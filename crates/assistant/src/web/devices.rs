@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::handlers::{now_ms, rfc3339};
+use super::no_authentication::no_session;
 use super::{Caller, HostState, browser, problem};
 use crate::auth;
 use crate::pairing::{Disconnected, Minted, PairingStore};
@@ -81,12 +82,16 @@ fn seconds_left(expires_at: i64, now: i64) -> i64 {
 }
 
 /// Runs `operation` with the caller's session secret. `None` from it is a session revoked since
-/// the credential check: `401`, as for any other request of that browser.
+/// the credential check: `401`, as for any other request of that browser. While authentication is
+/// off nobody has a session: `409 authentication_off`.
 pub(super) async fn as_owner<T: Send + 'static>(
     state: &HostState,
     headers: &HeaderMap,
     operation: impl FnOnce(&mut PairingStore, &str, i64) -> anyhow::Result<Option<T>> + Send + 'static,
 ) -> Result<T, Box<Response>> {
+    if state.open_as.is_some() {
+        return Err(Box::new(no_session()));
+    }
     let Some(secret) = auth::session_cookie(headers).map(str::to_owned) else {
         return Err(Box::new(problem::unauthenticated()));
     };

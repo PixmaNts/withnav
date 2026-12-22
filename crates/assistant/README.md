@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -41,7 +41,7 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 ## Commands
 
 ```sh
-assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example] [--dangerously-disable-authentication]
 assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
 assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
@@ -60,7 +60,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
   startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
-  routes, their classes and the wire contract.
+  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives the
+  assistant to whoever reaches it, for that run (see Turn authentication off).
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
   Appareils does the same for the others. It needs a home `serve` already created. A browser opened
@@ -85,7 +86,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
-  material. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  material. `authentication` is `off` when the file turns it off or a running host has it off; the
+  warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
@@ -209,6 +211,28 @@ For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
 `--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
+
+### Turn authentication off (dangerous)
+
+**Whoever can reach the address then controls the assistant, its tools, its files and its secrets.** No
+link and no password is asked for. The only sensible case is when something in front already asks for a
+login, such as a proxy with its own, or on a private network of one person.
+
+- For every run: `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, then a
+  restart. Any other value refuses to start. The page keeps the key when it saves and cannot change it.
+- For one run: `serve --dangerously-disable-authentication`.
+
+Every start prints a warning of several lines that names the address, and `health` and `restore` print
+it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
+only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
+otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
+pass on the public name, or the address it connects to, as `Host`. A host listening on every interface
+(`0.0.0.0`) is reached only from its own machine: listen on the address to use instead. The read-only
+bearer and the webhook token keep their rules.
+
+Sessions, links and the password are neither used nor changed. To undo it, remove the key, drop the flag
+and restart. Remove the key before going back to a release without this option, which refuses the file.
+See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 ## Persona tools
 

@@ -15,6 +15,10 @@
 //! Pairing codes are minted by the local `assistant pair` command and, for a browser already
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
 //! sign in with the owner's e-mail and password once the owner turned that on ([`sign_in`]).
+//!
+//! The owner can turn authentication off, from the file or the command line only: whoever reaches
+//! the address then passes for the paired browser, and every route answers only under this host's
+//! own names ([`no_authentication`]). The other checks above stay.
 
 mod admin;
 mod auto_tasks;
@@ -30,6 +34,7 @@ mod handlers;
 mod limit;
 mod mcp;
 mod missions;
+pub mod no_authentication;
 mod page;
 mod pause;
 mod persona_definition;
@@ -376,6 +381,8 @@ pub struct HostState {
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
+    /// Authentication is off: whoever reaches this host under one of these names is the owner.
+    open_as: Option<Arc<no_authentication::OwnNames>>,
     public_limit: Arc<limit::RateLimit>,
     /// What every check of the owner's password goes through.
     passwords: Arc<sign_in::PasswordGate>,
@@ -430,6 +437,7 @@ impl HostState {
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
+            open_as: None,
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             passwords: Default::default(),
             conversations: None,
@@ -443,6 +451,12 @@ impl HostState {
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
         })
+    }
+
+    /// Take whoever reaches this host, under one of the names `config` gives it, for the owner.
+    pub fn without_authentication(mut self, config: &HostConfig) -> Result<Self, &'static str> {
+        self.open_as = Some(Arc::new(no_authentication::OwnNames::of(config)?));
+        Ok(self)
     }
 
     /// Serve Administration › Mises à jour from `updates`.
@@ -508,7 +522,11 @@ impl HostState {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Caller {
     Bearer,
-    Cookie { expires_at: i64 },
+    Cookie {
+        expires_at: i64,
+    },
+    /// Authentication is off: nobody was asked anything.
+    Anyone,
 }
 
 fn handler(route: &Route) -> MethodRouter<HostState> {
@@ -705,6 +723,11 @@ pub fn router(state: HostState) -> Router {
         // A mounted path with another method is an unclassified route too.
         .method_not_allowed_fallback(|| async { problem::not_found() })
         .layer(middleware::from_fn(no_store_api))
+        // Outermost: a request under another name learns nothing, not even which paths exist.
+        .layer(from_fn_with_state(
+            state.clone(),
+            no_authentication::own_names_only,
+        ))
         .with_state(state)
 }
 
@@ -771,7 +794,8 @@ impl Refusal {
     }
 }
 
-/// The caller's credential: a bearer if one is presented (valid or not), else the cookie.
+/// The caller's credential: a bearer if one is presented (valid or not), else the cookie, which
+/// nobody needs, and which is not read, while authentication is off.
 async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, Refusal> {
     if headers.contains_key(header::AUTHORIZATION) {
         return if auth::authorized(headers, &state.token) {
@@ -779,6 +803,9 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
         } else {
             Err(Refusal::Unauthenticated)
         };
+    }
+    if state.open_as.is_some() {
+        return Ok(Caller::Anyone);
     }
     let Some(secret) = auth::session_cookie(headers) else {
         return Err(Refusal::Unauthenticated);

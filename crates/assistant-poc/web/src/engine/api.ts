@@ -1,3 +1,4 @@
+import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
 
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
@@ -314,11 +315,17 @@ export async function probe(): Promise<Backend> {
   try {
     response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" } })
   } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
-  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
+  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") {
+    setAuthenticationOff(false)
+    return { kind: "engine", paired: false }
+  }
   if (response.ok) {
     const body: unknown = await response.json().catch(() => null)
     if (isObject(body) && typeof body.timezone === "string") setOwnerZone(body.timezone)
-    if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    if (isObject(body) && (body.via === "cookie" || body.via === "bearer" || body.via === "no_authentication")) {
+      setAuthenticationOff(body.via === "no_authentication")
+      return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
   if (response.status !== 404) return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
@@ -329,6 +336,12 @@ export async function probe(): Promise<Backend> {
     if (isObject(body) && Array.isArray(body.tasks) && Array.isArray(body.workflows)) return { kind: "prototype", state: body }
     return { kind: "unreachable", reason: `ni le moteur ni le prototype ne répondent (HTTP ${state.status})` }
   } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
+}
+
+/** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
+export async function followAuthentication(): Promise<void> {
+  const session = await getOne("/api/v1/session").catch(() => null)
+  if (typeof session?.via === "string") setAuthenticationOff(session.via === "no_authentication")
 }
 
 /**

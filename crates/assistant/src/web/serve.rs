@@ -150,17 +150,41 @@ pub async fn serve(
         &dirs.data_dir,
         config.listen,
     ));
+    // Held as long as this host lets everybody in, for `health` in another process.
+    let _open_mark = if dirs.authentication_off {
+        // Two copies on purpose: the block cannot be missed on a terminal, and `ASSISTANT_LOG`
+        // cannot silence it; the log's own line has a level and a date.
+        eprintln!(
+            "{}",
+            super::no_authentication::warning(Some(&config), &dirs.config_dir)
+        );
+        tracing::warn!(
+            "authentication is off: whoever can reach {} controls this assistant, its tools, its \
+             files and its secrets",
+            super::no_authentication::address(&config)
+        );
+        crate::health::mark_authentication_off(&dirs.data_dir)
+            .inspect_err(|error| tracing::warn!(%error, "the open host is not marked"))
+            .ok()
+    } else {
+        None
+    };
     // An update this process finds in progress with no helper running was interrupted (the
     // machine rebooted, the helper was killed): recorded as failed so the screen offers it again.
     if updates.channel() == &crate::update::check::Channel::Enabled {
         updates.recover_interrupted();
     }
-    let state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_assistant_dirs(&dirs)
         .with_telegram(telegram_runtime)
         .with_updates(updates.clone());
+    if dirs.authentication_off {
+        state = state
+            .without_authentication(&config)
+            .map_err(anyhow::Error::msg)?;
+    }
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
@@ -248,7 +272,11 @@ pub async fn serve(
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.listen));
     eprintln!("assistant listening on http://{}", config.listen);
-    eprintln!("pair a browser: assistant pair --url {url}");
+    if dirs.authentication_off {
+        eprintln!("open {url}");
+    } else {
+        eprintln!("pair a browser: assistant pair --url {url}");
+    }
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),

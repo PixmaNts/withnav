@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Callout, Loading, plural } from "../../ui"
 import { EngineError } from "../api"
+import { NoEffectMeanwhile, useAuthenticationOff } from "../no-authentication"
 import {
   cancelPairingLink, createPairingLink, disconnectDevice, disconnectOtherDevices, listDevices, type AdminDevice, type AdminDevices,
 } from "../admin-api"
@@ -49,11 +50,23 @@ class LinkGone extends Error {}
 type Shown = { id: string; url: string; until: number }
 type Note = { bad: boolean; text: string }
 
+type Props = { onSignedOut: () => void; origin?: string }
+const SUB = "Les navigateurs qui ont accès à l’assistant."
+
+export function DevicesScreen(props: Props) {
+  if (!useAuthenticationOff()) return <Devices {...props} />
+  return (
+    <NoEffectMeanwhile title="Appareils" sub={SUB}>
+      Tous les navigateurs entrent sans lien : en ajouter ou en déconnecter un ne changerait rien. Les appareils déjà connectés sont gardés, et le seront encore quand vous la rétablirez, jusqu’à leur date d’expiration.
+    </NoEffectMeanwhile>
+  )
+}
+
 /**
  * Administration › Appareils: the browsers paired with the assistant. A new link is shown once, here, until it is
  * used, cancelled or expired: its code is only in this component's memory, and is gone when the screen is left.
  */
-export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSignedOut: () => void; origin?: string }) {
+function Devices({ onSignedOut, origin = location.origin }: Props) {
   const [state, setState] = useState<(AdminDevices & { at: number }) | null>(null)
   const [shown, setShown] = useState<Shown | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -178,7 +191,7 @@ export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSig
 
   return (
     <div className="flex flex-col gap-4" data-section="admin-devices">
-      <PageHead title="Appareils" sub="Les navigateurs qui ont accès à l’assistant."
+      <PageHead title="Appareils" sub={SUB}
         action={<Button size="sm" disabled={busy} onClick={() => void add()}><PlusIcon aria-hidden />Ajouter un appareil</Button>} />
       {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
 

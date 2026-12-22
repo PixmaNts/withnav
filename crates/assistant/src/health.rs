@@ -52,6 +52,9 @@ pub struct HealthDetail {
     pub last_automatic_backup: Option<String>,
     /// Whether a browser can sign in with the owner's e-mail and password; nothing of either.
     pub password_sign_in: bool,
+    /// `off` when whoever reaches the assistant controls it, because its file says so or because a
+    /// host runs so now. The owner's choice, so it does not make the health bad.
+    pub authentication: &'static str,
     pub telegram: TelegramHealth,
     pub vault: VaultHealth,
 }
@@ -78,17 +81,33 @@ pub struct TelegramHealth {
 /// The file a host keeps locked while its Telegram channel runs. A lock ends with its process,
 /// so a killed host never reads as running; backups skip `*.lock`.
 const RUNNING_MARK: &str = "telegram-running.lock";
+/// The same for a host that runs without authentication, which its command line alone may say.
+const OPEN_MARK: &str = "authentication-off.lock";
 
 /// Marks the channel of this home as running until the returned file is dropped.
 pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<fs::File> {
-    let mark = fs::File::create(data_dir.join(RUNNING_MARK))?;
+    hold(&data_dir.join(RUNNING_MARK))
+}
+
+/// Marks this home as served without authentication until the returned file is dropped.
+pub fn mark_authentication_off(data_dir: &Path) -> std::io::Result<fs::File> {
+    hold(&data_dir.join(OPEN_MARK))
+}
+
+fn hold(mark: &Path) -> std::io::Result<fs::File> {
+    let mark = fs::File::create(mark)?;
     mark.lock()?;
     Ok(mark)
 }
 
-fn telegram_running(data_dir: &Path) -> bool {
-    // A shared try: two health reads at once never read each other as a running channel.
-    fs::File::open(data_dir.join(RUNNING_MARK))
+/// [`HealthDetail::authentication`] in words.
+pub fn authentication(off: bool) -> &'static str {
+    if off { "off" } else { "on" }
+}
+
+fn held(mark: &Path) -> bool {
+    // A shared try: two health reads at once never read each other as a running host.
+    fs::File::open(mark)
         .is_ok_and(|mark| matches!(mark.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
@@ -99,6 +118,9 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .try_exists()
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
+    let authentication = authentication(
+        crate::settings::read_authentication_off(config_dir) || held(&data_dir.join(OPEN_MARK)),
+    );
     let last_automatic_backup = crate::auto_backup::last_success(data_dir);
     let password_sign_in = password_sign_in(&data_dir.join("browser.db"));
     match open_engine_read_only(engine_db) {
@@ -168,6 +190,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 last_cron_admission,
                 last_automatic_backup,
                 password_sign_in,
+                authentication,
                 telegram,
                 vault: vault_health(config_dir),
             }
@@ -187,6 +210,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             last_cron_admission: None,
             last_automatic_backup,
             password_sign_in,
+            authentication,
             telegram,
             vault: vault_health(config_dir),
         },
@@ -421,7 +445,7 @@ fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
         configured,
         chat_id_set,
         enabled,
-        running: telegram_running(data_dir),
+        running: held(&data_dir.join(RUNNING_MARK)),
         last_digest_day,
     }
 }

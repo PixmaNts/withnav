@@ -14,11 +14,11 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | --- | --- | --- |
 | `GET /`, `GET /assets/*` | Public | the web app; strict Content-Security-Policy (inline scripts allowed by SHA-256 only), `Referrer-Policy: no-referrer` |
 | `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
-| `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, retired_workflows, last_cron_admission?, last_automatic_backup?, password_sign_in, telegram: {configured, chat_id_set, enabled, running, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; `disabled_workflows` counts the workflows stopped after three failures (`invalid`), `retired_workflows` those the owner retired, which is not a problem; `last_automatic_backup` is when the last nightly backup succeeded, absent before the first; `password_sign_in` is whether the owner's password is on; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
+| `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, retired_workflows, last_cron_admission?, last_automatic_backup?, password_sign_in, authentication, telegram: {configured, chat_id_set, enabled, running, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; `disabled_workflows` counts the workflows stopped after three failures (`invalid`), `retired_workflows` those the owner retired, which is not a problem; `last_automatic_backup` is when the last nightly backup succeeded, absent before the first; `password_sign_in` is whether the owner's password is on; `authentication` is `on`, or `off` when this host takes whoever reaches it for the owner; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
 | `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
-| `GET /api/v1/sign-in` | Public | `{ways: [{kind}]}`: the ways a browser can sign in now. `link` is always there, `password` while the owner has it on and this host may take one (see Password). Nothing else is said; ignore a `kind` you do not know |
+| `GET /api/v1/sign-in` | Public | `{ways: [{kind}]}`: the ways a browser can sign in now. `link` is always there except while authentication is off (`[]`), `password` while the owner has it on and this host may take one (see Password). Nothing else is said; ignore a `kind` you do not know |
 | `POST /api/v1/sign-in/password` | Public | body `{"email", "password"}`; `204` with the same session cookie as a link; `401 unauthenticated` for a wrong e-mail or a wrong password, alike; `404 not_found` whenever `GET /api/v1/sign-in` does not list `password`; `403 origin`; `400 malformed`, over 16 KiB included; `429 rate_limited` when earlier tries of this address are still waiting and `503 busy` when too many are being checked, both with `Retry-After` |
-| `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>", "timezone": "<IANA name>"}` (the owner's zone) or `{"via": "bearer"}` |
+| `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>", "timezone": "<IANA name>"}` (the owner's zone) or `{"via": "bearer"}`; `{"via": "no_authentication", "timezone"}` while authentication is off |
 | `POST /api/v1/logout` | Owner | `204`, revokes the session, cancels the links it minted and clears the cookie (`Max-Age=0`) |
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
 | `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?, "after"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of any persona the host serves; `due_at` a date `YYYY-MM-DD` (due by its end, in the owner's time zone) or an RFC 3339 instant, not in the past. `after` names 1 to 8 distinct predecessor task ids: each must exist, none may be the task itself, and together they may not form a cycle (checked in the write transaction, else `422 invalid` at `after`). `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
@@ -207,6 +207,16 @@ The allowed origin is `--public-origin` when set, else `http://<listen address>`
 refused too; a script without `Origin` may exchange a code. The cookie is
 `assistant_session=<secret>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`, plus `Secure`
 when the public origin is `https://` (behind a trusted HTTPS proxy).
+
+**No authentication.** Off is `"authentication": "off-anyone-can-take-control"` in `assistant.json` or
+`serve --dangerously-disable-authentication`; no route reads or changes it. A request without an
+`Authorization` header is then the owner's on every Read and Owner route, and its cookie is not read. A
+bearer that is presented is checked as before, and `POST /api/v1/events` still wants the source's token.
+`csrf` and `origin` still apply to changes. Before any route is looked for, the `Host` must be the listen
+address, `localhost:<port>` on a loopback listener, the loopback address of a listener on every
+interface, or the public origin's; another one, none or two get `403 host`, streams, downloads and
+unknown paths included. `POST /api/v1/pair/exchange`, `POST /api/v1/logout` and every route under
+`/api/v1/admin/devices` and `/api/v1/admin/sign-in` answer `409 authentication_off` and change nothing.
 
 **Pairing.** Two things mint a code (single use, five minutes): the local command line, where
 `assistant --home <dir> pair --url <base url>` prints `<base url>/#pair=<code>`, and a browser
@@ -597,7 +607,7 @@ sessions and use the same code (`withnav-session-http`); only security differs:
 **Errors** are RFC 9457 problems, `Content-Type: application/problem+json`:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
 (bad JSON, an unknown body field or query parameter, a body over 2 MiB, except on the two upload routes, which have their own limits), `401 unauthenticated`, `403 owner_only`,
-`403 csrf`, `403 origin`, `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
+`403 csrf`, `403 origin`, `403 host` and `409 authentication_off` (only while authentication is off), `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
 message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
 `413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with
 `Retry-After`). Every `/api/` answer is `Cache-Control: no-store`.

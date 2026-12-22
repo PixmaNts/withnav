@@ -54,4 +54,47 @@ It must be a link from the terminal. After a link made in **« Appareils »**, t
 
 The e-mail and the password are erased. Connected browsers stay connected; to add one, you need a link again.
 
+## Turn authentication off (dangerous)
+
+**Whoever reaches the assistant’s address then controls it entirely.** With no link and no password, they can read your conversations and your files, use the tools and the keys you gave the assistant, create workflows and change every setting.
+
+Only one case is sensible: something in front of the assistant already controls who gets in. For example a proxy with its own login, or a private network where you are the only person. Never do it at an address open to the Internet.
+
+### Turn it off
+
+The assistant’s page has no such setting: you need access to its machine.
+
+1. Open the file `~/assistant-home/config/assistant.json`. Create it if it does not exist.
+2. Add this line, and keep the others:
+
+   ```json
+   {
+     "authentication": "off-anyone-can-take-control"
+   }
+   ```
+
+3. Restart the assistant:
+
+   ```sh
+   systemctl --user restart withnav-assistant
+   ```
+
+Any other value stops the assistant from starting. For a single run by hand, add `--dangerously-disable-authentication` to the `serve` command instead.
+
+A warning appears at every start in the log, in the `health` command, and at the top of every screen. It cannot be hidden.
+
+### What still protects you
+
+- Another website cannot act through your browser: the assistant refuses requests that come from elsewhere.
+- The assistant answers only at its own addresses: the one of `--listen`, and the one of `--public-origin` if there is one. So a website cannot make its name lead to it and read your data. If you read a `403` error with the code `host`, open one of these addresses.
+
+None of this stops a person or a program on your network or on the machine.
+
+### Turn it back on
+
+1. Remove the `authentication` line from the file. Do not pass `--dangerously-disable-authentication` any more.
+2. Restart the assistant, as above.
+
+Connected devices, the e-mail and the password have not changed: they work again. Also remove this line before going back to an older version, which would refuse the file.
+
 Next: [connect a model](first-start.md).

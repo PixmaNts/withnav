@@ -3,7 +3,8 @@
 Date: 2026-12-14
 
 Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§2, 3, 7. Sprint context: `.scratch/personal-assistant/sprints/29-n1-transform.md`. Related:
+§§2, 3. Its last point, « Not wired to workflows », is superseded by
+[0022](0022-transform-step.md). Related:
 [0019](0019-n0-hand-written-subset-parser.md) (the N0 parser, whose confines end where N1 begins).
 Implemented in `crates/assistant-n1-worker/` on branch `feat/workflow-close-task`.
 
@@ -37,6 +38,9 @@ is a bound on a hostile program by itself.
   `20379539` rather than splitting the crate's MSRV. The launch does not shell out
   to CPython: the fallback in the specification stays unimplemented until its own
   confinement is demonstrated.
+  A throwaway trial of 2026-12-08 ran 15 transform programs of the kinds the product
+  needs, and all 15 passed. Their expected results came from CPython; it did not test
+  programs written by the owner, nor the output limit.
 - **One task per process.** The binary reads one JSON task on stdin, writes one
   JSON reply on stdout, exits. No state, no module cache, no pool, no reuse. The
   protocol is `{"source", "program", "limits"}` in and

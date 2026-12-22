@@ -2,7 +2,8 @@
 
 ## Rules
 
-WithNav reads instruction files when a session starts and sends them to the model. Later text is
+WithNav reads instruction files when a session starts or is resumed and sends them to the model. An
+edit takes effect at the next session or resume. Later text is
 closer to your work and wins. The order is:
 
 1. Your global file: `~/.agents/AGENTS.md`, or `~/.claude/CLAUDE.md` if the first is missing.
@@ -11,14 +12,17 @@ closer to your work and wins. The order is:
    if there is no `AGENTS.md`, then the optional `rules.md`.
 
 The repository root is the nearest parent folder with a `.git` directory or file. Without git, it
-is the workspace itself, so nothing above it is read. Each file is read once, and the size of each
-file and of the total is capped.
+is the workspace itself, so nothing above it is read. Each file is read once. A file over 16 KiB, or
+what goes past 64 KiB in all, is cut with a visible marker.
 
 ## Skills
 
 A skill is a folder with a `SKILL.md` file. WithNav finds skills when a session starts, lists them
 to the model and adds the `skill` tool to load one by id. In the chat, `/skills` lets you pick a
 skill to load for your next message.
+
+The file starts with a YAML header. `name` and `description` are required. With
+`disable-model-invocation: true`, the skill is not listed to the model. Other keys are ignored.
 
 It looks in these places, nearest first:
 

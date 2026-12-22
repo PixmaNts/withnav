@@ -20,7 +20,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
-| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
+| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas) and the failure notifications (see Telegram). |
 | `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and announced failures; never the bot token. |
@@ -176,11 +176,10 @@ assistant --home ~/demo-assistant pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without
-giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
-Workflows read the engine, and Tasks says who created each task and can mark an open one done
-(Terminer): Workflows shows each workflow's sentence and graph from its active
-version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
-are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
+giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. The page has six screens:
+Aujourd'hui, Travail, Workflows, Conversation, Personas and Administration. Travail says who created
+each task and can mark an open one done (Terminer). Workflows shows each workflow's sentence and graph
+from its active version, and opens its own run history (path, outputs, effects). The Conversation tab talks to one persona at a time, the
 Coordinator by default: the persona picker beside New conversation switches to another
 persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
@@ -203,19 +202,19 @@ listener on an untrusted network or share its host name with untrusted apps.
 ## Persona tools
 
 Each persona's tools are granted by its definition (see Personas). The built-in definitions:
-the Coordinator may use `skill`,
-read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a task
-(`task_create`, recorded as created by the Coordinator) and propose a new workflow or a new
-version of an existing one (`workflow_propose`, which only stores a version and a card the owner
-answers in Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify),
-both writes in the owner's conversations only; the
-Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
-Budget, Ops and mail extraction have none. Nothing but a definition can grant a tool. The task
+every one of them holds the file tools (`read`, `grep`, `glob`, `write`, `edit`). The Coordinator may
+also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a
+task (`task_create`, recorded as created by the Coordinator), propose a new workflow or a new version of
+an existing one (`workflow_propose`, which only stores a version and a card the owner answers in
+Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
+(`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
+only; the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
 only in the owner's conversations of a persona with full access. The other engine tools
-(`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
-sessions whatever another definition grants.
+(`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`, `workflow_test`, `source_propose`)
+reach only the Coordinator's sessions whatever another definition grants.
 
 Every home (demo or not) has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
@@ -287,9 +286,14 @@ serves that may execute it) and a separate `pin` subset of `allow`. Approval der
 revokes one. A callable workflow may have no subscription. The card shows the surface, allowed
 and pinned personas and their changes against the active version, and
 `GET /api/v1/workflows/{id}/definition` returns the contract as stored. An owner revocation
-persists across later versions and rollbacks. Direct invocation by a persona is not wired yet:
-the engine records the contract and its grants, and `Engine::workflow_callable` and
-`Engine::callable_workflows` read them back, but no tool or run starts from it.
+persists across later versions and rollbacks.
+
+A persona calls such a workflow from its own conversation or task. Each workflow pinned for it is a tool
+of its own; `workflow_search` lists the others it may call, and `workflow_call` calls one of them. A
+persona that may call no workflow gets none of these tools. The set is read when a conversation starts,
+and the execute right is checked again at each call. The call waits for the workflow's allowance, 30
+minutes at most, then answers `running` with the run's id. See
+[ADR 0034](../../docs/adr/0034-workflows-as-persona-tools.md).
 
 Later steps in the same run can use a saved result by step id. For example, after a task step
 named `created`, a string output can record `created.task_id`. The engine restores that id on
@@ -319,8 +323,9 @@ the task unchanged. A `todo` task the owner or another persona's workflow create
 reach; a `waiting` task may be
 closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
 nothing else while it waits). A refused lookup or transition writes nothing in its step; what
-earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (and those
-kinds in their branches); `output`, `find_tasks`, `agent` and a nested loop are refused there.
+earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask`, `seen` and `tool` steps (and those
+kinds in their branches); `output`, `find_tasks`, `agent`, `call`, `schedule` and a nested loop are
+refused there.
 See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task-a-receipt-answers)
 and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 
@@ -345,8 +350,7 @@ workflow's persona: it must hold the tool, files stay inside its working folder,
 ask the owner is refused, so `fetch` needs a written allow rule for every address it asks for,
 redirects included. A server of your network or of this machine is reached only by a rule naming
 that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
-come from outside data. The run page gives the rule a refused address needs; answer « Toujours »
-when the persona fetches it in your own conversation to create it. The same holds for the `fetch`
+come from outside data. The run page gives the rule a refused address needs. The same holds for the `fetch`
 of an `agent` step. The card lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
 the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
@@ -371,12 +375,17 @@ token counts. Price and actual cost are not calculated; unavailable token counts
 An interrupted call before checkpointing can be repeated and billed again. See the
 [decision example](assets/skills/workflow-steps/SKILL.md#make-a-bounded-decision).
 
-An `agent` step asks the workflow's own persona for one bounded text answer. It uses that
-persona's role and model, but no tools, remembered facts or existing conversation. The model
-receives the approved goal and the values selected by the step's argument expressions. No new
-chat appears in the persona's history. The answer is saved as `<step_id>.answer` in the run.
-If interrupted before that save, the turn may be repeated and billed again. A saved answer is
-reused on restart. The output token limit is not a cap on total cost. See the
+An `agent` step gives the workflow's own persona one bounded job: a fixed goal, the values selected by the
+step's argument expressions, and limits of turns (1 to 20), output tokens and time. It uses that
+persona's role and model, but no remembered facts, skills or existing conversation, and no new chat
+appears in the persona's history. It has no tool unless the step lists them, 16 at most: `read`, `grep`,
+`glob`, `fetch`, `write`, `edit`, `bash`, or `workflow:<id>` for a workflow its persona may call. **The
+approved version is the permission**: the card names each tool and says which can act outside, and nobody
+is asked during the run. File tools stay in the persona's folder and `fetch` needs written rules, as
+above; `bash` is not confined. The answer is saved as `<step_id>.answer` in the run, or as typed fields
+(`<step_id>.result.<field>`) when the step declares a `result`, and a saved answer is reused on restart.
+An interrupted step is started again, and billed again, only if none of its tool calls may have acted;
+otherwise the run stops with an incident. The output token limit is not a cap on total cost. See the
 [persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
 
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
@@ -606,11 +615,12 @@ terms are sent to the configured adapter.
 
 ## A daily cap
 
-`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per day in the owner's time zone, counted
-by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
-instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
-missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
-still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
+`limits.runs_per_day` (1 to 1000) caps, per day in the owner's time zone, the runs a workflow may start,
+counted by when their event was received. Once the cap is reached, until midnight: a cron occurrence or a
+one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
+closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
+other workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
+duplicate is still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
 per day that it was reached.
 
 ## Pausing a workflow
@@ -678,7 +688,8 @@ dropped); its `id_field` value is the event's id, and an id already admitted is 
 Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
 `request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
 there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
-restarts, and a fetch in flight is not admitted; only a new approved version starts it again.
+restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
+its events already started go on without it: after an answer, a called workflow's end or a restart.
 
 The host performs the fixed GET independently; user code receives data and has no network
 capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
@@ -687,7 +698,7 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 
 ## Webhook wake
 
-One source per home, `webhook`, wakes one workflow each time an external service signals an event,
+One source per home, `webhook`, wakes one workflow each time a program on this machine signals an event,
 with no business data. The owner creates it from the web app (Administration › Réglages), which
 shows the token once and can replace or stop it while the server runs, or provisions it offline,
 while no server holds that home:
@@ -768,10 +779,10 @@ Help compare shopping choices using available information; ...
 
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
-tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, and for the
-Coordinator alone `tasks` and `workflows`), including tools a later version adds to it, while the
-`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone) and `system`
-are never granted whole, only by name;
+tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `tasks`, `reminders`, and
+for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
+`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `memory`, `system`, and
+the Coordinator's `delegation`, `missions` and `workflow_notes` are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
@@ -867,12 +878,13 @@ at once.
 `bash` (the `shell` group) and `fetch` (the `web` group) are granted by name, to no persona by
 default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
 it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
-local networks included. Both run only in the owner's own conversations, through nav's permission
+local networks included. A persona calls both only in the owner's own conversations, through nav's permission
 flow unchanged (rules, the Instinct layer's judgement, the owner's card when it asks); a card
 for them is answered Allow once or Reject (Always is refused from the web app); read-only access
-removes `bash`. A command gets the host's `PATH`, `HOME`,
+removes `bash`. An `agent` step of an approved workflow may list them too, without a question at run time
+(see above). In a conversation, a command gets the host's `PATH`, `HOME`,
 `LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
-token, its provider keys).
+token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`assistant` records the validation in
@@ -908,8 +920,7 @@ server refuses Always (which would store a rule) as well as the folder and sessi
 answers (one approval in the harness, but named for a wider scope), so every later write the
 flow does not allow asks again.
 Allowing a workflow proposal never activates it: only the owner's Activer on its card in
-Aujourd'hui does (`POST /api/v1/cards/{id}/answer`), and an activated workflow runs nothing
-automatically yet.
+Aujourd'hui does (`POST /api/v1/cards/{id}/answer`). From then on its triggers start it.
 
 A pending workflow modification card also offers **Prévisualiser sur les derniers événements**
 (`POST /api/v1/cards/{id}/preview`). The proposed version is replayed offline over the most recent
@@ -929,7 +940,8 @@ service; there is no per-session composition. A persona service starts only the 
 name (today the Shopper's `searxng`, offering only `searxng_web_search`), never
 `config.json`'s `mcp`. The rest is shared: `config.json` (model
 assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
-`data/withnav.db` (permission rules and skill validations), secrets and memory under `data/`. Each keeps one conversation, continued across restarts. A persona uses the model
+`data/withnav.db` (permission rules, skill validations and remembered facts) and the secrets vault. A persona keeps
+any number of conversations, continued across restarts. It uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's.
 
@@ -944,8 +956,7 @@ Telegram routing were removed with it.
 version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
 compile time), `dev` for any other build, which `--version` prints as `assistant <crate version>
 (dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
-`crates/assistant/release.pub` right after signing, so a tag signed with another key (or while the
-committed key is still the placeholder) fails instead of publishing archives every assistant would
+`crates/assistant/release.pub` right after signing, so a tag signed with another key fails instead of publishing archives every assistant would
 refuse.
 
 A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
@@ -954,9 +965,8 @@ each with a minisign signature `.minisig` whose trusted comment is
 `version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
 verifies against the public key embedded at build time from `crates/assistant/release.pub`.
 
-- **The public key** goes in `crates/assistant/release.pub` (the `minisign.pub` that
-  `minisign -G` writes). The committed file is a placeholder: until it is replaced, every build
-  reports « no release key configured » and updates stay disabled.
+- **The public key** is `crates/assistant/release.pub` (the `minisign.pub` that `minisign -G` writes). A
+  build whose file holds no key reports « no release key configured » and keeps updates disabled.
 - **The secret key never enters the repository.** The owner keeps it, signs locally with
   `scripts/sign-assistant-release.sh`, and gives the release workflow its content and password as
   the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
@@ -1008,7 +1018,7 @@ Administration › Réglages also holds:
 
 - **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
   `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
-  on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
+  on or off asks for a confirmation. The `scratch_dirs` permission key and `goal_watch.notes` have no
   effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
 - **Sauvegardes automatiques** ([ADR 0040](../../docs/adr/0040-automatic-backups.md)): on by
   default, one backup a night at 03:00 in the owner's time zone, the 7 most recent kept; the page
@@ -1221,7 +1231,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   questions still notify; replies to the owner's own messages are unchanged; nothing is held. The
   engine's question deadline uses the same hours (a non-urgent question asked during quiet hours
   expires one hour after they end).
-- `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per Paris day at that time the
+- `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per local date, in the owner's time zone, at that time the
   private chat gets a digest built from the assistant's data, without a model: tasks done and
   blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
   problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
@@ -1248,6 +1258,10 @@ long-polls the Bot API and answers only the owner: a message counts when it come
 user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
 through a bot). Anything else (another user, another chat, a topic the file does not declare) is
 ignored without an answer. Text only.
+
+A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
+button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
+press counts. A workflow or source proposal and a persona's permission card are answered on the page only.
 
 The owner's message goes to the persona of the place it was written in (the Coordinator in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same
@@ -1313,5 +1327,5 @@ assistant: its first start (no state file yet) confirms the whole pending queue 
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
 before is dropped, never replayed. The state records which bot its offset counts for (the number
 before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
-token is never written, logged or put in an error message. No voice, attachment or inline button
-yet.
+token is never written, logged or put in an error message. No voice, photo or file yet: such a message is
+ignored.

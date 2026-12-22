@@ -2,7 +2,8 @@
 
 Date: 2026-12-20
 
-Status: Accepted. Related: [0027](0027-administration-providers-models.md). Implemented on
+Status: Accepted; amended by [0033](0033-encrypted-secrets-vault.md), which replaces the plain file by an
+encrypted vault. Related: [0027](0027-administration-providers-models.md). Implemented on
 `feat/daily`.
 
 ## Context

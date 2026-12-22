@@ -1,4 +1,4 @@
-// The four themes of the design (docs/design/README.md, "Design tokens — themes").
+// The eight themes: four palettes, each dark and light.
 // Colours live in theme.css as custom properties keyed by `data-theme`.
 
 import { migratedValue } from "../lib/storage";

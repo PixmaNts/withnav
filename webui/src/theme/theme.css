@@ -1,4 +1,4 @@
-/* Design tokens: same role names in every theme (docs/design/README.md). */
+/* Design tokens: same role names in every theme. Edited by hand. */
 [data-theme="ayu-dark"] {
   --nav: #5ecaed;
   --lux: #f8ca65;

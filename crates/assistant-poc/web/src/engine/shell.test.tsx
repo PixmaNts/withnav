@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 /**
- * The engine page's v4 shell (docs/design/v4): the nav on top by default and movable, the setting kept in the browser,
+ * The engine page's shell: the nav on top by default and movable, the setting kept in the browser,
  * the conversation docked beside the other screens on the thread the owner is in,
  * and a workflow's « Change it » link preparing, never sending, a message. A fake host serves synthetic data only.
  */

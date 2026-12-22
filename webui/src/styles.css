@@ -1,5 +1,4 @@
-/* Layout and components of the WebUI. Values follow docs/design/WithNav.dc.html
-   (WebUI surface): 13px UI type, compact spacing, 5–6px control radii. */
+/* Layout and components of the WebUI. Common sizes: 13px UI type, compact spacing, 5–6px control radii. */
 
 *,
 *::before,

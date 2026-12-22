@@ -27,7 +27,7 @@ interface Props {
   loading?: boolean;
 }
 
-/** The catalogue grouped gateway › provider, collapsible, as in the design's Settings lists. */
+/** The catalogue grouped gateway › provider, collapsible. */
 export const Catalogue = forwardRef<CatalogueHandle, Props>(function Catalogue({ models, oneGateway, showApi, current, onPick, label, busy, loading }, ref) {
   const [filter, setFilter] = useState("");
   const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());

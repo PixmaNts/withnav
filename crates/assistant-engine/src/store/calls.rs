@@ -374,7 +374,7 @@ fn admit_call(
 
 impl Store {
     pub(crate) async fn wake_workflow_call_parents(&self, now: i64) -> Result<(), StoreError> {
-        let cancelled = self.write(move |tx| {
+        let changed = self.write(move |tx| {
             let deadline = now.saturating_sub(NESTED_WAIT_MS);
             let cancel: Vec<(String, String)> = tx.prepare(
                 "SELECT r.id,r.next_node FROM run r JOIN nested_call n
@@ -389,7 +389,7 @@ impl Store {
             for (parent, step) in &cancel {
                 cancel_linked_child(tx, parent, step)?;
             }
-            tx.execute(
+            let woken = tx.execute(
                 "UPDATE run SET state='queued', wait_reason=NULL
                   WHERE state='waiting' AND wait_reason IS NOT 'schedule' AND ((cancel_requested<>0 AND (wait_reason='call' OR
                    EXISTS(SELECT 1 FROM nested_call n WHERE n.child_run_id=run.id))) OR
@@ -399,10 +399,11 @@ impl Store {
                   AND (n.created_at<=?1 OR child.state IN ('succeeded','failed','timed_out','stopped','cancelled')))))",
                 [deadline],
             )?;
-            Ok(!cancel.is_empty())
+            Ok(!cancel.is_empty() || woken > 0)
         })
         .await?;
-        if cancelled {
+        // A run woken here may be another source's than the drain that woke it.
+        if changed {
             self.schedule_changed.notify_one();
         }
         Ok(())
@@ -502,7 +503,8 @@ impl Store {
             })
             .await;
         match result {
-            Ok(outcome @ CallOutcome::WaitExpired { .. }) => {
+            // Parked: the run it called was admitted here, and only the event-run worker drives it.
+            Ok(outcome @ (CallOutcome::Parked | CallOutcome::WaitExpired { .. })) => {
                 self.schedule_changed.notify_one();
                 Ok(outcome)
             }

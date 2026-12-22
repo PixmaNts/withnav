@@ -55,3 +55,8 @@ personas, event kinds, other workflows) has moved since.
 - A pending return is replaced by any newer proposal on the same workflow, like any card.
 - Removing a right by returning to a version without a tool does not revoke the grant rows of
   later versions, as in 0024.
+
+## Notes
+
+2026-12-22. The owner can withdraw a right in Administration › Droits. A return to a version that needs a
+withdrawn right names it on the card, and only that approval gives it back.

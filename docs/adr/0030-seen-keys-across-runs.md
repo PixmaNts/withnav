@@ -47,3 +47,7 @@ run stopped before evaluating it.
 - Rejected: a store per persona (two workflows would share and steer each other's memory), a
   general query language over runs, time-based expiry (no need yet), retroactive cleanup when a
   workflow's definition changes its key.
+
+## Notes
+
+2026-12-22. A loop body accepts `seen` steps and no `find_tasks`. The owner's control to empty a set is still not built.

@@ -65,13 +65,13 @@ The key must equal `<provider>/<model>`. WithNav refuses a catalogue where they 
 | `provider` | The gateway name. |
 | `model` | The upstream id. |
 | `api` | `chat` (default), `fim` or `systemone`. Each [layer](layers.md) needs a specific one. |
-| `context_window` | Tokens the model accepts. A usable chat model needs one, from here or from the gateway's own model list. |
+| `context_window` | Tokens the model accepts. A usable chat model needs one, from here or from the gateway's own model list, which WithNav keeps for a day. |
 | `max_input_tokens`, `max_output_tokens` | Optional limits. |
 | `max_message_tokens` | Optional. Bound for one serialised compaction message. Must be positive. |
 | `supports_tools` | Whether the model can call tools. Default `false`. |
 | `supports_parallel_tool_calls` | Optional. |
 | `images` | Whether the model accepts image input. Absent: read from the gateway's model list (`input_modalities`, else `capabilities.vision`); when the list says nothing either, images are not sent and the model gets a text placeholder naming this field. An explicit `false` always wins. |
-| `reasoning_history` | `preserve` (default) or `omit`. |
+| `reasoning_history` | `preserve` (default) or `omit`: whether earlier reasoning is sent back to the model. Keep `preserve` for a model that needs its reasoning back after a tool call, as DeepSeek does in thinking mode. |
 | `default_variant` | The variant a new conversation starts with. If you leave it out, there is no variant. |
 | `variants` | Named request overrides; see below. |
 

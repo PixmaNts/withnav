@@ -57,3 +57,12 @@ the web app consequently treated every card as a new workflow and refused any re
   is a proposal of its content as a new version, see [0026](0026-workflow-rollback.md).
 - Removing a tool right from the active version does not revoke the old version's grant row,
   which old pinned runs may still use; new runs use only the new version's grants.
+
+## Notes
+
+2026-12-22:
+
+- An old run also finishes when its workflow was retired meanwhile (state `disabled`). It stops only if the
+  workflow is `invalid` or its version is gone.
+- The owner can withdraw a tool right, or a persona's right to execute, in Administration › Droits. The
+  withdrawal covers every version of the workflow.

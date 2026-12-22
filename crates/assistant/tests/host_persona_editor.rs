@@ -3159,6 +3159,90 @@ async fn a_shell_command_never_sees_the_hosts_credentials() {
     host.personas.close().await;
 }
 
+// Given this test's own process started with a fake host token and a variable of its own
+// When an approved agent step holding `bash` prints its whole environment
+// Then it has a path and a home, and no variable but those a persona's conversation gets; the
+//   host token reaches neither the command nor the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_steps_command_never_sees_the_hosts_environment() {
+    use assistant_engine::ports::agents::{
+        AgentCallObserver, AgentCallOutcome, AgentRequest, BoundedAgentRequest, CallRecord,
+    };
+    struct Recorded;
+    impl AgentCallObserver for Recorded {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+            Box::pin(std::future::ready(true))
+        }
+        fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: AgentCallOutcome) -> CallRecord<'a> {
+            Box::pin(std::future::ready(true))
+        }
+    }
+    if std::env::var_os(CREDENTIAL_CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "an_agent_steps_command_never_sees_the_hosts_environment",
+                "--nocapture",
+            ])
+            .env(CREDENTIAL_CHILD, "1")
+            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
+            .env("UNKNOWN_TO_THE_ASSISTANT", SENTINEL_KEY)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child test failed");
+        return;
+    }
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let ended = host
+        .personas
+        .bounded_turn(
+            BoundedAgentRequest {
+                turn: AgentRequest {
+                    persona: "budget".into(),
+                    goal: "Montre l'environnement.".into(),
+                    data: "call bash env".into(),
+                    max_output_tokens: 50,
+                    max_answer_bytes: 100,
+                    timeout: Duration::from_secs(20),
+                },
+                run_id: "run".into(),
+                step_id: "step".into(),
+                tools: vec!["bash".into()],
+                max_turns: 3,
+                observer: Arc::new(Recorded),
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(ended, Ok("done".into()));
+    let requests = support::model_requests(&host.provider).await;
+    assert_eq!(support::offered(&requests[0]), ["bash"]);
+    let printed = requests.last().unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|message| message["role"] == "tool")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        printed.contains("PATH=") && printed.contains("HOME="),
+        "{printed}"
+    );
+    for name in [
+        "ASSISTANT_TOKEN",
+        "UNKNOWN_TO_THE_ASSISTANT",
+        CREDENTIAL_CHILD,
+        "CARGO_MANIFEST_DIR",
+        "sentinel",
+    ] {
+        assert!(!printed.contains(name), "{name} is shown");
+    }
+    host.personas.close().await;
+}
+
 /// Shopper as installed, but on the second model and with its memory on.
 const SHOPPER_OTHER: &str = "---\ndescription: Compares shopping choices\nmodel: mock/other-model\nmemory: true\nmcp:\n  - server: searxng\n    tool: searxng_web_search\ntools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n  bash: true\n  task_create: true\n---\nHelp compare shopping choices using available information. SHOPPER-CONTRACT\n";
 

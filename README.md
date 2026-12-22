@@ -36,7 +36,7 @@ code --install-extension withnav-linux-x64-<version>.vsix
   Git for Windows. See the [Windows install notes](https://withnav.dev/docs/install.html#native-windows-x64).
 - For the CLI on Windows, extract `nav-<version>-x86_64-pc-windows-msvc.zip` and add its directory to `PATH`.
 
-VS Code 1.91 or later is required. The extension is not on the Marketplace yet. See the
+VS Code 1.106 or later is required. The extension is not on the Marketplace yet. See the
 [install guide](https://withnav.dev/docs/install.html) for details.
 
 ## Quick start
@@ -45,7 +45,7 @@ VS Code 1.91 or later is required. The extension is not on the Marketplace yet. 
 2. Give the `build` agent that model in `~/.config/withnav/config.json`.
 3. Store your API key with `nav auth set <provider>`, or export the variable named in `api_key_env`.
 4. Run `nav doctor --offline` to check the setup.
-5. Open a project in VS Code and open the Nav chat, or run `nav` (the terminal client) or `nav web`.
+5. Open a project in VS Code and open the Nav chat in the secondary side bar, or run `nav` (the terminal client) or `nav web`.
 
 The [quick start](https://withnav.dev/docs/quick-start.html) has the two files, ready to copy.
 
@@ -56,12 +56,20 @@ The full guide is at **<https://withnav.dev/docs/>**:
 - [Install](https://withnav.dev/docs/install.html) and [quick start](https://withnav.dev/docs/quick-start.html)
 - [Using Nav](https://withnav.dev/docs/using-nav.html) and the [command line](https://withnav.dev/docs/cli.html)
 - [Configuration](https://withnav.dev/docs/configuration.html): models, layers and agents
-- [MCP servers](https://withnav.dev/docs/mcp-servers.html): external stdio tools from `config.json`
+- [MCP servers](https://withnav.dev/docs/mcp-servers.html): external tools over stdio or HTTP, from `config.json`
 - [Permissions](https://withnav.dev/docs/permissions.html): how Nav asks before it acts
 - [Troubleshooting](https://withnav.dev/docs/troubleshooting.html), including `nav doctor`
 
 To work on the code, read [`ARCHITECTURE.md`](ARCHITECTURE.md) for how it is laid out and
-[`CONTEXT.md`](CONTEXT.md) for the vocabulary.
+[`CONTEXT.md`](CONTEXT.md) for the vocabulary. [`docs/README.md`](docs/README.md) lists every document
+and says whether it is current, a specification or historical.
+
+## Personal assistant
+
+The WithNav assistant is a separate program from `nav`: it runs on your Linux machine, keeps a task list and runs
+the workflows you approved, and you talk to it from a browser. It is still young. Its guide is in
+[English](https://withnav.dev/docs/assistant/en/introduction.html) and in
+[French](https://withnav.dev/docs/assistant/fr/introduction.html); the assistant's page is in French.
 
 ## Status
 

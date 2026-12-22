@@ -56,6 +56,7 @@ requests land in `develop`.
 
 - Assistant: Nginx with its default configuration held a conversation back until its end; the
   stream now tells it to pass each event on.
+- Assistant: the log of a service or in a file no longer holds colour codes.
 
 ### Removed
 

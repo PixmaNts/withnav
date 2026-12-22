@@ -26,16 +26,19 @@ can also hand work to the crew (`vigie`, `lux`, `mousse` and so on) as **subagen
 
 ## Slash commands
 
-Type `/` in any chat. A palette lists the commands. These work in every client:
+Type `/` in any chat. A palette lists the commands, including one `/<server>:<prompt>` command for
+each [MCP prompt](mcp-servers.md#prompts). These work in every client:
 
 | Command | What it does |
 |---|---|
-| `/help` | List the commands. |
+| `/help` | List the commands. In the terminal client, show the keyboard shortcuts instead. |
 | `/model [<gateway/id>]` | Show the current model, or switch to another one. |
 | `/variant [<name\|off\|inherit>]` | Show or set the model variant. |
 | `/agent [<id>]` | Show or change the primary agent. |
 | `/new [agent]` | Start a fresh conversation. The old one is kept. |
 | `/stop` | Stop the session. |
+| `/skills` | Choose a [skill](rules-and-skills.md) for your next message. |
+| `/skill <name> [request]` | Send a request with that skill. |
 | `/context` | Show how the context window is used. |
 | `/compact [focus]` | Summarise the older part of a long conversation. |
 | `/bypass [on\|off]` | Skip ordinary permission prompts. See [Permissions](permissions.md). |
@@ -155,8 +158,8 @@ hourly limit was reached), `duplicate` (already noted for this goal revision) or
 
 ## The terminal client: `nav tui`
 
-`nav tui`, or `nav` alone, starts a private server and opens a chat. To use a server that is
-already running, pass `--url`; see the [command line](cli.md#nav-tui).
+`nav tui`, or `nav` alone, opens a chat. It connects to the WithNav server and starts it if none
+is running. To use another server, pass `--url`; see the [command line](cli.md#nav-tui).
 
 - **Tabs.** Up to nine conversations, `alt+1` to `alt+9`. `ctrl+n` opens a new one, `alt+w`
   closes the tab and keeps the conversation, `alt+b` hides the tab bar.
@@ -170,9 +173,12 @@ already running, pass `--url`; see the [command line](cli.md#nav-tui).
 - **Copy mode.** Clicking the transcript gives it the focus to select and copy; `ctrl+shift+c`
   copies the selection or the selected block. Typing a letter or a digit goes back to the editor.
 - **Command palette.** `ctrl+p` or `/`. It also holds `/config` (edit settings), `/sessions`,
-  `/skills`, `/theme` and `/quit`.
-- **Models.** `f2` opens the model picker, with variants. `ctrl+f` marks a favourite.
-- **Sessions.** `ctrl+o` lists past conversations to resume.
+  `/skills`, `/theme`, `/secrets` (list [secrets](secrets.md); `/secrets revoke NAME` removes one),
+  and `/quit`.
+- **Models.** `f2` opens the model picker, with variants. `ctrl+f` marks a favourite, and `ctrl+n`
+  opens the highlighted model in a new tab.
+- **Sessions.** `ctrl+o` lists past conversations to resume. In that list, `ctrl+d` deletes one,
+  after you confirm.
 - **Subagents.** `alt+s` opens a subagent's read-only transcript. `alt+c` continues one that ran
   out of steps.
 - **Bypass.** `alt+p` turns [bypass](permissions.md#bypass) on or off.
@@ -192,14 +198,23 @@ and the question stays yours.
 
 ## The browser client: `nav web`
 
-`nav web` starts WithNav on a private address on your computer, prints a link and opens it. The
-link carries a secret that changes on every run and only works on this machine. Press `ctrl+c` to
-stop.
+`nav web` connects to the WithNav server (starting it if needed), prints a link, opens it and exits.
+The link works once, within 60 seconds, and only on this machine. Run `nav web` again for another
+tab. The server keeps running; stop it with `nav serve stop`.
 
 The page lets you chat in any workspace you pass with `--workspace` (repeat the flag for several;
 the current directory is the default) and in folders you used before. Each shows its git branch
-and whether it has changes. The gear in the top bar opens Settings, and the command palette opens
-the InstinctFlow Studio.
+and whether it has changes. The gear in the top bar opens Settings, and the command palette
+(`ctrl+k`, or `cmd+k` on macOS) opens the InstinctFlow Studio.
+
+- **Delegate.** By default Nav guides you. Turn on **Delegate** under the message box to ask it to do
+  the work of your next message itself.
+- **Images.** Attach, paste or drop images into the message, at most eight per message. Images in the
+  conversation, yours or a tool's, show as thumbnails; click one to see it full size.
+- **Right panel.** It has tabs for the intent record, the [session](#the-session-view), the agents
+  and **Extensions** (MCP servers and skills).
+- **Delete.** Delete a conversation from its row in the sidebar, or with **Delete session…** in the
+  command palette. Its subagent conversations are deleted with it.
 
 When a session is blocked on a permission question, the top bar counts the waiting sessions and the
 sidebar marks the session with a dot. From the count you can allow browser notifications (one per

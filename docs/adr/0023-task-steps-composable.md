@@ -66,3 +66,8 @@ too broadly.
   remain indistinguishable for the close rule until a schema change records the workflow id.
 - An outside-text task created from an event keeps its provenance; a task built from literals is
   no longer marked as quoting an event.
+
+## Notes
+
+2026-12-22. « Assignment does not start a persona » was true when written. A task may now start by itself, when the
+persona's switch is on and the workflow asked for it ([0029](0029-automatic-tasks.md)).

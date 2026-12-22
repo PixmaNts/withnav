@@ -116,7 +116,7 @@ const dateFr = (iso: string) => {
 }
 
 /**
- * The memory section, after the design reference: the switch, what it means, adding a fact, an inline search and the
+ * The memory section: the switch, what it means, adding a fact, an inline search and the
  * list with removal staged and Restore. With the memory off the facts stay listed and editable; nothing reads them.
  */
 export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { persona: string; enabled: boolean; onToggle: (on: boolean) => void; onUnauthorized: () => void }) {

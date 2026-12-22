@@ -1,5 +1,5 @@
 // Dev-only stand-in for `GET/PUT /v1/settings` and `POST /v1/gateways/{name}/test`
-// (`.scratch/settings/contract.md`), used only while the server answers 404.
+// (bodies: `crates/withnav-client-api/src/settings.rs`), used only while the server answers 404.
 //
 // It starts from the real `config.json` and `models.json` of `WITHNAV_CONFIG_DIR`
 // (default `~/.config/withnav`), keeps every change in memory and never writes a

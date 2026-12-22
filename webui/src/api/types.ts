@@ -241,7 +241,7 @@ export type ContentBlock =
   | { type: "skill"; name: string }
   | { type: "image"; attachment_id: string };
 
-// Settings (`.scratch/settings/contract.md`): config.json fields and the gateways of models.json.
+// Settings (bodies: `crates/withnav-client-api/src/settings.rs`): config.json fields and the gateways of models.json.
 export type SettingApplies = "new_sessions" | "restart" | "live";
 
 export interface SettingField {

@@ -1,0 +1,73 @@
+# Set up personas and their permissions
+
+Open **« Personas »** (personas) and choose the one to set up. After a change, click **« Enregistrer »** (save). Changes apply to **new conversations**. The page marks those that wait for a restart.
+
+## Change the role or the model
+
+- **« Rôle »** (role) tells the persona who it is and what it must do. Write it in the second person. The original ones are in English: you can rewrite them.
+- **« Modèle de ce persona »** (this persona’s model) replaces the default model.
+
+## Give a permission
+
+In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona use a tool. It may still ask for your agreement each time.
+
+| You want to | Group | Tool |
+|---|---|---|
+| Read a web page | **« Web »** (web) | `fetch` |
+| Run commands | **« Shell »** (shell) | `bash` |
+| Set reminders for you | **« Rappels »** (reminders) | `timer_create` |
+| Prepare missions for you | **« Missions »** (missions) | `mission_draft`, Coordinator only |
+| Prepare a persona for you | **« Introspection »** (introspection) | `persona_draft`, Coordinator only |
+| Give work to another persona | **« Délégation »** (delegation) | `persona_delegate`, Coordinator only |
+
+**Be careful with `bash`.** It runs commands with your user account. The persona’s folder does not confine it.
+
+**« Accès »** (access) set to **« Lecture seule »** (read only) removes the persona’s writing tools and `bash`, but changes nothing for the tools of MCP servers.
+
+## Make it remember information
+
+1. In **« Mémoire »** (memory), turn on **« Mémoire activée »** (memory enabled).
+2. Write a piece of information, for example `The canteen is debited on the 5th of the month.`
+3. Click **« Ajouter »** (add), then **« Enregistrer »**.
+
+The persona remembers nothing by itself. For it to note what you ask in a conversation, also tick `memory_remember` in its permissions.
+
+## Create, pause, delete
+
+- **« Créer un persona »** (create a persona): you need at least an identifier and a role. It appears at the assistant’s next start.
+- **« Mettre en pause »** (pause): the persona starts nothing more and refuses your messages.
+- **« Supprimer ce persona »** (delete this persona): erases its conversations, memory and folder for good. The page shows the list before you confirm. The Coordinator cannot be deleted.
+
+## Remove a permission you gave
+
+1. Open **« Administration »** (administration), then **« Droits »** (permissions).
+2. Find the line and click **« Retirer »** (remove).
+3. Read what will stop working, then click **« Confirmer le retrait »** (confirm removal).
+
+This screen lists what you granted beyond the ticked boxes: the rules saved with an `Always` button, and the permissions of workflows.
+
+## Save a secret
+
+Never paste a password into a conversation.
+
+1. Open **« Administration »**, then **« Secrets »** (secrets).
+2. Fill in **« Nom du secret »** (secret name) and **« Valeur »** (value).
+3. Click **« Enregistrer le secret »** (save the secret).
+
+The value is never shown again. You then use it by its name, in the form `{secret:name}`, for example in an MCP server. Model keys are set separately, in **« Fournisseurs »** (providers).
+
+## Add tools with an MCP server
+
+An **MCP server** is a program that brings tools, such as a web search or a mailbox. It runs with your account: add only those you trust.
+
+1. Open **« Administration »**, then **« Serveurs MCP »** (MCP servers).
+2. Click **« Ajouter un serveur HTTP »** (add an HTTP server) or **« Ajouter une commande locale »** (add a local command).
+3. Fill in the form, then click **« Enregistrer »**.
+4. In **« Personas »**, tick its tools for a persona and save.
+5. Restart the assistant:
+
+   ```sh
+   systemctl --user restart withnav-assistant
+   ```
+
+Next: [back up, restore, update](backup-update.md).

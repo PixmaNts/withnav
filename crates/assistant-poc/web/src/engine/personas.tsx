@@ -102,7 +102,7 @@ type Listed = { id: string; name?: string; paused?: boolean }
 type Roster = { status: "loading" } | { status: "ready"; list: Listed[] } | { status: "error"; error: string }
 
 /**
- * Personas: each persona's definition file, edited as the design reference draws it. The list on the left; on the right
+ * Personas: each persona's definition file. The list on the left; on the right
  * the identity and role (Markdown, with a preview), the model, the rights by group, the MCP grants and the working
  * folder. Edits wait for Save, which names the revision they were made on. Creating a persona, pausing it, deleting it
  * and restoring a built-in one act at once, each apart from Save (persona-create.tsx, persona-lifecycle.tsx).

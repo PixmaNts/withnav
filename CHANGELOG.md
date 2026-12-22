@@ -20,6 +20,21 @@ requests land in `develop`.
   **Reload** brings the app back, and `ui/open-link` still opens your browser.
 - `POST /v1/mcp/{server}/call` requires `session_id` and accepts `approval` (`once`, `while_open`,
   `refused`); it answers 409 `mcp_approval_required` when you must be asked.
+- Assistant, workflows: a command run by an approved `agent` step holding `bash` is no longer given
+  the assistant's environment, where its access token, provider keys and Telegram token can be. It gets
+  what a command of a conversation gets: the path, home, temporary folder, locale and `XDG_*`. **A step whose
+  command read another variable of the service no longer finds it.** `bash` is still not a sandbox: a
+  command can read every file your account can read.
+- The search program behind `grep` (`rg`) is no longer given the environment of nav or of the assistant.
+- Assistant, workflows: a run started by an HTTP source goes on as soon as you answer its question
+  or the workflow it called ends, and after a restart. Until now it waited for the source to bring
+  something again, and for ever once the source was stopped or failing. A run started by a schedule,
+  a webhook or a finished task also resumes at once, from the page and from Telegram, instead of up
+  to a minute later. **Runs of an HTTP source left waiting that way go on at the first start after
+  the upgrade**; cancel beforehand those you no longer want.
+- Assistant, workflows: the daily limit (`limits.runs_per_day`) now applies to a workflow started by
+  an HTTP source. At its limit it misses the event, which is not replayed after midnight, and
+  Telegram, when notifications are on, says so once a day as for the other triggers. The source's other workflows still run.
 
 ## [0.11.0] - 2026-12-22
 
@@ -623,13 +638,13 @@ Detailed entries, as they landed in `develop`:
   `mcp__<server>__read_resource` (one resource by URI; several pieces come back as a numbered
   list). Results are untrusted text, redacted of the server's configured secrets and limited to
   64 KiB; both tools are decided by the ordinary permission rules, like any MCP tool. See
-  [MCP servers](book/src/mcp-servers.md#resources).
+  [MCP servers](https://withnav.dev/docs/mcp-servers.html#resources).
 
 - MCP prompts: each prompt of a server is a `/<server>:<prompt>` command in the terminal client,
   the WebUI and VS Code, listed with its arguments. Running it checks the arguments, asks the
   server for the prompt and sends its messages as your message, inside a block marked as the
   server's untrusted text, redacted and limited to 64 KiB. See
-  [MCP servers](book/src/mcp-servers.md#prompts).
+  [MCP servers](https://withnav.dev/docs/mcp-servers.html#prompts).
 
 - Subagents: a child that uses its step budget (50 by default) no longer waits only for you. It
   pauses, and its parent is woken with a notice giving the steps used, the top-ups used and left,

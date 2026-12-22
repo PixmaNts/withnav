@@ -8,7 +8,7 @@ import { TaskWaitDialog } from "./task-wait"
 import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, startedByWords, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
- * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
+ * Travail as a board: four columns read from the engine's seven
  * states, a tag for who moves next, filters by person, drag and drop, and a « Déplacer… » menu for keyboard and touch.
  * All moves use a revision-checked task edit. Putting a task on hold requires a reason; running work and automatic waits
  * without structured pairs stay locked, while a workflow's structured wait may be closed or sent back to to-do.

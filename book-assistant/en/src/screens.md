@@ -1,0 +1,30 @@
+# Find your way around the page
+
+The page has six screens, in the navigation bar.
+
+| Screen | You go there to |
+|---|---|
+| **« Aujourd’hui »** (today) | See what is waiting for you: cards to decide, your tasks, your reminders. |
+| **« Travail »** (work) | Follow all tasks, set a reminder or a mission. |
+| **« Workflows »** (workflows) | Read a workflow, see its runs, pause it. |
+| **« Conversation »** (conversation) | Talk to a persona. |
+| **« Personas »** (personas) | Set the role, model and permissions of each persona. |
+| **« Administration »** (administration) | Manage keys, devices, backups, Telegram. |
+
+**Start with « Aujourd’hui ».** The number next to its name counts what is waiting for an action from you. **« À débloquer »** (to unblock) shows what is stuck. **« L’équipe s’en occupe »** (the team is on it) shows what has been given to personas.
+
+The page reloads its data every 30 seconds. The **« Actualiser »** (refresh) button does it right away.
+
+## Keep the conversation in view
+
+On a wide screen, click **« Chat à côté »** (chat on the side). The conversation stays open next to the other screens. **« Plein écran »** (full screen) makes it larger.
+
+## Change the appearance
+
+The theme button, shaped like a palette, sets the colours, light or dark mode, and the place of the navigation bar. These choices stay in this browser.
+
+## On a phone
+
+The six screens are tabs at the bottom. There, **« Conversation »** is called **« Chat »** (chat) and **« Administration »** is called **« Admin »** (admin).
+
+Next: [talk to a persona](conversations.md).

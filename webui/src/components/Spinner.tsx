@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 const FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 
-/** The braille spinner of the design (`⠹ running`). */
+/** The braille spinner (`⠹ running`). */
 export function Spinner({ label = "running" }: { label?: string }) {
   const [i, setI] = useState(0);
   useEffect(() => {

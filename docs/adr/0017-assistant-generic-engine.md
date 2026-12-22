@@ -2,7 +2,9 @@
 
 Date: 2026-12-02
 
-Status: Proposed. Specification: [assistant-engine.md](../architecture/assistant-engine.md).
+Status: Accepted; in service since release 0.10.0 (2026-12-21). Later decisions changed some points: see
+[What changed since](#what-changed-since). Specification:
+[assistant-engine.md](../architecture/assistant-engine.md).
 
 This record holds product decisions only. Technology choices (database, code sandbox, extension
 isolation, API formats, crate layout) are made in the technical specification and recorded in
@@ -10,8 +12,7 @@ their own ADRs.
 
 ## Context
 
-The first assistant milestone implements one hard-coded invoice runtime
-(`crates/assistant/src/workflow/mod.rs`): it accepts exactly one step sequence and refuses any
+The first assistant milestone implements one hard-coded invoice runtime (removed since): it accepts exactly one step sequence and refuses any
 other definition. The owner wants the assistant to cover every life-admin domain (bills,
 calendar, reminders, news and price watches, digests, homelab monitoring, journaling...) and to let
 agents extend it, so on 2026-12-02 he chose to generalize the engine before the first real
@@ -91,7 +92,7 @@ that shaped it:
   code is needed only for a new node type or a new guard rule.
 - Every workflow declares an output schema; current facts and journals are output history, so the
   storage has no separate fact or journal types.
-- The vocabulary of [ASSISTANT.md](../design/ASSISTANT.md) changes: work item → kanban task,
+- The vocabulary of the first screen design changes: work item → kanban task,
   decision → authorization request, reminder → scheduled event (see the engine specification).
 - N1 and N2 depend on sandbox and isolation mechanisms chosen and verified in the technical
   specification; N2 stays disabled until its isolation is verified on the target host.
@@ -110,3 +111,22 @@ that shaped it:
   graph.
 - **Code only in tools (no N1 in workflows)**: rejected by the owner; inputs and outputs always
   need shaping no fixed node set anticipates.
+
+## What changed since
+
+Note of 2026-12-22. The decision above is kept as it was written.
+
+| Point | Now |
+| --- | --- |
+| 1, injection filter on mail | removed on 2026-12-22 with the built-in mail reader: mail is an ordinary use of workflows and MCP servers |
+| 2, fixed-prompt LLM call | not built; an `agent` step without tools covers it |
+| 4, N2 | postponed by the owner on 2026-12-21; nothing is built |
+| 5, starting personas | Budget, Ops and Shopper ship beside the Coordinator |
+| 5, key-value store of a persona | not built; its memory is a list of remembered facts |
+| 5, daily budget | postponed by the owner on 2026-12-21; the model gateway handles it |
+| 5 and 6, incidents that wake the Coordinator, with tools to act | planned; incidents are recorded and told to the owner |
+| 6, a repeatedly failing workflow becomes invalid | in service, after three failures in a row |
+| 7, approval of a change on Telegram | planned; only the questions of `ask` steps are answered there |
+| 7, a card for a persona, a right or a secret | the owner changes these himself, on the page |
+| 9, one-time link for secrets | not built; the owner types them in Administration ([0031](0031-named-secrets.md), [0033](0033-encrypted-secrets-vault.md)) |
+| 10, waiting for the runs to end | replaced by versions ([0024](0024-workflow-modification.md)) |

@@ -41,3 +41,7 @@ be revoked, and N2 is not declared done because MCP exists.
   anywhere: each would need its own decision, and most belong to real N2.
 - Tests reach a loopback fake only through a transport compiled for tests; the release binary refuses
   loopback addresses.
+
+## Notes
+
+2026-12-22. N2 is postponed by the owner (2026-12-21), so its host verification has no date.

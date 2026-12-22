@@ -2,8 +2,7 @@
 
 Date: 2026-12-19
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.4;
-[04-kanban-and-dispatcher.md](../architecture/assistant-tech/04-kanban-and-dispatcher.md) §2;
+Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.4, §6.1;
 [03-definitions.md](../architecture/assistant-tech/03-definitions.md) §2. Related:
 [0023](0023-task-steps-composable.md), [0025](0025-ask-card.md). Implemented on
 `feat/waiting-tasks`.
@@ -65,3 +64,8 @@ with test callers only.
 - Not offered yet: choosing one of several candidates from the owner's answer card (the answer
   routes the run and closes nothing by itself), an N0 condition over tasks, a route on
   `task.update`, and `find_tasks` inside a loop body.
+
+## Notes
+
+2026-12-22. A loop body now accepts seven kinds of steps: `task`, `if`, `transform`, `decide`, `ask`, `seen` and
+`tool`. `find_tasks` is still refused there.

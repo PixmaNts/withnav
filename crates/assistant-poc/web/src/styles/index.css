@@ -126,7 +126,7 @@
 @utility text-lead { font-size: var(--fs-lead); line-height: 1.35; }
 @utility text-title { font-size: var(--fs-title); line-height: 1.15; }
 
-/* 44 px for every touch target on touch screens (ASSISTANT.md mobile baseline; review "Cibles tactiles"). */
+/* 44 px for every touch target on touch screens (the smallest comfortable size for a finger). */
 @media (pointer: coarse) { .cn-button, [role="switch"], [role="checkbox"], [role="radio"], [role="tab"] { min-height: 44px; } }
 [data-touch] :is(.cn-button, [role="tab"]) { min-height: 44px; }
 [data-touch] :is([role="switch"], [role="checkbox"], [role="radio"]) { min-width: 24px; min-height: 24px; }

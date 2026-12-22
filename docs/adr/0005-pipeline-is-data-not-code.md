@@ -1,5 +1,9 @@
 # The decision pipeline is data, not code
 
+Status: Superseded by [ADR 0013](0013-instinct-flow-engine-crate.md) (status recorded on 2026-12-22).
+Decisions are still data in files, but as flows run by their own engine, and saving a file no longer
+reloads it: a reload is explicit. A `pipeline.toml` is only read to convert it to flows once.
+
 Decision models supporting System One are new and there is almost no prior art on which questions to ask or which
 thresholds to use, so the pipeline will be changed by trial and error far more often than the rest
 of the system. It therefore lives in files, not in Rust: a TOML pipeline (questions, then ordered

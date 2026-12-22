@@ -77,7 +77,7 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("waiting_task.sql"),
     },
     // The change log's final shape is settled with the web stream
-    // (docs/architecture/assistant-tech/10-surfaces.md, section 3.5); this is the shape the
+    // (docs/architecture/assistant-tech/07-inputs-and-apis.md, section 5); this is the shape the
     // settings writer uses today.
     Migration {
         version: 9,

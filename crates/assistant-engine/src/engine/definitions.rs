@@ -5,7 +5,7 @@
 
 use assistant_api::web::{
     CallableWorkflowItem, CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem,
-    WorkflowCallable, WorkflowVersionItem,
+    WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
 };
 use assistant_core::definitions;
 use serde_json::Value;
@@ -120,7 +120,7 @@ impl Engine {
                 base,
             )
             .await?;
-        proposal(proposed)
+        self.naming_withdrawn(proposal(proposed)?)
     }
 
     /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
@@ -226,7 +226,7 @@ impl Engine {
                 "/version",
                 "this version is the active one, or has exactly its content",
             ),
-            RolledBack::Proposed(proposed) => proposal(proposed),
+            RolledBack::Proposed(proposed) => self.naming_withdrawn(proposal(proposed)?),
         }
     }
 
@@ -280,14 +280,59 @@ impl Engine {
             .persona_callables(persona.to_owned(), self.now_ms())?)
     }
 
+    fn naming_withdrawn(&self, mut proposal: Proposal) -> Result<Proposal, EngineError> {
+        if let Proposal::Proposed { card, .. } = &mut proposal {
+            self.name_withdrawn(card)?;
+        }
+        Ok(proposal)
+    }
+
+    /// Fill a pending workflow change card's withdrawn rights as they stand now, so a
+    /// withdrawal made after the proposal is shown too.
+    pub(super) fn name_withdrawn(&self, card: &mut CardItem) -> Result<(), EngineError> {
+        if card.state != "pending" {
+            return Ok(());
+        }
+        let Some(change) = card
+            .change
+            .as_mut()
+            .filter(|change| change.target_kind == "workflow")
+        else {
+            return Ok(());
+        };
+        let definition = serde_json::from_str(&change.definition)
+            .map_err(|_| EngineError::Store("a card's definition is not JSON".into()))?;
+        change.withdrawn_rights = self
+            .store
+            .withdrawn_workflow_rights(change.target_id.clone(), definition)?;
+        Ok(())
+    }
+
     /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
-    /// the owner was shown, from `surface`. The caller authenticated the owner.
+    /// the owner was shown, from `surface`. The caller authenticated the owner. A change card
+    /// that asks for withdrawn rights is not approved this way: see
+    /// [`Engine::answer_card_restoring`].
     pub async fn answer_card(
         &self,
         card_id: &str,
         binding: &str,
         option: &str,
         surface: Surface,
+    ) -> Result<CardAnswered, EngineError> {
+        self.answer_card_restoring(card_id, binding, option, surface, Vec::new())
+            .await
+    }
+
+    /// [`Engine::answer_card`] by an owner who was shown `restores`, the card's withdrawn
+    /// rights: an approval gives exactly those back, and is refused as changed when they are no
+    /// longer the withdrawn ones.
+    pub async fn answer_card_restoring(
+        &self,
+        card_id: &str,
+        binding: &str,
+        option: &str,
+        surface: Surface,
+        restores: Vec<WithdrawnRight>,
     ) -> Result<CardAnswered, EngineError> {
         let answer = if option == REFUSE {
             Answer::Refuse
@@ -302,7 +347,7 @@ impl Engine {
         };
         let AnswerResult { answered, card } = self
             .store
-            .answer_activating(answering, self.clock.clone(), self.host())
+            .answer_restoring(answering, restores, self.clock.clone(), self.host())
             .await?;
         // Committed: a workflow activated now may wait for a clock instant the worker does not
         // know yet.
@@ -318,9 +363,14 @@ impl Engine {
         }
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
-            card.clone()
+            let mut item = card
+                .clone()
                 .map(|record| Box::new(render(record)))
-                .ok_or_else(|| EngineError::Store("an answered card could not be read back".into()))
+                .ok_or_else(|| {
+                    EngineError::Store("an answered card could not be read back".into())
+                })?;
+            self.name_withdrawn(&mut item)?;
+            Ok::<_, EngineError>(item)
         };
         Ok(match answered {
             Answered::Card(outcome) => match outcome {
@@ -423,6 +473,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         sentence,
         schedule,
         definition: serde_json::to_string_pretty(&value).ok()?,
+        withdrawn_rights: Vec::new(),
         base_definition,
         test_report: None,
     })

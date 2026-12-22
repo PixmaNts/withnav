@@ -7924,6 +7924,56 @@ impl Host {
     }
 }
 
+impl Host {
+    /// Proposes `definition` and returns its pending card as the owner's browser reads it.
+    async fn proposed_card(&self, definition: &Value) -> Value {
+        let proposed = self
+            .engine
+            .propose_workflow(serde_json::to_vec(definition).unwrap())
+            .await
+            .unwrap();
+        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+            panic!("the workflow is refused: {proposed:?}");
+        };
+        self.card(&card.id).await
+    }
+
+    async fn card(&self, id: &str) -> Value {
+        let response = self.read(&format!("/api/v1/cards/{id}")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    /// Approves `card`, naming `restores` as the withdrawn rights the owner was shown.
+    async fn approve_card(&self, card: &Value, restores: &Value) -> Response {
+        let id = card["id"].as_str().unwrap();
+        let mut body = json!({"option": "approve", "binding": card["binding"]});
+        if !restores.is_null() {
+            body["restores"] = restores.clone();
+        }
+        self.owner("POST", &format!("/api/v1/cards/{id}/answer"), body)
+            .await
+    }
+
+    /// The revocation of each version's grant on `target`, by version.
+    fn revocations(&self, target: &str) -> Vec<(i64, bool)> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.dirs.data_dir.join("engine.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.prepare(
+            "SELECT definition_version, revoked_at IS NOT NULL FROM grant_right
+             WHERE target_id=?1 OR holder_id=?1 ORDER BY definition_version",
+        )
+        .unwrap()
+        .query_map([target], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+}
+
 /// The one right of `list` whose `key` is `value`.
 fn right_where<'a>(list: &'a Value, key: &str, value: &str) -> Vec<&'a Value> {
     list.as_array()
@@ -8079,10 +8129,46 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
     assert_eq!(detail.item.failure_cause.as_deref(), Some("revoked"));
     assert_eq!(support::calls(&mcp).await.len(), 1, "no request after it");
 
+    // A new version that needs the right says so, and cannot be approved without naming it.
     let mut second = search_workflow();
     second["limits"]["allowance_s"] = json!(90);
-    host.approve_workflow(&second).await;
+    let card = host.proposed_card(&second).await;
+    let withdrawn = card["change"]["withdrawn_rights"].clone();
+    assert_eq!(withdrawn.as_array().map(Vec::len), Some(1), "{card}");
+    assert_eq!(withdrawn[0]["kind"], "tool");
+    assert_eq!(withdrawn[0]["target"], target.as_str());
+    assert_eq!(withdrawn[0]["withdrawn_at"], journal[0]["at"]);
+    for unseen in [
+        Value::Null,
+        json!([{"kind": "tool", "target": target, "withdrawn_at": 1}]),
+    ] {
+        let refused = host.approve_card(&card, &unseen).await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT, "{unseen}");
+        let body = json_body(refused).await;
+        assert_eq!(body["code"], "card_changed", "{body}");
+        assert_eq!(body["card"]["change"]["withdrawn_rights"], withdrawn);
+    }
     assert_eq!(run("N-3").await.state.as_deref(), Some("failed"));
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+
+    let approved = host.approve_card(&card, &withdrawn).await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(run("N-4").await.state.as_deref(), Some("succeeded"));
+    assert_eq!(support::calls(&mcp).await.len(), 2);
+    let journal = host.withdrawals();
+    assert_eq!(journal.len(), 2, "{journal:?}");
+    assert_eq!(journal[1]["action"], "restored");
+    assert_eq!(journal[1]["version"], 2);
+    assert_eq!(journal[1]["target"], target.as_str());
+    // A run still pinned to the first version keeps the right withdrawn.
+    assert_eq!(host.revocations(&target), [(1, true), (2, false)]);
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "recherche")[0].clone();
+    assert!(right.get("withdrawn_at").is_none(), "{right}");
+
+    // Withdrawn again, a rollback asks for it again, by name.
+    let again = host.withdraw_right("recherche", "tool", &target).await;
+    assert_eq!(again.status(), StatusCode::NO_CONTENT);
     let Proposal::Proposed { card, .. } = host
         .engine
         .propose_workflow_rollback("recherche", 1)
@@ -8091,20 +8177,13 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
     else {
         panic!("the rollback is refused");
     };
-    let answered = host
-        .owner(
-            "POST",
-            &format!("/api/v1/cards/{}/answer", card.id),
-            json!({"option": "approve", "binding": card.binding}),
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
-    assert_eq!(run("N-4").await.state.as_deref(), Some("failed"));
-    assert_eq!(support::calls(&mcp).await.len(), 1);
-
-    let listed = host.rights().await;
-    let right = right_where(&listed["workflows"], "workflow", "recherche")[0].clone();
-    assert!(right["withdrawn_at"].is_i64(), "{right}");
+    let card = host.card(&card.id).await;
+    assert_eq!(
+        card["change"]["withdrawn_rights"][0]["target"],
+        target.as_str(),
+        "{card}"
+    );
+    assert_eq!(run("N-5").await.state.as_deref(), Some("failed"));
     host.personas.close().await;
 }
 
@@ -8140,12 +8219,87 @@ async fn a_withdrawn_execute_right_refuses_the_next_call_and_survives_a_restart(
     let host = host
         .restart(&[Persona::Budget, Persona::Ops, Persona::Shopper])
         .await;
-    let mut next = callable_workflow("classeur", &["budget"], &["budget"]);
-    next["limits"]["allowance_s"] = json!(90);
-    host.approve_workflow(&next).await;
     assert!(host.engine.callable_workflows("budget").unwrap().is_empty());
     let listed = host.rights().await;
     let right = right_where(&listed["workflows"], "workflow", "classeur")[0].clone();
     assert!(right["withdrawn_at"].is_i64(), "{right}");
+    host.personas.close().await;
+}
+
+// Given a card for a new version of a callable workflow, read before any withdrawal
+// When the owner withdraws Budget's execute right and then approves the card as they read it
+// Then the approval is refused as stale and grants nothing; the card read again names the right
+//   and its date, and approving what it names gives it back; a later version keeps it without
+//   naming it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_withdrawn_after_a_card_was_read_is_only_restored_by_a_fresh_approval() {
+    let (host, worker) = workflow_host(support::scripted_model().await).await;
+    let mut definition = callable_workflow("classeur", &["budget"], &[]);
+    host.approve_workflow(&definition).await;
+    definition["limits"]["allowance_s"] = json!(90);
+    let read = host.proposed_card(&definition).await;
+    assert!(read["change"].get("withdrawn_rights").is_none(), "{read}");
+    let withdrawn = host.withdraw_right("classeur", "execute", "budget").await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+
+    let stale = host.approve_card(&read, &Value::Null).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(stale).await["code"], "card_changed");
+    assert!(host.engine.callable_workflows("budget").unwrap().is_empty());
+
+    let card = host.card(read["id"].as_str().unwrap()).await;
+    assert_eq!(card["state"], "pending");
+    let restores = card["change"]["withdrawn_rights"].clone();
+    assert_eq!(restores[0]["kind"], "execute", "{card}");
+    assert_eq!(restores[0]["target"], "budget");
+    assert!(restores[0]["withdrawn_at"].is_i64());
+    let approved = host.approve_card(&card, &restores).await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.engine.callable_workflows("budget").unwrap().len(), 1);
+    assert_eq!(host.withdrawals()[1]["action"], "restored");
+
+    definition["limits"]["allowance_s"] = json!(120);
+    let next = host.proposed_card(&definition).await;
+    assert!(next["change"].get("withdrawn_rights").is_none(), "{next}");
+    let approved = host.approve_card(&next, &Value::Null).await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.engine.callable_workflows("budget").unwrap().len(), 1);
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given a workflow whose execute right for Budget the owner withdrew
+// When the Coordinator proposes a new version that still allows Budget
+// Then the tool's answer names the withdrawn right and says approving would give it back
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proposal_answer_names_the_withdrawn_right_it_asks_for_again() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let mut definition = callable_workflow("classeur", &["budget"], &[]);
+    host.approve_workflow(&definition).await;
+    let withdrawn = host.withdraw_right("classeur", "execute", "budget").await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+    definition["limits"]["allowance_s"] = json!(90);
+    let id = host.create_for("coordinator").await;
+    let said = format!(
+        "call workflow_propose {}",
+        json!({"definition": definition.to_string()})
+    );
+    let result = single_result(&host.turn("coordinator", &id, &said).await);
+    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        output["result"]["withdrawn_rights"][0]["target"], "budget",
+        "{output}"
+    );
+    assert!(
+        output["result"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("withdrew"),
+        "{output}"
+    );
     host.personas.close().await;
 }

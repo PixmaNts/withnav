@@ -83,6 +83,8 @@ export type CardChange = {
   proposed_hash: string
   /** Absent when the card does not say it in the expected shape: the page then says the rights are unknown. */
   rights_delta?: { added: string[]; removed: string[] }
+  /** The rights this change asks for that the owner had withdrawn, as they stood when the card was read. */
+  withdrawn_rights?: WithdrawnRight[]
   affected_readers: string[]
   sentence: string
   /** For a source change, its schedule in plain French; absent for a workflow. */
@@ -393,6 +395,17 @@ function testReport(v: unknown): TestReport | undefined {
   return { ran_at: str(v.ran_at) ?? "", passed: v.passed, failed: v.failed, partial: v.partial, cases: v.cases.flatMap((c) => testCase(c) ?? []) }
 }
 
+/** A right the owner withdrew from a workflow and a pending card asks for again. */
+export type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
+
+/** An entry this page cannot read is left out, so the approval naming the rest is refused by the server. */
+function withdrawnRights(v: unknown): WithdrawnRight[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  return v.flatMap((raw) => isObject(raw) && (raw.kind === "tool" || raw.kind === "execute")
+    && typeof raw.target === "string" && typeof raw.withdrawn_at === "number"
+    ? [{ kind: raw.kind, target: raw.target, withdrawn_at: raw.withdrawn_at }] : [])
+}
+
 function change(v: unknown): CardChange | undefined {
   if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
   const delta = v.rights_delta
@@ -401,7 +414,7 @@ function change(v: unknown): CardChange | undefined {
     ? { added: strings(delta.added), removed: strings(delta.removed) } : undefined
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
-    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
+    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
     affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
@@ -453,7 +466,8 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      body: JSON.stringify({ option: choice, binding: card.binding }),
+      // An approval names the withdrawn rights this card showed: it gives back exactly those.
+      body: JSON.stringify({ option: choice, binding: card.binding, restores: choice === "refuse" ? undefined : card.change?.withdrawn_rights }),
     })
   } catch {
     const lost = new EngineError(null, null)

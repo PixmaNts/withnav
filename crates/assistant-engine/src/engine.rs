@@ -482,22 +482,26 @@ impl Engine {
             after,
             limit,
         })?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for record in page.items {
+            let mut card = self.with_test_report(definitions::render(record));
+            self.name_withdrawn(&mut card)?;
+            items.push(card);
+        }
         Ok(Page {
-            items: page
-                .items
-                .into_iter()
-                .map(|record| self.with_test_report(definitions::render(record)))
-                .collect(),
+            items,
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
     }
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self
-            .store
-            .card_detail(id.to_owned())?
-            .map(|record| self.with_test_report(definitions::render(record))))
+        let Some(record) = self.store.card_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let mut card = self.with_test_report(definitions::render(record));
+        self.name_withdrawn(&mut card)?;
+        Ok(Some(card))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.

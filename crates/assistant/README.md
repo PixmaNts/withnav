@@ -969,9 +969,11 @@ use), the MCP tools an approved workflow's steps may call, and the personas allo
 workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
 next call, without a restart. A call already sent is not undone.
 
-A workflow's right withdrawn here stays withdrawn: a new version or a rollback of that workflow
-does not restore it, and nothing on the page grants it again. The screen never adds or widens a
-right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
+A workflow's right withdrawn here comes back only by your own decision: when a new version or a
+rollback of that workflow needs it, its card names the right and the date you withdrew it, and
+approving the card gives it back to that version. Runs still pinned to an older version stay
+refused. A right withdrawn after you read a card makes that approval refused: read it again. The
+screen itself never adds or widens a right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
 
 ## Telegram
 

@@ -1,38 +1,95 @@
 //! The rights approved workflow versions hold beyond their persona's definition (`grant_right`):
 //! the MCP tools their steps call and the personas allowed to execute them. The owner reads them
-//! and takes one back here; nothing here adds or restores a right.
+//! and takes one back here.
 //!
-//! A right is identified by (holder, target, right name), not by version: a withdrawal revokes it
-//! on every version at once, so a draining run of an older version is refused too, and every
-//! version activated later is born revoked ([`KEEP_WITHDRAWN`]), rollbacks included.
+//! A right is identified by (holder, target, right name), not by version, and its current state is
+//! that of the latest version that holds it. A withdrawal revokes it on every version at once, so
+//! a draining run of an older version is refused too. A version activated later is born revoked
+//! ([`withdrawn_at`], read where activation inserts the grants), unless the owner approved a card
+//! that named the withdrawn right: then that version holds it, older ones staying revoked.
 
 #![allow(clippy::disallowed_macros)]
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use assistant_api::web::{WorkflowRightItem, WorkflowRightKind};
+use assistant_api::web::{WithdrawnRight, WorkflowRightItem, WorkflowRightKind};
 
 use super::effects::tool::{CALL, TOOL_TARGET};
 use super::{Store, StoreError};
 
-/// Installed on the writer connection at every open (a temporary trigger, so the database's
-/// schema is unchanged): a definition grant written for a right the owner has withdrawn is
-/// revoked from its first instant, whichever code path writes it.
-const KEEP_WITHDRAWN: &str = "
-CREATE TEMP TRIGGER grant_right_stays_withdrawn AFTER INSERT ON main.grant_right
-WHEN NEW.revoked_at IS NULL AND NEW.provenance='definition'
-BEGIN
-    UPDATE grant_right SET revoked_at=(
-        SELECT MIN(g.revoked_at) FROM grant_right g
-        WHERE g.holder_kind=NEW.holder_kind AND g.holder_id=NEW.holder_id
-          AND g.target_kind=NEW.target_kind AND g.target_id=NEW.target_id
-          AND g.right_name=NEW.right_name AND g.provenance='definition')
-    WHERE id=NEW.id;
-END;";
+/// When the owner withdrew this right, if it is still withdrawn: the revocation of its grant on
+/// the latest version that holds it.
+pub(super) fn withdrawn_at(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    kind: WorkflowRightKind,
+    target: &str,
+) -> rusqlite::Result<Option<i64>> {
+    let (holder_kind, holder_id, target_kind, target_id, right) = match kind {
+        WorkflowRightKind::Tool => ("workflow", workflow, TOOL_TARGET, target, CALL),
+        WorkflowRightKind::Execute => ("persona", target, "workflow", workflow, "execute"),
+    };
+    Ok(tx
+        .query_row(
+            "SELECT revoked_at FROM grant_right
+             WHERE holder_kind=?1 AND holder_id=?2 AND target_kind=?3 AND target_id=?4
+               AND right_name=?5 AND provenance='definition' AND definition_kind='workflow'
+               AND definition_id=?6
+             ORDER BY definition_version DESC LIMIT 1",
+            params![
+                holder_kind,
+                holder_id,
+                target_kind,
+                target_id,
+                right,
+                workflow
+            ],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
 
-pub(super) fn keep_withdrawn(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch(KEEP_WITHDRAWN)
+/// The rights `definition` asks for that the owner has withdrawn from `workflow`.
+pub(super) fn withdrawn_rights(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    definition: &Value,
+) -> rusqlite::Result<Vec<WithdrawnRight>> {
+    let tools = assistant_core::definitions::rights::tools(definition)
+        .into_iter()
+        .map(|(server, name)| (WorkflowRightKind::Tool, format!("{server}/{name}")));
+    let executes = super::definitions::callable::contract(definition)
+        .map(|contract| contract.allow)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|persona| (WorkflowRightKind::Execute, persona));
+    let mut withdrawn = Vec::new();
+    for (kind, target) in tools.chain(executes) {
+        if let Some(withdrawn_at) = withdrawn_at(tx, workflow, kind, &target)? {
+            withdrawn.push(WithdrawnRight {
+                kind,
+                target,
+                withdrawn_at,
+            });
+        }
+    }
+    Ok(withdrawn)
+}
+
+/// Records one owner decision on a right in the engine's journal, in the caller's transaction.
+pub(super) fn journal(tx: &Transaction<'_>, entry: &Value) -> rusqlite::Result<()> {
+    let previous: Option<i64> = tx.query_row(
+        "SELECT MAX(revision) FROM change_log WHERE entity_type='grant'",
+        [],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO change_log(entity_type,revision,projection) VALUES('grant',?1,?2)",
+        params![previous.unwrap_or(0) + 1, entry.to_string()],
+    )?;
+    Ok(())
 }
 
 /// The states a run never leaves; a run in any other still reads its own version's grants.
@@ -52,7 +109,12 @@ struct Held {
 fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
     tx.prepare(&format!(
         "SELECT g.holder_kind, g.holder_id, g.target_kind, g.target_id,
-            MIN(g.revoked_at),
+            (SELECT h.revoked_at FROM grant_right h
+             WHERE h.holder_kind=g.holder_kind AND h.holder_id=g.holder_id
+               AND h.target_kind=g.target_kind AND h.target_id=g.target_id
+               AND h.right_name=g.right_name AND h.provenance='definition'
+               AND h.definition_kind='workflow' AND h.definition_id=?1
+             ORDER BY h.definition_version DESC LIMIT 1) AS withdrawn_at,
             MIN((SELECT c.answered_at FROM definition_change d JOIN card c ON c.change_id=d.id
                  WHERE d.target_kind='workflow' AND d.target_id=g.definition_id
                    AND d.proposed_version=g.definition_version AND c.state='approved'))
@@ -61,7 +123,7 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
            AND ((g.target_kind=?2 AND g.right_name=?3 AND g.holder_kind='workflow')
              OR (g.target_kind='workflow' AND g.right_name='execute' AND g.holder_kind='persona'))
          GROUP BY g.holder_kind, g.holder_id, g.target_kind, g.target_id
-         HAVING MIN(g.revoked_at) IS NOT NULL
+         HAVING withdrawn_at IS NOT NULL
             OR SUM(g.definition_version=(SELECT active_version FROM workflow WHERE id=?1)
                OR g.definition_version IN (SELECT definition_version FROM run
                     WHERE workflow_id=?1 AND state NOT IN ({FINISHED}))) > 0
@@ -160,6 +222,15 @@ impl Store {
         })
     }
 
+    /// The rights `definition` asks for that the owner has withdrawn from `workflow`, now.
+    pub(crate) fn withdrawn_workflow_rights(
+        &self,
+        workflow: String,
+        definition: Value,
+    ) -> Result<Vec<WithdrawnRight>, StoreError> {
+        self.read(move |tx| withdrawn_rights(tx, &workflow, &definition))
+    }
+
     /// Revokes one right of `workflow` on every version and journals the owner's decision in the
     /// same transaction; false when the workflow holds no such right.
     pub(crate) async fn withdraw_workflow_right(
@@ -189,21 +260,12 @@ impl Store {
             if revoked == 0 {
                 return Ok(false);
             }
-            let previous: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(revision) FROM change_log WHERE entity_type='grant'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
-            let entry = serde_json::json!({
-                "action": "withdrawn", "actor": "owner", "at": now_ms,
-                "workflow": workflow, "kind": kind, "target": target,
-            });
-            tx.execute(
-                "INSERT INTO change_log(entity_type,revision,projection) VALUES('grant',?1,?2)",
-                params![previous.unwrap_or(0) + 1, entry.to_string()],
+            journal(
+                tx,
+                &serde_json::json!({
+                    "action": "withdrawn", "actor": "owner", "at": now_ms,
+                    "workflow": workflow, "kind": kind, "target": target,
+                }),
             )?;
             Ok(true)
         })

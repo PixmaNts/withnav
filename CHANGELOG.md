@@ -10,8 +10,9 @@ requests land in `develop`.
 
 - Assistant, Administration › Droits: the saved « Toujours » rules, the tools approved workflows
   may call and the personas allowed to execute them are listed and can be withdrawn, with a
-  confirmation that says what will stop working. A withdrawal applies at the next call; a
-  workflow's withdrawn right is not restored by a new version or a rollback.
+  confirmation that says what will stop working. A withdrawal applies at the next call. A
+  workflow's withdrawn right comes back only when you approve a card that names it: a new version
+  or a rollback that needs it says when you withdrew it.
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm

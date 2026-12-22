@@ -29,6 +29,9 @@ function ruleScope(rule: RuleGrant): string {
   return who
 }
 
+/** How a withdrawn workflow right comes back: only by the owner's approval of a card naming it. */
+const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis approuvez une carte qui nomme ce droit. Rien d’autre ne le rend."
+
 /** What stops working once a workflow's right is withdrawn. */
 function consequence(right: WorkflowRight): ReactNode {
   const active = right.state === "enabled"
@@ -48,7 +51,7 @@ function consequence(right: WorkflowRight): ReactNode {
           Les exécutions déjà lancées continuent.
         </p>
       )}
-      <p className="m-0">Un appel déjà envoyé n’est pas annulé. Le retrait est définitif pour ce workflow : ni une nouvelle version ni un retour à une ancienne ne rendra ce droit.</p>
+      <p className="m-0">Un appel déjà envoyé n’est pas annulé. {GIVE_BACK}</p>
     </>
   )
 }
@@ -212,6 +215,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
           {withdrawn.length > 0 && (
             <details>
               <FoldSummary>Droits retirés ({withdrawn.length})</FoldSummary>
+              <p className="m-0 mt-2">{GIVE_BACK}</p>
               <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
                 {withdrawn.map((item) => (
                   <li key={rightKey(item)} data-right={rightKey(item)} className="[overflow-wrap:anywhere]">

@@ -329,6 +329,10 @@ pub struct CardChange {
     /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
     /// `/`), and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
+    /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
+    /// they stand when the card is read: approving gives them back to this version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn_rights: Vec<WithdrawnRight>,
     /// Other definitions whose behaviour the change alters; empty for a new workflow.
     pub affected_readers: Vec<String>,
     /// The proposed definition in one sentence.
@@ -357,6 +361,10 @@ pub struct CardChange {
 pub struct CardAnswer {
     pub option: String,
     pub binding: String,
+    /// The card's `withdrawn_rights` as the owner was shown them: an approval whose list no
+    /// longer matches is refused as `card_changed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restores: Vec<WithdrawnRight>,
 }
 
 /// `POST /api/v1/cards/{id}/preview` body: the binding of the pending workflow modification card
@@ -1145,6 +1153,17 @@ pub struct WorkflowRightItem {
     pub unfinished_runs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn_at: Option<i64>,
+}
+
+/// A right the owner withdrew from a workflow and a pending proposal asks for again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawnRight {
+    pub kind: WorkflowRightKind,
+    /// `<server>/<tool>` for a tool, the persona's id for execute.
+    pub target: String,
+    /// When the owner withdrew it (Unix milliseconds).
+    pub withdrawn_at: i64,
 }
 
 /// `POST /api/v1/admin/rights/workflows/{id}/withdraw` body.

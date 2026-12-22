@@ -156,7 +156,6 @@ impl Store {
         let lock = lock_writer(&path)?;
         let mut connection = open_writer(&path)?;
         migrations::migrate(&mut connection, &path)?;
-        grants::keep_withdrawn(&connection)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 

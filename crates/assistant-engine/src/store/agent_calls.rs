@@ -10,8 +10,23 @@ use crate::{
     },
     run::{ClaimToken, clock_ms},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
+
+/// The first call of an agent step that may have acted and whose outcome was never recorded.
+pub(super) fn in_doubt(
+    tx: &Transaction<'_>,
+    run: &str,
+    step: &str,
+    iteration: i64,
+) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3
+           AND read_only=0 AND (outcome IS NULL OR outcome='interrupted')",
+        params![run, step, iteration],
+        |r| r.get(0),
+    )
+}
 
 pub(crate) struct Journal {
     pub store: Store,

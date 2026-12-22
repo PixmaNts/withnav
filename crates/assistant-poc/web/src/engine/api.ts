@@ -1326,7 +1326,10 @@ export type RunItem = {
   event_kind?: string
   occurred_at?: string
   finished_at?: string
+  /** `cancelled_by_owner` from the moment the owner asks to cancel the run. */
   failure_cause?: string
+  /** Asked to stop and not ended yet. */
+  cancel_requested?: boolean
   stalled?: boolean
   /** When the retention setting erased the detail of this run; its results are gone, not absent. */
   detail_erased_at?: string
@@ -1393,7 +1396,7 @@ function runItem(v: unknown): RunItem | null {
   return {
     id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
     event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause),
-    stalled: v.stalled === true ? true : undefined, detail_erased_at: str(v.detail_erased_at),
+    cancel_requested: v.cancel_requested === true || undefined, stalled: v.stalled === true ? true : undefined, detail_erased_at: str(v.detail_erased_at),
   }
 }
 
@@ -1491,6 +1494,30 @@ export async function recentRuns(workflow: string, limit: number): Promise<{ run
 export async function getRun(id: string): Promise<RunDetail | null> {
   const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}`)
   return body && runDetail(body)
+}
+
+/** What cancelling a run would act on; `refusal` is the code it would get now. */
+export type RunCancellation = { state: string; cancel_requested: boolean; sentences: string[]; refusal: string | null }
+
+/** Null when the run is unknown, or on a host that cannot cancel one. */
+export async function getRunCancellation(id: string): Promise<RunCancellation | null> {
+  const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}/cancellation`)
+  if (!body) return null
+  if (typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
+  return { state: body.state, cancel_requested: body.cancel_requested === true, sentences: strings(body.sentences), refusal: str(body.refusal) ?? null }
+}
+
+/** Sent once; after an unclear answer the run is read again, never asked again. */
+export async function cancelRun(id: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } })
+  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    error.unknown = response.status >= 500
+    throw error
+  }
 }
 
 /** The interruption a task read carries; anything unreadable is ignored rather than guessed. */

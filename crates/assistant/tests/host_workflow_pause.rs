@@ -1133,3 +1133,66 @@ async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     assert_eq!(host.retirement().await["state"], "enabled");
 }
+
+// Given a run queued behind the host, none driving it
+// When its cancellation is read and asked for by the bearer, without the CSRF header, with a
+//   body, for an unknown run, then by the owner, then again
+// Then only the owner's bodiless request cancels it, the reading says so in French, and a
+//   finished run is refused with its own code
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_alone_cancels_a_run() {
+    let host = Host::new().await;
+    provision_and_approve(&host.engine).await;
+    assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
+    let run = host
+        .engine
+        .runs(&assistant_api::web::RunQuery::default())
+        .unwrap()
+        .items
+        .remove(0)
+        .id;
+    let encoded = run.replace(':', "%3A");
+    let cancel = format!("/api/v1/runs/{encoded}/cancel");
+    let reading = format!("/api/v1/runs/{encoded}/cancellation");
+    let bearer = format!("Bearer {TOKEN}");
+    for (method, path) in [("GET", &reading), ("POST", &cancel)] {
+        let refused = host
+            .send(method, path, "", &[("authorization", &bearer)])
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
+    }
+    let cookie = [("cookie", host.cookie.as_str()), ("origin", ORIGIN)];
+    let refused = host.send("POST", &cancel, "", &cookie).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let owner = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+        ("content-type", "application/json"),
+    ];
+    let refused = host
+        .send("POST", &cancel, r#"{"force":true}"#, &owner)
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    for (method, action) in [("GET", "cancellation"), ("POST", "cancel")] {
+        let path = format!("/api/v1/runs/inconnue/{action}");
+        let missing = host.send(method, &path, "", &owner).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{action}");
+    }
+    let read = body(host.send("GET", &reading, "", &owner).await).await;
+    assert_eq!(
+        (&read["state"], &read["cancel_requested"], &read["refusal"]),
+        (&json!("queued"), &json!(false), &Value::Null)
+    );
+    assert!(read["sentences"][0].as_str().unwrap().contains("s’arrête"));
+    let done = host.send("POST", &cancel, "", &owner).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(
+        body(done).await,
+        json!({"state": "cancelled", "cancel_requested": false})
+    );
+    let again = host.send("POST", &cancel, "", &owner).await;
+    assert_eq!(code(again, StatusCode::CONFLICT).await, "run_finished");
+    let read = body(host.send("GET", &reading, "", &owner).await).await;
+    assert_eq!(read["refusal"], "run_finished");
+}

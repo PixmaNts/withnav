@@ -75,18 +75,27 @@ const toast = () => document.querySelector("[data-section=admin-toast]") as HTML
 const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>>; models: Array<Record<string, unknown>> }; confirm_redirect: boolean; confirm_import: boolean }
 
 describe("the administration shell", () => {
-  it("switches between the seven screens from the sub-navigation, and offers no other", async () => {
+  it("switches between the screens from the sub-navigation, and offers no other", async () => {
     serve(readState)
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Appareils", "Réglages", "Mises à jour"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
-    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Réglages", "Mises à jour", "Fournisseurs"]) {
+    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Mises à jour", "Fournisseurs"]) {
       nav(title)
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(menu.getByRole("button", { name: new RegExp(`^${title}`) }).getAttribute("aria-current")).toBe("page")
     }
+  })
+
+  it("opens the devices from their own address", async () => {
+    location.hash = "#administration/appareils"
+    try {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      expect(await screen.findByRole("heading", { level: 1, name: "Appareils" })).toBeTruthy()
+    } finally { location.hash = "" }
   })
 
   it("shows a skeleton while the first read is pending", () => {
@@ -143,7 +152,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(8)
+    expect(within(menu).getAllByRole("button")).toHaveLength(9)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).

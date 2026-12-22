@@ -269,7 +269,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       )}
       </Part>
       <Part id="taches">
-      <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous : au-delà, ils s’arrêtent et vous demandent.">
+      <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous. Au-delà, les tâches restent à faire et partent dès qu’une place se libère.">
         <div className="flex flex-col gap-3 px-4 py-3">
           <div className="flex flex-wrap items-end gap-2.5">
             {field("auto_per_persona", "Par persona à la fois (1 à 100)", number("auto_per_persona"), "min-w-40")}

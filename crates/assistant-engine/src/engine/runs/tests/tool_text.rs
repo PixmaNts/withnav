@@ -560,7 +560,11 @@ async fn a_task_made_from_a_tools_answer_is_outside_text() {
             {"id": "each", "loop": {"over": "fields.tags", "max": 2, "as": "tag", "do": [
                 task("d", "tag", json!({}))
             ]}},
-            task("e", "'Titre'", json!({"n": "1"}))
+            task("e", "'Titre'", json!({"n": "1"})),
+            task("f", "'Titre'", json!({})),
+            {"id": "note_f", "task": {"update": "f.task_id", "state": "'done'", "revision": "f.revision", "result": "page.text"}},
+            task("g", "'Titre'", json!({})),
+            {"id": "note_g", "task": {"update": "g.task_id", "state": "'done'", "revision": "g.revision", "result": "'fait'"}}
         ]
     });
     propose(&engine, &workflow, true).await;
@@ -586,6 +590,8 @@ async fn a_task_made_from_a_tools_answer_is_outside_text() {
             expected("c", Provenance::External),
             expected("d", Provenance::External),
             expected("e", Provenance::Workflow),
+            expected("f", Provenance::External),
+            expected("g", Provenance::Workflow),
         ]
     );
 }

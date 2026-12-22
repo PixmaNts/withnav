@@ -1119,6 +1119,15 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/admin/backups", Class::Owner),
         ("PUT", "/api/v1/admin/backups", Class::Owner),
         ("DELETE", "/api/v1/admin/backups/{name}", Class::Owner),
+        ("GET", "/api/v1/admin/devices", Class::Owner),
+        ("DELETE", "/api/v1/admin/devices/{id}", Class::Owner),
+        ("POST", "/api/v1/admin/devices/links", Class::Owner),
+        ("DELETE", "/api/v1/admin/devices/links/{id}", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/devices/disconnect-others",
+            Class::Owner,
+        ),
         ("GET", "/api/v1/admin/conversations", Class::Owner),
         ("PUT", "/api/v1/admin/conversations", Class::Owner),
         ("GET", "/api/v1/admin/timezone", Class::Owner),
@@ -1175,6 +1184,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
+        ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
+        ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
         ("POST", "/api/v1/events", Class::Source),
         ("GET", "/api/v1/sources", Class::Read),
         ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
@@ -1295,7 +1306,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
     assert_eq!(ROUTES, expected);
     let host = Host::new().await;
     let cookie = host.pair().await;
-    // Unknown paths, the replaced prototype routes, a minting route and unmounted methods.
+    // Unknown paths, the replaced prototype routes and unmounted methods.
     for (method, path) in [
         ("GET", "/api/v1/unknown"),
         ("GET", "/api/v1"),
@@ -1308,7 +1319,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         ("GET", "/api/v1/workflows/demo-releve-matin/versions/1"),
         ("POST", "/api/v1/workflows/demo-releve-matin/disable"),
-        ("POST", "/api/v1/runs/event:1:demo-releve-matin/cancel"),
         ("DELETE", "/api/v1/workflows/demo-releve-matin"),
         ("POST", "/api/v1/pair"),
         ("GET", "/api/v1/pair/exchange"),

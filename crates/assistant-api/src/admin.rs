@@ -632,6 +632,51 @@ pub struct AdminBackup {
     pub not_included: Vec<NotIncluded>,
 }
 
+/// `GET /api/v1/admin/devices`: the paired browsers, the caller's first, and the pairing links
+/// not used yet.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminDevices {
+    pub devices: Vec<AdminDevice>,
+    pub pending_links: Vec<PendingLink>,
+}
+
+/// One paired browser. `id` is made for this list: neither the cookie's secret nor what is
+/// stored of it.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminDevice {
+    pub id: String,
+    /// Made from the browser's own description; `null` when unknown.
+    pub name: Option<String>,
+    pub paired_at: String,
+    /// To about five minutes; `null` when never recorded.
+    pub last_used_at: Option<String>,
+    pub expires_at: String,
+    pub current: bool,
+}
+
+/// A pairing link not used yet; its code is only in the answer that minted it.
+#[derive(Clone, Debug, Serialize)]
+pub struct PendingLink {
+    pub id: String,
+    pub expires_in_seconds: i64,
+}
+
+/// `POST /api/v1/admin/devices/links`: the one answer holding the code, which gives full access
+/// to whoever uses it first. No `Debug`, so that it cannot be logged by accident.
+#[derive(Clone, Serialize)]
+pub struct PairingLink {
+    pub id: String,
+    pub code: String,
+    pub expires_in_seconds: i64,
+}
+
+/// `POST /api/v1/admin/devices/disconnect-others`: what was removed.
+#[derive(Clone, Debug, Serialize)]
+pub struct DevicesDisconnected {
+    pub disconnected: usize,
+    pub links_cancelled: usize,
+}
+
 /// How long the detail of finished runs is kept, and what the last purge did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminRetention {

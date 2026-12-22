@@ -33,10 +33,19 @@ requests land in `develop`.
 - Assistant: `restore` says how many unfinished workflow runs the restored home holds. The
   documentation said such a home does not redo what was done; it now says what a test shows: a run
   still queued in the backup runs again and may send a second time what the source home sent since.
+- Assistant, Administration › Appareils: add a browser or a phone from the page, with a single-use
+  link of five minutes shown once and its QR code; see the paired browsers, with their last use; and
+  disconnect one, or all the others with every pending link. Until now only `assistant pair` made a
+  link. A disconnected browser's open conversation streams close too. Browsers already paired stay
+  so, as « Appareil inconnu ».
 - Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a
   pause), and coming back catches up on nothing. Retired workflows are folded under « Retirés ».
+- Assistant, Workflows: you can cancel one run from its page, even when its workflow is paused,
+  retired or invalidated. A waiting run ends at once and its question is withdrawn; a running one
+  ends after its current step, without undoing what a tool already did. It does not count as a
+  failure, and the history says that you cancelled it.
 - Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
   the workflow's persona. The right is granted to the approved version, files stay in the persona's
   folder, and what would ask the owner is refused. Tools that write or run commands are refused.
@@ -131,6 +140,11 @@ requests land in `develop`.
 
 ### Fixed
 
+- Assistant, workflows: a task an update gives a result read outside the workflow is marked as
+  outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
+  service. Removing a `fetch` rule names the workflows whose agent step needs it.
+- Assistant: the page said that tasks over the automatic limits stop and ask you, and that an
+  activated schedule cannot be stopped. They wait for a free place, and retiring stops it.
 - Assistant, workflows: a task whose title or data comes from a tool's answer, a called workflow or
   a step computed from one is marked as outside text, as one made from the event already was.
 - Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with

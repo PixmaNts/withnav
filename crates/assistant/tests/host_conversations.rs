@@ -7987,6 +7987,16 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
         json!(["prix"]),
         "withdrawing the rule stops this workflow: the screen says so"
     );
+    let mut watching = native_workflow("veille", "fetch", "url");
+    watching["outputs"] = json!({});
+    watching["steps"] = json!([{"id": "lire", "agent": {"goal": "Lire la page.", "arguments": {},
+        "tools": ["fetch"], "max_turns": 2, "max_output_tokens": 100, "timeout_s": 30}}]);
+    assert_eq!(host.activate(&watching).await, Vec::<String>::new());
+    assert_eq!(
+        host.rights().await["rules"][0]["affects"],
+        json!(["prix", "veille"]),
+        "an agent step's fetch runs on the same rules"
+    );
     assert_eq!(
         host.note("prix", &page("/page")).await,
         Ok(
@@ -9747,4 +9757,69 @@ async fn a_broader_rule_is_named_as_still_covering_a_removed_one() {
     };
     assert_eq!(run.state.as_deref(), Some("succeeded"));
     host.personas.close().await;
+}
+
+/// Opens `cookie`'s event stream of the Coordinator's conversation `id`, past its replay.
+async fn open_stream(host: &Host, headers: &[(&str, &str)], id: &str) -> Body {
+    let path = format!("/api/v1/personas/coordinator/conversations/{id}/events");
+    let response = host.send("GET", &path, "", headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    // The replay comes at once; the stream then waits for what comes next.
+    while let Ok(frame) = tokio::time::timeout(Duration::from_millis(500), body.frame()).await {
+        assert!(frame.is_some(), "the stream closed before any revocation");
+    }
+    body
+}
+
+/// Whether `body` ends within `within`, whatever it still sends before.
+async fn ends(mut body: Body, within: Duration) -> bool {
+    tokio::time::timeout(within, async move { while body.frame().await.is_some() {} })
+        .await
+        .is_ok()
+}
+
+// Given open event streams of two browsers and of the bearer
+// When one browser is disconnected from the page, then the other's session is revoked by the
+//   command line, another process
+// Then each browser's stream closes, the first at once, and the bearer's stays open
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_stream_closes_once_its_session_is_revoked() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let code = PairingStore::open(&host.dirs.browser_db())
+        .unwrap()
+        .mint_code(now_ms())
+        .unwrap();
+    let paired = host
+        .send(
+            "POST",
+            "/api/v1/pair/exchange",
+            &json!({ "code": code }).to_string(),
+            &[("origin", ORIGIN)],
+        )
+        .await;
+    let phone = paired.headers()[header::SET_COOKIE].to_str().unwrap();
+    let phone = phone.split_once("; ").unwrap().0.to_owned();
+    let bearer = format!("Bearer {TOKEN}");
+    let phone_stream = open_stream(&host, &[("cookie", phone.as_str())], &id).await;
+    let own_stream = open_stream(&host, &[("cookie", host.cookie.as_str())], &id).await;
+    let bearer_stream = open_stream(&host, &[("authorization", bearer.as_str())], &id).await;
+
+    let others = host
+        .owner(
+            "POST",
+            "/api/v1/admin/devices/disconnect-others",
+            json!(null),
+        )
+        .await;
+    assert_eq!(others.status(), StatusCode::OK);
+    assert!(ends(phone_stream, Duration::from_secs(1)).await);
+
+    PairingStore::open(&host.dirs.browser_db())
+        .unwrap()
+        .revoke_all()
+        .unwrap();
+    assert!(ends(own_stream, Duration::from_secs(10)).await);
+    assert!(!ends(bearer_stream, Duration::from_secs(4)).await);
 }

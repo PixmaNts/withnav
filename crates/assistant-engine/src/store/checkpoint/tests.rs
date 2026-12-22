@@ -1152,7 +1152,33 @@ fn moving(task_id: &str, target: assistant_core::kanban::TaskState) -> TaskStepU
         target,
         expected_revision: None,
         result: None,
+        external_text: false,
         acting_persona: "budget".into(),
+    }
+}
+
+// Given the owner's task, moved twice with a result
+// When the first result is the workflow's own and the second came from outside it
+// Then only the second marks the task as holding outside text
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_from_outside_marks_the_task_it_is_written_to() {
+    use assistant_core::kanban::TaskState;
+    for (external_text, marked) in [(false, "0"), (true, "1")] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = claimed_store_with_task(&dir.path().join("engine.db"), "waiting").await;
+        let mut checkpoint = request("worker", 1, "first", "second", 40);
+        checkpoint.task_update = Some(TaskStepUpdate {
+            result: Some("lu ailleurs".into()),
+            external_text,
+            ..moving("t1", TaskState::Done)
+        });
+        committed(store.checkpoint(checkpoint, clock_at(99)).await.unwrap());
+        assert_eq!(
+            store
+                .text_for_test("SELECT CAST(count(*) AS TEXT) FROM task_external_text")
+                .as_deref(),
+            Some(marked)
+        );
     }
 }
 

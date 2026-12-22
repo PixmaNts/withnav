@@ -1055,8 +1055,10 @@ fn lasting(decision: DecisionKind) -> bool {
 /// `GET /api/v1/personas/{persona}/conversations/{id}/events`: the conversation's events as
 /// `nav` streams them (`id:` = event `seq`, `Last-Event-ID` resumes, `resync` for a rejected
 /// cursor). An absent or unreadable `Last-Event-ID` replays everything; it is never read as `0`.
+/// The stream ends once the browser's session is revoked or expires.
 pub(super) async fn events(
     State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
     raw: Params<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
@@ -1070,7 +1072,9 @@ pub(super) async fn events(
     .await;
     match subscription {
         Ok(subscription) => {
-            withnav_session_http::sse::sse_from_subscription(subscription).into_response()
+            let stream =
+                withnav_session_http::sse::sse_from_subscription(subscription).into_response();
+            super::devices::until_revoked(&state, caller, &headers, stream)
         }
         Err(error) => session_problem(error),
     }

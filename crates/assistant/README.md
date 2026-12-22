@@ -27,7 +27,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
-| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name and the last use of each browser. |
 | `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
@@ -62,7 +62,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
   routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
-  opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
+  opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
+  Appareils does the same for the others. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -166,6 +167,13 @@ Tools shows what that persona is granted. Only a persona's own root conversation
 it: another persona's, one in another workspace, and the child conversations of delegated
 tasks, answer `404` and are not listed. nav web shows children under their parent; the
 assistant hides them on purpose until it has a read-only view for them.
+
+Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
+a link of the same kind once, with a QR code drawn in the page. The link gives full access to
+whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry) and
+disconnects one, or all the others with every pending link; a disconnected browser is refused at its
+next request and its open conversation streams close. The link uses the address the page is open at,
+so it reaches a phone only if that address does.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
@@ -614,6 +622,24 @@ past occurrence. It is refused when a persona the workflow runs as or assigns ta
 exists, or a model, tool, agent or N1 worker its version needs is unavailable. Retiring a paused
 workflow with unfinished runs is refused until it is resumed. Approving a new version of a retired
 workflow leaves it retired.
+
+## Cancelling one run
+
+The owner cancels one run from its page (Workflows, « Annuler cette exécution… »); no tool does it.
+The confirmation is built from the same facts as the action.
+
+- A run nobody is executing (held, queued, waiting for an answer, an instant or another run) ends at
+  once. Its questions are withdrawn, the run it called is stopped too, and the run that called it
+  fails at its call step; that failure counts for the calling workflow.
+- A run being executed is asked to stop and ends at its next step boundary. A call already sent (MCP
+  tool, persona's turn, model, transform) is **not** cut: it goes on until its answer or its time
+  limit. A persona's turn is refused any further tool call. What an outside tool did is not undone.
+- When the outcome of an outside call stays unknown, the run keeps its incident and is never shown
+  as cancelled.
+
+It works on a paused, retired or invalidated workflow and under a paused persona. The cancelled run
+counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
+created stay. Its history says that the owner cancelled it and when it ended.
 
 ## Sources: a public feed read on a schedule
 

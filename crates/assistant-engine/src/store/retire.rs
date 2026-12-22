@@ -91,42 +91,23 @@ fn count(tx: &Transaction<'_>, workflow: &str, states: &str) -> rusqlite::Result
     )
 }
 
-/// Ends the runs of `workflow` in `states` that no worker holds, as cancelled: their pending
-/// cards are withdrawn and the run a waiting one had called is asked to stop.
+/// Ends the runs of `workflow` in `states`, which no worker holds, as cancelled
+/// ([`super::cancel::end_run`]).
 fn cancel_runs(
     tx: &Transaction<'_>,
     workflow: &str,
     states: &str,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
-    let runs: Vec<(String, Option<String>)> = tx
+    let runs: Vec<String> = tx
         .prepare(&format!(
-            "SELECT id, next_node FROM run WHERE workflow_id=?1 AND state IN ({states})
+            "SELECT id FROM run WHERE workflow_id=?1 AND state IN ({states})
              ORDER BY admission_sequence, id"
         ))?
-        .query_map([workflow], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([workflow], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for (run, node) in runs {
-        tx.execute(
-            "UPDATE run SET state='cancelled', claim_owner=NULL, claim_expiry=NULL,
-               wait_reason=NULL, finished_at=?2,
-               finished_sequence=(SELECT COALESCE(MAX(finished_sequence),0)+1 FROM run)
-             WHERE id=?1",
-            params![run, now_ms],
-        )?;
-        let cards: Vec<String> = tx
-            .prepare(
-                "UPDATE card SET state='withdrawn' WHERE run_id=?1 AND state='pending'
-                 RETURNING id",
-            )?
-            .query_map([&run], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for card in cards {
-            super::cards::record_withdrawal(tx, &card, "run_cancelled")?;
-        }
-        if let Some(node) = node {
-            super::calls::cancel_linked_child(tx, &run, &node)?;
-        }
+    for run in runs {
+        super::cancel::end_run(tx, &run, None, now_ms)?;
     }
     Ok(())
 }
@@ -214,7 +195,17 @@ fn return_refusal(
             )),
         )));
     }
-    let missing = super::definitions::missing_capabilities(&facts.definition, host);
+    let mut missing = super::definitions::missing_capabilities(&facts.definition, host);
+    for callee in super::grants::callees(&facts.definition) {
+        let in_service: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='enabled')",
+            [&callee],
+            |r| r.get(0),
+        )?;
+        if !in_service {
+            missing.push(format!("le workflow {callee}, qui n’est pas en service"));
+        }
+    }
     Ok((!missing.is_empty()).then(|| {
         (
             "capability_missing",

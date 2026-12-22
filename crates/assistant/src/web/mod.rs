@@ -12,15 +12,18 @@
 //!   request budget per client address; served only on a loopback listener without a public
 //!   origin ([`events`]).
 //!
-//! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
+//! Pairing codes are minted by the local `assistant pair` command and, for a browser already
+//! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one.
 
 mod admin;
 mod auto_tasks;
 mod backups;
 mod browser;
+mod cancel;
 mod conversation_attachments;
 mod conversation_search;
 mod conversations;
+mod devices;
 mod events;
 mod handlers;
 mod limit;
@@ -117,6 +120,8 @@ const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
 const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
 const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
+const RUN_CANCELLATION: &str = "/api/v1/runs/{id}/cancellation";
+const RUN_CANCEL: &str = "/api/v1/runs/{id}/cancel";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
 const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
 const ADMIN: &str = "/api/v1/admin";
@@ -129,6 +134,11 @@ const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
 const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
+const ADMIN_DEVICES: &str = "/api/v1/admin/devices";
+const ADMIN_DEVICE: &str = "/api/v1/admin/devices/{id}";
+const ADMIN_DEVICE_LINKS: &str = "/api/v1/admin/devices/links";
+const ADMIN_DEVICE_LINK: &str = "/api/v1/admin/devices/links/{id}";
+const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
@@ -214,6 +224,11 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_BACKUPS, Class::Owner),
     route("PUT", ADMIN_BACKUPS, Class::Owner),
     route("DELETE", ADMIN_BACKUP, Class::Owner),
+    route("GET", ADMIN_DEVICES, Class::Owner),
+    route("DELETE", ADMIN_DEVICE, Class::Owner),
+    route("POST", ADMIN_DEVICE_LINKS, Class::Owner),
+    route("DELETE", ADMIN_DEVICE_LINK, Class::Owner),
+    route("POST", ADMIN_DEVICES_OTHERS, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
     route("GET", ADMIN_TIMEZONE, Class::Owner),
@@ -250,6 +265,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("GET", RUN_CANCELLATION, Class::Owner),
+    route("POST", RUN_CANCEL, Class::Owner),
     route("POST", "/api/v1/events", Class::Source),
     route("GET", "/api/v1/sources", Class::Read),
     route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
@@ -331,6 +348,9 @@ impl HostConfig {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
+    /// Told each time this host revokes a browser session, so open event streams check theirs.
+    /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
+    revocations: Arc<tokio::sync::watch::Sender<()>>,
     /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
     /// live there.
     config_dir: Option<PathBuf>,
@@ -387,6 +407,7 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
+            revocations: Default::default(),
             config_dir: None,
             data_dir: None,
             dirs: None,
@@ -536,6 +557,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_BACKUPS) => post(backups::create),
         ("PUT", ADMIN_BACKUPS) => put(settings::put_backups),
         ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
+        ("GET", ADMIN_DEVICES) => get(devices::list),
+        ("DELETE", ADMIN_DEVICE) => delete(devices::disconnect),
+        ("POST", ADMIN_DEVICE_LINKS) => post(devices::mint),
+        ("DELETE", ADMIN_DEVICE_LINK) => delete(devices::cancel),
+        ("POST", ADMIN_DEVICES_OTHERS) => post(devices::disconnect_others),
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
         ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),
@@ -567,6 +593,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("GET", RUN_CANCELLATION) => get(cancel::read),
+        ("POST", RUN_CANCEL) => post(cancel::cancel),
         ("POST", "/api/v1/events") => post(events::submit),
         ("GET", "/api/v1/sources") => get(events::sources),
         ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),
@@ -731,7 +759,13 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
     };
     let secret = secret.to_owned();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.session_expiry(&secret, handlers::now_ms())
+        let now = handlers::now_ms();
+        let expiry = store.session_expiry(&secret, now)?;
+        // A date that could not be written is no reason to refuse a paired browser.
+        if expiry.is_some() && store.touch(&secret, now).is_err() {
+            tracing::debug!("the browser's last use was not recorded");
+        }
+        Ok(expiry)
     })
     .await
     {

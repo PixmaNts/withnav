@@ -419,6 +419,7 @@ fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
         occurred_at: Some("2026-12-07T08:30:00Z".into()),
         finished_at: Some("2026-12-09T09:00:00Z".into()),
         failure_cause: None,
+        cancel_requested: false,
         stalled: false,
         detail_erased_at: None,
     };

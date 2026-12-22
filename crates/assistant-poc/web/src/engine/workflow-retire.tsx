@@ -49,7 +49,7 @@ export function WorkflowRetire({ id, retired, onChanged, onSignedOut }: { id: st
   }
 
   return (
-    <section data-section="workflow-retire" aria-label={retired ? "Remise en service du workflow" : "Retrait du workflow"} aria-busy={busy} className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3.5">
+    <section data-section="workflow-retire" aria-label={retired ? "Remise en service du workflow" : "Retrait du workflow"} aria-busy={busy} className="wf-pause min-w-0">
       <h2 className="wf-cap !p-0">{retired ? "Workflow retiré" : "Retrait du workflow"}</h2>
       {read ? <>
         <ul className="m-0 flex list-disc flex-col gap-1.5 pl-5 text-sm [overflow-wrap:anywhere]">

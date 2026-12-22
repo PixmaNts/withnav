@@ -48,7 +48,7 @@ Keep two things in mind:
 
    **Do not skip this step.** The backup also contains the list of browsers. A device disconnected since then would be accepted again.
 
-5. If you use MCP servers, unplug them while you check the permissions:
+5. Unplug the MCP servers of the backup while you check the permissions. If `mv` answers that the file does not exist, there are none: go on, and skip step 8.
 
    ```sh
    mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
@@ -64,7 +64,7 @@ Keep two things in mind:
    ```
 
 7. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back. Do not change **« Serveurs MCP »** (MCP servers) for now.
-8. Plug your MCP servers back in:
+8. If you unplugged them in step 5, plug the MCP servers back in:
 
    ```sh
    mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json
@@ -95,14 +95,14 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
    install -m 600 KEY_PATH ~/.config/withnav-assistant/vault.key
    ```
 
-5. Before step 7, which starts the assistant, disconnect the old browsers, then unplug your MCP servers as in step 5 [above](#restore-on-the-same-machine):
+5. Before step 7, which starts the assistant, disconnect the old browsers, then unplug the MCP servers as in step 5 [above](#restore-on-the-same-machine):
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
 
 6. Finish the installation, then [pair your browser](devices.md#the-first-browser).
-7. Check the permissions, then plug your MCP servers back in, as in steps 7 and 8 above.
+7. Check the permissions, then plug the MCP servers back in if you unplugged them, as in steps 7 and 8 above.
 
 ## Update
 

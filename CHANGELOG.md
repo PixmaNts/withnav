@@ -14,13 +14,12 @@ requests land in `develop`.
   `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
   page; `install-service --force` keeps those of the unit it replaces, and its `--listen` instead of
   going back to `127.0.0.1:8711`; `--from-settings` drops the two settings. The guide has a page for
-  Caddy, Nginx and Traefik. Before going back to an older release, empty both settings and run
-  `install-service --force --from-settings`: it knows neither.
+  Caddy, Nginx and Traefik.
 - Bosco: behind a trusted proxy, the request limit counts each browser at its own address,
   read from `X-Forwarded-For`. From anyone else this header is ignored, `Forwarded` always is, and no
   header ever signs anyone in.
 - Bosco, Administration › Appareils: the address each browser was opened from and the last one it
-  was seen at. Nothing is shown for a browser already connected before this version.
+  was seen at.
 - Bosco, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
   new browser without asking for a link. **Off by default**, and links work as before. Changing the
   password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
@@ -41,8 +40,7 @@ requests land in `develop`.
   `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
   warning, the page shows it on every screen and `bosco health` says it. Bosco then answers
   only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
-  and the password are kept for the day you turn it back on. An older release refuses a file that holds
-  the key: remove it before going back.
+  and the password are kept for the day you turn it back on.
 - Bosco on NixOS: the flake has a package `bosco` and a module, `services.bosco`, with the public address,
   the trusted proxies, the vault's key, the backups and the folders open to personas. `sudo bosco pair`
   gives the first link. A backup is written before a new version starts. The guide has a page.
@@ -97,7 +95,7 @@ requests land in `develop`.
 - Bosco: the helper of an update says in its journal how it ended, with both versions and the reason.
 - Bosco: a full disk is named, in the page and in the journal, instead of « internal » and
   « disk I/O error ». The service waits longer and longer between two failed starts, up to five
-  minutes, instead of five seconds each time: `install-service --force` rewrites an existing unit.
+  minutes, instead of five seconds each time.
   The error of a cause that lasts is written once, then once an hour.
 - Bosco, Administration: each screen has its address, so a reload comes back to it. After an update
   started from the menu, the page says the version you now use.

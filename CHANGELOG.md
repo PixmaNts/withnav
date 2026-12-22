@@ -22,6 +22,11 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Appareils: add a browser or a phone from the page, with a single-use
+  link of five minutes shown once and its QR code; see the paired browsers, with their last use; and
+  disconnect one, or all the others with every pending link. Until now only `assistant pair` made a
+  link. A disconnected browser's open conversation streams close too. Browsers already paired stay
+  so, as « Appareil inconnu ».
 - Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a

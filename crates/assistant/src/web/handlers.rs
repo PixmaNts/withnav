@@ -80,8 +80,9 @@ pub(super) async fn exchange(
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
+    let name = super::devices::browser_name(&headers);
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.exchange(&code, now_ms())
+        store.exchange_named(&code, name.as_deref(), now_ms())
     })
     .await
     {
@@ -126,7 +127,10 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     match browser::browser_operation(state.browser_db.clone(), move |store| store.revoke(&secret))
         .await
     {
-        Ok(_) => cookie("", 0, state.secure_cookies),
+        Ok(_) => {
+            state.revocations.send_replace(());
+            cookie("", 0, state.secure_cookies)
+        }
         Err(_) => problem::internal(),
     }
 }

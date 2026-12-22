@@ -285,7 +285,7 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; lo
   return screen === "taches" ? <EngineWork tasks={load.data.tasks} at={load.data.at} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
 }
 
-/** Unpaired: how to pair, never a way to obtain a code from the page itself. */
+/** Unpaired: how to pair. Only a browser already paired, or the machine's command line, can make a link. */
 export function PairingPrompt({ problem }: { problem: string | null }) {
   const url = location.origin
   useEffect(() => { document.title = "Appairer — Assistant WithNav" }, [])
@@ -295,10 +295,10 @@ export function PairingPrompt({ problem }: { problem: string | null }) {
         <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
         {problem && <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>}
         <ol className="m-0 flex flex-col gap-2 pl-5">
-          <li>Sur la machine de l’assistant, lancez :<Code>assistant pair --url {url}</Code></li>
-          <li>Ouvrez le lien qu’elle affiche (<LinkSimpleIcon aria-hidden className="inline size-4" /> <code>{url}/#pair=…</code>) dans ce navigateur, dans les cinq minutes.</li>
+          <li>Depuis un appareil déjà appairé, ouvrez Administration › Appareils, puis « Ajouter un appareil ». Ou, sur la machine de l’assistant, lancez :<Code>assistant pair --url {url}</Code></li>
+          <li>Ouvrez le lien affiché (<LinkSimpleIcon aria-hidden className="inline size-4" /> <code>{url}/#pair=…</code>) dans ce navigateur, dans les cinq minutes.</li>
         </ol>
-        <p className="m-0 text-meta text-muted-foreground">Le code ne sert qu’une fois. Aucune page ne peut en créer : seule la ligne de commande de la machine le peut.</p>
+        <p className="m-0 text-meta text-muted-foreground">Le lien ne sert qu’une fois.</p>
       </Page>
     </div>
   )

@@ -69,6 +69,11 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/admin/backups` | Owner | `{directory, vault_key_file, vault_key_credential, not_included: [{kind, path}], backups: [{name, created_at, size_bytes, complete, restore_command, not_included}]}` (`kind`: `persona_root`, a folder outside `persona_roots`; `link`; `definition`, unreadable so its folder is unknown), newest first: the backups written from the page, in `<home>/backups` (or `<data directory>-backups` beside the per-user data). `503 backups_unavailable` on a host without its directories; `409 backup_location` when the backup folder is a link or inside a copied folder |
 | `POST /api/v1/admin/backups` | Owner | writes one backup as `assistant backup` does, folders 0700 and files 0600: `201` with the entry; `409 backup_running` while one is written or deleted; `409 backup_location` when the backup folder lies inside a copied folder or is a link; `507 insufficient_space` without room for what is copied plus 64 MiB |
 | `DELETE /api/v1/admin/backups/{name}` | Owner | `204`; `404` for no backup of the page by that name; `409 backup_running` or `backup_location`. The manifest is removed first |
+| `GET /api/v1/admin/devices` | Owner | `{devices: [{id, name, paired_at, last_used_at, expires_at, current}], pending_links: [{id, expires_in_seconds}]}`: the paired browsers, the caller's first (`current`), then the most recently paired, and the pairing links not used yet, the command line's included. `id` is made for this list: neither the cookie's secret nor its stored hash. `name` is made of known words found in the browser's `User-Agent` when it paired (`Chrome sur Android`), never its own text; `null` when none is found or for a browser paired by 0.11.0 or earlier. `last_used_at` is written at most once every five minutes |
+| `POST /api/v1/admin/devices/links` | Owner | mints a pairing code, body ignored: `201` with `{id, code, expires_in_seconds}`, the only answer holding the code (see Pairing); at most 16 are pending, the oldest dropped |
+| `DELETE /api/v1/admin/devices/links/{id}` | Owner | cancels a pending link: `204`; `404` once used, expired or cancelled |
+| `DELETE /api/v1/admin/devices/{id}` | Owner | disconnects one browser and cancels the links it minted: `204`; `404`; `409 current_device` for the caller's own, which uses `/api/v1/logout` |
+| `POST /api/v1/admin/devices/disconnect-others` | Owner | disconnects every browser but the caller's and cancels every pending link, the command line's included: `{disconnected, links_cancelled}` |
 | `GET /api/v1/admin/conversations` | Owner | the settings of `config/config.json` each conversation reads: `{revision, review, compaction_writer, chunk_tokens, defaults: {review, compaction_writer, chunk_tokens}, set: [name], chunk_tokens_min, problems: [diagnostic], metacognition_assigned, applies: "new_conversations"}`; `409 config_unreadable` for a file that is not a JSON object |
 | `PUT /api/v1/admin/conversations` | Owner | `{revision, review, compaction_writer, chunk_tokens, confirm_review}`: `review` `off`, `shadow` or `on`; `compaction_writer` `metacognition` or `session`; `chunk_tokens` at least 20000 (`chunk_tokens_min`; a lower value the file already holds is kept when sent back unchanged); `null` removes the key (the default). Written atomically under `config.json.lock`, every other key kept; `200` with the state; `400 invalid` naming the field; `409 settings_changed` on a moved revision; `409 confirmation_required` when the review changes to `off` or `on` without `confirm_review`. Applies to conversations opened or resumed afterwards |
 | `GET /api/v1/admin/timezone` | Owner | `{revision, timezone, zones: [{name, offset_minutes}], differing: [{id, timezone}]}`: the owner's zone (`Europe/Paris` while never chosen), every name a schedule accepts with its offset now, and the enabled workflows whose schedule is written in another zone |
@@ -134,7 +139,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/personas/{persona}/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
 | `POST /api/v1/personas/{persona}/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
 | `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}`. On an engine write (`task_create`, `workflow_propose`) only `allow_once`, `reject` and `hold`: `allow_always` would store an allow rule that skips the permission flow for every later call; `allow_folder` and `allow_config_session`, which the harness applies as one approval, promise a wider scope than the one call the card allows. All three answer `409 permission_once_only` with the card still waiting |
-| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing |
+| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing; it ends once the browser's session is revoked (at once from the page, within about five seconds from the command line) or expires |
 | `GET /api/v1/personas/{persona}/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
 | `GET /api/v1/personas/{persona}/conversations/{id}/context` | Read | the estimate of the next request's context |
 
@@ -195,9 +200,11 @@ refused too; a script without `Origin` may exchange a code. The cookie is
 `assistant_session=<secret>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`, plus `Secure`
 when the public origin is `https://` (behind a trusted HTTPS proxy).
 
-**Pairing.** Only the local command line mints a code: `assistant --home <dir> pair --url
-<base url>` prints `<base url>/#pair=<code>` (single use, five minutes). The page reads the
-fragment, removes it from the address bar and exchanges it. No route mints a code.
+**Pairing.** Two things mint a code (single use, five minutes): the local command line, where
+`assistant --home <dir> pair --url <base url>` prints `<base url>/#pair=<code>`, and a browser
+already paired, through `POST /api/v1/admin/devices/links`, whose page makes the same link from the
+address it is open at. The read bearer cannot. The page opened by the link reads the fragment, removes
+it from the address bar and exchanges it. A code is never logged, listed or repeated in an error.
 
 **Starting a task.** A start is a dispatch, not a `PATCH` to `running`. The owner session and
 normal mutation protections apply. Errors: `400 malformed` for a bad tag or nonempty body,

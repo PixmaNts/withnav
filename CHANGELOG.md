@@ -55,7 +55,8 @@ requests land in `develop`.
   says why the extension is off in an untrusted folder. The button is "Allow once" everywhere
   outside the terminal, the limit is named when a turn has used all its steps, the browser and VS
   Code show what the watchdog says, a rule's refusal reads "Denied by your rule", an MCP App closed
-  while its question waits is recorded as cancelled, and the byte counter appears once you type. The
+  while its question waits is recorded as cancelled (with an extension or a `nav` older than 0.12.0,
+  as your refusal or not at all; the call never runs), and the byte counter appears once you type. The
   site draws no ligatures in commands and file names, and the guide gives the commands to install
   `nav` and to trust a folder.
 - **The assistant is now called Bosco**, on its page, in Telegram, in the terminal and in its guide. The

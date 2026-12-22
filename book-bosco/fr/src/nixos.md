@@ -226,7 +226,7 @@ Pour en restaurer une :
 
 ```sh
 sudo systemctl stop bosco
-sudo mv /var/lib/bosco /var/lib/bosco.before
+sudo mv -T /var/lib/bosco /var/lib/bosco.before
 sudo install -d -o bosco -g bosco -m 700 /var/lib/bosco
 sudo bosco restore /mnt/backup/bosco/backup-…
 sudo systemd-tmpfiles --create --prefix=/var/lib/bosco
@@ -234,7 +234,14 @@ sudo systemctl start bosco
 sudo bosco pair
 ```
 
-Sans `backupDir`, les sauvegardes sont maintenant dans `/var/lib/bosco.before/backups` : donnez ce chemin à `restore`. Supprimez `/var/lib/bosco.before` une fois que tout est vérifié.
+Sans `backupDir`, les sauvegardes sont maintenant dans `/var/lib/bosco.before/backups` : donnez ce chemin à `restore`. Une fois que tout va bien, remettez-les à leur place :
+
+```sh
+sudo install -d -o bosco -g bosco -m 700 /var/lib/bosco/backups
+sudo sh -c 'mv -n /var/lib/bosco.before/backups/* /var/lib/bosco/backups/'
+```
+
+Ne supprimez `/var/lib/bosco.before` qu’après cela : sans `backupDir`, il contient vos seules copies.
 
 ## Mettre à jour
 

@@ -231,8 +231,9 @@ sudo install -d -o bosco -g bosco -m 700 /var/lib/bosco
 sudo bosco restore /mnt/backup/bosco/backup-…
 sudo systemd-tmpfiles --create --prefix=/var/lib/bosco
 sudo systemctl start bosco
-sudo bosco pair
 ```
+
+A few seconds later, ask for a new link with `sudo bosco pair`: the restore disconnected all devices.
 
 Without `backupDir`, the backups are now in `/var/lib/bosco.before/backups`: give that path to `restore`. Once all is well, put them back:
 

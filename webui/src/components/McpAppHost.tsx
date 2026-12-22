@@ -1,5 +1,5 @@
 import { ArrowsInSimple, ArrowsOutSimple, ArrowClockwise, ArrowSquareOut, X } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { api } from "../api/client";
 import type { OpenMcpApp } from "../api/types";
 import { McpAppCalls, type AskedCall } from "../lib/mcpAppCalls";
@@ -41,6 +41,15 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
   const calls = useRef<McpAppCalls | null>(null);
   // Kept across a reload: the app stays open.
   const allowed = useMemo(() => new Set<string>(), []);
+  // The frame whose first document finished loading; each document asked for has its own frame.
+  const loaded = useRef<EventTarget | null>(null);
+  const renewCalls = useRef<() => void>(() => {});
+  // Another load of the same frame is a page the app went to by itself: what the Captain answered,
+  // and what still waits for him, was about the page before.
+  const frameLoaded = (event: SyntheticEvent<HTMLIFrameElement>) => {
+    if (loaded.current === event.currentTarget) renewCalls.current();
+    loaded.current = event.currentTarget;
+  };
   // The document goes with the click: until it is read again, and when that fails, none is shown.
   const reload = () => {
     setHtml(app.html ?? null);
@@ -92,16 +101,23 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
   // Standard MCP Apps JSON-RPC 2.0 postMessage bridge for ui:// resources. One per document: a
   // reload refuses what the replaced document still waits for.
   useEffect(() => {
-    const appCalls = new McpAppCalls((name, args, approval) => api.mcpCall(app.sessionId, app.server, name, args, approval), allowed, setAsked);
-    calls.current = appCalls;
+    const newCalls = () => (calls.current = new McpAppCalls((name, args, approval) => api.mcpCall(app.sessionId, app.server, name, args, approval), allowed, setAsked));
+    let appCalls = newCalls();
+    renewCalls.current = () => {
+      appCalls.close();
+      allowed.clear();
+      appCalls = newCalls();
+    };
     const onMessage = (event: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
       const msg = event.data;
       if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
 
+      const asker = appCalls;
       const reply = (id: unknown, result?: unknown, rpcError?: { code: number; message: string }) => {
-        if (id === undefined || id === null) return;
+        // The page that asked is gone from the frame: the one there now must not hear the answer.
+        if (id === undefined || id === null || asker !== appCalls) return;
         win.postMessage(
           rpcError ? { jsonrpc: "2.0", id, error: rpcError } : { jsonrpc: "2.0", id, result },
           "*",
@@ -271,6 +287,7 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
           className="mcp-app-frame"
           sandbox="allow-scripts allow-forms"
           srcDoc={html}
+          onLoad={frameLoaded}
           title={`${app.server}: ${app.tool}`}
         />
       )}
@@ -281,6 +298,7 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
           className="mcp-app-frame"
           sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
           src={app.url}
+          onLoad={frameLoaded}
           title={`${app.server}: ${app.tool}`}
         />
       )}

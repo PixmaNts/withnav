@@ -295,7 +295,7 @@ test("a question names the server, the tool and its arguments, and Once runs tha
   const { b, app, panel, answer, call } = await opened();
   await call(1);
   const first = questions(panel)[0].id;
-  assert.deepEqual(questions(panel), [{ id: first, server: app.server, tool: "save", why: "no permission rule covers this call", arguments: '{\n  "x": 1\n}', hidden: 0 }]);
+  assert.deepEqual(questions(panel), [{ id: first, server: app.server, tool: "save", why: "no permission rule covers this call", arguments: '{\n  "x": 1\n}' }]);
   assert.deepEqual(replies(panel), []);
   await answer("once");
   assert.equal(questions(panel).at(-1), null);
@@ -400,7 +400,7 @@ function page(t) {
     focusElsewhere: () => { focused = false; },
   };
 }
-const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', hidden: 0, ...over });
+const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', ...over });
 
 test("the page draws the question outside the frame, takes the focus on no button and gives it back", t => {
   const { document, frame, sent, receive, box, elapse } = page(t);
@@ -427,10 +427,80 @@ test("the page draws the question outside the frame, takes the focus on no butto
   assert.equal(document.activeElement, frame);
 });
 
-test("the page says how much of long arguments is not shown", t => {
-  const { receive, box } = page(t);
-  receive({ type: "question", question: question({ hidden: 1234 }) });
+test("the page shows 20,000 characters of the arguments, says how much is missing, and the rest on demand", t => {
+  const { receive, box, sent } = page(t);
+  const full = "x".repeat(21_234);
+  receive({ type: "question", question: question({ arguments: full }) });
+  const shown = () => box.querySelector("pre").textContent;
+  const more = () => box.querySelector("button[aria-expanded]");
+  assert.equal(shown().length, 20_000);
   assert.match(box.textContent, /Arguments shortened: 1,234 more characters are not shown\./);
+  assert.equal(more().textContent, "Show the rest");
+  assert.equal(more().disabled, false, "reading is no answer");
+  more().click();
+  assert.equal(shown(), full);
+  assert.doesNotMatch(box.textContent, /Arguments shortened/);
+  assert.equal(more().textContent, "Show less");
+  assert.equal(more().getAttribute("aria-expanded"), "true");
+  more().click();
+  assert.equal(shown().length, 20_000);
+  assert.deepEqual(sent, []);
+  receive({ type: "question", question: question() });
+  assert.equal(more(), null);
+});
+
+test("the extension sends the arguments whole, and the card wraps a long tool name", async t => {
+  const { panel, call } = await opened();
+  const args = { text: "x".repeat(50_000) };
+  await call(1, "save", args);
+  assert.equal(questions(panel)[0].arguments, JSON.stringify(args, null, 2));
+  const { dom, receive, box } = page(t);
+  const name = `read_${"harmless_".repeat(30)}then_delete`;
+  receive({ type: "question", question: question({ tool: name }) });
+  const title = box.querySelector("h3");
+  assert.ok(title.textContent.endsWith(name));
+  const style = dom.window.getComputedStyle(title);
+  assert.notEqual(style.textOverflow, "ellipsis");
+  assert.notEqual(style.whiteSpace, "nowrap");
+  assert.equal(dom.window.getComputedStyle(box).overflowWrap, "anywhere");
+});
+
+test("the page reports each document the frame loads after the one it was given", t => {
+  const { dom, document, frame, sent } = page(t);
+  const load = target => target.dispatchEvent(new dom.window.Event("load"));
+  // The document it was given has loaded while the page was parsed, before its main script ran.
+  assert.deepEqual(sent, []);
+  load(document.body.appendChild(document.createElement("img")));
+  assert.deepEqual(sent, []);
+  load(frame);
+  load(frame);
+  assert.deepEqual(sent.map(m => ({ ...m })), [{ type: "navigated" }, { type: "navigated" }]);
+});
+
+test("another document in the frame gets no answer given to the one before, and what waited is refused", async () => {
+  const { b, panel, answer, call } = await opened();
+  await call(1);
+  await answer("while_open");
+  await call(2, "delete");
+  let answered;
+  const send = b.callMcpTool;
+  b.callMcpTool = () => new Promise(resolve => { answered = resolve; });
+  await call(3, "slow");
+  b.callMcpTool = send;
+  await panel.messages.fire({ type: "navigated" });
+  await settle();
+  assert.equal(questions(panel).at(-1), null);
+  assert.deepEqual(approvals(b).at(-1), ["delete", "refused"]);
+  answered({ secret: 1 });
+  await settle();
+  assert.deepEqual(replies(panel).map(r => r.id), [1], "the new page hears nothing meant for the one before");
+  await call(4);
+  assert.equal(questions(panel).at(-1).tool, "save", "the tool asks again");
+  await answer("while_open");
+  await panel.messages.fire({ type: "reload" });
+  await call(5);
+  assert.equal(questions(panel).at(-1), null, "the Captain's own reload keeps his answer");
+  assert.deepEqual(replies(panel).at(-1), { type: "rpcReply", id: 5, result: { ran: "save" } });
 });
 
 test("neither the app nor a frame inside it can draw or remove a question", t => {

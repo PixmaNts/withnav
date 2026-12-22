@@ -4,7 +4,7 @@ import type { McpAppApproval } from "../api/types";
 import type { AskedCall } from "../lib/mcpAppCalls";
 import { useChatWords } from "../session/labels";
 
-/** Characters of the arguments drawn; the rest is announced, never dropped silently. */
+/** Characters of the arguments drawn at first; the card says how many more there are and shows them. */
 const ARGUMENT_CHARS = 20_000;
 
 /**
@@ -34,6 +34,7 @@ export function McpAppQuestionCard({
   const words = useChatWords().permission;
   const card = useRef<HTMLDivElement>(null);
   const [read, setRead] = useState(false);
+  const [whole, setWhole] = useState(false);
   const label = `Permission: the app of ${asked.server} wants to use ${asked.tool}`;
   useEffect(() => {
     const timer = setTimeout(() => setRead(true), UNREAD_MS);
@@ -59,12 +60,20 @@ export function McpAppQuestionCard({
       <div className="perm-head">
         <ShieldCheck size={15} aria-hidden />
         <span>The app of {asked.server} wants to use</span>
-        <span className="mono path">{asked.tool}</span>
+        {/* Whole, unlike a path in the other cards: the end of the name can say what the tool does. */}
+        <span className="mono path" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{asked.tool}</span>
       </div>
       <div className="perm-reason">{asked.why}</div>
-      {hidden > 0 && <div className="perm-reason">Arguments shortened: {hidden.toLocaleString("en")} more characters are not shown.</div>}
+      {hidden > 0 && (
+        <div className="perm-reason">
+          {!whole && `Arguments shortened: ${hidden.toLocaleString("en")} more characters are not shown. `}
+          <button type="button" className="btn ghost" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+            {whole ? "Show less" : "Show the rest"}
+          </button>
+        </div>
+      )}
       <div className="preview" tabIndex={0} role="region" aria-label="Arguments">
-        {text.slice(0, ARGUMENT_CHARS)}
+        {whole ? text : text.slice(0, ARGUMENT_CHARS)}
       </div>
       <div className="actions">
         <button type="button" className="btn" disabled={!read} onClick={() => onAnswer("once")}>

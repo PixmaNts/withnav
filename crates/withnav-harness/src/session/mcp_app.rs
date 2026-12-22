@@ -54,10 +54,11 @@ impl Service {
     /// [`McpUiError::ApprovalRequired`] decides nothing: the call comes back with an answer.
     pub async fn call_mcp_from_app(&self, call: McpAppCall<'_>) -> Result<Value, ServerError> {
         let tool = self.mcp.ui_tool(call.server, call.tool, &call.arguments)?;
-        if !self.mcp.owns_wire_name(&tool) {
+        let handle = self.routable_handle(call.session).await?;
+        // A rule on this name is about the tool the session holds, whatever became ready since.
+        if handle.mcp_tools.name_held_by_another(&tool) {
             return Err(McpUiError::UnknownTool.into());
         }
-        let handle = self.routable_handle(call.session).await?;
         let agent = handle.status.selection.current().id.as_str().to_owned();
         let control = control(&handle);
         let session = call.session.to_string();
@@ -158,9 +159,13 @@ impl Service {
                 settled.as_ref().ok().copied(),
                 answer,
             );
-            if let Err(error) = store.run(move |store| store.record(&row)).await {
-                tracing::warn!(%error, "permission decision not recorded");
-            }
+            // Off the call's path, as for an agent's call: waiting here on another connection's
+            // write would let a `deny` written meanwhile go unread.
+            store.detach(move |store| {
+                if let Err(error) = store.record(&row) {
+                    tracing::warn!(%error, "permission decision not recorded");
+                }
+            });
         }
         settled?;
         gate(GatePoint::Dispatch)?;

@@ -127,7 +127,25 @@ impl Fixture {
             .collect()
     }
 
+    async fn ready(&self, server: &str) {
+        wait_for("the server", || {
+            let statuses = self.state.service().mcp_statuses();
+            statuses
+                .iter()
+                .any(|s| s.server_id == server && s.state == "ready")
+        })
+        .await;
+    }
+
+    async fn new_session(&self) -> String {
+        let id = self.state.create_session(&self.ws, None, false).await;
+        id.expect("session").to_string()
+    }
+
     async fn history(&self) -> Vec<Value> {
+        // Rows are written off the call's path.
+        let deadline = std::time::Duration::from_secs(10);
+        assert!(withnav::permission::store::wait_for_detached_writes(deadline).await);
         let (status, body) = request_json(&self.app, "GET", "/v1/permissions/history", None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body.as_array().expect("rows").clone()
@@ -315,30 +333,84 @@ async fn project_and_agent_rules_apply_to_their_own_sessions_only() {
     assert_ran(f.call(None).await);
 }
 
-// Given two servers whose tools take the same name in a session, which then only has the first
-// When an app calls the second one, approved and under an `allow` written on that name
-// Then it is no tool of the session: a rule about one server's tool never lets another's run
+/// The fixture server under another id, offering `tool` and writing its calls to `log`.
+fn server(tool: &str, log: &std::path::Path, env: Value) -> Value {
+    let mut vars = json!({"TOOL_NAMES": json!([tool]).to_string(), "CALLS_LOG": log});
+    for (key, value) in env.as_object().expect("env object") {
+        vars[key] = value.clone();
+    }
+    json!({"command": [common::python(), FIXTURE], "env": vars})
+}
+
+// Given a session that holds a server's tool, and a rule written for it
+// When a server that sorts before it becomes ready with a tool of the same name in a session
+// Then an app of the second server cannot use the rule, nor an approval: the session never had
+//      that tool, and the first server's tool still runs
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rule_never_covers_another_servers_tool_of_the_same_name() {
-    let server = |tool: &str| {
-        json!({
-            "command": [common::python(), FIXTURE],
-            "env": {"TOOL_NAMES": json!([tool]).to_string()},
-        })
-    };
-    let f = Fixture::with(json!({"mcp.x": server("_y"), "mcp.x_": server("y")})).await;
-    wait_for("both servers", || {
-        let ready = f.state.service().mcp_statuses();
-        ready.iter().filter(|s| s.state == "ready").count() == 3
-    })
+async fn a_rule_stays_with_the_tool_the_session_holds_when_a_rival_comes_later() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (gate, rival_log, held_log) = (
+        dir.path().join("gate"),
+        dir.path().join("rival.log"),
+        dir.path().join("held.log"),
+    );
+    // Both tools are `mcp__x___y`, and `x` sorts before `x_`.
+    let f = Fixture::with(json!({
+        "mcp.x_": server("y", &held_log, json!({})),
+        "mcp.x": server("_y", &rival_log, json!({"INIT_GATE": gate})),
+    }))
     .await;
+    f.ready("x_").await;
+    let session = f.new_session().await;
     f.rule("mcp__x___y", "allow", json!("global")).await;
-    let call = |tool| json!({"session_id": f.session, "name": tool, "approval": "once"});
-    let (status, body) = f.post("/v1/mcp/x/call", call("_y")).await;
+    std::fs::write(&gate, "").expect("open the gate");
+    f.ready("x").await;
+    for approval in [None, Some("once")] {
+        let (status, body) = f
+            .post(
+                "/v1/mcp/x/call",
+                json!({"session_id": session, "name": "_y", "approval": approval}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["reason"], "mcp_unknown_tool");
+    }
+    assert!(!rival_log.exists(), "the rival received a call");
+    let (status, body) = f
+        .post(
+            "/v1/mcp/x_/call",
+            json!({"session_id": session, "name": "y"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = f.post("/v1/mcp/x_/call", call("y")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["reason"], "mcp_unknown_tool");
+    assert_eq!(std::fs::read_to_string(&held_log).unwrap(), "y\n");
+}
+
+// Given another connection writing to the database for as long as it likes
+// When an allowed call is made
+// Then it reaches the server at once, and its row is written when the other write ends
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_database_delays_the_history_and_not_the_call() {
+    let f = Fixture::start().await;
+    f.global("allow").await;
+    let other = rusqlite::Connection::open(f.state.service().config().data_dir.join("withnav.db"))
+        .expect("database");
+    other.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(2), f.call(None))
+        .await
+        .expect("the call waited on the other connection's write");
+    assert_ran(answer);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(f.received(), ["echo"]);
+    let written: i64 = other
+        .query_row("SELECT count(*) FROM permission_decisions", [], |r| {
+            r.get(0)
+        })
+        .expect("count");
+    assert_eq!(written, 0, "the row waits for the lock");
+    other.execute_batch("COMMIT").expect("release");
+    assert_eq!(f.only_row().await["outcome"], "allowed");
 }
 
 // The tool may be named as the server names it or as a session does: one rule covers both.

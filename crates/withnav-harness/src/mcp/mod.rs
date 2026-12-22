@@ -654,17 +654,6 @@ impl McpManager {
             .ok_or(McpUiError::UnknownTool)
     }
 
-    /// Whether `tool` is the one a session is given under its wire name. A tool of another server
-    /// can take the same wire name and is then given to no session: a rule on that name is about
-    /// the first one.
-    pub(crate) fn owns_wire_name(&self, tool: &McpTool) -> bool {
-        resolve_collisions(self.inventory()).0.iter().any(|kept| {
-            kept.wire == tool.wire
-                && kept.original == tool.original
-                && kept.server_id() == tool.server_id()
-        })
-    }
-
     /// Calls exactly the tool [`Self::ui_tool`] found: a list that changed since then and no
     /// longer holds it under both names refuses the call instead of naming another tool.
     pub(crate) async fn call_admitted_ui_tool(
@@ -990,6 +979,16 @@ impl InstalledTools {
             .clone()
     }
 
+    /// Whether this session holds another tool under `tool`'s wire name: a permission rule on that
+    /// name is then about the held one. A tool the session does not hold, because its server became
+    /// ready since the last refresh or because the list is frozen, has the name to itself.
+    pub(crate) fn name_held_by_another(&self, tool: &McpTool) -> bool {
+        self.get().iter().any(|held| {
+            held.wire == tool.wire
+                && (held.server_id(), &held.original) != (tool.server_id(), &tool.original)
+        })
+    }
+
     /// Reconciles the held tools with `inventory`. A tool already held keeps its wire name
     /// against another server's tool that claims it later; among the others the server id
     /// and tool name decide, as for a new session. `None` when nothing changed.
@@ -1283,6 +1282,24 @@ mod tests {
         let change = installed.refresh(vec![rival]).unwrap();
         assert_eq!(change.added, ["mcp__a__b__c"]);
         assert_eq!(change.removed, ["mcp__a__b__c"]);
+    }
+
+    #[test]
+    fn a_name_belongs_to_the_tool_the_session_holds() {
+        let (first, second) = (bare_server("a"), bare_server("a__b"));
+        let (rival, held) = (tool(&first, "b__c", "rival"), tool(&second, "c", "held"));
+        let new = tool(&first, "new", "x");
+        let root = InstalledTools::from_inventory(vec![held.clone()]);
+        // The rival sorts first and is refused before and after a refresh, in a child too.
+        for _ in 0..2 {
+            for session in [&root, &InstalledTools::frozen(root.get())] {
+                assert!(!session.name_held_by_another(&held));
+                assert!(session.name_held_by_another(&rival));
+                // Not held, and nobody else holds its name.
+                assert!(!session.name_held_by_another(&new));
+            }
+            root.refresh(vec![rival.clone(), held.clone()]);
+        }
     }
 
     #[test]

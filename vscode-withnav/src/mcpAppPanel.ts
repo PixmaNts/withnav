@@ -25,9 +25,6 @@ interface PanelEntry {
 
 const activePanels = new Map<string, PanelEntry>();
 
-/** Characters of a call's arguments the page draws; the rest is announced, never dropped silently. */
-const ARGUMENT_CHARS = 20_000;
-
 /** Posts to the page of `key`; a page that replaced it meanwhile ignores the message. */
 function post(entry: PanelEntry, key: string, message: object): void {
   if (!entry.disposed) void entry.panel.webview.postMessage({ ...message, key });
@@ -44,12 +41,8 @@ function documentCalls(entry: PanelEntry): McpAppCalls {
     entry.allowed,
     asked => {
       if (!asked) return post(entry, key, { type: "question", question: null });
-      const text = JSON.stringify(asked.arguments, null, 2);
       const { id, server, tool, why } = asked;
-      post(entry, key, {
-        type: "question",
-        question: { id, server, tool, why, arguments: text.slice(0, ARGUMENT_CHARS), hidden: Math.max(0, text.length - ARGUMENT_CHARS) },
-      });
+      post(entry, key, { type: "question", question: { id, server, tool, why, arguments: JSON.stringify(asked.arguments, null, 2) } });
     },
   );
 }
@@ -136,6 +129,14 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
     if (["once", "while_open", "refused"].includes(msg.answer)) calls.answer(msg.id, msg.answer);
     return;
   }
+  if (msg.type === "navigated") {
+    // The app went to another page by itself: what the Captain answered, and what still waits for
+    // him, was about the page before.
+    calls.close();
+    entry.allowed = new Set();
+    entry.calls = documentCalls(entry);
+    return;
+  }
   if (msg.type === "openExternal" && typeof msg.url === "string") {
     if (msg.url.startsWith("http://") || msg.url.startsWith("https://")) {
       try {
@@ -153,19 +154,21 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
   }
   if (msg.type === "rpc") {
     const { id, method, params } = msg;
+    // Dropped when the page that asked is gone from the frame: the one there now must not hear it.
+    const reply = (message: object): void => {
+      if (entry.calls === calls) post(entry, key, { type: "rpcReply", id, ...message });
+    };
     try {
       if (method === "tools/call") {
         const name = typeof params?.name === "string" ? params.name : "";
         const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
         const result = await calls.call(name, args);
-        post(entry, key, { type: "rpcReply", id, result });
+        reply({ result });
       } else if (method === "resources/read") {
         if (!backend.readMcpResource) throw new Error("MCP resource reads are not supported by this backend");
         const uri = typeof params?.uri === "string" ? params.uri : "";
         const res = await backend.readMcpResource(app.server, uri);
-        post(entry, key, {
-          type: "rpcReply",
-          id,
+        reply({
           result: {
             contents: [
               {
@@ -179,9 +182,7 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
         });
       }
     } catch (error) {
-      post(entry, key, {
-        type: "rpcReply",
-        id,
+      reply({
         error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
       });
     }
@@ -277,12 +278,22 @@ export function renderMcpAppHtml(
   <div class="error" id="host-error" role="alert" hidden></div>
   <div id="announce" role="status"></div>
   <div id="question" role="group" tabindex="-1" hidden></div>
+  <script nonce="${nonce}">
+    // Registered before the frame exists, so that its first load, the document it was given, is
+    // always the first one counted. Any later load is a page the app went to by itself.
+    let frameLoads = 0;
+    let navigated = () => {};
+    document.addEventListener("load", (event) => {
+      if (event.target.id === "mcp-frame" && ++frameLoads > 1) navigated();
+    }, true);
+  </script>
   ${frameSrc ? `<iframe id="mcp-frame" sandbox="${sandbox}" ${srcAttr}></iframe>` : ""}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const hostKey = ${JSON.stringify(hostKey).replace(/</g, "\\u003c")};
     const app = ${payloadJson};
     const frame = document.getElementById("mcp-frame");
+    navigated = () => vscode.postMessage({ type: "navigated" });
     document.getElementById("reload")?.addEventListener("click", () => vscode.postMessage({ type: "reload" }));
     document.getElementById("open-ext")?.addEventListener("click", () => app.url && vscode.postMessage({ type: "openExternal", url: app.url }));
     const card = document.getElementById("question");
@@ -290,6 +301,8 @@ export function renderMcpAppHtml(
     // How long a question is on screen before it takes an answer. Its buttons appear where those of
     // the question before were, or where the app baited a click: that click was not meant for it.
     const UNREAD_MS = 500;
+    // Characters of the arguments drawn at first; the card says how many more there are and shows them.
+    const ARGUMENT_CHARS = 20000;
     let unread = 0;
     // Whether the app's frame had the focus when a question took it.
     let tookFromApp = false;
@@ -320,8 +333,22 @@ export function renderMcpAppHtml(
       add("div", "Permission needed").className = "kicker";
       add("h3", title);
       add("p", question.why);
-      if (question.hidden) add("p", "Arguments shortened: " + question.hidden.toLocaleString("en") + " more characters are not shown.");
-      const args = add("pre", question.arguments);
+      const hidden = question.arguments.length - ARGUMENT_CHARS;
+      const shortened = "Arguments shortened: " + hidden.toLocaleString("en") + " more characters are not shown.";
+      const note = hidden > 0 && add("p", shortened);
+      const more = hidden > 0 && add("button", "Show the rest");
+      const args = add("pre", question.arguments.slice(0, ARGUMENT_CHARS));
+      if (more) {
+        more.type = "button";
+        more.setAttribute("aria-expanded", "false");
+        more.addEventListener("click", () => {
+          const whole = more.getAttribute("aria-expanded") === "false";
+          more.setAttribute("aria-expanded", String(whole));
+          more.textContent = whole ? "Show less" : "Show the rest";
+          note.textContent = whole ? "" : shortened;
+          args.textContent = whole ? question.arguments : question.arguments.slice(0, ARGUMENT_CHARS);
+        });
+      }
       args.tabIndex = 0;
       args.setAttribute("role", "region");
       args.setAttribute("aria-label", "Arguments");

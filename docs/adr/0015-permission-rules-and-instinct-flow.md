@@ -459,7 +459,8 @@ opened from. Three points differ:
   leave open goes to the Captain.
 - **The client asks, and its answer is the Captain's.** It holds his credential. The answer comes
   with the call it is for; the server keeps none, and still applies a written `deny` over it. "While
-  this app stays open" lives in the client and saves no rule.
+  this app stays open" lives in the client, saves no rule, and ends when the app's frame loads
+  another document by itself.
 - **Unreadable rules refuse the call**, even an approved one, because an approval must not hide a
   `deny` nobody could read. An agent's call asks in that case.
 

@@ -196,11 +196,63 @@ describe("a tool call of the app", () => {
     expect(document.activeElement).toBe(frame());
   });
 
-  it("bounds the arguments it draws and says how much is missing", async () => {
+  it("shows 20,000 characters of the arguments, says how much is missing, and the rest on demand", async () => {
     const { call } = await open();
-    await call(1, "save", { text: "x".repeat(50_000) });
-    expect(card()!.querySelector(".preview")!.textContent!.length).toBe(20_000);
-    expect(card()!.textContent).toMatch(/Arguments shortened: [\d,.\s]+ more characters are not shown/);
+    const args = { text: "x".repeat(50_000), last: "hidden at the end" };
+    await call(1, "save", args);
+    const shown = () => card()!.querySelector(".preview")!.textContent!;
+    const full = JSON.stringify(args, null, 2);
+    expect(shown()).toBe(full.slice(0, 20_000));
+    expect(card()!.textContent).toContain(`Arguments shortened: ${(full.length - 20_000).toLocaleString("en")} more characters are not shown.`);
+    const more = buttonOf("Show the rest");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    // Reading is no answer: it does not wait for the answers to be active.
+    expect(more.disabled).toBe(false);
+    await act(async () => more.click());
+    expect(shown()).toBe(full);
+    expect(card()!.textContent).not.toContain("Arguments shortened");
+    expect(buttonOf("Show less").getAttribute("aria-expanded")).toBe("true");
+    await act(async () => buttonOf("Show less").click());
+    expect(shown()).toHaveLength(20_000);
+  });
+
+  it("wraps a long tool name instead of cutting it", async () => {
+    const { call } = await open();
+    const name = `read_${"harmless_".repeat(30)}then_delete`;
+    await call(1, name);
+    const tool = card()!.querySelector<HTMLElement>(".path")!;
+    expect(tool.textContent).toBe(name);
+    expect(tool.style.whiteSpace).toBe("normal");
+    expect(tool.style.overflowWrap).toBe("anywhere");
+  });
+
+  it("forgets the answers and refuses what waits when the frame loads another document by itself", async () => {
+    const { mcpCall, replies, call, frame, attach } = await open();
+    const load = () => act(async () => void frame().dispatchEvent(new Event("load")));
+    await load();
+    await call(1);
+    await press("For this tool while this app is open");
+    await call(2, "delete");
+    let answered: (result: unknown) => void = () => {};
+    mcpCall.mockImplementationOnce(() => new Promise((resolve) => (answered = resolve)));
+    await call(3, "slow");
+    expect(replies.map((r) => r.id)).toEqual([1]);
+    await load();
+    expect(card()).toBeNull();
+    expect(approvals(mcpCall).at(-1)).toEqual(["delete", "refused"]);
+    await act(async () => answered({ secret: 1 }));
+    // The page that asked is gone: the new one hears nothing meant for it.
+    expect(replies.map((r) => r.id)).toEqual([1]);
+    await call(4);
+    expect(card()!.getAttribute("aria-label")).toContain("save");
+    await press("For this tool while this app is open");
+    // The Captain's own reload is the document he asked for, its first load included.
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Reload MCP App"]')!.click());
+    attach();
+    await load();
+    await call(5);
+    expect(card()).toBeNull();
+    expect(replies.at(-1)).toEqual({ jsonrpc: "2.0", id: 5, result: { ran: "save" } });
   });
 
   it("hears nothing from a window that is not its frame, a null source included", async () => {

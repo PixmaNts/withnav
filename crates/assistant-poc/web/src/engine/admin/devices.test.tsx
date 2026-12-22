@@ -124,6 +124,44 @@ describe("devices", () => {
     expect(writes().map((call) => call.path)).toEqual(["/api/v1/admin/devices/links", "/api/v1/admin/devices/links/l1", "/api/v1/admin/devices/links/l9"])
   })
 
+  it.each([["the link on screen", true], ["a link minted elsewhere", false]])("when cancelling %s finds nothing, says it may have been used and to check the devices", async (_, own) => {
+    let state: unknown = own ? WITH_LINK : { ...LISTED, devices: [HERE], pending_links: [{ id: "l9", expires_in_seconds: 100 }] }
+    serve(() => state, (call) => {
+      if (call.method !== "DELETE") return mint(call)
+      state = { ...LISTED, devices: [HERE, PHONE] }
+      return undefined
+    })
+    await open()
+    if (own) {
+      click(/Ajouter un appareil/)
+      await screen.findByRole("textbox", { name: /Lien/ })
+      click(/Annuler ce lien/)
+    } else fireEvent.click(document.querySelector("[data-pending=l9] button")!)
+    const said = await screen.findByRole("alert")
+    expect(said.textContent).toMatch(/utilisé, annulé ou il a expiré.*Vérifiez la liste des appareils/)
+    expect(await screen.findByText("Chrome sur Android")).toBeTruthy()
+    expect(document.body.innerHTML).not.toContain(CODE)
+    expect(document.body.textContent).not.toContain("déjà fait")
+  })
+
+  it("keeps saying the link may have been used when the list cannot be read again", async () => {
+    let broken = false
+    serve(() => WITH_LINK, (call) => {
+      if (call.method === "DELETE") { broken = true; return undefined }
+      return broken ? { status: 500, body: { code: "internal" } } : mint(call)
+    })
+    await open()
+    fireEvent.click(document.querySelector("[data-pending=l1] button")!)
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/utilisé, annulé.*Lecture impossible/))
+  })
+
+  it("says why no link can be made when the terminal holds every place", async () => {
+    serve(() => LISTED, (call) => (call.method === "POST" ? { status: 409, body: { code: "too_many_links" } } : undefined))
+    await open()
+    click(/Ajouter un appareil/)
+    expect((await screen.findByRole("alert")).textContent).toMatch(/seize liens.*Annulez-en un/)
+  })
+
   it("removes the link once it is used, and shows the new device", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let state: unknown = { ...LISTED, devices: [HERE], pending_links: [{ id: "l1", expires_in_seconds: 300 }] }
@@ -135,7 +173,7 @@ describe("devices", () => {
     await act(() => vi.advanceTimersByTimeAsync(6000))
     expect(screen.queryByRole("textbox")).toBeNull()
     expect(screen.getByText("Chrome sur Android")).toBeTruthy()
-    expect(document.body.textContent).toContain("utilisé ou annulé")
+    expect(document.body.textContent).toMatch(/utilisé, annulé ou il a expiré.*Vérifiez la liste des appareils/)
   })
 
   it("removes the link once it has expired", async () => {

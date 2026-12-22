@@ -40,6 +40,12 @@ function QrCode({ text }: { text: string }) {
   )
 }
 
+/** A link that is no longer pending may have let someone in: never said to be a success. */
+const GONE = "Ce lien n’est plus en attente : il a été utilisé, annulé ou il a expiré. Vérifiez la liste des appareils ci-dessous et déconnectez celui que vous ne reconnaissez pas."
+
+/** The link to cancel was not pending any more. */
+class LinkGone extends Error {}
+
 type Shown = { id: string; url: string; until: number }
 type Note = { bad: boolean; text: string }
 
@@ -60,12 +66,13 @@ export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSig
   latest.current = shown
   const local = isLoopback(origin)
 
-  const failed = useCallback((error: unknown, prefix: string) => {
+  /** `before` is what the owner must still read when the list, read after it, fails too. */
+  const failed = useCallback((error: unknown, prefix: string, before?: string) => {
     if (error instanceof EngineError && error.status === 401) onSignedOut()
-    else setNote({ bad: true, text: `${prefix} : ${describe(error)}` })
+    else setNote({ bad: true, text: `${before ? `${before} ` : ""}${prefix} : ${describe(error)}` })
   }, [onSignedOut])
 
-  const read = useCallback(async () => {
+  const read = useCallback(async (before?: string) => {
     // A list asked for before the link existed does not say that it was used.
     const link = latest.current
     try {
@@ -73,10 +80,10 @@ export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSig
       setState({ ...next, at: Date.now() })
       if (link && latest.current?.id === link.id && !next.pending_links.some((pending) => pending.id === link.id)) {
         setShown(null)
-        setNote({ bad: false, text: "Le lien a été utilisé ou annulé. La liste est à jour." })
+        setNote({ bad: false, text: GONE })
       }
     } catch (error) {
-      failed(error, "Lecture impossible")
+      failed(error, "Lecture impossible", before)
     }
   }, [failed])
 
@@ -97,23 +104,31 @@ export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSig
   }, [linkId, read])
   useEffect(() => {
     if (!shown || now < shown.until) return
+    // It may have been used since the last read.
+    latest.current = null
     setShown(null)
-    setNote({ bad: false, text: "Le lien a expiré. Créez-en un autre si besoin." })
-  }, [shown, now])
+    setNote({ bad: false, text: GONE })
+    void read(GONE)
+  }, [shown, now, read])
 
   const run = async (action: () => Promise<string>) => {
     setBusy(true)
     setNote(null)
+    let before: string | undefined
     try {
       const text = await action()
       if (text) setNote({ bad: false, text })
     } catch (error) {
       if (error instanceof EngineError && error.unknown) setNote({ bad: true, text: "Issue inconnue : la réponse s’est perdue. La liste vient d’être relue : vérifiez-la avant de recommencer." })
+      else if (error instanceof LinkGone) {
+        before = GONE
+        setNote({ bad: true, text: GONE })
+      } else if (error instanceof EngineError && error.code === "too_many_links") setNote({ bad: true, text: "Déjà seize liens créés en ligne de commande sont en attente. Annulez-en un ou attendez qu’il expire." })
       else if (error instanceof EngineError && error.status === 404) setNote({ bad: false, text: "C’était déjà fait. La liste est à jour." })
       else failed(error, "Rien n’a été fait")
     }
     setAsked(null)
-    await read()
+    await read(before)
     setBusy(false)
   }
 
@@ -129,11 +144,19 @@ export function DevicesScreen({ onSignedOut, origin = location.origin }: { onSig
   })
 
   const cancel = (id: string) => run(async () => {
-    await cancelPairingLink(id)
-    if (latest.current?.id === id) {
+    const forget = () => {
+      if (latest.current?.id !== id) return
       latest.current = null
       setShown(null)
     }
+    try {
+      await cancelPairingLink(id)
+    } catch (error) {
+      if (!(error instanceof EngineError && error.status === 404)) throw error
+      forget()
+      throw new LinkGone()
+    }
+    forget()
     return "Lien annulé."
   })
 

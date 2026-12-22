@@ -343,6 +343,7 @@ pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
     /// Told each time this host revokes a browser session, so open event streams check theirs.
+    /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
     revocations: Arc<tokio::sync::watch::Sender<()>>,
     /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
     /// live there.

@@ -33,6 +33,13 @@ pub struct Link {
     pub expires_at: i64,
 }
 
+/// What became of a browser's request for a link.
+pub enum Minted {
+    Link(Link),
+    /// Every place is held by a code the command line printed, which a browser may not evict.
+    Full,
+}
+
 /// A pairing code not used yet.
 #[derive(Clone, Debug)]
 pub struct PendingLink {
@@ -87,15 +94,24 @@ impl PairingStore {
 
     /// Mint a code for the browser holding `session`; `None` once that session is revoked, so
     /// that a request already past its credential check leaves no link behind.
-    pub fn mint_link(&mut self, session: &str, now: i64) -> anyhow::Result<Option<Link>> {
+    pub fn mint_link(&mut self, session: &str, now: i64) -> anyhow::Result<Option<Minted>> {
         let session = hash(session);
         let tx = self.write()?;
         if !live(&tx, &session, now)? {
             return Ok(None);
         }
         let link = mint(&tx, Some(&session), now)?;
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pairing_codes WHERE hash = ?1)",
+            [hash(&link.code)],
+            |row| row.get(0),
+        )?;
         tx.commit()?;
-        Ok(Some(link))
+        Ok(Some(if kept {
+            Minted::Link(link)
+        } else {
+            Minted::Full
+        }))
     }
 
     /// Cancel a pending code by its listed identifier, returning whether there was one; `None`
@@ -120,7 +136,8 @@ impl PairingStore {
         Ok(Some(cancelled))
     }
 
-    /// Consume a live code and create a session in one transaction.
+    /// Consume a live code and create a session in one transaction. A code minted by a browser is
+    /// live only while that browser is paired.
     pub fn exchange(&mut self, code: &str, now: i64) -> anyhow::Result<Option<(String, i64)>> {
         self.exchange_named(code, None, now)
     }
@@ -165,7 +182,6 @@ impl PairingStore {
             return Ok(None);
         }
         prune(&tx, now)?;
-        drop_leftovers(&tx)?;
         name_missing(&tx)?;
         let devices = tx
             .prepare(
@@ -227,12 +243,7 @@ impl PairingStore {
         if target == session {
             return Ok(Some(Disconnected::Current));
         }
-        tx.execute(
-            "DELETE FROM pairing_codes WHERE hash IN (SELECT hash FROM pairing_links WHERE minted_by = ?1)",
-            [&target],
-        )?;
-        tx.execute("DELETE FROM browser_sessions WHERE hash = ?1", [&target])?;
-        drop_leftovers(&tx)?;
+        remove_session(&tx, &target)?;
         tx.commit()?;
         Ok(Some(Disconnected::Done))
     }
@@ -299,12 +310,13 @@ impl PairingStore {
             .optional()?)
     }
 
-    /// Remove one session, returning whether it existed.
-    pub fn revoke(&self, secret: &str) -> anyhow::Result<bool> {
-        Ok(self.0.execute(
-            "DELETE FROM browser_sessions WHERE hash = ?1",
-            [hash(secret)],
-        )? != 0)
+    /// Remove one session with the links it minted, returning whether it existed.
+    pub fn revoke(&mut self, secret: &str) -> anyhow::Result<bool> {
+        let session = hash(secret);
+        let tx = self.write()?;
+        let existed = remove_session(&tx, &session)?;
+        tx.commit()?;
+        Ok(existed)
     }
 
     /// Remove all sessions and pending codes, returning the total removed.
@@ -331,14 +343,27 @@ impl PairingStore {
 fn prune(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM pairing_codes WHERE expires_at <= ?1", [now])?;
     tx.execute("DELETE FROM browser_sessions WHERE expires_at <= ?1", [now])?;
-    Ok(())
+    drop_leftovers(tx)
 }
 
-/// Remove what is kept about browsers and codes that are gone, removed by an older release
-/// included.
+fn remove_session(tx: &Transaction<'_>, session_hash: &str) -> rusqlite::Result<bool> {
+    let existed = tx.execute(
+        "DELETE FROM browser_sessions WHERE hash = ?1",
+        [session_hash],
+    )? != 0;
+    drop_leftovers(tx)?;
+    Ok(existed)
+}
+
+/// Remove the codes minted by browsers no longer paired, then what is kept about browsers and
+/// codes that are gone, whether this version or an older release removed them. A code without a
+/// known browser was printed by the command line and stays.
 fn drop_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
-        "DELETE FROM browser_devices WHERE hash NOT IN (SELECT hash FROM browser_sessions);
+        "DELETE FROM pairing_codes WHERE hash IN (
+             SELECT hash FROM pairing_links
+             WHERE minted_by IS NOT NULL AND minted_by NOT IN (SELECT hash FROM browser_sessions));
+         DELETE FROM browser_devices WHERE hash NOT IN (SELECT hash FROM browser_sessions);
          DELETE FROM pairing_links WHERE hash NOT IN (SELECT hash FROM pairing_codes);",
     )
 }
@@ -373,7 +398,7 @@ fn live(tx: &Transaction<'_>, session_hash: &str, now: i64) -> rusqlite::Result<
     )
 }
 
-/// Insert a new code, dropping the oldest ones beyond 16.
+/// Insert a new code, dropping those beyond 16: the ones browsers minted first, then the oldest.
 fn mint(tx: &Transaction<'_>, minted_by: Option<&str>, now: i64) -> anyhow::Result<Link> {
     let link = Link {
         id: secret()?,
@@ -391,7 +416,8 @@ fn mint(tx: &Transaction<'_>, minted_by: Option<&str>, now: i64) -> anyhow::Resu
     )?;
     tx.execute_batch(
         "DELETE FROM pairing_codes WHERE rowid IN (
-            SELECT rowid FROM pairing_codes ORDER BY expires_at DESC, rowid DESC LIMIT -1 OFFSET 16
+            SELECT c.rowid FROM pairing_codes c LEFT JOIN pairing_links l ON l.hash = c.hash
+            ORDER BY l.minted_by IS NULL DESC, c.expires_at DESC, c.rowid DESC LIMIT -1 OFFSET 16
         );",
     )?;
     drop_leftovers(tx)?;
@@ -458,7 +484,9 @@ mod tests {
         };
         let (kept, gone) = (pair(10), pair(11));
         assert_eq!(store.disconnect_others(&kept, 12).unwrap(), Some((1, 0)));
-        let link = store.mint_link(&kept, 13).unwrap().unwrap();
+        let Some(Minted::Link(link)) = store.mint_link(&kept, 13).unwrap() else {
+            panic!("no link");
+        };
         let id = store.list(&kept, 13).unwrap().unwrap().devices[0]
             .id
             .clone();

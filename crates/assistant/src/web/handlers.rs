@@ -81,8 +81,12 @@ pub(super) async fn exchange(
         return problem::malformed();
     };
     let name = super::devices::browser_name(&headers);
+    let revocations = state.revocations.clone();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.exchange_named(&code, name.as_deref(), now_ms())
+        let paired = store.exchange_named(&code, name.as_deref(), now_ms())?;
+        // A new browser may have taken the place of the oldest one.
+        revocations.send_replace(());
+        Ok(paired)
     })
     .await
     {
@@ -124,13 +128,15 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
-    match browser::browser_operation(state.browser_db.clone(), move |store| store.revoke(&secret))
-        .await
+    let revocations = state.revocations.clone();
+    match browser::browser_operation(state.browser_db.clone(), move |store| {
+        store.revoke(&secret)?;
+        revocations.send_replace(());
+        Ok(())
+    })
+    .await
     {
-        Ok(_) => {
-            state.revocations.send_replace(());
-            cookie("", 0, state.secure_cookies)
-        }
+        Ok(()) => cookie("", 0, state.secure_cookies),
         Err(_) => problem::internal(),
     }
 }

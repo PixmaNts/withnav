@@ -604,3 +604,112 @@ async fn the_previous_release_can_use_a_database_this_version_wrote() {
         .unwrap();
     assert_eq!(kept, 1);
 }
+
+// Given a browser with a pending link, beside a terminal's code and another browser's link
+// When it signs out, expires, or is evicted by a sixty-fifth pairing
+// Then its link pairs nobody and is not listed, while the other two still pair
+#[tokio::test]
+async fn a_link_ends_with_the_browser_that_made_it() {
+    for end in ["signed out", "expired", "evicted"] {
+        let home = Home::new();
+        let maker = home.pair(None).await;
+        // The maker is the oldest session, so the first one evicted.
+        Connection::open(home.db())
+            .unwrap()
+            .execute("UPDATE browser_sessions SET created_at = 1", [])
+            .unwrap();
+        let owner = home.pair(None).await;
+        let doomed = home.link(&maker).await;
+        let kept = home.link(&owner).await;
+        let mut store = PairingStore::open(&home.db()).unwrap();
+        let printed = store.mint_code(now_ms()).unwrap();
+        match end {
+            "signed out" => {
+                let out = home.owner(&maker, "POST", "/api/v1/logout").await;
+                assert_eq!(out.status(), StatusCode::NO_CONTENT);
+                // In the same transaction: nothing else has run since.
+                let left: i64 = Connection::open(home.db())
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM pairing_codes", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(left, 2);
+            }
+            "expired" => {
+                Connection::open(home.db())
+                    .unwrap()
+                    .execute(
+                        "UPDATE browser_sessions SET expires_at = ?1 WHERE hash = ?2",
+                        params![now_ms() - 1, sha(secret_of(&maker))],
+                    )
+                    .unwrap();
+            }
+            _ => {
+                for _ in 0..63 {
+                    home.pair(None).await;
+                }
+            }
+        }
+        assert!(!home.signed_in(&maker).await, "{end}");
+        let refused = home.exchange(text(&doomed["code"]), None).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{end}");
+        let listed = home.list(&owner).await;
+        assert_eq!(
+            listed["pending_links"].as_array().unwrap().len(),
+            2,
+            "{end}"
+        );
+        home.pair_with(text(&kept["code"]), None).await;
+        home.pair_with(&printed, None).await;
+    }
+}
+
+// Given codes printed by the terminal, one by the previous release, among sixteen pending
+// When browsers mint more links, then the terminal one more code
+// Then only links made by browsers are dropped, oldest first
+#[tokio::test]
+async fn a_browsers_links_never_evict_a_terminals_code() {
+    let home = Home::new();
+    let owner = home.pair(None).await;
+    let mut store = PairingStore::open(&home.db()).unwrap();
+    let printed = store.mint_code(now_ms()).unwrap();
+    Connection::open(home.db())
+        .unwrap()
+        .execute(
+            OLD_INSERT_CODE,
+            params![sha("old-code"), now_ms() + CODE_TTL],
+        )
+        .unwrap();
+    let mut links = Vec::new();
+    for _ in 0..16 {
+        links.push(home.link(&owner).await);
+    }
+    let later = store.mint_code(now_ms()).unwrap();
+    let listed = home.list(&owner).await;
+    assert_eq!(listed["pending_links"].as_array().unwrap().len(), 16);
+    for code in [printed.as_str(), "old-code", later.as_str()] {
+        home.pair_with(code, None).await;
+    }
+    for link in &links[..3] {
+        let refused = home.exchange(text(&link["code"]), None).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+    home.pair_with(text(&links[3]["code"]), None).await;
+}
+
+// Given sixteen codes printed by the terminal
+// When a browser asks for a link
+// Then it is refused rather than given a dead link, and every code still pairs
+#[tokio::test]
+async fn a_link_is_refused_when_the_terminal_holds_every_place() {
+    let home = Home::new();
+    let owner = home.pair(None).await;
+    let mut store = PairingStore::open(&home.db()).unwrap();
+    let codes: Vec<String> = (0..16)
+        .map(|_| store.mint_code(now_ms()).unwrap())
+        .collect();
+    let refused = home.owner(&owner, "POST", LINKS).await;
+    assert_code(refused, StatusCode::CONFLICT, "too_many_links").await;
+    for code in &codes {
+        home.pair_with(code, None).await;
+    }
+}

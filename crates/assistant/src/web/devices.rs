@@ -13,12 +13,14 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt, stream};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::handlers::{now_ms, rfc3339};
 use super::{Caller, HostState, browser, problem};
 use crate::auth;
-use crate::pairing::{Disconnected, PairingStore};
+use crate::pairing::{Disconnected, Minted, PairingStore};
 
 /// How often an open stream checks its session: a revocation from the command line, another
 /// process, and the session's own expiry are seen only this way.
@@ -132,19 +134,24 @@ pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> 
     }
 }
 
-/// `POST /api/v1/admin/devices/links`: `201` with a new code, never given again. The page makes
-/// the link, from the address the owner is browsing with.
+/// `POST /api/v1/admin/devices/links`: `201` with a new code, never given again, or `409
+/// too_many_links` when codes printed by the command line hold every place. The page makes the
+/// link, from the address the owner is browsing with.
 pub(super) async fn mint(State(state): State<HostState>, headers: HeaderMap) -> Response {
     let minted = as_owner(&state, &headers, |store, secret, now| {
-        Ok(store.mint_link(secret, now)?.map(|link| PairingLink {
-            id: link.id,
-            code: link.code,
-            expires_in_seconds: seconds_left(link.expires_at, now),
+        Ok(store.mint_link(secret, now)?.map(|minted| match minted {
+            Minted::Link(link) => Some(PairingLink {
+                id: link.id,
+                code: link.code,
+                expires_in_seconds: seconds_left(link.expires_at, now),
+            }),
+            Minted::Full => None,
         }))
     })
     .await;
     match minted {
-        Ok(link) => (StatusCode::CREATED, Json(link)).into_response(),
+        Ok(Some(link)) => (StatusCode::CREATED, Json(link)).into_response(),
+        Ok(None) => problem::problem(StatusCode::CONFLICT, "too_many_links", vec![]),
         Err(refusal) => *refusal,
     }
 }
@@ -180,15 +187,15 @@ pub(super) async fn disconnect(
     let Ok(Path(id)) = id else {
         return problem::not_found();
     };
+    let revocations = state.revocations.clone();
     match as_owner(&state, &headers, move |store, secret, now| {
-        store.disconnect(secret, &id, now)
+        let done = store.disconnect(secret, &id, now)?;
+        revocations.send_replace(());
+        Ok(done)
     })
     .await
     {
-        Ok(Disconnected::Done) => {
-            state.revocations.send_replace(());
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(Disconnected::Done) => StatusCode::NO_CONTENT.into_response(),
         Ok(Disconnected::Current) => {
             problem::problem(StatusCode::CONFLICT, "current_device", vec![])
         }
@@ -203,19 +210,19 @@ pub(super) async fn disconnect_others(
     State(state): State<HostState>,
     headers: HeaderMap,
 ) -> Response {
-    match as_owner(&state, &headers, |store, secret, now| {
-        store.disconnect_others(secret, now)
+    let revocations = state.revocations.clone();
+    match as_owner(&state, &headers, move |store, secret, now| {
+        let done = store.disconnect_others(secret, now)?;
+        revocations.send_replace(());
+        Ok(done)
     })
     .await
     {
-        Ok((disconnected, links_cancelled)) => {
-            state.revocations.send_replace(());
-            Json(DevicesDisconnected {
-                disconnected,
-                links_cancelled,
-            })
-            .into_response()
-        }
+        Ok((disconnected, links_cancelled)) => Json(DevicesDisconnected {
+            disconnected,
+            links_cancelled,
+        })
+        .into_response(),
         Err(refusal) => *refusal,
     }
 }
@@ -234,30 +241,66 @@ pub(super) fn until_revoked(
     let Some(secret) = auth::session_cookie(headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
-    let mut revocations = state.revocations.subscribe();
     let path = state.browser_db.clone();
-    let revoked = async move {
-        loop {
-            // First at once: the session may have gone while the stream was being opened.
-            let secret = secret.clone();
-            let valid = browser::browser_operation(path.clone(), move |store| {
+    let check = move || {
+        let (path, secret) = (path.clone(), secret.clone());
+        async move {
+            let valid = browser::browser_operation(path, move |store| {
                 store.session_valid(&secret, now_ms())
             })
             .await;
             // A session that cannot be checked is not trusted: the browser opens the stream again.
-            if !matches!(valid, Ok(true)) {
-                return;
-            }
-            // The sender is gone only with the host.
-            tokio::select! {
-                _ = revocations.changed() => {}
-                () = tokio::time::sleep(STREAM_CHECK) => {}
-            }
+            matches!(valid, Ok(true))
         }
     };
     let (parts, body) = response.into_parts();
-    let body = body.into_data_stream().take_until(Box::pin(revoked));
+    let body = while_valid(
+        body.into_data_stream(),
+        state.revocations.subscribe(),
+        check,
+    );
     Response::from_parts(parts, Body::from_stream(body))
+}
+
+/// `inner` while `check` answers true: asked before anything is delivered, after each revocation
+/// and every [`STREAM_CHECK`]. `inner` is not read while an answer is awaited, so its items wait
+/// there: they follow a valid answer, and none follows a refusal.
+fn while_valid<S, F>(
+    inner: S,
+    revocations: watch::Receiver<()>,
+    check: impl Fn() -> F + Send + 'static,
+) -> impl Stream<Item = S::Item> + Send
+where
+    S: Stream + Send + Unpin + 'static,
+    F: Future<Output = bool> + Send,
+{
+    let state = (inner, revocations, check, None::<Instant>);
+    stream::unfold(
+        state,
+        |(mut inner, mut revocations, check, mut due)| async move {
+            loop {
+                let Some(at) = due else {
+                    // Seen before the check reads the store: a later revocation asks again.
+                    revocations.borrow_and_update();
+                    if !check().await {
+                        return None;
+                    }
+                    due = Some(Instant::now() + STREAM_CHECK);
+                    continue;
+                };
+                // In this order, so that an item ready together with a revocation waits.
+                tokio::select! {
+                    biased;
+                    // The sender is gone only with the host.
+                    Ok(()) = revocations.changed() => due = None,
+                    () = tokio::time::sleep_until(at) => due = None,
+                    item = inner.next() => {
+                        return item.map(|item| (item, (inner, revocations, check, due)));
+                    }
+                }
+            }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -304,5 +347,82 @@ mod tests {
         }
         assert_eq!(name("curl/8.0"), None);
         assert_eq!(browser_name(&HeaderMap::new()), None);
+    }
+
+    /// A stream of `events` under [`while_valid`], whose checks are answered by hand.
+    struct Guarded {
+        events: futures_util::stream::BoxStream<'static, u32>,
+        revoke: watch::Sender<()>,
+        answers: tokio::sync::mpsc::UnboundedSender<bool>,
+    }
+
+    fn guarded(events: impl Stream<Item = u32> + Send + Unpin + 'static) -> Guarded {
+        let (revoke, revocations) = watch::channel(());
+        let (answers, asked) = tokio::sync::mpsc::unbounded_channel();
+        let asked = std::sync::Arc::new(tokio::sync::Mutex::new(asked));
+        let events = while_valid(events, revocations, move || {
+            let asked = asked.clone();
+            async move { asked.lock().await.recv().await.unwrap_or(false) }
+        })
+        .boxed();
+        Guarded {
+            events,
+            revoke,
+            answers,
+        }
+    }
+
+    impl Guarded {
+        /// What comes within a second of the paused clock, `None` for nothing.
+        async fn next(&mut self) -> Option<Option<u32>> {
+            tokio::time::timeout(Duration::from_secs(1), self.events.next())
+                .await
+                .ok()
+        }
+    }
+
+    // Given a stream with events ready, whose first check has not answered
+    // When it is read
+    // Then nothing comes; a valid answer then gives every event in order, a refusal none
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_delivers_nothing_before_its_first_check() {
+        for valid in [true, false] {
+            let mut stream = guarded(futures_util::stream::iter([1, 2, 3]));
+            assert_eq!(stream.next().await, None);
+            stream.answers.send(valid).unwrap();
+            let rest: Vec<u32> = stream.events.collect().await;
+            assert_eq!(rest, if valid { vec![1, 2, 3] } else { vec![] });
+        }
+    }
+
+    // Given an open stream that was valid
+    // When a revocation is announced, or its check is due again, while events are ready
+    // Then they wait for the answer: all of them after a valid one, none after a refusal
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_holds_its_events_while_it_is_checked_again() {
+        for (announced, valid) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let mut stream = guarded(futures_util::stream::poll_fn(move |cx| {
+                events.poll_recv(cx)
+            }));
+            stream.answers.send(true).unwrap();
+            send.send(1).unwrap();
+            assert_eq!(stream.next().await, Some(Some(1)));
+            if announced {
+                stream.revoke.send_replace(());
+            } else {
+                tokio::time::advance(STREAM_CHECK).await;
+            }
+            send.send(2).unwrap();
+            send.send(3).unwrap();
+            assert_eq!(stream.next().await, None, "{announced} {valid}");
+            stream.answers.send(valid).unwrap();
+            if valid {
+                assert_eq!(stream.next().await, Some(Some(2)));
+                assert_eq!(stream.next().await, Some(Some(3)));
+            } else {
+                assert_eq!(stream.next().await, Some(None));
+            }
+        }
     }
 }

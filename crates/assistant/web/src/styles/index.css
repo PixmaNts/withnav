@@ -117,10 +117,9 @@
 @utility num { font-variant-numeric: tabular-nums; }
 
 /* v3 type scale: four named steps instead of eight arbitrary sizes (review, "Échelle typographique").
-   Touch screens (and the prototype's phone frame, [data-touch]) move to a 15 px base in one place. */
+   Touch screens move to a 15 px base in one place. */
 :root { --fs-meta: 12px; --fs-body: 13px; --fs-lead: 15px; --fs-title: 24px; }
 @media (pointer: coarse) { :root { --fs-meta: 13px; --fs-body: 15px; --fs-lead: 17px; --fs-title: 22px; } }
-[data-touch] { --fs-meta: 13px; --fs-body: 15px; --fs-lead: 17px; --fs-title: 22px; font-size: var(--fs-body); }
 @utility text-meta { font-size: var(--fs-meta); line-height: 1.4; }
 @utility text-body { font-size: var(--fs-body); line-height: 1.5; }
 @utility text-lead { font-size: var(--fs-lead); line-height: 1.35; }
@@ -128,39 +127,10 @@
 
 /* 44 px for every touch target on touch screens (the smallest comfortable size for a finger). */
 @media (pointer: coarse) { .cn-button, [role="switch"], [role="checkbox"], [role="radio"], [role="tab"] { min-height: 44px; } }
-[data-touch] :is(.cn-button, [role="tab"]) { min-height: 44px; }
-[data-touch] :is([role="switch"], [role="checkbox"], [role="radio"]) { min-width: 24px; min-height: 24px; }
 
 /* Press feedback on every shadcn button and our own pressables (Emil: scale 0.97, 160ms). */
 .cn-button { transition-property: color, background-color, border-color, box-shadow, transform; transition-duration: 150ms, 150ms, 150ms, 150ms, 160ms; transition-timing-function: ease, ease, ease, ease, var(--ease-out-strong); }
 .cn-button:active:not(:disabled) { transform: scale(0.97); }
 @media (prefers-reduced-motion: reduce) { .cn-button:active:not(:disabled) { transform: none; } }
 
-/* @xyflow/react themed with the same tokens; the lit path is the only colour. */
-.react-flow {
-  --xy-background-color: transparent;
-  --xy-background-pattern-dots-color-default: var(--border);
-  --xy-node-background-color-default: var(--card);
-  --xy-node-color-default: var(--foreground);
-  --xy-node-border-default: 1px solid var(--border);
-  --xy-node-border-radius-default: 10px;
-  --xy-node-boxshadow-hover-default: none;
-  --xy-edge-stroke-default: var(--border);
-  --xy-edge-label-background-color-default: var(--card);
-  --xy-edge-label-color-default: var(--muted-foreground);
-  --xy-controls-button-background-color-default: var(--card);
-  --xy-controls-button-color-default: var(--foreground);
-  --xy-controls-button-border-color-default: var(--border);
-  --xy-handle-background-color-default: var(--border);
-  --xy-handle-border-color-default: var(--card);
-  font: inherit;
-}
-.react-flow__node { font-size: 12px; text-align: left; transition: border-color 160ms, background-color 160ms; }
-.react-flow__node.flow-q { border-style: dashed; }
-.react-flow__node.flow-lit { border-color: var(--wn-ac); background: color-mix(in oklab, var(--wn-ac) 10%, var(--card)); }
-.react-flow__edge.flow-lit path { stroke: var(--wn-ac); stroke-width: 2; }
-@media (prefers-reduced-motion: reduce) { .react-flow__node { transition: none; } }
-.react-flow__edge.flow-dim path { stroke-dasharray: 4 4; opacity: .6; }
-.react-flow__node-flow { padding: 0; border: 0; background: transparent; width: auto; }
-.react-flow__handle { width: 7px; height: 7px; }
 .font-mono, code, pre, kbd { font-variant-ligatures: none; }

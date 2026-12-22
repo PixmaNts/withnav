@@ -72,7 +72,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** A refused read, in the owner's words. */
 function readError(e: unknown) {
-  if (e instanceof HttpError && e.reason === "definition_unreadable") return `Le fichier de définition est illisible : ${e.message}. L’assistant garde la définition qu’il applique.`
+  if (e instanceof HttpError && e.reason === "definition_unreadable") return `Le fichier de définition est illisible : ${e.message}. Bosco garde la définition qu’il applique.`
   if (e instanceof HttpError && e.status === 403) return "Réservé au navigateur appairé du propriétaire."
   return message(e)
 }
@@ -173,7 +173,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
           paused={paused.has(picked)} onRenamed={() => setRoster((r) => ({ ...r }))}
           onPaused={(on) => setRoster((r) => (r.status === "ready" ? { ...r, list: r.list.map((p) => (p.id === picked ? { ...p, paused: on } : p)) } : r))}
           onDeleted={() => { entries.delete(picked); discardMemory(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
-          <div className="p-6 text-muted-foreground">Aucun persona servi par l’assistant.</div>
+          <div className="p-6 text-muted-foreground">Aucun persona servi par Bosco.</div>
         )}
       </div>
     </div>
@@ -238,7 +238,7 @@ function RosterItem({ id, current, paused }: { id: string; current: boolean; pau
   )
 }
 
-const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres de l’assistant (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
+const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres à Bosco (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
 const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
@@ -401,8 +401,8 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       <div className="flex flex-col gap-2.5 pb-2">
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
-          <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>En attente d’un redémarrage de l’assistant</AlertTitle>
-            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. L’assistant en service applique encore la version d’avant. <RestartNote /></AlertDescription></Alert>
+          <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>En attente d’un redémarrage de Bosco</AlertTitle>
+            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. Bosco applique encore la version d’avant. <RestartNote /></AlertDescription></Alert>
         )}
       </div>
 
@@ -444,7 +444,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
             <NativeSelectOption value="full">Complet</NativeSelectOption>
             <NativeSelectOption value="read-only">Lecture seule</NativeSelectOption>
           </NativeSelect>
-          <FieldDescription>Lecture seule retire au persona les outils de l’assistant qui écrivent (fichiers, tâches…) et bash. Elle ne change rien à ce que fait un outil MCP coché : n’accordez que ceux dont vous acceptez l’effet.</FieldDescription>
+          <FieldDescription>Lecture seule retire au persona les outils de Bosco qui écrivent (fichiers, tâches…) et bash. Elle ne change rien à ce que fait un outil MCP coché : n’accordez que ceux dont vous acceptez l’effet.</FieldDescription>
         </Field>
         <div className="flex flex-col gap-2.5">
           {view.tools.map((g) => (
@@ -464,7 +464,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-mem" title="Mémoire" invalid={invalid === "memory"}>
         {view.memory === undefined
-          ? <p className="m-0 text-muted-foreground">Cet assistant ne connaît pas encore la mémoire des personas.</p>
+          ? <p className="m-0 text-muted-foreground">Cette version de Bosco ne connaît pas encore la mémoire des personas.</p>
           : <MemorySection persona={persona} enabled={draft.memory} onToggle={(memory) => edit((d) => ({ ...d, memory }))} onUnauthorized={onUnauthorized} />}
       </Section>
 
@@ -531,7 +531,7 @@ function restartLine(n: Extract<Notice, { kind: "saved" }>) {
   const fields = n.restart.filter((f) => f !== "mcp" || n.mcpAdded)
   if (fields.length === 0) return false
   const mcp = fields.includes("mcp") ? " Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation." : ""
-  return `Au prochain démarrage de l’assistant : ${fieldsFr(fields)}.${mcp}`
+  return `Au prochain démarrage de Bosco : ${fieldsFr(fields)}.${mcp}`
 }
 
 const time = (d: Date) => d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
@@ -613,7 +613,7 @@ function RoleField({ value, invalid, onChange }: { value: string; invalid: boole
 }
 
 const SOURCE_FR: Record<string, string> = {
-  host: "le modèle donné au démarrage de l’assistant", assignment: "l’affectation de config.json", definition: "ce fichier",
+  host: "le modèle donné au démarrage de Bosco", assignment: "l’affectation de config.json", definition: "ce fichier",
   default_agent: "le modèle de l’agent par défaut de config.json", unassigned: "aucun réglage",
 }
 
@@ -645,7 +645,7 @@ function ModelField({ view, value, models, invalid, onChange }: { view: Definiti
       {m.host_override && (
         <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
           <AlertTitle>Imposé au démarrage : <span className="font-mono">{m.host_override}</span></AlertTitle>
-          <AlertDescription>L’assistant a été lancé avec ce modèle pour tous les personas. Votre choix est enregistré et s’appliquera quand il sera lancé sans.</AlertDescription></Alert>
+          <AlertDescription>Bosco a été lancé avec ce modèle pour tous les personas. Votre choix est enregistré et s’appliquera quand il sera lancé sans.</AlertDescription></Alert>
       )}
       {!m.host_override && m.assignment && (
         <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
@@ -667,7 +667,7 @@ function StatePill({ state, label }: { state: GroupState; label?: string }) {
 
 function RightsCount({ view, draft }: { view: DefinitionView; draft: Draft }) {
   const { native, mcp } = grantedCount(view, draft)
-  return <>{native} outil{native > 1 ? "s" : ""} de l’assistant · {mcp} outil{mcp > 1 ? "s" : ""} MCP</>
+  return <>{native} outil{native > 1 ? "s" : ""} de Bosco · {mcp} outil{mcp > 1 ? "s" : ""} MCP</>
 }
 
 const GROUP_FR: Record<string, [string, string]> = {
@@ -683,7 +683,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
   workflow_notes: ["Notes vers un workflow", "Lancer un workflow approuvé sur une de vos notes ; accordé à part, au Coordinateur seul"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
-  system: ["Système", "Les autres outils de l’assistant"],
+  system: ["Système", "Les autres outils de Bosco"],
 }
 
 /** What a group with nothing grantable says, from the server's reasons rather than from the persona's name. */
@@ -698,7 +698,7 @@ function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
   if (/delegates to a persona, granted to the Coordinator only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
   if (/prepares the owner's missions, granted to the Coordinator only/.test(reason)) return "prépare vos missions, réservé au Coordinateur"
-  if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de l’assistant, réservé au Coordinateur"
+  if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de Bosco, réservé au Coordinateur"
   if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
   if (/^unknown tool/.test(reason)) return "outil inconnu de cette version"
@@ -756,7 +756,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill }
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
           {total > 0
             ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_draft, rédige un brouillon de création ou de modification de persona, que vous relisez dans sa conversation et que vous seul enregistrez. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
-            : "Réservé au Coordinateur : ces lectures de la configuration de l’assistant ne s’accordent qu’à lui."}
+            : "Réservé au Coordinateur : ces lectures de la configuration de Bosco ne s’accordent qu’à lui."}
         </p>
       )}
       {group.id === "memory" && total > 0 && (
@@ -781,7 +781,7 @@ function OutsideNote({ kind, granted, readOnly, skill }: { kind: "shell" | "web"
   return (
     <div data-section={`${kind}-note`} className="flex flex-col gap-1 px-3 pb-2.5 text-meta text-muted-foreground">
       {kind === "shell" ? <>
-        <p className="m-0"><code className="font-mono">bash</code> exécute des commandes générales avec votre compte utilisateur. Il démarre dans le dossier du persona sans y être enfermé, et ce n’est pas un bac à sable ; Python passe par lui (<code className="font-mono">python3</code>). Les identifiants de l’assistant ne lui sont pas transmis.</p>
+        <p className="m-0"><code className="font-mono">bash</code> exécute des commandes générales avec votre compte utilisateur. Il démarre dans le dossier du persona sans y être enfermé, et ce n’est pas un bac à sable ; Python passe par lui (<code className="font-mono">python3</code>). Les identifiants de Bosco ne lui sont pas transmis.</p>
         <p className="m-0">{flow}</p>
         <p className="m-0">La compétence python est fournie avec bash ; pour qu’il la charge, cochez aussi <code className="font-mono">skill</code> dans Agentique.</p>
         {granted && readOnly && <p className="m-0 font-medium text-warn" data-status="inactive">Inactif : en lecture seule, bash est retiré au persona.</p>}
@@ -810,7 +810,7 @@ function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; dra
           <ServerCard key={s.id} server={s} value={draft.mcp[s.id] ?? { whole: false, tools: [] }}
             invalid={invalid} onChange={(sd) => onChange({ ...draft.mcp, [s.id]: sd })} />
         ))}
-        <p className="m-0 text-meta text-muted-foreground">Un serveur déclaré n’est accordé à personne tant que vous ne le cochez pas. Un outil ou un serveur ajouté sert après le prochain démarrage de l’assistant ; un outil retiré est refusé dès sa prochaine utilisation.</p>
+        <p className="m-0 text-meta text-muted-foreground">Un serveur déclaré n’est accordé à personne tant que vous ne le cochez pas. Un outil ou un serveur ajouté sert après le prochain démarrage de Bosco ; un outil retiré est refusé dès sa prochaine utilisation.</p>
       </div>
     </div>
   )
@@ -878,7 +878,7 @@ function RootField({ view, value, invalid, onChange }: { view: DefinitionView; v
         <Button variant="ghost" disabled={value === null} onClick={() => onChange(null)}>Revenir au défaut</Button>
       </div>
       <FieldDescription>
-        Le seul dossier où le persona lit et écrit ses fichiers. Par défaut <code className="font-mono">{view.root.default}</code>. Le changer ne déplace aucun fichier, et ses conversations d’avant, rattachées à l’ancien dossier, ne sont plus listées. Il s’applique au prochain démarrage de l’assistant.
+        Le seul dossier où le persona lit et écrit ses fichiers. Par défaut <code className="font-mono">{view.root.default}</code>. Le changer ne déplace aucun fichier, et ses conversations d’avant, rattachées à l’ancien dossier, ne sont plus listées. Il s’applique au prochain démarrage de Bosco.
       </FieldDescription>
       {view.root.running !== configured && <p className="m-0 text-meta text-muted-foreground">En service jusque-là : <code className="font-mono">{view.root.running}</code>.</p>}
     </Field>

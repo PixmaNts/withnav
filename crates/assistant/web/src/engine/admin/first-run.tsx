@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Brand, Mark } from "../mark"
 import { Callout, Loading, Pill } from "../../ui"
 import { EngineError } from "../api"
 import { DEFAULT_PERSONA } from "../persona"
@@ -33,7 +34,7 @@ const TITLE: Record<Step, string> = { 1: "Connectez un fournisseur", 2: "Choisis
 const LEAD: Record<Step, string> = {
   1: "Choisissez un préréglage, collez la clé, testez. C’est tout ce qu’il faut pour commencer.",
   2: "Celui avec lequel le Coordinateur vous répondra. Un seul suffit.",
-  3: "Il connaît l’assistant : il vous aidera à ajouter le reste, à votre rythme.",
+  3: "Il connaît Bosco : il vous aidera à ajouter le reste, à votre rythme.",
 }
 
 /** The connection the flow works with: the first one a conversation can reach, with a key or, for a keyless server, a model. */
@@ -80,8 +81,7 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
   return (
     <div data-screen="first-run" className="@container min-h-dvh min-w-0 bg-background text-foreground [overflow-wrap:anywhere]">
       <header className="flex min-h-13 flex-wrap items-center gap-x-2.5 gap-y-1 border-b bg-sidebar px-4.5 py-2">
-        <span className="size-2.5 shrink-0 rounded-full bg-nav" aria-hidden />
-        <span className="font-heading font-semibold">WithNav Assistant</span>
+        <Brand />
         <span className="text-meta text-muted-foreground">· premier lancement</span>
         <a href="#administration" className="ml-auto text-meta text-info hover:underline pointer-coarse:py-3">Ouvrir l’Administration</a>
       </header>
@@ -91,6 +91,7 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
         {failure === null && ready && (
           <>
             <div className="flex flex-col gap-1.5">
+              <Mark size={48} className="mb-2" />
               <p className="m-0 text-meta font-medium tracking-wide text-muted-foreground uppercase">Premier lancement · 3 étapes, puis le Coordinateur prend le relais</p>
               <h1 className="m-0 font-heading text-title font-semibold tracking-tight @sm:text-3xl">{TITLE[step]}</h1>
               <p className="m-0 text-muted-foreground">{LEAD[step]}</p>
@@ -276,7 +277,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
                 </span>
               </Field>
             )}
-            {local && <p className="m-0 text-meta text-muted-foreground">Serveur local : pas de clé. Testez que l’assistant le joint.</p>}
+            {local && <p className="m-0 text-meta text-muted-foreground">Serveur local : pas de clé. Testez que Bosco le joint.</p>}
             {consentAsked && (
               <Callout tone="warn" title="Une clé utilisable serait envoyée ailleurs">
                 <p className="m-0">

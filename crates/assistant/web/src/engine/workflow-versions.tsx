@@ -30,7 +30,7 @@ function refusal(e: unknown, version: number): string {
   if (e.status === 404) return "Ce workflow n’existe plus."
   if (e.status === 422) {
     const why = e.fields.map((f) => f.message).join(" ; ")
-    return `La version ${version} n’est plus valide avec ce que l’assistant propose aujourd’hui${why ? ` (${why})` : ""}. Rien n’a été enregistré.`
+    return `La version ${version} n’est plus valide avec ce que Bosco propose aujourd’hui${why ? ` (${why})` : ""}. Rien n’a été enregistré.`
   }
   if (e.status === 403) return "Action refusée : cette session n’a pas le droit de la faire. Rien n’a été enregistré."
   return `Retour à la version ${version} refusé (${e.code ?? e.status ?? "réseau"}). Rien n’a été enregistré.`

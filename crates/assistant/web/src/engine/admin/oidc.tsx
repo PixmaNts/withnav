@@ -17,7 +17,7 @@ const REFUSED: Record<string, string> = {
   rate_limited: "Trop d’essais à la suite. Attendez quelques secondes, puis réessayez.",
   busy: "Le serveur est occupé. Réessayez dans un instant.",
   account_changed: "Les réglages ou le mot de passe ont changé ailleurs entre-temps. Rien n’a été enregistré : vérifiez l’état ci-dessous.",
-  plain_http: "Refusé : l’assistant ne prend pas de secret à cette adresse. Rien n’a changé.",
+  plain_http: "Refusé : Bosco ne prend pas de secret à cette adresse. Rien n’a changé.",
   provider_unreachable: "Le fournisseur ne répond pas. Rien n’a changé. « Vérifier » dit pourquoi.",
   provider_invalid: "Le fournisseur a répondu autre chose que prévu. Rien n’a changé. « Vérifier » dit pourquoi.",
   vault_locked: "Le coffre des secrets est verrouillé. Rien n’a changé.",
@@ -39,7 +39,7 @@ const FIELDS = ["/current_password", "/issuer", "/client_id", "/client_secret", 
 
 /** Why a linked provider signs nobody in. */
 const PROBLEM: Record<string, string> = {
-  vault_locked: "Le coffre des secrets est verrouillé : l’assistant ne peut pas lire le secret du client. Redonnez-lui sa clé.",
+  vault_locked: "Le coffre des secrets est verrouillé : Bosco ne peut pas lire le secret du client. Redonnez-lui sa clé.",
   secret_missing: "Le secret du client n’est plus dans le coffre. Saisissez-le de nouveau ci-dessous, puis enregistrez.",
 }
 
@@ -47,8 +47,8 @@ const PROBLEM: Record<string, string> = {
 const CHECKED: Record<string, string> = {
   address: "Ce n’est pas une adresse valable. Exemple : https://auth.exemple.fr",
   plain_http: "Le fournisseur et les adresses qu’il donne doivent être en https.",
-  unreachable: "Le fournisseur ne répond pas. Vérifiez l’adresse, et que la machine de l’assistant peut la joindre.",
-  certificate: "La machine de l’assistant ne reconnaît pas le certificat de cette adresse. S’il vient de votre propre autorité, ajoutez celle-ci aux certificats du système.",
+  unreachable: "Le fournisseur ne répond pas. Vérifiez l’adresse, et que la machine de Bosco peut la joindre.",
+  certificate: "La machine de Bosco ne reconnaît pas le certificat de cette adresse. S’il vient de votre propre autorité, ajoutez celle-ci aux certificats du système.",
   not_a_provider: "Cette adresse répond, mais ce n’est pas celle d’un fournisseur OpenID Connect. Vérifiez le chemin.",
   issuer_differs: "Le fournisseur se présente sous une autre adresse. Recopiez la sienne exactement, barre finale comprise.",
 }
@@ -217,7 +217,7 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
           </Callout>}
           {!allowed && (
             <Callout tone="warn" title="Impossible à cette adresse">
-              <p className="m-0">Le secret du client circulerait en clair, ou cette page n’est pas ouverte à l’adresse déclarée de l’assistant. Les conditions sont les mêmes que pour le mot de passe.</p>
+              <p className="m-0">Le secret du client circulerait en clair, ou cette page n’est pas ouverte à l’adresse déclarée de Bosco. Les conditions sont les mêmes que pour le mot de passe.</p>
             </Callout>
           )}
           {configured && currentNeeded && allowed && (
@@ -271,7 +271,7 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
         {configured && (
           <div className="flex flex-col gap-3 px-4 py-3">
             {!allowed && currentNeeded ? (
-              <p className="m-0">Pour le désactiver ici, ouvrez l’assistant avec un lien du terminal (<code className="font-mono">assistant pair</code>) : pendant dix minutes, le mot de passe n’est pas demandé.</p>
+              <p className="m-0">Pour le désactiver ici, ouvrez Bosco avec un lien du terminal (<code className="font-mono">bosco pair</code>) : pendant dix minutes, le mot de passe n’est pas demandé.</p>
             ) : asked ? (
               <>
                 <p className="m-0">Les réglages, l’identité liée et le secret seront effacés. Les appareils connectés le restent.</p>

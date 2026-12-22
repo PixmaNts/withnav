@@ -171,7 +171,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
         {" "}Le changement s’applique à l’enregistrement.
       </p>
       {e?.status === "loading" && <p className="m-0 text-muted-foreground">Lecture de la mémoire…</p>}
-      {e?.status === "unavailable" && <p className="m-0 flex items-start gap-1.5 text-warn"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0" />La mémoire des personas est indisponible sur cet assistant : aucun fait ne peut être lu ni ajouté.</p>}
+      {e?.status === "unavailable" && <p className="m-0 flex items-start gap-1.5 text-warn"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0" />La mémoire des personas est indisponible sur cette installation : aucun fait ne peut être lu ni ajouté.</p>}
       {e?.status === "error" && (
         <p role="alert" className="m-0 text-destructive [overflow-wrap:anywhere]">Mémoire illisible : {e.error} <Button size="sm" variant="link" onClick={() => void loadMemory(persona, onUnauthorized)}>Relire</Button></p>
       )}

@@ -14,7 +14,7 @@ import { dateLabel, describe, explain } from "./shared"
 const REFUSED: Record<string, string> = {
   backup_running: "Une sauvegarde est déjà en cours : attendez qu’elle se termine.",
   insufficient_space: "Espace disque insuffisant : libérez de la place ou supprimez une ancienne sauvegarde.",
-  backup_location: "Le dossier des sauvegardes se trouve dans un dossier sauvegardé, ou c’est un lien : corrigez les dossiers de l’assistant.",
+  backup_location: "Le dossier des sauvegardes se trouve dans un dossier sauvegardé, ou c’est un lien : corrigez les dossiers de Bosco.",
 }
 
 const sizeLabel = (bytes: number) => bytes >= 1e9
@@ -44,7 +44,7 @@ function LeftOut({ entries, when }: { entries: NotIncluded[]; when: "next" | "ma
 const FAILED: Record<string, string> = {
   insufficient_space: "espace disque insuffisant",
   backup_location: "le dossier des sauvegardes est un lien, ou se trouve dans un dossier sauvegardé",
-  interrupted: "l’assistant s’est arrêté pendant l’écriture",
+  interrupted: "Bosco s’est arrêté pendant l’écriture",
 }
 const MAX_KEEP = 30
 
@@ -140,7 +140,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
       )}
       {done && <p role="status" className="m-0 text-sm">Réglage enregistré, appliqué sans redémarrage.</p>}
       <p className="m-0 text-meta text-muted-foreground">
-        L’heure est celle de votre fuseau. Si l’assistant était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date. Une
+        L’heure est celle de votre fuseau. Si Bosco était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date. Une
         nouvelle sauvegarde réussie efface les automatiques les plus anciennes, jamais celles que vous avez faites.
       </p>
     </div>
@@ -148,13 +148,13 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
 }
 
 /**
- * Backups written beside the assistant's data by the same code as `assistant backup`. The page
+ * Backups written beside the assistant's data by the same code as `bosco backup`. The page
  * lists and deletes them and gives the restore command; no archive goes through the browser.
  */
 export function BackupList({ onSignedOut, onDirty, onSaved }: {
   onSignedOut: () => void
   onDirty: (dirty: boolean) => void
-  /** `assistant.json` changed: what shares its revision has to be read again. */
+  /** `bosco.json` changed: what shares its revision has to be read again. */
   onSaved: () => void
 }) {
   const [state, setState] = useState<AdminBackups | null>(null)
@@ -193,7 +193,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
   }
 
   return (
-    <Group title="Sauvegarde" help="Écrite à côté des données pendant que l’assistant fonctionne." data-section="admin-backups">
+    <Group title="Sauvegarde" help="Écrite à côté des données pendant que Bosco fonctionne." data-section="admin-backups">
       <div className="flex flex-col gap-3 px-4 py-3">
         {!state && !note && <Loading rows={2} label="Sauvegardes" />}
         {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
@@ -201,13 +201,13 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
           <>
             {state.automatic
               ? <AutomaticSection state={state.automatic} onSignedOut={onSignedOut} onDirty={onDirty} onSaved={async () => { await read(); onSaved() }} />
-              : <p className="m-0 text-warn">Les réglages des sauvegardes automatiques sont illisibles : corrigez config/assistant.json. Aucune ne se fait en attendant.</p>}
+              : <p className="m-0 text-warn">Les réglages des sauvegardes automatiques sont illisibles : corrigez config/bosco.json. Aucune ne se fait en attendant.</p>}
             <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Dossier : {state.directory}</p>
             {state.backups.length > 0 && (
               <p className="m-0 text-meta text-muted-foreground">Espace utilisé : {sizeLabel(state.backups.reduce((sum, backup) => sum + backup.size_bytes, 0))}</p>
             )}
             <p className="m-0 text-warn">
-              Ces sauvegardes sont sur le même disque que l’assistant : elles ne protègent pas contre la perte de ce disque.{" "}
+              Ces sauvegardes sont sur le même disque que Bosco : elles ne protègent pas contre la perte de ce disque.{" "}
               <span className="[overflow-wrap:anywhere]">Recopiez ailleurs le dossier {state.directory}, par vos propres moyens.</span>
             </p>
             <LeftOut entries={state.not_included} when="next" />
@@ -223,7 +223,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
               <div className="mt-2 flex flex-col gap-2">
                 <p className="m-0 text-sm">
                   Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
-                  fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de l’assistant. Ne contient pas la clé du coffre
+                  fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de Bosco. Ne contient pas la clé du coffre
                   {state.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
                   {state.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle
                   les secrets du coffre sont illisibles : conservez-la à part. Les identifiants fournis par systemd ou par des variables

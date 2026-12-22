@@ -1,6 +1,7 @@
 # Publishes withnav.dev on GitHub Pages: the landing page from site/ at the root and the user
-# guide built from book/ with mdBook under /docs/, and the assistant guide built from
-# book-assistant/ in French and English under /docs/assistant/. Pushing main (releases only) publishes, so the
+# guide built from book/ with mdBook under /docs/, and Bosco's guide built from
+# book-bosco/ in French and English under /docs/bosco/. Its former address, /docs/assistant/,
+# redirects page by page, because releases up to 0.11 and older documents link to it. Pushing main (releases only) publishes, so the
 # live docs match the latest release. A pull request touching the site or the book builds it
 # without publishing; a manual run publishes the chosen branch.
 name: pages
@@ -11,7 +12,7 @@ on:
     paths:
       - site/**
       - book/**
-      - book-assistant/**
+      - book-bosco/**
       - docs/instinct-flow.md
       - vscode-withnav/README.md
       - CHANGELOG.md
@@ -22,7 +23,7 @@ on:
     paths:
       - site/**
       - book/**
-      - book-assistant/**
+      - book-bosco/**
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -47,19 +48,31 @@ jobs:
       - name: Assemble the site
         run: |
           set -euo pipefail
-          python3 book-assistant/check-sync.py
+          python3 book-bosco/check-sync.py
           mdbook build book
-          mdbook build book-assistant/fr
-          mdbook build book-assistant/en
+          mdbook build book-bosco/fr
+          mdbook build book-bosco/en
           mkdir -p public
           cp -R site/. public/
           cp -R book/build/. public/docs/
           for lang in fr en; do
-            mkdir -p "public/docs/assistant/$lang"
-            cp -R "book-assistant/$lang/build/." "public/docs/assistant/$lang/"
+            mkdir -p "public/docs/bosco/$lang" "public/docs/assistant/$lang"
+            cp -R "book-bosco/$lang/build/." "public/docs/bosco/$lang/"
           done
-          cp book-assistant/index.html public/docs/assistant/
-          for page in index docs/index docs/assistant/index docs/assistant/fr/index docs/assistant/en/index; do
+          cp book-bosco/index.html public/docs/bosco/
+          # One page at the former address for each page of the guide; the script keeps the anchor.
+          redirect() {
+            printf '<!doctype html>\n<meta charset="utf-8">\n<title>Bosco</title>\n<link rel="canonical" href="https://withnav.dev%s">\n<script>location.replace("%s" + location.hash)</script>\n<noscript><meta http-equiv="refresh" content="0; url=%s"></noscript>\n<a href="%s">Bosco</a>\n' "$2" "$2" "$2" "$2" > "$1"
+          }
+          redirect public/docs/assistant/index.html /docs/bosco/index.html
+          for lang in fr en; do
+            for page in "public/docs/bosco/$lang"/*.html; do
+              name="${page##*/}"
+              case "$name" in 404.html | toc.html) continue ;; esac
+              redirect "public/docs/assistant/$lang/$name" "/docs/bosco/$lang/$name"
+            done
+          done
+          for page in index docs/index docs/bosco/index docs/bosco/fr/index docs/bosco/en/index docs/assistant/index docs/assistant/fr/sign-in docs/assistant/en/sign-in; do
             test -s "public/$page.html"
           done
           # The whole site at once: the landing page and the three books link to each other.

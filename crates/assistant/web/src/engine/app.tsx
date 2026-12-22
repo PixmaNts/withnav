@@ -16,6 +16,7 @@ import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
 import { OriginRefused } from "./origin-refused"
+import { Brand } from "./mark"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
@@ -26,8 +27,7 @@ import "./shell.css"
 export { PairingPrompt } from "./sign-in"
 
 /**
- * The engine host's screens, in the order of the nav. Mail reading is not served by the engine, so it has no
- * tab here; the prototype server keeps its own list.
+ * The page's screens, in the order of the nav. Mail reading is not served by the engine, so it has no tab here.
  */
 type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
@@ -98,7 +98,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     return () => { live = false }
   }, [onSignedOut])
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
-  useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
+  useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
@@ -162,11 +162,6 @@ function RefusedHere() {
 
 type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null; update: string | null }
 type NavProps = { screen: EngineScreen; open: number; chatWaiting: number; chatHref: string; dock: boolean; tools: Tools }
-
-function Brand() {
-  return <span className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-nav" aria-hidden /><span className="font-heading font-semibold">Assistant</span></span>
-}
-
 
 /** The docked chat's switch: on, the conversation stays beside every other screen. */
 function DockToggle({ on, className }: { on: boolean; className?: string }) {

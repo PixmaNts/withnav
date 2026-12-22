@@ -435,7 +435,7 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().mcp[0]).toEqual({ server: "searxng", whole: true, tools: [] })
-    expect(screen.getByText(/Au prochain démarrage de l’assistant : outils MCP\. Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation\./)).toBeTruthy()
+    expect(screen.getByText(/Au prochain démarrage de Bosco : outils MCP\. Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation\./)).toBeTruthy()
     // Unticking one tool of the whole server leaves the exact names of the others.
     fireEvent.click(box(searx(), "searxng_news"))
     expect(within(searx()).getByText("Sélection · 2 sur 3")).toBeTruthy()
@@ -534,7 +534,7 @@ describe("Personas", () => {
     expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
     expect(within(other).getByText(/ne s’accordent qu’à lui/)).toBeTruthy()
     for (const b of within(other).getAllByRole("checkbox")) expect(b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true" || b.hasAttribute("data-disabled")).toBe(true)
-    expect(within(other).getAllByText(/lit la configuration de l’assistant, réservé au Coordinateur/)).toHaveLength(3)
+    expect(within(other).getAllByText(/lit la configuration de Bosco, réservé au Coordinateur/)).toHaveLength(3)
   })
 
   it("grants bash and fetch one by one, ticking nothing else, and says what they do", async () => {
@@ -570,7 +570,7 @@ describe("Personas", () => {
     expect(shell.querySelector('[data-status]')).toBeNull()
     fireEvent.change(screen.getByLabelText("Accès"), { target: { value: "read-only" } })
     expect(shell.querySelector('[data-status="inactive"]')?.textContent).toBe("Inactif : en lecture seule, bash est retiré au persona.")
-    expect(screen.getByText(/Lecture seule retire au persona les outils de l’assistant qui écrivent \(fichiers, tâches…\) et bash/)).toBeTruthy()
+    expect(screen.getByText(/Lecture seule retire au persona les outils de Bosco qui écrivent \(fichiers, tâches…\) et bash/)).toBeTruthy()
   })
 
   it("grants the Coordinator persona_delegate by name only, apart from the task tool, and keeps it from the others", async () => {

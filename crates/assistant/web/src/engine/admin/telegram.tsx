@@ -34,9 +34,9 @@ const PROBE: Record<TelegramProbeFailure, string> = {
   no_token: "Aucun jeton : enregistrez-le d’abord.",
   token_unreadable: "Le jeton ne peut pas être lu (coffre verrouillé ou identifiant illisible).",
   unauthorized: "Telegram refuse ce jeton : vérifiez-le auprès de @BotFather.",
-  conflict: "Telegram signale un autre lecteur de ce bot (un autre assistant ou un webhook).",
+  conflict: "Telegram signale un autre lecteur de ce bot (un autre programme ou un webhook).",
   rate_limited: "Telegram demande d’attendre avant de réessayer.",
-  unreachable: "Telegram est injoignable depuis l’hôte de l’assistant.",
+  unreachable: "Telegram est injoignable depuis l’hôte de Bosco.",
   refused: "Telegram a refusé la demande.",
 }
 
@@ -227,7 +227,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
 
   const steps = (
     <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-muted-foreground">
-      <li>Dans Telegram, écrivez à @BotFather, envoyez /newbot, choisissez un nom : il vous donne le jeton. Gardez ce bot pour l’assistant seul.</li>
+      <li>Dans Telegram, écrivez à @BotFather, envoyez /newbot, choisissez un nom : il vous donne le jeton. Gardez ce bot pour Bosco seul.</li>
       <li>Enregistrez le jeton ci-dessous, puis testez la connexion.</li>
       <li>Envoyez un message à votre bot (bouton « Démarrer »). Pour un forum, ajoutez-y le bot en administrateur et écrivez dans chaque sujet.</li>
       <li>Canal arrêté, utilisez « Détecter » ; sinon, le numéro d’un sujet est celui que porte son lien.</li>
@@ -236,7 +236,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   const locked = state.token.vault !== "unlocked"
   const sourceSaid = {
     credential: "Le jeton vient de l’identifiant systemd « telegram-bot-token ».",
-    environment: "Le jeton vient de la variable ASSISTANT_TELEGRAM_BOT_TOKEN.",
+    environment: "Le jeton vient de la variable BOSCO_TELEGRAM_BOT_TOKEN.",
     secret: "Le jeton vient du coffre (secret « telegram_bot_token »).",
     none: "Aucun jeton pour l’instant.",
   }[state.token.source]

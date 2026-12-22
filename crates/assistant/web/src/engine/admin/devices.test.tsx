@@ -119,7 +119,7 @@ describe("devices", () => {
 
   it.each([
     ["http://localhost:8711", true], ["http://127.4.0.1:8711", true], ["http://[::1]:8711", true], ["http://0.0.0.0:8711", true],
-    ["http://100.64.0.7:8711", false], ["https://assistant.example", false], ["https://127.example.com", false],
+    ["http://100.64.0.7:8711", false], ["https://bosco.example", false], ["https://127.example.com", false],
   ])("knows whether %s is this machine", (origin, expected) => { expect(isLoopback(origin)).toBe(expected) })
 
   it("cancels the link on screen and one minted elsewhere", async () => {

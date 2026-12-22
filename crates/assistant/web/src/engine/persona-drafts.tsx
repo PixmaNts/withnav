@@ -76,8 +76,9 @@ export const outcomeOf = (all: Record<string, DraftOutcome>, conversation: strin
 export const DEFINITION_SAVED = "assistant:definition-saved"
 
 const APPLIES_FR: Record<string, string> = {
-  "from the next start of the assistant": "au prochain démarrage de l’assistant",
-  "new conversations; MCP grants from the next start": "aux nouvelles conversations ; les outils MCP au prochain démarrage de l’assistant",
+  "from the next start of Bosco": "au prochain démarrage de Bosco",
+  "from the next start of the assistant": "au prochain démarrage de Bosco",
+  "new conversations; MCP grants from the next start": "aux nouvelles conversations ; les outils MCP au prochain démarrage de Bosco",
   "new conversations": "aux nouvelles conversations ; celles en cours gardent leur version",
 }
 const ACCESS_FR: Record<string, string> = { full: "complet", "read-only": "lecture seule" }
@@ -136,7 +137,7 @@ export function DraftSheet({ draft, conversation, onClose, onUnauthorized }: { d
       const saved = await putDefinition(draft.persona, draft.body, onUnauthorized) as DefinitionView & { created?: boolean }
       if (draft.kind === "create" || saved?.created) {
         record(conversation, draft.call, "created")
-        setNotice({ text: `« ${draft.persona} » est créé. Il sera servi au prochain démarrage de l’assistant : d’ici là il n’apparaît ni dans les conversations ni dans Personas.`, bad: false })
+        setNotice({ text: `« ${draft.persona} » est créé. Il sera servi au prochain démarrage de Bosco : d’ici là il n’apparaît ni dans les conversations ni dans Personas.`, bad: false })
       } else {
         record(conversation, draft.call, "saved")
         window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: draft.persona }))

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react"
 import type { UpdateView } from "./admin-api"
 
 /** The one sentence for a change that waits for a restart. */
-export const RESTART = "Redémarrez l’assistant pour appliquer ce changement."
+export const RESTART = "Redémarrez Bosco pour appliquer ce changement."
 
 type Channel = UpdateView["channel"]
 let channel: Channel | null = null
@@ -20,9 +20,9 @@ export function setHostChannel(next: Channel) {
  * under its systemd user service; `not_under_service` means it was started by hand; anything else says neither.
  */
 function how(host: Channel | null) {
-  if (host?.state === "enabled" || host?.reason === "service_outdated") return "Sur la machine de l’assistant, lancez : systemctl --user restart withnav-assistant."
+  if (host?.state === "enabled" || host?.reason === "service_outdated") return "Sur la machine de Bosco, lancez : systemctl --user restart bosco."
   if (host?.reason === "not_under_service") return "Vous l’avez lancé à la main : arrêtez-le, puis relancez-le."
-  return "Sur la machine de l’assistant, relancez son service à la main."
+  return "Sur la machine de Bosco, relancez son service à la main."
 }
 
 export const useRestartHow = () => how(useSyncExternalStore(subscribe, () => channel, () => null))

@@ -238,7 +238,7 @@ describe("engine host", () => {
     serve(engineHost())
     await open("")
     expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
-    expect(screen.getByText(/assistant pair --url http:\/\/localhost/)).toBeTruthy()
+    expect(screen.getByText(/bosco pair --url http:\/\/localhost/)).toBeTruthy()
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/sign-in"])
   })
 
@@ -256,7 +256,7 @@ describe("engine host", () => {
     expect(exchanges).toHaveLength(1)
     expect(JSON.parse(exchanges[0].body!)).toEqual({ code: "abc123" })
     expect(exchanges[0].headers["content-type"]).toBe("application/json")
-    // Cookie only: no request carries a bearer, and nothing reads the prototype's routes.
+    // Cookie only: no request carries a bearer, and nothing reads a route outside /api/v1/.
     expect(calls.every((c) => !("authorization" in c.headers))).toBe(true)
     expect(calls.some((c) => c.path.startsWith("/api/state"))).toBe(false)
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
@@ -283,7 +283,7 @@ describe("engine host", () => {
   it("offers the engine's six screens in French, no Mails tab, and no permanent technical banner", async () => {
     serve(engineHost({ paired: true }))
     await open("mails")
-    // The prototype's Mails route is not the engine's: the page opens Today instead of an empty screen.
+    // Mails is no screen of this page: it opens Today instead of an empty screen.
     expect(await screen.findByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
     const sidebar = screen.getByRole("navigation", { name: "Écrans" })
     expect(within(sidebar).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
@@ -1213,7 +1213,7 @@ describe("engine outage", () => {
     ["a network failure", "network"],
     ["a 500 problem", 500],
     ["an unreadable session body", "garbage"],
-  ] as const)("shows a retryable engine error on %s, never the prototype, and retry re-probes the engine", async (_, failure) => {
+  ] as const)("shows a retryable engine error on %s, and retry re-probes the engine", async (_, failure) => {
     let down = true
     calls = []
     const host = engineHost({ paired: true })
@@ -1225,13 +1225,11 @@ describe("engine outage", () => {
         if (failure === 500) return new Response(JSON.stringify({ status: 500, title: "x", code: "internal" }), { status: 500, headers: { "content-type": "application/problem+json" } })
         return new Response("<html>proxy</html>", { status: 200, headers: { "content-type": "text/html" } })
       }
-      if (down && url.pathname === "/api/state") return new Response("", { status: 404 })
       const r = host({ method: init?.method ?? "GET", path: url.pathname + url.search, headers: {}, body: null }) ?? { status: 404 }
       return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
     }))
     await open("")
     expect(await screen.findByRole("heading", { name: "Moteur injoignable" })).toBeTruthy()
-    expect(screen.queryByLabelText("Avertissement prototype")).toBeNull()
     expect(screen.queryByRole("heading", { name: "Appairer ce navigateur" })).toBeNull()
     down = false
     fireEvent.click(screen.getByRole("button", { name: "Réessayer" }))
@@ -1240,19 +1238,12 @@ describe("engine outage", () => {
   })
 })
 
-describe("prototype server", () => {
-  it("keeps the prototype screens when the engine's session route does not exist", async () => {
-    serve((c) => (c.path === "/api/state" ? { status: 200, body: { workflows: [], outbox: [], tasks: [], trace: [], model_configured: true, mails: [], capabilities: [] } } : undefined))
-    await open("")
-    expect(await screen.findByLabelText("Avertissement prototype")).toBeTruthy()
-    // Positive evidence only: the session route is absent and /api/state has the prototype's shape, read once.
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/state"])
-  })
-
-  it("does not take a 404 session with a foreign /api/state for the prototype", async () => {
-    serve((c) => (c.path === "/api/state" ? { status: 200, body: { hello: "world" } } : undefined))
+describe("another server", () => {
+  it("shows the engine as unreachable when the session route does not exist, and asks it nothing else", async () => {
+    serve((c) => (c.path === "/api/state" ? { status: 200, body: { workflows: [], tasks: [] } } : undefined))
     await open("")
     expect(await screen.findByRole("heading", { name: "Moteur injoignable" })).toBeTruthy()
-    expect(screen.queryByLabelText("Avertissement prototype")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Appairer ce navigateur" })).toBeNull()
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session"])
   })
 })

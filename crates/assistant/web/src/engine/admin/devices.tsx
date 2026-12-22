@@ -51,7 +51,7 @@ type Shown = { id: string; url: string; until: number }
 type Note = { bad: boolean; text: string }
 
 type Props = { onSignedOut: () => void; origin?: string }
-const SUB = "Les navigateurs qui ont accès à l’assistant."
+const SUB = "Les navigateurs qui ont accès à Bosco."
 
 export function DevicesScreen(props: Props) {
   if (!useAuthenticationOff()) return <Devices {...props} />
@@ -198,15 +198,15 @@ function Devices({ onSignedOut, origin = location.origin }: Props) {
       {shown && (
         <Group title="Nouveau lien" help="Il ne sert qu’une fois et n’est affiché qu’ici." data-section="admin-device-link">
           <div className="flex flex-col gap-3 px-4 py-3">
-            <Callout tone="warn" title="Ce lien donne un accès complet à l’assistant">
+            <Callout tone="warn" title="Ce lien donne un accès complet à Bosco">
               <p className="m-0">Quiconque l’ouvre peut tout lire et tout faire, comme vous. Ne l’envoyez à personne d’autre.</p>
             </Callout>
             {local && (
               <Callout tone="warn" title="Ce lien ne fonctionne que sur cette machine">
                 <p className="m-0">
                   Vous naviguez sur <code className="font-mono">{origin}</code>, une adresse que les autres appareils ne peuvent pas joindre.
-                  Pour un téléphone, mettez les deux appareils sur un même réseau privé, par exemple Tailscale. Lancez l’assistant avec{" "}
-                  <code className="font-mono [overflow-wrap:anywhere]">assistant serve --listen ADRESSE_TAILSCALE:8711</code>, ouvrez cette page
+                  Pour un téléphone, mettez les deux appareils sur un même réseau privé, par exemple Tailscale. Lancez Bosco avec{" "}
+                  <code className="font-mono [overflow-wrap:anywhere]">bosco serve --listen ADRESSE_TAILSCALE:8711</code>, ouvrez cette page
                   à cette adresse, puis créez un nouveau lien. N’exposez pas cette adresse sur un réseau public.
                 </p>
               </Callout>

@@ -291,7 +291,7 @@ export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; sho
     <p data-clock-state={clock.state} className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta [overflow-wrap:anywhere]">
       <ClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       {clock.state === "scheduled" ? <span>Prévu une fois, à {at}.{w.state !== "enabled" && " Tant que le workflow est désactivé, l’instant attend sa réactivation, sans être annulé."}</span>
-        : clock.state === "due" ? <span>Instant passé ({at}), pas encore parti : il partira une seule fois dès que l’assistant tourne, que le workflow est actif et que son persona n’est pas en pause.</span>
+        : clock.state === "due" ? <span>Instant passé ({at}), pas encore parti : il partira une seule fois dès que Bosco tourne, que le workflow est actif et que son persona n’est pas en pause.</span>
           : clock.state === "started" ? <>
             <span>Parti une fois, pour l’instant {at}</span>
             {clock.run_state && <Pill tone={runTone(clock.run_state)}>{RUN_STATE[clock.run_state] ?? clock.run_state}</Pill>}
@@ -326,7 +326,7 @@ export function CronStatus({ workflow: w, show }: { workflow: WorkflowItem; show
       <p data-cron-next className="m-0">{cron.next ? <>Prochaine occurrence : {when(cron.next)}</> : "Aucune occurrence à venir."}</p>
       <p data-cron-catch-up={cron.catch_up} className="m-0 text-muted-foreground">
         {cron.state === "due"
-          ? `${cron.waiting > 24 ? "Plus de 24" : cron.waiting} occurrence(s) en attente : elles partiront selon la règle de rattrapage dès que l’assistant tourne, que le workflow est actif et que son persona n’est pas en pause. `
+          ? `${cron.waiting > 24 ? "Plus de 24" : cron.waiting} occurrence(s) en attente : elles partiront selon la règle de rattrapage dès que Bosco tourne, que le workflow est actif et que son persona n’est pas en pause. `
           : "Rien en attente. "}
         {CRON_CATCH_UP[cron.catch_up] ?? cron.catch_up}
       </p>

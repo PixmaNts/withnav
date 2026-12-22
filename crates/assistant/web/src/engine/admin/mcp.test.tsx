@@ -40,7 +40,7 @@ describe("the list", () => {
   it("shows the empty state and that a restart is needed", async () => {
     await open(reply(listing([])))
     expect(screen.getByText("Aucun serveur MCP déclaré")).toBeTruthy()
-    expect(screen.getByText(/Vous devez redémarrer l’assistant/)).toBeTruthy()
+    expect(screen.getByText(/Vous devez redémarrer Bosco/)).toBeTruthy()
   })
 
   it("shows each server: its origin or its exact command, its names, whether it is enabled", async () => {
@@ -94,7 +94,7 @@ describe("the list", () => {
     expect(goSecrets).toHaveBeenCalledOnce()
     expect((screen.getByRole("button", { name: "Supprimer remote" }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
-    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré. Ne redémarrez pas encore l’assistant : une référence de secret reste à corriger." }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré. Ne redémarrez pas encore Bosco : une référence de secret reste à corriger." }))
     expect(sent(1).body).toEqual({ revision: "first", enabled: false })
   })
 
@@ -153,7 +153,7 @@ describe("an HTTP server", () => {
       revision: "first", id: "remote", type: "http", url: "https://one.test/mcp?k=v", call_timeout_ms: 5000,
       headers: { Authorization: "Bearer {secret:jeton}", "X-Pair": "{env:A=B}" },
     } })
-    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez l’assistant pour appliquer ce changement. Sur la machine de l’assistant, relancez son service à la main." })
+    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez Bosco pour appliquer ce changement. Sur la machine de Bosco, relancez son service à la main." })
     expect(screen.queryByRole("form")).toBeNull()
   })
 
@@ -203,7 +203,7 @@ describe("a program", () => {
     const asked = await dialog("Autoriser cette commande ?")
     expect(asked.getByText('["/bin/echo","with spaces","$LITERAL"]')).toBeTruthy()
     expect(asked.getByText("Variables transmises : TOKEN.")).toBeTruthy()
-    expect(asked.getByText(/s’exécute sur la machine qui héberge l’assistant, avec ses droits/)).toBeTruthy()
+    expect(asked.getByText(/s’exécute sur la machine qui héberge Bosco, avec ses droits/)).toBeTruthy()
     const first = sent(1).body
     expect(first).toEqual({ revision: "first", id: "local", type: "stdio", command: ["/bin/echo", "with spaces", "$LITERAL"], env: { TOKEN: "{env:TOKEN}" } })
     // What was sent is what is confirmed: the fields cannot move under the question.

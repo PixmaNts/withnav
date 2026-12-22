@@ -5946,9 +5946,15 @@ fn task_rows(host: &Host) -> Vec<TaskRow> {
 /// The ids of the three demonstration tasks `seed-demo` writes.
 const DEMO_TASKS: [&str; 3] = ["demo-task-edf", "demo-task-insurance", "demo-task-parcel"];
 
+/// Today in Paris, the zone of a home whose owner chose none.
+fn paris_today() -> String {
+    let zone = assistant_core::time::zone::OwnerZone::default();
+    assistant_engine::local_today(SystemTime::now(), &zone).unwrap()
+}
+
 /// A week after today in Paris, `YYYY-MM-DD`: a due date the engine never finds past.
 fn next_week() -> String {
-    let today = assistant_engine::local_today(SystemTime::now()).unwrap();
+    let today = paris_today();
     let parts: Vec<i32> = today[..10].split('-').map(|n| n.parse().unwrap()).collect();
     let date = time::Date::from_calendar_date(
         parts[0],
@@ -6026,15 +6032,17 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     let id = host.create_for("coordinator").await;
 
     // The tool reads the clock itself: around midnight it may already be the next day.
-    let before = assistant_engine::local_today(SystemTime::now()).unwrap();
+    let before = paris_today();
     let tasks = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
-    let after = assistant_engine::local_today(SystemTime::now()).unwrap();
+    let after = paris_today();
     assert_eq!(tasks["status"], "ok", "{tasks}");
     let text = tasks.to_string();
     for demo in DEMO_TASKS {
         assert!(text.contains(demo), "{demo}: {text}");
     }
     assert!(text.contains(&before) || text.contains(&after), "{text}");
+    // The Coordinator reads the owner's zone beside the date, to propose schedules in it.
+    assert!(text.contains("Europe/Paris"), "{text}");
     let one = single_result(
         &host
             .turn(

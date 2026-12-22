@@ -8,10 +8,11 @@ import { EngineError } from "../api"
 import { getRetention, resumeRetention, writeRetention, type AdminRetention } from "../admin-api"
 import { Banner, FieldError, Group, type Notify } from "./parts"
 import { dateLabel, describe, explain } from "./shared"
+import { ownerZone } from "../owner-zone"
 
 const MAX_DAYS = 3650
 /** A date with its year and time: the owner compares it with a clock, and a wrong one is often wrong by a year. */
-const clockFr = (iso: string) => new Date(iso).toLocaleString("fr-FR", { timeZone: "Europe/Paris", dateStyle: "long", timeStyle: "short" })
+const clockFr = (iso: string) => new Date(iso).toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "long", timeStyle: "short" })
 const Clock = ({ at }: { at: string }) => <time dateTime={at}>{clockFr(at)}</time>
 const runs = (n: number) => plural(n, "exécution")
 

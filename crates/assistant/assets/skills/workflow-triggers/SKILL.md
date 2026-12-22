@@ -52,7 +52,11 @@ is stopped. Use a single subscription, for example
 `expression` has five fields: minute, hour, day of month, month, day of week. Every five
 minutes is `*/5 * * * *`, every hour `0 * * * *`, every day at 14:00 `0 14 * * *`. Nothing
 faster than one minute is accepted, and an invalid or never-occurring expression is refused
-with a diagnostic. `timezone` is `Europe/Paris` or `UTC`. `catch_up` is `once` (default: one
+with a diagnostic. `timezone` is a case-sensitive IANA zone such as `Asia/Kolkata`, or `UTC`.
+Propose a new schedule in the owner's zone, the `timezone` that `tasks_read` returns beside
+`today`, unless the owner names another one. Keep the zone of an approved schedule unless the
+owner asks to change it.
+`catch_up` is `once` (default: one
 run for the latest missed occurrence), `all` (each missed occurrence, up to 24, then one run for
 the latest) or `skip` (missed occurrences do not run). The occurrence is the event
 `cron:<workflow>:<version>:<UTC instant>`; a restart does not replay it. The owner can pause any

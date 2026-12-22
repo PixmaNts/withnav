@@ -20,6 +20,10 @@ requests land in `develop`.
 - Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
   cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
   run page says when a text was cut.
+- Assistant, schedules accept any IANA time zone (the data is bundled in the binary), and
+  Administration › Réglages has one « Fuseau horaire » setting, applied at once: quiet hours, the
+  morning summary, today and due dates, the daily run cap, the times written on Telegram and the
+  zone of new schedules follow it. Approved schedules keep their own zone.
 - Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
   previewed and removed before sending, and seen again in the history. The page says so before
   sending when the conversation's model does not declare images, and leads to the model choice.

@@ -126,6 +126,7 @@ const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
 const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
@@ -207,6 +208,8 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_BACKUP, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_TIMEZONE, Class::Owner),
+    route("PUT", ADMIN_TIMEZONE, Class::Owner),
     route("GET", ADMIN_RETENTION, Class::Owner),
     route("PUT", ADMIN_RETENTION, Class::Owner),
     route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
@@ -502,6 +505,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
+        ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),
+        ("PUT", ADMIN_TIMEZONE) => put(settings::put_time_zone),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
         ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
         ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ConversationSettings, TimeZoneNote } from "./conversations"
+import { ConversationSettings } from "./conversations"
 
 type Call = { method: string; path: string; body: unknown; headers: Record<string, string> }
 type Reply = { status: number; body?: unknown }
@@ -121,13 +121,5 @@ describe("conversation settings", () => {
     fireEvent.click(save())
     expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()
     expect(field(/Taille des morceaux/).value).toBe("32000")
-  })
-})
-
-describe("the time zone note", () => {
-  it("names the zone used and where", () => {
-    render(<TimeZoneNote />)
-    const text = document.body.textContent!
-    for (const word of ["Europe/Paris", "UTC", "heures calmes", "résumé du matin", "planifi"]) expect(text).toContain(word)
   })
 })

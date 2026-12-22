@@ -105,11 +105,15 @@ fn cookie(secret: &str, max_age: i64, secure: bool) -> Response {
     response
 }
 
-pub(super) async fn session(Extension(caller): Extension<Caller>) -> Response {
+pub(super) async fn session(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
     Json(match caller {
         Caller::Bearer => Session::Bearer,
         Caller::Cookie { expires_at } => Session::Cookie {
             expires_at: rfc3339(expires_at),
+            timezone: state.engine.owner_zone().0.to_owned(),
         },
     })
     .into_response()

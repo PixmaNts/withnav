@@ -22,7 +22,7 @@ use assistant_api::web::{
 use assistant_core::execution::RunState;
 use assistant_core::time::{
     quiet::{DEFAULT, QuietHours},
-    zone::PARIS,
+    zone::{OwnerZone, Zone},
 };
 
 use crate::cards::CardRules;
@@ -143,8 +143,10 @@ pub struct Engine {
     store: Store,
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
-    /// Card deadlines: one hour, later when created in quiet hours on the Europe/Paris clock.
+    /// Card deadlines: one hour, later when created in quiet hours on the owner's clock.
     rules: CardRules,
+    /// The owner's zone, shared with `rules` and every clone ([`Engine::set_owner_zone`]).
+    owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
     /// Woken when a timer is created or cancelled, so the timer worker waits for the right one.
@@ -260,14 +262,20 @@ impl Engine {
         if pause_key.is_none() {
             tracing::error!("no random source: workflow pause is unavailable until a restart");
         }
+        let store = Store::open(path)?;
+        let owner_zone = OwnerZone::default();
+        if let Some(name) = store.owner_zone_name()? {
+            owner_zone.set(&name);
+        }
         Ok(Self {
-            store: Store::open(path)?,
+            store,
             clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
             rules: CardRules {
                 quiet,
-                zone: Arc::new(PARIS),
+                zone: Arc::new(owner_zone.clone()),
             },
+            owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
             missions: Arc::new(tokio::sync::Notify::new()),
@@ -293,6 +301,29 @@ impl Engine {
             retention: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
+    }
+
+    /// The zone the owner is in: its name and rules. What the host computes for the owner
+    /// reads it; an approved schedule keeps the zone written in it.
+    #[must_use]
+    pub fn owner_zone(&self) -> (&'static str, &'static dyn Zone) {
+        self.owner_zone.get()
+    }
+
+    /// Change the owner's zone, at once for every clone. It is also kept in `engine.db`, where
+    /// the transactions that count a day's runs read it.
+    pub async fn set_owner_zone(&self, name: &str) -> Result<(), EngineError> {
+        let Some((name, _)) = assistant_core::time::zone::named_zone(name) else {
+            return Err(EngineError::Invalid(vec![Diagnostic {
+                code: "invalid".into(),
+                path: "/timezone".into(),
+                step_id: None,
+                message: assistant_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
+            }]));
+        };
+        self.store.save_owner_zone(name).await?;
+        self.owner_zone.set(name);
+        Ok(())
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked
@@ -624,7 +655,7 @@ impl Engine {
         Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
     }
 
-    /// Workflows whose daily cap stopped something, by workflow then Paris day.
+    /// Workflows whose daily cap stopped something, by workflow then day.
     pub fn cap_hits(&self) -> Result<Vec<CapHit>, EngineError> {
         Ok(self.store.cap_hits()?)
     }

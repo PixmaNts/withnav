@@ -1,3 +1,5 @@
+import { setOwnerZone } from "./owner-zone"
+
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
@@ -286,6 +288,7 @@ export async function probe(): Promise<Backend> {
   if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
   if (response.ok) {
     const body: unknown = await response.json().catch(() => null)
+    if (isObject(body) && typeof body.timezone === "string") setOwnerZone(body.timezone)
     if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }

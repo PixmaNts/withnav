@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use assistant_api::web::{Diagnostic, TaskDetail};
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
-use assistant_core::time::zone::{self, PARIS, Resolved, Zone};
+use assistant_core::time::zone::{self, Resolved, Zone};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
@@ -16,10 +16,6 @@ use crate::kanban::{
     owner_wait_reason, valid_owner_wait_reason,
 };
 use assistant_core::kanban::Actor;
-
-/// The owner's zone. Europe/Paris until the owner's settings carry one; a date without a time
-/// is read in it, and "today" is its local date.
-const OWNER_ZONE: &dyn Zone = &PARIS;
 
 /// The persona that receives the engine's incidents; only checked for incident tasks.
 const COORDINATOR: &str = "coordinator";
@@ -241,7 +237,7 @@ impl Engine {
         let due_at_ms = match task
             .due_at
             .as_deref()
-            .map(|text| due_instant(text, now))
+            .map(|text| due_instant(text, now, self.owner_zone().1))
             .transpose()
         {
             Ok(due) => due,
@@ -514,7 +510,7 @@ impl Engine {
         match &edit.due_at {
             None => {}
             Some(None) => task.due_at_ms = None,
-            Some(Some(text)) => match due_instant(text, now) {
+            Some(Some(text)) => match due_instant(text, now, self.owner_zone().1) {
                 Ok(due) => task.due_at_ms = Some(due),
                 Err(message) => errors.push(invalid("due_at", message)),
             },
@@ -632,10 +628,10 @@ fn state_word(state: TaskState) -> &'static str {
     }
 }
 
-/// The owner's local date at `now`, with its weekday: what "today" means to the owner, so a
+/// The local date at `now` in the owner's `zone`, with its weekday: what "today" means to the owner, so a
 /// persona can turn "vendredi" into a date.
-pub fn local_today(now: SystemTime) -> Result<String, EngineError> {
-    let local = zone::to_local(OffsetDateTime::from(now), OWNER_ZONE)
+pub fn local_today(now: SystemTime, zone: &dyn Zone) -> Result<String, EngineError> {
+    let local = zone::to_local(OffsetDateTime::from(now), zone)
         .map_err(|_| EngineError::Store("the clock is out of range".into()))?;
     Ok(format!("{} ({})", local.date(), local.weekday()))
 }
@@ -653,7 +649,7 @@ pub(super) fn invalid(path: &str, message: &str) -> Diagnostic {
 /// day before today, or a due instant before `now`, is refused: a task due in the past is a
 /// mistake about the date, most often a weekday resolved in the wrong week. A date is compared as
 /// a date, so today stays acceptable in its last minute, past its 23:59.
-fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
+fn due_instant(text: &str, now: SystemTime, zone: &dyn Zone) -> Result<i64, &'static str> {
     const EXPECTED: &str = "expected a date YYYY-MM-DD or an RFC 3339 instant";
     const PAST: &str = "in the past: give a date from today on";
     let instant = if text.len() == 10 {
@@ -676,14 +672,14 @@ fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
             u8::try_from(number(day)?).map_err(|_| EXPECTED)?,
         )
         .map_err(|_| "no such day")?;
-        let today = zone::to_local(OffsetDateTime::from(now), OWNER_ZONE)
+        let today = zone::to_local(OffsetDateTime::from(now), zone)
             .map_err(|_| "the clock is out of range")?
             .date();
         if date < today {
             return Err(PAST);
         }
         let local = date.with_time(Time::from_hms(23, 59, 0).map_err(|_| EXPECTED)?);
-        match zone::resolve(local, OWNER_ZONE).map_err(|_| "a date the zone cannot place")? {
+        match zone::resolve(local, zone).map_err(|_| "a date the zone cannot place")? {
             Resolved::One(at) | Resolved::Twice(at, _) => at,
             Resolved::Skipped { next } => next,
         }

@@ -1117,6 +1117,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/admin/backups/{name}", Class::Owner),
         ("GET", "/api/v1/admin/conversations", Class::Owner),
         ("PUT", "/api/v1/admin/conversations", Class::Owner),
+        ("GET", "/api/v1/admin/timezone", Class::Owner),
+        ("PUT", "/api/v1/admin/timezone", Class::Owner),
         ("GET", "/api/v1/admin/retention", Class::Owner),
         ("PUT", "/api/v1/admin/retention", Class::Owner),
         ("POST", "/api/v1/admin/retention/resume", Class::Owner),
@@ -1470,6 +1472,7 @@ async fn a_paired_browser_reads_tasks_and_cards() {
     assert_eq!(session.status(), StatusCode::OK);
     let session = json_body(session).await;
     assert_eq!(session["via"], "cookie");
+    assert_eq!(session["timezone"], "Europe/Paris");
     assert!(session["expires_at"].as_str().unwrap().ends_with('Z'));
 
     let tasks = host.get("/api/v1/tasks", &with).await;

@@ -13,7 +13,7 @@ import { useChatLabels } from "./labels";
 import { useAgentsQuery, useContextQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
 import type { PermissionDecision, SessionClient } from "./client";
 import type { AskAnswer } from "./reducer";
-import { uploadImages } from "./uploads";
+import { isRasterImage, uploadImages } from "./uploads";
 import { useSessionStream } from "./useSessionStream";
 
 export interface Draft {
@@ -27,6 +27,15 @@ export interface Selection {
   agent: string;
   model: string | null;
   variant: string | null;
+}
+
+/** `content` with `lines` after its text, which they become when there is none. */
+function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
+  if (!lines.length) return content;
+  const joined = lines.join("\n");
+  const at = content.findIndex((block) => block.type === "text");
+  if (at < 0) return [{ type: "text", text: joined }, ...content];
+  return content.map((block, i) => (i === at && block.type === "text" ? { ...block, text: `${block.text}\n\n${joined}` } : block));
 }
 
 export function useSessionChat(
@@ -131,7 +140,10 @@ export function useSessionChat(
       if (!scope) return false;
       setBusy(true);
       const ok = await withErrors(async () => {
-        if (files.length && !client.upload) throw new Error("Images cannot be sent in this conversation.");
+        const { upload, attachFile } = client;
+        const documents = attachFile ? files.filter((f) => !isRasterImage(f)) : [];
+        const pictures = files.filter((f) => !documents.includes(f));
+        if (pictures.length && !upload) throw new Error("Images cannot be sent in this conversation.");
         let id = sessionId;
         if (!id) {
           const created = await client.create({
@@ -144,9 +156,10 @@ export function useSessionChat(
           onCreated(id);
         } else await ensureLive();
         // A retry after a failed send reuses the uploads that succeeded instead of filling the quota.
-        const upload = client.upload;
-        const images: ContentBlock[] = upload ? (await uploadImages(id, files, upload)).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
-        await client.send(id, [...content, ...images]);
+        // The files go first and one at a time: storing one may ask the owner a question.
+        const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
+        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, upload)).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        await client.send(id, [...withLines(content, lines), ...images]);
         void qc.invalidateQueries({ queryKey: keys.sessions(scope) });
         return true;
       });

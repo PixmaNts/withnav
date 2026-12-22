@@ -1,3 +1,12 @@
+/**
+ * Whether `file` is one of the image types a model reads. Its name counts only when the browser
+ * knows no type; the server decides from the bytes.
+ */
+export function isRasterImage(file: File): boolean {
+  if (file.type) return /^image\/(png|jpeg|gif|webp)$/.test(file.type);
+  return /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+}
+
 /** Files already stored, by session: the Composer keeps a failed message's files for the retry. */
 const uploaded = new WeakMap<File, { session: string; id: string }>();
 

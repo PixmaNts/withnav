@@ -42,6 +42,7 @@ pub mod pairing;
 pub(crate) mod persona_agents;
 pub mod persona_editor;
 pub(crate) mod persona_erase;
+pub(crate) mod persona_files;
 pub mod persona_host;
 pub mod persona_lifecycle;
 pub mod persona_mcp;

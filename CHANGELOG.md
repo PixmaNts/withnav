@@ -12,6 +12,22 @@ requests land in `develop`.
   Administration › Réglages has one « Fuseau horaire » setting, applied at once: quiet hours, the
   morning summary, today and due dates, the daily run cap, the times written on Telegram and the
   zone of new schedules follow it. Approved schedules keep their own zone.
+- Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
+  previewed and removed before sending, and seen again in the history. The page says so before
+  sending when the conversation's model does not declare images, and leads to the model choice.
+  A photo over 3.9 MB is reduced in the browser (2,048 px at most, the right way up, without its
+  metadata) and the page gives both sizes; one the browser cannot read, HEIC for example, can be
+  attached as a file.
+- Assistant, Conversation: any other file can be attached, 20 MB at most. It is stored as it came in
+  the persona's own folder, under `pieces-jointes/<date>/`, and the message names its path. The page
+  says when the persona may not read files, and asks once per conversation before writing in a
+  folder outside the assistant's own. It also says what the persona's granted tools can do with a
+  file that is not plain text, how much its attached files take, and offers to delete a file stored
+  for a message that did not go. The host receives two uploads at once and refuses them when the
+  disk is nearly full.
+- Assistant, Conversation: a search field over the conversations of every persona, titles and
+  messages alike, without case or accents, which opens the conversation at the message found
+  (`GET /api/v1/conversations/search`).
 - Assistant, Personas: a persona can be created from the page (empty or copied from another one),
   given a displayed name, paused, resumed and deleted. The name is also shown in Work and
   Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait

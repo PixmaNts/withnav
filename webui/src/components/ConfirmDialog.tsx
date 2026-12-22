@@ -19,6 +19,7 @@ export function ConfirmDialog({
   error,
   busy,
   confirmLabel,
+  cancelLabel = "Cancel",
   onConfirm,
   onDismiss,
 }: {
@@ -29,6 +30,7 @@ export function ConfirmDialog({
   error: string | null;
   busy: boolean;
   confirmLabel: string;
+  cancelLabel?: string;
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
@@ -88,7 +90,7 @@ export function ConfirmDialog({
         )}
         <div className="confirm-actions">
           <button ref={cancel} type="button" className="btn ghost" onClick={dismiss} disabled={busy}>
-            Cancel
+            {cancelLabel}
           </button>
           <button ref={confirm} type="button" className={`btn${danger ? " danger solid" : ""}`} onClick={onConfirm} disabled={busy}>
             {confirmLabel}

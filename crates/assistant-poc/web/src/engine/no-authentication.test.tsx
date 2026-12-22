@@ -73,7 +73,7 @@ describe("a host without authentication", () => {
     expect(notice()).toBeTruthy()
   })
 
-  it.each([["appareils", "Appareils", /Les appareils déjà connectés sont gardés/], ["connexion", "Connexion", /mot de passe déjà choisis sont gardés/]])(
+  it.each([["appareils", "Appareils", /Les appareils déjà connectés sont gardés/], ["connexion", "Connexion", /Ce que vous aviez réglé est gardé/]])(
     "explains on %s that it has no effect meanwhile, and asks the server nothing", async (arg, title, kept) => {
       const { calls } = await open(`administration/${arg}`)
       const main = within(screen.getByRole("main"))

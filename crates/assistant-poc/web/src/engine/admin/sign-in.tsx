@@ -35,7 +35,7 @@ export function SignInScreen(props: { onSignedOut: () => void; address?: Address
   if (!useAuthenticationOff()) return <SignIn {...props} />
   return (
     <NoEffectMeanwhile title="Connexion" sub={SUB}>
-      Personne n’a besoin de lien ni de mot de passe : activer, changer ou désactiver le mot de passe ne changerait rien. L’e-mail et le mot de passe déjà choisis sont gardés, et resserviront quand vous la rétablirez.
+      Personne n’a besoin de lien, de mot de passe ni de fournisseur : les changer ici n’aurait aucun effet. Ce que vous aviez réglé est gardé, et resservira quand vous la rétablirez.
     </NoEffectMeanwhile>
   )
 }
@@ -238,7 +238,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
               if (currentNeeded && !current) return refuse({ "/current_password": FIELD["/current_password required"] })
               void run(async () => { await turnPasswordOff(currentNeeded ? current : undefined); return "Mot de passe désactivé." })
             }}>
-              <p className="m-0">L’e-mail et le mot de passe seront effacés. Les appareils connectés le restent ; pour en ajouter un, il faudra un lien.</p>
+              <p className="m-0">L’e-mail et le mot de passe seront effacés. Les appareils connectés le restent ; pour en ajouter un, il faudra un lien, ou votre fournisseur d’identité s’il est activé.</p>
               {currentNeeded && currentField("Mot de passe actuel, pour désactiver")}
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="destructive" className="pointer-coarse:h-11" disabled={busy}>Oui, désactiver</Button>

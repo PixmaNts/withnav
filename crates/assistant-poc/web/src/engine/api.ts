@@ -83,6 +83,8 @@ export type CardChange = {
   proposed_hash: string
   /** Absent when the card does not say it in the expected shape: the page then says the rights are unknown. */
   rights_delta?: { added: string[]; removed: string[] }
+  /** The rights this change asks for that the owner had withdrawn, as they stood when the card was read. */
+  withdrawn_rights?: WithdrawnRight[]
   affected_readers: string[]
   sentence: string
   /** For a source change, its schedule in plain French; absent for a workflow. */
@@ -393,6 +395,17 @@ function testReport(v: unknown): TestReport | undefined {
   return { ran_at: str(v.ran_at) ?? "", passed: v.passed, failed: v.failed, partial: v.partial, cases: v.cases.flatMap((c) => testCase(c) ?? []) }
 }
 
+/** A right the owner withdrew from a workflow and a pending card asks for again. */
+export type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
+
+/** An entry this page cannot read is left out, so the approval naming the rest is refused by the server. */
+function withdrawnRights(v: unknown): WithdrawnRight[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  return v.flatMap((raw) => isObject(raw) && (raw.kind === "tool" || raw.kind === "execute")
+    && typeof raw.target === "string" && typeof raw.withdrawn_at === "number"
+    ? [{ kind: raw.kind, target: raw.target, withdrawn_at: raw.withdrawn_at }] : [])
+}
+
 function change(v: unknown): CardChange | undefined {
   if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
   const delta = v.rights_delta
@@ -401,7 +414,7 @@ function change(v: unknown): CardChange | undefined {
     ? { added: strings(delta.added), removed: strings(delta.removed) } : undefined
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
-    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
+    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
     affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
@@ -453,7 +466,8 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      body: JSON.stringify({ option: choice, binding: card.binding }),
+      // An approval names the withdrawn rights this card showed: it gives back exactly those.
+      body: JSON.stringify({ option: choice, binding: card.binding, restores: choice === "refuse" ? undefined : card.change?.withdrawn_rights }),
     })
   } catch {
     const lost = new EngineError(null, null)
@@ -1283,6 +1297,8 @@ export type RunItem = {
   detail_erased_at?: string
 }
 export type RunDetail = RunItem & {
+  /** The step this run was refused at because the owner had withdrawn the right it needed. */
+  right_withdrawn?: string
   path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
@@ -1353,7 +1369,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
         output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
       } : undefined,
       decision: str(s.decision), failure: str(s.failure) })),
-    truncated: v.truncated === true,
+    truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),
   }
@@ -1623,12 +1639,12 @@ export const listNotices = async () => (await getList("/api/v1/notices?state=unr
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null): Promise<T> {
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-assistant-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
   try {
-    response = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
     const lost = new EngineError(null, null)
     lost.unknown = true
@@ -1647,6 +1663,60 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
   error.fields = problem && Array.isArray(problem.errors) ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" })) : []
   error.unknown = problem === null && [502, 503, 504].includes(response.status)
   throw error
+}
+
+const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(persona)}`
+
+/** A folder deleting a persona erases, counted without following its links. */
+export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
+/** Something left in place, and why (`code`, as in persona_erase.rs). */
+export type KeptFolder = { path: string; code: string; detail: string }
+/** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
+export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
+/** `GET .../deletion`: what deleting the persona would erase, move and leave (persona_lifecycle.rs). */
+export type PersonaDeletion = {
+  persona: string; builtin: boolean; conversations: number; facts: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
+}
+/**
+ * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
+ * or left something in place, or a built-in one that can be restored.
+ */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "pending_restart" | "failed" | "unmatched" | "kept" | "deleted" | (string & {}); kept: KeptFolder[]; error?: string }
+
+const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
+
+const paused = (v: unknown) => isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, released: num(v.released_runs) ?? 0 } : null
+/** Nothing new starts as the persona until it is resumed; at once, and across restarts. */
+export const pausePersona = (persona: string) => ownerPost(`${personaPath(persona)}/pause`, undefined, paused)
+export const resumePersona = (persona: string) => ownerPost(`${personaPath(persona)}/resume`, undefined, paused)
+
+/** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
+export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
+  const v = await getOne(`${personaPath(persona)}/deletion`)
+  if (!v) throw new EngineError(404, "not_found")
+  const folder = isObject(v.folder) ? v.folder : null
+  const counts = [v.conversations, v.facts, v.open_tasks]
+  if (!counts.every((n) => typeof n === "number") || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
+    || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) throw new EngineError(200, "réponse illisible")
+  return {
+    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, facts: num(v.facts) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
+    folder: folder && { path: String(folder.path), files: num(folder.files) ?? 0, bytes: num(folder.bytes) ?? 0, links: num(folder.links) ?? 0 },
+    kept: keptOf(v.kept),
+    blockers: objects(v.blockers).map((b) => ({ code: str(b.code) ?? "", message: str(b.message) ?? "", items: objects(b.items).map((i) => ({ id: str(i.id) ?? "", title: str(i.title) ?? "" })) })),
+  }
+}
+/** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
+export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
+  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && v.state === "pending_restart" ? { tasks: num(v.tasks) ?? 0 } : null))
+/** Keeps a persona whose deletion was not confirmed in this home, or marks a finished deletion's report as read. */
+export const dismissDeletion = (persona: string) => ownerPost(`${personaPath(persona)}/deletion`, undefined, (v) => (isObject(v) ? true : null), "DELETE")
+/** A deleted built-in persona is served again, with its default definition, from the next start. */
+export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
+/** The personas created, restored or deleted that wait for a restart; none from an older host. */
+export async function personaChanges(): Promise<PersonaChange[]> {
+  const body = await getOne("/api/v1/persona-changes")
+  return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, kept: keptOf(c.kept), error: str(c.error) }] : [])
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */

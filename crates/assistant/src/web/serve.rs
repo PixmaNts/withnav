@@ -79,6 +79,11 @@ pub async fn serve(
         crate::personas::Roster::builtin(),
         Default::default(),
     ))?;
+    // The personas the owner deleted since the last start: their databases are open in no service
+    // now, so what they hold is erased before any other persona is served.
+    for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
+        eprintln!("personas: {line}");
+    }
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and

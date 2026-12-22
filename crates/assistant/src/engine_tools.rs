@@ -592,19 +592,37 @@ impl EngineTool {
                 card,
                 version,
                 reused,
-            } => Ok(json!({
+            } => {
+                let withdrawn = card
+                    .change
+                    .as_ref()
+                    .map(|change| change.withdrawn_rights.as_slice())
+                    .unwrap_or_default();
+                let mut next = if card.state == "pending" {
+                    "the owner reviews and activates it in Aujourd'hui; it is not active yet"
+                        .to_owned()
+                } else {
+                    format!("the card is {}: read it with cards_read", card.state)
+                };
+                if !withdrawn.is_empty() {
+                    next.push_str(
+                        ". The owner withdrew the rights in withdrawn_rights from this workflow and approving this card would give them back: tell the owner, and do not ask for them again unless they want them",
+                    );
+                }
+                let mut answer = json!({
                 "card_id": card.id,
                 "state": card.state,
                 "version": version,
                 "binding_short": card.binding.get(..8).unwrap_or_default(),
                 "sentence": card.change.as_ref().map(|c| bounded(&c.sentence, MAX_SENTENCE_CHARS)),
                 "already_pending": reused,
-                "next": if card.state == "pending" {
-                    "the owner reviews and activates it in Aujourd'hui; it is not active yet".to_owned()
-                } else {
-                    format!("the card is {}: read it with cards_read", card.state)
-                },
-            })),
+                "next": next,
+                });
+                if !withdrawn.is_empty() {
+                    answer["withdrawn_rights"] = json!(withdrawn);
+                }
+                Ok(answer)
+            }
             Proposal::Invalid(errors) => {
                 let mut message = errors
                     .iter()

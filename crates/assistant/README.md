@@ -115,7 +115,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   with `serve` does not redo what was done: cron occurrences already received are not admitted
   again, keys a workflow remembered stay remembered, pending questions stay answerable, the
   Telegram channel resumes after the last update it handled. Restored without its key the vault
-  reports `locked:key_missing`; with another key, `locked:key_wrong`.
+  reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
+  also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
+  Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`), creates the private credentials folder
@@ -456,6 +458,41 @@ tasks and starts this hour; a running task says who started it (`started_by`) an
 assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
 one model turn the owner does not watch, which may incur charges.
 
+The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
+from an empty template or a copy of another one (never a right only the Coordinator may hold) and
+is served from the next start. The displayed name (`name:` in the definition) can change; the id
+never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
+it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
+Telegram; a running turn or workflow step ends normally. A workflow run already queued, or between
+two steps, waits and goes on at the resume without losing its allowance.
+
+Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
+active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
+its open tasks become the owner's. Its data is erased at the next start, before any persona is
+served, because its conversation database stays open until the process ends: conversations,
+remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills the
+assistant installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
+is never erased: any other `root`, a `persona_roots` moved in `assistant.json`, a symbolic link, a
+folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
+or put in the place of the confirmed one; links inside the folder are removed without being
+followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
+left in place.
+
+`config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
+holds the confirmation of that same deletion: after `assistant restore`, or for a file written by
+hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
+deletion cut short is finished at the next start, and for a built-in persona the file stays so it
+does not come back until restored from the page. Earlier backups and technical logs keep what they
+hold.
+
+Going back to a release that knows no deletion while one is pending: the definition waits as
+`config/personas/<id>.md.deleted`, which such a release ignores, so a persona of the owner's is not
+served. A built-in one is: that release writes its default definition again and finds its old
+conversations. Start this release once after confirming, before going back, to have them erased; a
+finished deletion of a built-in persona comes back there too, without its data.
+See `docs/adr/0036-persona-lifecycle.md`.
+
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
 tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
 goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
@@ -576,7 +613,9 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,
-with no business data. The owner provisions it offline, while no server holds that home:
+with no business data. The owner creates it from the web app (Administration › Réglages), which
+shows the token once and can replace or stop it while the server runs, or provisions it offline,
+while no server holds that home:
 
 ```sh
 assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
@@ -613,7 +652,7 @@ answers `404` like an unmounted path, whatever is provisioned. It takes the sour
 token alone: the server's read token and the owner's browser cookie are no credential there, and
 that token opens no other route. The owner stops the source from the web
 (`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
-after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+after it the source acknowledges nothing, duplicates included, until a new provisioning at
 a new generation, with its own token and its own approval. Runs already admitted go on to their
 end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
@@ -877,6 +916,21 @@ helper) records the update as interrupted, and the screen offers the install aga
 
 ## Administration
 
+Administration › Réglages also holds:
+
+- **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
+  `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
+  on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
+  effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
+- **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
+  (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
+  restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
+  the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
+  Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
+  file tool may touch that folder. A copy on the same disk does not survive the disk.
+- **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
+  Telegram times; each schedule names Europe/Paris or UTC.
+
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model
 each role runs on.
@@ -979,6 +1033,20 @@ assistant serve                 # adopts the files on the first start, then serv
   back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
   happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
   See [ADR 0035](../../docs/adr/0035-run-retention.md).
+
+### Droits: what was allowed, and taking it back
+
+Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
+« Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
+use), the MCP tools an approved workflow's steps may call, and the personas allowed to execute a
+workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
+next call, without a restart. A call already sent is not undone.
+
+A workflow's right withdrawn here comes back only by your own decision: when a new version or a
+rollback of that workflow needs it, its card names the right and the date you withdrew it, and
+approving the card gives it back to that version. Runs still pinned to an older version stay
+refused. A right withdrawn after you read a card makes that approval refused: read it again. The
+screen itself never adds or widens a right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
 
 ## Telegram
 

@@ -301,7 +301,8 @@ enum Driven {
     Finished,
     /// The claim was superseded or expired under the driver: the run is another's now.
     Lost,
-    /// The run released its worker into `waiting` until its ask card is answered or expires.
+    /// The run released its worker: into `waiting` until its ask card is answered or expires, or
+    /// back into the queue until its paused persona is resumed.
     Waited,
     /// [`BeforeFinish`] stopped the drain.
     Stopped,
@@ -1054,6 +1055,19 @@ async fn drive_ask(
     }
 }
 
+/// Leave the run at its position for the resume of its paused persona.
+async fn hold(
+    store: &Store,
+    token: &ClaimToken,
+    clock: Arc<dyn Clock>,
+) -> Result<Driven, EngineError> {
+    match store.release_claim(token.clone(), clock).await {
+        Ok(true) => Ok(Driven::Waited),
+        Ok(false) => Ok(Driven::Lost),
+        Err(error) => Err(run_error(error)),
+    }
+}
+
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
 async fn drive(
@@ -1126,8 +1140,12 @@ async fn drive(
             Pinned::CancelRequested => {
                 return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
             }
-            // A paused persona or a withdrawn version is each step kind's own check: an agent
-            // turn and a tool call refuse then, under the same rules as before.
+            // No step starts for a paused persona; a run with none left only has to be ended.
+            Pinned::PersonaPaused if at.next_node != END_NODE => {
+                return hold(store, &token, clock).await;
+            }
+            // A withdrawn version is each step kind's own check: an agent turn and a tool call
+            // refuse then.
             Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
         }
         if at.remaining_ms <= 0 {
@@ -1225,6 +1243,7 @@ async fn drive(
                 // The run is stopped with an incident: it has ended for this drain.
                 ToolStep::Stopped => return Ok(Driven::Finished),
                 ToolStep::Lost => return Ok(Driven::Lost),
+                ToolStep::Held => return hold(store, &token, clock).await,
             }
         }
         let mut answered = None;
@@ -1253,6 +1272,7 @@ async fn drive(
                     .await;
                 }
                 AgentStep::Lost => return Ok(Driven::Lost),
+                AgentStep::Held => return hold(store, &token, clock).await,
             }
         }
         let mut next = located.then;
@@ -1685,7 +1705,8 @@ async fn drive(
                         return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
                             .await;
                     }
-                    Pinned::PersonaPaused | Pinned::Withdrawn => {
+                    Pinned::PersonaPaused => return hold(store, &token, clock).await,
+                    Pinned::Withdrawn => {
                         return finish(store, &token, FinishOutcome::Revoked, &at, clock, None)
                             .await;
                     }
@@ -1730,11 +1751,12 @@ async fn drive(
                         return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
                             .await;
                     }
-                    Pinned::PersonaPaused | Pinned::Withdrawn => {
+                    Pinned::Withdrawn => {
                         return finish(store, &token, FinishOutcome::Revoked, &at, clock, None)
                             .await;
                     }
-                    Pinned::Ready => {}
+                    // A pause cuts no step being executed: the decision is kept.
+                    Pinned::PersonaPaused | Pinned::Ready => {}
                 }
                 let name = match call.result {
                     Ok(Decision::Answer(index)) => &names[index],
@@ -2321,6 +2343,8 @@ enum ToolStep {
     Code(&'static str),
     /// The outcome is unknown: the run was stopped with an incident; the call is never resent.
     Stopped,
+    /// The workflow's persona was paused before anything was recorded or sent.
+    Held,
     /// The claim was lost under the driver.
     Lost,
 }
@@ -2490,6 +2514,10 @@ async fn call_tool(
         Ok(Err(DispatchRefusal::Cancelled)) => {
             return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
         }
+        // Said by the transaction that would have recorded the call, after every other refusal.
+        Ok(Err(DispatchRefusal::Withdrawn("the workflow's persona is paused"))) => {
+            return Ok(ToolStep::Held);
+        }
         Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
             return refuse(FinishOutcome::Revoked, reason);
         }
@@ -2617,13 +2645,16 @@ enum AgentStep {
     Answered(Value),
     Code(&'static str),
     /// No answer: the run ends at the step, as `OutsideServiceUnavailable` when the persona
-    /// cannot be reached, `Revoked` when the workflow no longer runs at this version or its
-    /// persona is paused, `Cancelled` when the owner cancelled the run, `TimedOut` when the
-    /// step's deadline passed, `Failed` otherwise.
+    /// cannot be reached, `Revoked` when the workflow no longer runs at this version or a
+    /// pause refused a call after one that may have acted, `Cancelled` when the owner cancelled
+    /// the run, `TimedOut` when the step's deadline passed, `Failed` otherwise.
     Failed(FinishOutcome),
     /// The claim was lost, or the turn was cut off: the run is left to its next claim, and its
     /// turn, which did nothing, runs again then.
     Lost,
+    /// The persona was paused before the turn, or the pause refused a call of a turn that only
+    /// read: the turn runs again at the resume.
+    Held,
 }
 
 /// The most bytes an agent step's projected data may take, serialised.
@@ -2762,9 +2793,7 @@ async fn ask_agent(
                 "the workflow is no longer enabled at this run's version",
             );
         }
-        Pinned::PersonaPaused => {
-            return fail(FinishOutcome::Revoked, "the workflow's persona is paused");
-        }
+        Pinned::PersonaPaused => return Ok(AgentStep::Held),
         Pinned::Ready => {}
     }
     let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2807,6 +2836,32 @@ async fn ask_agent(
         .await
         .unwrap_or(Err(AgentFailure::TimedOut));
     if let Some(reason) = journal.as_ref().and_then(|j| j.refusal.lock().ok()?.take()) {
+        // The journal refuses a call for a pause as for a withdrawn version. The run being still
+        // allowed at its version, it was a pause, lifted since or not: the turn may run again
+        // unless one of its calls may have acted.
+        if reason == Pinned::Withdrawn
+            && matches!(
+                store.pinned_at(
+                    token.run_id().to_owned(),
+                    token.owner().to_owned(),
+                    generation,
+                    at.next_node.clone(),
+                    at.iteration,
+                    crate::run::clock_ms(clock.as_ref()).map_err(run_error)?,
+                )?,
+                Pinned::PersonaPaused | Pinned::Ready
+            )
+            && store
+                .agent_calls(
+                    token.run_id().to_owned(),
+                    at.next_node.clone(),
+                    at.iteration,
+                    true,
+                )?
+                .is_none()
+        {
+            return Ok(AgentStep::Held);
+        }
         return match reason {
             Pinned::CancelRequested => {
                 fail(FinishOutcome::Cancelled, "the owner cancelled the run")

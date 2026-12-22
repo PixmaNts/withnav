@@ -201,7 +201,8 @@ impl Engine {
 
     /// Claims the earliest firing due now, if any: the mission advanced and its task created,
     /// running under the firing's own lock for `lease`, in one transaction, before any model
-    /// is called. A due firing whose previous task still runs is skipped. The caller runs the
+    /// is called. A due firing whose previous task still runs is skipped, and one whose persona
+    /// is paused is put off ([`Engine::pause_persona`]). The caller runs the
     /// turn and closes the task with [`Engine::close_delegated_task`] (`lock` as the session);
     /// one it never closes is failed at the next start
     /// ([`Engine::fail_interrupted_delegations`]).
@@ -213,10 +214,17 @@ impl Engine {
         let task_id = super::fresh_id("task", now);
         let lock = format!("{MISSION_LOCK}{task_id}");
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
-        let claimed = self
-            .store
-            .claim_due_mission(millis(now), task_id, lock.clone(), lease_ms)
-            .await?;
+        self.store.put_off_paused_missions(millis(now)).await?;
+        let claim = || {
+            self.store
+                .claim_due_mission(millis(now), task_id.clone(), lock.clone(), lease_ms)
+        };
+        let claimed = match claim().await {
+            // A pause committed between the two writes makes the start of the claimed task fail
+            // and the whole claim roll back: the mission is put off, then the others are claimed.
+            Err(_) if self.store.put_off_paused_missions(millis(now)).await? > 0 => claim().await?,
+            claimed => claimed?,
+        };
         Ok(claimed.map(|row| ClaimedMission {
             mission: row.mission,
             task_id: row.task_id,

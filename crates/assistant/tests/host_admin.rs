@@ -2149,6 +2149,272 @@ async fn an_unavailable_default_decision_model_refuses_proposals_until_one_is_ch
     assert!(!text.contains("unavailable_model"), "{text}");
 }
 
+const CONVERSATIONS: &str = "/api/v1/admin/conversations";
+
+fn config_json(home: &Home) -> Value {
+    serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("config.json")).unwrap())
+        .unwrap()
+}
+
+async fn put_conversations(
+    home: &Home,
+    cookie: &str,
+    review: Value,
+    writer: Value,
+    chunk_tokens: Value,
+    confirm: bool,
+) -> Response {
+    let revision = body(home.read(cookie, CONVERSATIONS).await).await["revision"].clone();
+    home.owner(
+        cookie,
+        "PUT",
+        CONVERSATIONS,
+        Some(
+            json!({"revision": revision, "review": review, "compaction_writer": writer,
+                    "chunk_tokens": chunk_tokens, "confirm_review": confirm}),
+        ),
+    )
+    .await
+}
+
+// Given a config.json that sets no conversation setting
+// When the owner reads them
+// Then each is the harness's default, marked unset, and only the owner may read
+#[tokio::test]
+async fn conversation_settings_default_to_the_harness_values() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let response = home.read(&home.cookie().await, CONVERSATIONS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = body(response).await;
+    assert_eq!(state["review"], "on");
+    assert_eq!(state["compaction_writer"], "metacognition");
+    assert_eq!(state["chunk_tokens"], 64_000);
+    assert_eq!(state["set"], json!([]));
+    assert_eq!(
+        state["defaults"],
+        json!({"review": "on", "compaction_writer": "metacognition", "chunk_tokens": 64000})
+    );
+    assert_eq!(state["metacognition_assigned"], false);
+    assert_eq!(state["applies"], "new_conversations");
+    assert_eq!(
+        home.bearer("GET", CONVERSATIONS, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+// Given a config.json holding keys of other clients and of the administration
+// When the owner saves conversation settings, then returns them to their defaults
+// Then only those keys change, and a null removes the key
+#[tokio::test]
+async fn a_saved_conversation_setting_keeps_every_other_key_and_null_restores_the_default() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = config_json(&home);
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        json!("session"),
+        json!(32000),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = body(response).await;
+    assert_eq!(
+        state["set"],
+        json!(["review", "compaction_writer", "chunk_tokens"])
+    );
+    let file = config_json(&home);
+    assert_eq!(file["permissions"]["review"], "shadow");
+    assert_eq!(file["compaction"]["writer"], "session");
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
+    assert_eq!(file["agents"], before["agents"]);
+    assert_eq!(file["tui"], before["tui"]);
+    let response =
+        put_conversations(&home, &cookie, Value::Null, Value::Null, Value::Null, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["set"], json!([]));
+    assert!(config_json(&home)["permissions"].get("review").is_none());
+}
+
+// Given values the harness refuses, a stale revision, or a caller that is not the owner's page
+// When a save is sent
+// Then it is refused and config.json keeps its bytes
+#[tokio::test]
+async fn a_refused_conversation_save_leaves_the_file_untouched() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let path = home.dirs().config_dir.join("config.json");
+    let bytes = std::fs::read(&path).unwrap();
+    for (review, writer, chunk, at) in [
+        (json!("never"), Value::Null, Value::Null, "/review"),
+        (Value::Null, json!("me"), Value::Null, "/compaction_writer"),
+        (Value::Null, Value::Null, json!(0), "/chunk_tokens"),
+    ] {
+        let response = put_conversations(&home, &cookie, review, writer, chunk, true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{at}");
+        let problem = body(response).await;
+        assert_eq!(problem["code"], "invalid");
+        assert_eq!(problem["errors"][0]["path"], at);
+    }
+    let stale = json!({"revision": "absent", "review": "shadow", "compaction_writer": null,
+                       "chunk_tokens": null, "confirm_review": false});
+    let response = home
+        .owner(&cookie, "PUT", CONVERSATIONS, Some(stale.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "settings_changed");
+    assert_eq!(
+        home.bearer("PUT", CONVERSATIONS, Some(stale))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+// Given the permission review left at its default
+// When a save turns it off, or later back on
+// Then each needs the owner's confirmation; shadow, which never answers a question, does not
+#[tokio::test]
+async fn switching_the_review_off_or_on_needs_a_confirmation() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for (review, needs) in [(json!("off"), true), (json!("shadow"), false)] {
+        let response = put_conversations(
+            &home,
+            &cookie,
+            review.clone(),
+            Value::Null,
+            Value::Null,
+            false,
+        )
+        .await;
+        if needs {
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{review}");
+            assert_eq!(body(response).await["code"], "confirmation_required");
+            assert!(config_json(&home).get("permissions").is_none());
+        } else {
+            assert_eq!(response.status(), StatusCode::OK, "{review}");
+        }
+    }
+    // Back to the default `on`: a model may allow a call again.
+    let response =
+        put_conversations(&home, &cookie, Value::Null, Value::Null, Value::Null, false).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(config_json(&home)["permissions"]["review"], "shadow");
+}
+
+// Given conversation settings saved in the shared config.json
+// When the administration reads its state and then saves assignments
+// Then its files are still in sync and the conversation settings survive
+#[tokio::test]
+async fn conversation_settings_and_assignments_share_config_json_without_conflict() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(32000),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let admin = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(admin["files_in_sync"], true);
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({"revision": admin["revision"], "assignments": {
+                "version": 1, "default_agent": "assistant",
+                "agents": {"assistant": {"model": "local/replacement"}}, "layers": {}
+            }})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = config_json(&home);
+    assert_eq!(file["permissions"]["review"], "shadow");
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
+}
+
+// Given another writer holding the settings lock
+// When the administration materialises its documents
+// Then it waits for the lock
+#[test]
+fn the_administration_writes_config_json_under_the_settings_lock() {
+    use assistant_engine::ports::admin::AdminEnvironment;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(root.path()).unwrap();
+    dirs.create().unwrap();
+    let admin = HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        Roster::builtin(),
+        BTreeMap::new(),
+    );
+    let lock = withnav_harness::settings::lock(&dirs.config_dir).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let catalogue = json!({"providers": {}, "models": {}});
+        let _ = admin.install_documents(&catalogue, &json!({}));
+        done.send(()).unwrap();
+    });
+    assert!(
+        finished
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err()
+    );
+    drop(lock);
+    finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    thread.join().unwrap();
+}
+
+// Given an administration save followed by a conversation setting
+// When the save is rolled back
+// Then the assignments return and the later setting is kept
+#[test]
+fn rolling_back_a_save_keeps_a_setting_written_after_it() {
+    use assistant_engine::ports::admin::AdminEnvironment;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(root.path()).unwrap();
+    dirs.create().unwrap();
+    let path = dirs.config_dir.join("config.json");
+    std::fs::write(&path, r#"{"default_agent":"assistant","tui":{}}"#).unwrap();
+    let admin = HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        Roster::builtin(),
+        BTreeMap::new(),
+    );
+    let previous = admin
+        .install_documents(
+            &json!({"providers": {}, "models": {}}),
+            &json!({"default_agent": "coordinator"}),
+        )
+        .unwrap();
+    withnav_harness::settings::update::<_, withnav_harness::settings::SettingsError>(
+        &dirs.config_dir,
+        |settings, _| {
+            settings.set_dotted("permissions.review", json!("shadow"));
+            Ok(())
+        },
+    )
+    .unwrap();
+    admin.restore_documents(&previous).unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["default_agent"], "assistant");
+    assert_eq!(file["permissions"]["review"], "shadow");
+}
+
 // Given a home that never saved the retention setting, with one run finished 31 days ago and one
 //   10 days ago
 // When the bearer asks, the owner reads it, saves out of bounds, malformed, shorter without and
@@ -2291,4 +2557,55 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     assert_eq!(status, StatusCode::OK);
     assert_eq!(resumed["suspended"], json!(null));
     assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
+}
+
+// Given a chunk size too small to hold one full tool result
+// When the page saves it, then when a hand-written file already holds one
+// Then a new low value is refused, and the existing one is shown and kept by other saves
+#[tokio::test]
+async fn a_chunk_size_below_the_floor_is_refused_unless_the_file_already_holds_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let save = |chunk: u64| {
+        put_conversations(
+            &home,
+            &cookie,
+            Value::Null,
+            Value::Null,
+            json!(chunk),
+            false,
+        )
+    };
+    let response = save(19_999).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["errors"][0]["path"], "/chunk_tokens");
+    assert!(config_json(&home).get("compaction").is_none());
+    assert_eq!(save(20_000).await.status(), StatusCode::OK);
+    let path = home.dirs().config_dir.join("config.json");
+    std::fs::write(&path, r#"{"compaction":{"chunk_tokens":1}}"#).unwrap();
+    let state = body(home.read(&cookie, CONVERSATIONS).await).await;
+    assert_eq!(
+        (&state["chunk_tokens"], &state["chunk_tokens_min"]),
+        (&json!(1), &json!(20_000))
+    );
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(1),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(2),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

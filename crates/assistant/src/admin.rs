@@ -338,6 +338,38 @@ impl HostAdmin {
         }
     }
 
+    fn lock_settings(&self) -> Result<withnav_harness::settings::SettingsLock, String> {
+        withnav_harness::settings::lock(&self.config_dir).map_err(|error| error.to_string())
+    }
+
+    /// The bytes that undo a save without undoing what another writer of `config.json` did
+    /// since: the file as it is now with the assistant's own keys as they were in `previous`.
+    /// `None` when putting `previous` back whole loses nothing, so it returns byte for byte.
+    fn settings_to_restore(&self, previous: Option<&[u8]>) -> Option<Vec<u8>> {
+        let object = |bytes: &[u8]| serde_json::from_slice::<Map<String, Value>>(bytes).ok();
+        let previous = previous.and_then(object);
+        let mut current = object(&std::fs::read(&self.settings_path).ok()?)?;
+        let others = |document: &Map<String, Value>| {
+            let mut others = document.clone();
+            others.retain(|key, _| !OWNED_KEYS.contains(&key.as_str()));
+            others
+        };
+        if others(&current) == previous.as_ref().map(&others).unwrap_or_default() {
+            return None;
+        }
+        for key in OWNED_KEYS {
+            match previous.as_ref().and_then(|document| document.get(key)) {
+                Some(value) => {
+                    current.insert(key.to_owned(), value.clone());
+                }
+                None => {
+                    current.remove(key);
+                }
+            }
+        }
+        serde_json::to_vec_pretty(&Value::Object(current)).ok()
+    }
+
     /// The provider crate's view of a catalogue document: the exact bytes the runtime parses.
     fn resolved(&self, catalogue: &Value) -> Result<ModelsConfig, String> {
         let text = serde_json::to_string_pretty(catalogue)
@@ -627,6 +659,9 @@ impl AdminEnvironment for HostAdmin {
         // Parsed exactly as the runtime parses it, and both files prepared, before anything is
         // written: a `config.json` that cannot be edited stops the save with `models.json` intact.
         self.resolved(catalogue)?;
+        // Held from the read of `config.json` to its write, so a setting saved meanwhile by
+        // another writer of the file is never lost.
+        let _lock = self.lock_settings()?;
         let catalogue_bytes = serde_json::to_vec_pretty(catalogue)
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
         let settings_bytes = self.settings_bytes(assignments)?;
@@ -672,7 +707,11 @@ impl AdminEnvironment for HostAdmin {
 
     fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String> {
         put_back(&self.models_path, previous.catalogue.as_deref())?;
-        put_back(&self.settings_path, previous.assignments.as_deref())
+        let _lock = self.lock_settings()?;
+        match self.settings_to_restore(previous.assignments.as_deref()) {
+            Some(bytes) => write_if_changed(&self.settings_path, &bytes),
+            None => put_back(&self.settings_path, previous.assignments.as_deref()),
+        }
     }
 
     fn settle_documents(&self) {

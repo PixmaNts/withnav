@@ -12,6 +12,7 @@ import { AdminSkeleton, Banner, ReadError, SaveBar, Toaster, useToast } from "./
 import { ModelsScreen } from "./admin/models"
 import { ReceiptBanner, ReplaceDialog, replacementRefusal, usagesOf, type Receipt } from "./admin/replace"
 import { ProvidersScreen, providerFieldPath, type TestRun } from "./admin/providers"
+import { RightsScreen } from "./admin/rights"
 import { RolesScreen } from "./admin/roles"
 import type { DecisionUse } from "./admin/decisions"
 import { SecretsScreen } from "./admin/secrets"
@@ -29,7 +30,7 @@ type Screen = ModelScreen | "mcp"
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Seven screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Serveurs MCP, Réglages, Mises à jour.
+ * Eight screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -38,18 +39,22 @@ type Screen = ModelScreen | "mcp"
 
 type Load = { status: "loading" } | { status: "ready"; state: AdminState } | { status: "error"; error: string }
 
-const NAV: { id: Screen; label: string }[] = [
+/** The screens of the sub-navigation: the settings documents' screens, and the rights, which read their own. */
+type Tab = Screen | "rights"
+
+const NAV: { id: Tab; label: string }[] = [
   { id: "providers", label: "Fournisseurs" },
   { id: "models", label: "Modèles" },
   { id: "roles", label: "Rôles" },
   { id: "secrets", label: "Secrets" },
+  { id: "rights", label: "Droits" },
   { id: "mcp", label: "Serveurs MCP" },
   { id: "settings", label: "Réglages" },
   { id: "updates", label: "Mises à jour" },
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Screen>> = { "mises-a-jour": "updates", "serveurs-mcp": "mcp" }
+const SCREEN_OF_ARG: Partial<Record<string, Tab>> = { "mises-a-jour": "updates", droits: "rights", roles: "roles", "serveurs-mcp": "mcp" }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
@@ -60,10 +65,10 @@ type Doc = "catalogue" | "assignments"
 export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const { toast, notify } = useToast()
-  const [screen, setScreen] = useState<Screen>("providers")
+  const [screen, setScreen] = useState<Tab>("providers")
   // Secrets and Réglages read their own documents: they are mounted on first visit and then kept, so a half-typed
   // setting survives a look at another screen.
-  const [visited, setVisited] = useState<ReadonlySet<Screen>>(new Set<Screen>(["providers"]))
+  const [visited, setVisited] = useState<ReadonlySet<Tab>>(new Set<Tab>(["providers"]))
   const [providers, setProviders] = useState<ProviderDraft[]>([])
   const [models, setModels] = useState<ModelDraft[]>([])
   const [agents, setAgents] = useState<AdminAssignment[]>([])
@@ -162,7 +167,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       || defaultAgent !== state.default_agent || workflowDecision !== (state.workflow_decision ?? "")),
   [state, agents, layers, defaultAgent, workflowDecision])
 
-  const go = useCallback((next: Screen) => {
+  const go = useCallback((next: Tab) => {
     setScreen(next)
     setVisited((current) => (current.has(next) ? current : new Set([...current, next])))
   }, [])
@@ -435,15 +440,15 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
     + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
   const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
-  const badges: Partial<Record<Screen, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
+  const badges: Partial<Record<Tab, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
     models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
     roles: unusable > 0 ? { count: unusable, tone: "bad", what: "modèle indisponible" } : undefined,
     updates: update.version ? { count: 1, tone: "acc", what: "version disponible" } : undefined,
   }
-  const edited: Partial<Record<Screen, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
+  const edited: Partial<Record<Tab, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
 
-  const panel = (id: Screen, content: ReactNode) => (visited.has(id) ? <div key={id} hidden={screen !== id} data-admin-panel={id}>{content}</div> : null)
+  const panel = (id: Tab, content: ReactNode) => (visited.has(id) ? <div key={id} hidden={screen !== id} data-admin-panel={id}>{content}</div> : null)
 
   return (
     <div className="@container mx-auto w-full min-w-0 max-w-7xl [overflow-wrap:anywhere]" data-screen="admin">
@@ -544,6 +549,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             />
           ))}
           {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
+          {/* Read again at each visit: a card answered meanwhile may have saved a rule. */}
+          {screen === "rights" && <RightsScreen onSignedOut={onSignedOut} notify={notify} />}
           {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}

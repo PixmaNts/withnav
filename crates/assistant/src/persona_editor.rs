@@ -7,6 +7,7 @@
 //!
 //! When a saved edit takes effect:
 //!
+//! - `name`: at once; it is only what the owner reads.
 //! - `description`, `role`, `model`, `access`, the native `tools`, `memory` and `auto_tasks`:
 //!   at the persona's next session (a new conversation, a resumed one, a new child), through
 //!   [`withnav_harness::session::Service::replace_composition`], and for `auto_tasks`,
@@ -117,6 +118,9 @@ impl EditError {
 #[derive(Debug, Serialize)]
 pub struct DefinitionView {
     pub persona: String,
+    /// The displayed name; `null` shows the id. The id never changes: conversations, tasks,
+    /// rights, workflows and Telegram topics name the persona by it.
+    pub name: Option<String>,
     /// The definition file.
     pub file: PathBuf,
     /// The revision an edit must name: `sha256:<hex>` of the file's bytes.
@@ -229,6 +233,9 @@ pub struct ServerView {
 /// The fields a saved edit changed, by when they apply.
 #[derive(Debug, Default, Serialize)]
 pub struct Applied {
+    /// In effect already.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub now: Vec<&'static str>,
     pub new_conversations: Vec<&'static str>,
     pub restart: Vec<&'static str>,
 }
@@ -239,6 +246,13 @@ pub struct Applied {
 #[serde(deny_unknown_fields)]
 pub struct DefinitionEdit {
     pub revision: String,
+    /// Sets the displayed name; `null` or blank shows the id, absent keeps it as it is.
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub name: Option<Option<String>>,
     pub description: String,
     pub role: String,
     /// `null` names no model.
@@ -388,6 +402,7 @@ impl DefinitionView {
     pub fn as_edit(&self) -> DefinitionEdit {
         DefinitionEdit {
             revision: self.revision.clone(),
+            name: None,
             description: self.description.clone(),
             role: self.role.clone(),
             model: self.model.configured.clone(),
@@ -430,6 +445,7 @@ impl DefinitionView {
 pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
     DefinitionEdit {
         revision: NEW.to_owned(),
+        name: None,
         description: description.to_owned(),
         role: role.to_owned(),
         model: None,
@@ -452,7 +468,8 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 12] = [
+    "name",
     "description",
     "role",
     "model",
@@ -549,7 +566,9 @@ impl PersonaEditor {
         let mut applied = Applied::default();
         for field in FIELDS {
             if differs(field, &before, &after) {
-                if self.restart_bound(persona, field) {
+                if field == "name" {
+                    applied.now.push(field);
+                } else if self.restart_bound(persona, field) {
                     applied.restart.push(field);
                 } else {
                     applied.new_conversations.push(field);
@@ -712,6 +731,16 @@ impl PersonaEditor {
     /// persona of the host and no file yet ([`Persona::custom`]).
     fn new_persona(&self, id: &str) -> Result<(Persona, PathBuf), EditError> {
         let persona = Persona::custom(id).map_err(|why| EditError::invalid("persona", why))?;
+        let marker = crate::personas::deletion_marker(&self.core.dirs.personas_dir, id);
+        if std::fs::symlink_metadata(marker).is_ok() {
+            return Err(EditError::invalid(
+                "persona",
+                format!(
+                    "a deletion of {id} is not settled yet: restart the assistant, or see the \
+                     pending changes in Personas, before you use this id again"
+                ),
+            ));
+        }
         let file = self.file(&persona);
         if self.core.live.current().persona(id).is_some()
             || std::fs::symlink_metadata(&file).is_ok()
@@ -888,10 +917,20 @@ impl PersonaEditor {
             edit.auto_tasks_per_hour,
             before.auto_tasks_per_hour,
         )?;
+        let name = match &edit.name {
+            None => before.name.as_deref(),
+            Some(name) => name.as_deref().map(str::trim).filter(|n| !n.is_empty()),
+        };
+        if let Some(why) = name.and_then(crate::personas::invalid_name) {
+            return Err(EditError::invalid("name", why));
+        }
         let mut header = String::new();
         let line = |header: &mut String, key: &str, value: &str| {
             header.push_str(&format!("{key}: {}\n", quoted(value)));
         };
+        if let Some(name) = name {
+            line(&mut header, "name", name);
+        }
         line(&mut header, "description", description);
         if header_keys.contains("mode") {
             header.push_str("mode: primary\n");
@@ -995,6 +1034,7 @@ impl PersonaEditor {
         let pending_restart = self.pending_restart(persona, definition);
         DefinitionView {
             persona: persona.id().to_owned(),
+            name: definition.name.clone(),
             file,
             revision,
             description: definition.agent.description.clone(),
@@ -1372,6 +1412,7 @@ fn faithful(after: &Definition, edit: &DefinitionEdit) -> Result<(), EditError> 
 /// Whether `field` differs between two definitions.
 fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
     match field {
+        "name" => a.name != b.name,
         "description" => a.agent.description != b.agent.description,
         "role" => a.contract != b.contract,
         "model" => a.agent.model != b.agent.model,
@@ -1413,7 +1454,7 @@ fn quoted(value: &str) -> String {
 }
 
 /// The revision of a file's bytes.
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }

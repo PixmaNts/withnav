@@ -91,6 +91,8 @@ export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | un
 
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
+  // Said first: the run's cause and the refused call read the same for any other refusal.
+  if (run.right_withdrawn === node.id) return "Refusé : vous avez retiré le droit de cet appel"
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
   if (checkpoint?.failure) return `Échec : ${failureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)

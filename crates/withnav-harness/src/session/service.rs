@@ -3815,6 +3815,7 @@ pub(super) fn primary_list(agents: &Agents) -> String {
 pub(crate) mod assignment_views;
 mod one_shot;
 mod resolve;
+mod rights;
 pub use one_shot::{BoundedTurn, OneShotError, OneShotTurn};
 pub use resolve::CLEAR_WORD;
 pub use resolve::VariantChoice;

@@ -6,10 +6,12 @@
 use std::path::Path;
 
 use assistant_api::admin::{
-    AdminAutoTaskSettings, AdminSettingsState, AdminSettingsWrite, AdminTelegramSettings,
+    AdminAutoTaskSettings, AdminConversationSettings, AdminConversationValues,
+    AdminConversationWrite, AdminSettingsState, AdminSettingsWrite, AdminTelegramSettings,
 };
 use assistant_api::web::Diagnostic;
 use sha2::{Digest, Sha256};
+use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
 use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
 use crate::telegram::{self, CONFIG_FILE};
@@ -123,6 +125,148 @@ pub fn write(
         auto_tasks: wire_auto(auto_tasks),
         applies: APPLIES_RESTART.to_owned(),
     }))
+}
+
+/// Each session reads these keys of `config.json` when it starts: a save applies to the
+/// conversations opened or resumed afterwards, without a restart.
+const APPLIES_NEW_CONVERSATIONS: &str = "new_conversations";
+
+/// The lowest summary chunk the page writes, in tokens (bytes / 4). A chunk must hold at least
+/// one call with its whole result, and one tool result is bounded at 64 KiB, so 16 384 tokens,
+/// before its JSON escaping and the call itself; below that a long conversation holding one can
+/// no longer be compacted. A hand-written file keeps what the harness accepts.
+pub const CHUNK_TOKENS_FLOOR: u64 = 20_000;
+
+/// The dotted key of each conversation setting, under its wire name.
+const CONVERSATION_KEYS: [(&str, &str); 3] = [
+    ("review", "permissions.review"),
+    ("compaction_writer", "compaction.writer"),
+    ("chunk_tokens", "compaction.chunk_tokens"),
+];
+
+/// What one write of the conversation settings came to.
+#[derive(Debug)]
+pub enum ConversationWriteOutcome {
+    Applied(AdminConversationSettings),
+    Stale {
+        current: String,
+    },
+    Refused(Vec<Diagnostic>),
+    /// The review would change to `off` or `on` without the owner's confirmation.
+    Unconfirmed,
+}
+
+enum ConversationWriteError {
+    Stale(String),
+    Refused(Vec<Diagnostic>),
+    Unconfirmed,
+    File(SettingsError),
+}
+
+impl From<SettingsError> for ConversationWriteError {
+    fn from(error: SettingsError) -> Self {
+        Self::File(error)
+    }
+}
+
+/// The values the harness's own getters accept, a refused one reported at its field. A refused
+/// review is off, as a session reads it; the others stop a session from starting, and show
+/// their default until they are corrected.
+fn conversation_values(settings: &Settings) -> (AdminConversationValues, Vec<Diagnostic>) {
+    let defaults = Settings::default();
+    let mut problems = Vec::new();
+    let review = settings.permissions_review().unwrap_or_else(|error| {
+        problems.push(diagnostic("/review", error));
+        ReviewMode::Off
+    });
+    let compaction_writer = settings.compaction_writer().unwrap_or_else(|error| {
+        problems.push(diagnostic("/compaction_writer", error));
+        defaults.compaction_writer().unwrap_or_default()
+    });
+    let chunk_tokens = settings.compaction_chunk_tokens().unwrap_or_else(|error| {
+        problems.push(diagnostic("/chunk_tokens", error));
+        defaults.compaction_chunk_tokens().unwrap_or_default()
+    });
+    let values = AdminConversationValues {
+        review: review.as_str().to_owned(),
+        compaction_writer: compaction_writer.to_owned(),
+        chunk_tokens,
+    };
+    (values, problems)
+}
+
+fn conversation_state(settings: &Settings, revision: String) -> AdminConversationSettings {
+    let (values, problems) = conversation_values(settings);
+    AdminConversationSettings {
+        revision,
+        values,
+        defaults: conversation_values(&Settings::default()).0,
+        chunk_tokens_min: CHUNK_TOKENS_FLOOR,
+        set: CONVERSATION_KEYS
+            .iter()
+            .filter(|(_, key)| settings.get_dotted(key).is_some())
+            .map(|(name, _)| (*name).to_owned())
+            .collect(),
+        problems,
+        metacognition_assigned: settings.get_dotted("layers.metacognition").is_some(),
+        applies: APPLIES_NEW_CONVERSATIONS.to_owned(),
+    }
+}
+
+/// The conversation settings as `config.json` holds them now.
+pub fn read_conversations(config_dir: &Path) -> Result<AdminConversationSettings, SettingsError> {
+    let (settings, revision) = withnav_harness::settings::load_with_revision(config_dir)?;
+    Ok(conversation_state(&settings, revision))
+}
+
+/// Writes the three settings at the revision read, under the lock every writer of `config.json`
+/// takes; every other key is kept.
+pub fn write_conversations(
+    config_dir: &Path,
+    request: &AdminConversationWrite,
+) -> Result<ConversationWriteOutcome, SettingsError> {
+    let written = withnav_harness::settings::update(config_dir, |settings, revision| {
+        if request.revision != revision {
+            return Err(ConversationWriteError::Stale(revision.to_owned()));
+        }
+        let held = conversation_values(settings).0;
+        let before = held.review;
+        // A lower value already in the file is carried over unchanged by a save of the others.
+        if let Some(chunk) = request.chunk_tokens
+            && chunk < CHUNK_TOKENS_FLOOR
+            && !(chunk == held.chunk_tokens && chunk > 0)
+        {
+            return Err(ConversationWriteError::Refused(vec![diagnostic(
+                "/chunk_tokens",
+                format!("compaction.chunk_tokens must be at least {CHUNK_TOKENS_FLOOR}"),
+            )]));
+        }
+        for (name, key) in CONVERSATION_KEYS {
+            let value = match name {
+                "review" => serde_json::json!(request.review),
+                "compaction_writer" => serde_json::json!(request.compaction_writer),
+                _ => serde_json::json!(request.chunk_tokens),
+            };
+            settings.set_dotted(key, value);
+        }
+        let (after, problems) = conversation_values(settings);
+        if !problems.is_empty() {
+            return Err(ConversationWriteError::Refused(problems));
+        }
+        // `on` lets a model allow a call the owner would have been asked about; `off` drops the
+        // second opinion altogether. `shadow` never answers a question.
+        if after.review != before && after.review != "shadow" && !request.confirm_review {
+            return Err(ConversationWriteError::Unconfirmed);
+        }
+        Ok(())
+    });
+    Ok(match written {
+        Ok(()) => ConversationWriteOutcome::Applied(read_conversations(config_dir)?),
+        Err(ConversationWriteError::Stale(current)) => ConversationWriteOutcome::Stale { current },
+        Err(ConversationWriteError::Refused(errors)) => ConversationWriteOutcome::Refused(errors),
+        Err(ConversationWriteError::Unconfirmed) => ConversationWriteOutcome::Unconfirmed,
+        Err(ConversationWriteError::File(error)) => return Err(error),
+    })
 }
 
 fn validate_telegram(

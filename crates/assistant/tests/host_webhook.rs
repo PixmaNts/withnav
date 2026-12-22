@@ -982,3 +982,213 @@ async fn a_paused_full_backlog_or_a_failed_commit_answers_503_with_nothing_store
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(body(response).await["duplicate"], json!(true));
 }
+
+impl Host {
+    async fn create(&self, request: &Value) -> Response {
+        self.send(
+            "POST",
+            "/api/v1/sources/webhook",
+            &request.to_string(),
+            &[
+                ("cookie", &self.cookie),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await
+    }
+
+    async fn approve(&self, workflow: &str, generation: i64) {
+        let Proposal::Proposed { card, .. } = self
+            .engine
+            .propose_workflow(serde_json::to_vec(&wake_workflow(workflow, generation)).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        self.engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                assistant_engine::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+// Given a home with no webhook source
+// When the owner creates one from the page
+// Then the answer alone holds a fresh token, engine.db keeps only its digest, the status never
+//   shows either, and the token admits events once the named workflow is approved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_creates_the_source_and_reads_its_token_once() {
+    let host = Host::new(loopback()).await;
+    let response = host.create(&json!({"workflow": "relance"})).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let created = body(response).await;
+    let token = created["token"].as_str().unwrap().to_owned();
+    assert_eq!(token.len(), 64);
+    assert_eq!(
+        (
+            &created["path"],
+            &created["workflow"],
+            &created["generation"]
+        ),
+        (&json!("/api/v1/events"), &json!("relance"), &json!(1))
+    );
+    let status = host.status().await.to_string();
+    assert!(!status.contains(&token) && !status.contains(&verifier(&token)));
+    host.approve("relance", 1).await;
+    assert_eq!(
+        host.post_event(&token, &event("e-1")).await.status(),
+        StatusCode::ACCEPTED
+    );
+    host.engine.close();
+    let mut stored = Vec::new();
+    for entry in std::fs::read_dir(host.dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            stored.extend(std::fs::read(path).unwrap());
+        }
+    }
+    assert!(
+        !String::from_utf8_lossy(&stored).contains(&token),
+        "the token is never stored"
+    );
+}
+
+// Given a provisioned source
+// When the owner asks again without replacing, replaces at a stale generation or for a workflow
+//   that exists, then replaces properly
+// Then each refusal keeps the source and its token, and the replacement gives a new token and
+//   generation while the old token admits nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rotating_the_token_replaces_the_source_at_the_generation_the_owner_saw() {
+    let host = Host::new(loopback()).await;
+    let missing = host
+        .create(&json!({"workflow": "relance", "replace": true, "generation": 1}))
+        .await;
+    assert_eq!(code(missing, StatusCode::NOT_FOUND).await, "not_found");
+    let created = body(host.create(&json!({"workflow": "relance"})).await).await;
+    let old = created["token"].as_str().unwrap().to_owned();
+    host.approve("relance", 1).await;
+    for (request, refused) in [
+        (json!({"workflow": "autre"}), "webhook_exists"),
+        (
+            json!({"workflow": "autre", "replace": true, "generation": 2}),
+            "generation_changed",
+        ),
+        (
+            json!({"workflow": "relance", "replace": true, "generation": 1}),
+            "workflow_exists",
+        ),
+    ] {
+        let response = host.create(&request).await;
+        assert_eq!(code(response, StatusCode::CONFLICT).await, refused);
+    }
+    assert_eq!(
+        host.post_event(&old, &event("e-1")).await.status(),
+        StatusCode::ACCEPTED
+    );
+    let response = host
+        .create(&json!({"workflow": "autre", "replace": true, "generation": 1}))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let replaced = body(response).await;
+    assert_eq!(replaced["generation"], 2);
+    assert_ne!(replaced["token"].as_str().unwrap(), old);
+    assert_eq!(
+        host.post_event(&old, &event("e-2")).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+// Given a request that is not the owner's page, or not a creation
+// When it asks for a source
+// Then it is refused and no source exists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_page_creates_a_source_with_a_valid_workflow_id() {
+    let host = Host::new(loopback()).await;
+    let request = json!({"workflow": "relance"}).to_string();
+    let bearer = host
+        .send(
+            "POST",
+            "/api/v1/sources/webhook",
+            &request,
+            &[
+                ("authorization", &format!("Bearer {TOKEN}")),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_eq!(code(bearer, StatusCode::FORBIDDEN).await, "owner_only");
+    let no_csrf = host
+        .send(
+            "POST",
+            "/api/v1/sources/webhook",
+            &request,
+            &[("cookie", &host.cookie), ("origin", ORIGIN)],
+        )
+        .await;
+    assert_eq!(code(no_csrf, StatusCode::FORBIDDEN).await, "csrf");
+    for request in [json!({}), json!({"workflow": "a", "token": "x"})] {
+        let response = host.create(&request).await;
+        assert_eq!(
+            code(response, StatusCode::BAD_REQUEST).await,
+            "malformed",
+            "{request}"
+        );
+    }
+    let response = host.create(&json!({"workflow": "with space"})).await;
+    assert_eq!(code(response, StatusCode::BAD_REQUEST).await, "invalid");
+    assert_eq!(host.status().await["status"], "unprovisioned");
+}
+
+// Given an approved source receiving events
+// When the owner stops it, or replaces its token, while they arrive
+// Then each event is either stored or unauthorized, every stored one is counted, and none sent
+//   with the old token after the answer is admitted
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_or_replacing_the_source_races_no_admission_past_its_answer() {
+    for replace in [false, true] {
+        let host = std::sync::Arc::new(Host::new(loopback()).await);
+        let created = body(host.create(&json!({"workflow": "relance"})).await).await;
+        let token = created["token"].as_str().unwrap().to_owned();
+        host.approve("relance", 1).await;
+        let senders: Vec<_> = (0..24)
+            .map(|n| {
+                let (host, token) = (host.clone(), token.clone());
+                tokio::spawn(async move {
+                    host.post_event(&token, &event(&format!("e-{n}")))
+                        .await
+                        .status()
+                })
+            })
+            .collect();
+        let answered = if replace {
+            host.create(&json!({"workflow": "autre", "replace": true, "generation": 1}))
+                .await
+                .status()
+        } else {
+            host.stop(1).await.status()
+        };
+        assert!(answered.is_success(), "{answered}");
+        assert_eq!(
+            host.post_event(&token, &event("late")).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut admitted = 0;
+        for sender in senders {
+            match sender.await.unwrap() {
+                StatusCode::ACCEPTED => admitted += 1,
+                status => assert_eq!(status, StatusCode::UNAUTHORIZED),
+            }
+        }
+        assert_eq!(host.status().await["webhook"]["events"], admitted);
+    }
+}

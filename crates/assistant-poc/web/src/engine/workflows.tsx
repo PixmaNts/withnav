@@ -18,6 +18,7 @@ import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, 
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { ErasedNotice, ErasedPill } from "./runs"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { usePersonaIds } from "./persona-names"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
 import { WorkflowVersions } from "./workflow-versions"
@@ -67,6 +68,7 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
 export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
   const id = useHashArg()
   const [load, retry] = useRead(listWorkflows, onSignedOut)
+  usePersonaIds(onSignedOut) // the personas' displayed names
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const [sources, readSources] = useRead(listSources, onSignedOut)
   const all = load.status === "ready" ? load.data : []
@@ -745,6 +747,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
         <Part title="Droits déclarés par le workflow">
           {inputs?.length ? <ul className="m-0 flex list-none flex-wrap gap-1 p-0">{inputs.map((input, i) => <li key={i}><Pill className="font-mono">{input}</Pill></li>)}</ul>
             : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
+          <p className="m-0 mt-1"><a className="text-info" href="#administration/droits">Voir et retirer les droits accordés (outils, exécution)</a></p>
         </Part>
         {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} /></Part>}
         <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>

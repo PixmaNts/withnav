@@ -365,6 +365,39 @@ impl Engine {
         .await
     }
 
+    /// Take the model assigned to `role` out of the stored assignments, as an owner's write of the
+    /// whole document. `false` when the document names none, and nothing is then written.
+    ///
+    /// # Errors
+    /// Why the write was not accepted.
+    pub async fn remove_agent_assignment(&self, role: &str) -> Result<bool, EngineError> {
+        // Another save may come in between; each try reads the document again.
+        for _ in 0..3 {
+            let stored = self.store.read_admin()?;
+            let Some(Checked::Ok(mut assignments)) = stored.assignments.map(Assignments::check)
+            else {
+                return Ok(false);
+            };
+            if assignments.agents.remove(role).is_none() {
+                return Ok(false);
+            }
+            let document = serde_json::to_value(&assignments)
+                .map_err(|error| EngineError::Store(error.to_string()))?;
+            match self.write_assignments(stored.revision, document).await? {
+                AdminWrite::Applied(_) => return Ok(true),
+                AdminWrite::Stale(_) => {}
+                AdminWrite::Refused(errors) => {
+                    let reasons: Vec<_> = errors.into_iter().map(|e| e.message).collect();
+                    return Err(EngineError::Store(reasons.join("; ")));
+                }
+                AdminWrite::Unavailable => {
+                    return Err(EngineError::Store("no administration is available".into()));
+                }
+            }
+        }
+        Err(EngineError::Store("the assignments keep changing".into()))
+    }
+
     /// Import the files already on disk as the first revision, once. A home whose documents exist
     /// only as files keeps every customisation, and the next edit goes through the screen; a home
     /// already holding the document is left untouched.

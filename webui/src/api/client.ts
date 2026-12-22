@@ -16,6 +16,7 @@ import type {
   MemoryItem,
   MemoryItemDetail,
   MemoryProject,
+  McpAppApproval,
   McpResourceBody,
   McpStatus,
   ModelEntry,
@@ -64,10 +65,10 @@ export const api = {
   mcp: () => get<McpStatus>("/v1/mcp"),
   mcpResource: (server: string, uri: string) =>
     get<McpResourceBody>(`/v1/mcp/${q(server)}/resource?uri=${q(uri)}`),
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  mcpCall: (server: string, name: string, args: Record<string, any> = {}) =>
+  /** A tool call of an MCP App opened from `sessionId`; 409 `mcp_approval_required` asks for `approval`. */
+  mcpCall: (sessionId: string, server: string, name: string, args: Record<string, unknown>, approval?: McpAppApproval) =>
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    post<any>(`/v1/mcp/${q(server)}/call`, { name, arguments: args }),
+    post<any>(`/v1/mcp/${q(server)}/call`, { session_id: sessionId, name, arguments: args, approval }),
   settings: (workspace: string) => get<SettingsBody>(`/v1/settings?workspace=${q(workspace)}`),
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   saveSetting: (workspace: string, body: { revision: string; key: string; value: any }) =>

@@ -1939,18 +1939,20 @@ export class CognitionBackend implements ChatBackend {
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
       let reason: string | undefined;
+      let question: import("./chatProtocol").McpAppQuestion | undefined;
       if (response.status !== 204) {
         try {
           const body = await response.json();
           if (body?.error) detail = String(body.error);
           if (typeof body?.reason === "string") reason = body.reason;
+          question = body?.question;
         } catch {
           /* keep the status-line detail */
         }
       }
       const message = `cognition server: ${detail}`;
       if (scope !== "operation") this.emit({ type: "status", state: "error", message });
-      throw new HttpError(response.status, message, reason);
+      throw new HttpError(response.status, message, reason, question);
     }
     // DELETE answers 204 and other routes may answer empty: undefined, not a
     // JSON parse crash.
@@ -1985,17 +1987,23 @@ export class CognitionBackend implements ChatBackend {
     return `http://127.0.0.1:${endpoint.port}${body.path}`;
   }
 
-  async callMcpTool(server: string, name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  async callMcpTool(
+    sessionId: string, server: string, name: string, args: Record<string, unknown>, approval?: import("./chatProtocol").McpAppApproval,
+  ): Promise<unknown> {
     return this.request(
       `/v1/mcp/${encodeURIComponent(server)}/call`,
-      { method: "POST", body: JSON.stringify({ name, arguments: args }) },
+      { method: "POST", body: JSON.stringify({ session_id: sessionId, name, arguments: args, approval }) },
       "operation",
     );
   }
 }
 
 class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly reason?: string) { super(message); }
+  constructor(
+    readonly status: number, message: string, readonly reason?: string,
+    /** What an MCP App's tool call needs answered, with the reason `mcp_approval_required`. */
+    readonly question?: import("./chatProtocol").McpAppQuestion,
+  ) { super(message); }
 }
 
 /** A fetch aborted on purpose (open/new/delete switching streams). */

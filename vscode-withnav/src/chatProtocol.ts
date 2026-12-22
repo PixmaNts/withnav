@@ -81,6 +81,22 @@ export interface McpAppDescriptor {
   metadata?: Record<string, unknown>;
 }
 
+/** An app on screen, with the session it was opened from: that session's rules decide its calls. */
+export interface OpenMcpApp extends McpAppDescriptor {
+  sessionId: string;
+}
+
+/** The Captain's answer to a tool call an MCP App asks for. */
+export type McpAppApproval = "once" | "while_open" | "refused";
+
+/** The `question` of a 409 `mcp_approval_required`; `permission` is the tool's name in the rules. */
+export interface McpAppQuestion {
+  server: string;
+  tool: string;
+  permission: string;
+  why: string;
+}
+
 export interface McpResourceBody {
   uri: string;
   mime_type: string;
@@ -354,5 +370,9 @@ export interface ChatBackend {
   readMcpResource?(server: string, uri: string): Promise<McpResourceBody>;
   /** The one-time local URL that serves an MCP app's document under its own CSP. */
   mcpAppFrame?(server: string, source: { uri: string } | { html: string }): Promise<string>;
-  callMcpTool?(server: string, name: string, args: Record<string, unknown>): Promise<unknown>;
+  /**
+   * A tool call of an MCP App opened from `sessionId`. Rejects with `reason: "mcp_approval_required"`
+   * and a `question` when the Captain must answer; the call is then sent again with `approval`.
+   */
+  callMcpTool?(sessionId: string, server: string, name: string, args: Record<string, unknown>, approval?: McpAppApproval): Promise<unknown>;
 }

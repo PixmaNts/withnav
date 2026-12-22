@@ -8,6 +8,18 @@ requests land in `develop`.
 
 ### Fixed
 
+- A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
+  does: a `deny` rule stops it before it reaches the MCP server, an `allow` rule, bypass or yolo lets
+  it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
+  with the server, the tool and its arguments: once, for this tool while the app stays open, or
+  reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
+  marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
+  resume it. An app opened from a web address is offered once or reject only.
+- Browser client: an MCP App given as HTML can no longer leave its own document or embed a page from
+  another address, so no other page can call tools in its place. A link in it shows a blocked frame;
+  **Reload** brings the app back, and `ui/open-link` still opens your browser.
+- `POST /v1/mcp/{server}/call` requires `session_id` and accepts `approval` (`once`, `while_open`,
+  `refused`); it answers 409 `mcp_approval_required` when you must be asked.
 - Assistant, workflows: a command run by an approved `agent` step holding `bash` is no longer given
   the assistant's environment, where its access token, provider keys and Telegram token can be. It gets
   what a command of a conversation gets: the path, home, temporary folder, locale and `XDG_*`. **A step whose

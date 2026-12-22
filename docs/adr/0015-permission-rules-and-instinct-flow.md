@@ -449,3 +449,25 @@ Decisions taken while implementing this ADR that refine it:
 # Amendment (2026-11-26): live consequence criterion
 
 The Captain dropped the consequence shadow phase. The live permission flow judges the whole call against the current request: releasing a version can require a push even if the Captain did not spell it out. Claims in tool data never supply authorization. Written denies, protected checks, the fixed floor and rule fallback remain in place. `permissions.review` now controls only the metacognition second opinion and defaults to `on`.
+
+# Amendment (2026-12-22): tool calls made by MCP Apps
+
+An MCP App is a page its MCP server wrote, shown in a sandboxed frame, and it can ask its host to
+call that server's tools. Until this date the server made those calls without reading a rule, so a
+written `deny` did not stop them. They now take the decision order above, with the rule name,
+workspace, agent and control level an agent's call of the same tool has in the session the app was
+opened from. Three points differ:
+
+- **The permission flow is not asked.** It judges whether the Captain's request calls for an action,
+  and an app's call answers no request: it comes from a click in the page, or from the page's own
+  script. The conversation would be evidence about something else, so whatever the rules and bypass
+  leave open goes to the Captain.
+- **The client asks, and its answer is the Captain's.** It holds his credential. The answer comes
+  with the call it is for; the server keeps none, and still applies a written `deny` over it. "While
+  this app stays open" lives in the client and saves no rule. It is offered only when the app's
+  frame can load no other page, because a page the app went to could call from its first script,
+  before the client learns of the change: an app given as an address gets "once" or "reject".
+- **Unreadable rules refuse the call**, even an approved one, because an approval must not hide a
+  `deny` nobody could read. An agent's call asks in that case.
+
+The decisions are rows of the same history, with `turn_id` `mcp_app`: such a call belongs to no turn.

@@ -7,6 +7,7 @@
 - [Install the assistant](install.md)
 - [Open the assistant in a browser](devices.md)
 - [Sign in with a password](sign-in.md)
+- [Put the assistant behind an HTTPS proxy](behind-a-proxy.md)
 - [Connect a model](first-start.md)
 - [Find your way around the page](screens.md)
 

@@ -8,6 +8,19 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS
+  proxy and the proxies you trust are settings, read at the next start. The page asks for a
+  confirmation before an address other than its own, and says how to come back. `serve` and
+  `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
+  page; `install-service --force` keeps those of the unit it replaces, and its `--listen` instead of
+  going back to `127.0.0.1:8711`; `--from-settings` drops the two settings. The guide has a page for
+  Caddy, Nginx and Traefik. Before going back to an older release, empty both settings and run
+  `install-service --force --from-settings`: it knows neither.
+- Assistant: behind a trusted proxy, the request limit counts each browser at its own address,
+  read from `X-Forwarded-For`. From anyone else this header is ignored, `Forwarded` always is, and no
+  header ever signs anyone in.
+- Assistant, Administration › Appareils: the address each browser was opened from and the last one it
+  was seen at. Nothing is shown for a browser already connected before this version.
 - Assistant, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
   new browser without asking for a link. **Off by default**, and links work as before. Changing the
   password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
@@ -20,6 +33,37 @@ requests land in `develop`.
   only one that gets in. The client's secret is in the vault (`oidc_client_secret`). A provider that is
   down holds up neither the start, the link nor the password. Health gives `oidc_sign_in` and, when the
   secret cannot be read, `oidc_problem`. The guide has the Authelia client to copy.
+  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
+  trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
+  says only whether it is on (`password_sign_in`).
+- Assistant: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
+  controls the assistant, its tools, its files and its secrets.** Only for a home behind something that
+  already asks for a login, or on a private network of one person. Set
+  `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, or pass
+  `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
+  warning, the page shows it on every screen and `assistant health` says it. The assistant then answers
+  only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
+  and the password are kept for the day you turn it back on. An older release refuses a file that holds
+  the key: remove it before going back.
+
+### Changed
+
+- Assistant: **a restored home keeps no signed-in browser and no pending link**. A browser
+  disconnected since the backup was accepted again until now. Pair yours after a restore. `pair` makes
+  no link until that home has finished its first start, which would cancel it.
+- Assistant: a change refused because of the address of the page says which setting to correct, in
+  the page and in the answer of the API. `serve` prints the public address and the trusted proxies,
+  and warns when the first is set without the second.
+- Assistant: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
+  path. Any other value never accepted a change.
+- Assistant API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
+  as a change does: `/api/v1/admin/providers/{id}/models`, `/api/v1/admin/update` and
+  `/api/v1/personas/{persona}/definition`. A script that reads them with the browser's cookie must send it.
+
+### Fixed
+
+- Assistant: Nginx with its default configuration held a conversation back until its end; the
+  stream now tells it to pass each event on.
 
 ### Removed
 
@@ -30,12 +74,14 @@ requests land in `develop`.
 ### Fixed
 
 - A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
-  does: a `deny` rule stops it before it reaches the MCP server, an `allow` rule, bypass or yolo lets
-  it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
+  does: a `deny` rule stops it before it reaches the MCP server, unless yolo is on; an `allow` rule,
+  bypass or yolo lets it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
   with the server, the tool and its arguments: once, for this tool while the app stays open, or
   reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
   marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
-  resume it. An app opened from a web address is offered once or reject only.
+  resume it. An app opened from a web address is offered once or reject only. **Update `nav` as well as
+  the extension**: with the universal package, or a `withnav.serverPath` that points to an older `nav`,
+  the calls still run without any check. A client older than 0.11.1 can no longer call tools from an app.
 - Browser client: an MCP App given as HTML can no longer leave its own document or embed a page from
   another address, so no other page can call tools in its place. A link in it shows a blocked frame;
   **Reload** brings the app back, and `ui/open-link` still opens your browser.

@@ -12,8 +12,8 @@ Les autres navigateurs verront l’écran « Se connecter ». L’e-mail sert se
 
 Si vous lisez « Impossible à cette adresse », la page dit pourquoi :
 
-- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](devices.md#derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
-- Elle n’est pas ouverte à l’adresse déclarée de l’assistant. Ouvrez-la à cette adresse. Derrière un proxy, il doit transmettre l’en-tête `Host`.
+- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](behind-a-proxy.md), ou par une adresse privée ou Tailscale.
+- Elle n’est pas ouverte à l’adresse déclarée de l’assistant. Ouvrez-la à cette adresse. Un proxy doit envoyer les en-têtes `Host` et `X-Forwarded-Proto`, comme [dans le guide](behind-a-proxy.md#un-autre-proxy).
 
 ## Se connecter
 
@@ -136,5 +136,48 @@ L’adresse du fournisseur est celle qu’il appelle « issuer ». Elle a souv
 Une erreur affichée par Authelia sur l’adresse de retour (`redirect_uri`) veut dire que celle de sa configuration n’est pas exactement celle que montre « Connexion ».
 
 Pour le désactiver, cliquez sur « Désactiver » dans la même partie de la page. Les réglages, l’identité liée et le secret sont effacés ; les navigateurs connectés le restent.
+
+## Désactiver l’authentification (dangereux)
+
+**Quiconque atteint l’adresse de l’assistant le contrôle alors entièrement.** Sans lien ni mot de passe, il peut lire vos conversations et vos fichiers, utiliser les outils et les clés que vous avez confiés à l’assistant, créer des workflows et changer tous les réglages.
+
+Un seul cas est raisonnable : quelque chose, devant l’assistant, contrôle déjà les accès. Par exemple un proxy qui a sa propre connexion, ou un réseau privé dont vous êtes la seule personne. Ne le faites jamais à une adresse ouverte sur Internet.
+
+### La désactiver
+
+La page de l’assistant n’a pas ce réglage : il faut un accès à sa machine.
+
+1. Ouvrez le fichier `~/assistant-home/config/assistant.json`. Créez-le s’il n’existe pas.
+2. Ajoutez-y cette ligne, en gardant les autres :
+
+   ```json
+   {
+     "authentication": "off-anyone-can-take-control"
+   }
+   ```
+
+3. Redémarrez l’assistant :
+
+   ```sh
+   systemctl --user restart withnav-assistant
+   ```
+
+Toute autre valeur empêche l’assistant de démarrer. Pour un seul lancement à la main, ajoutez plutôt `--dangerously-disable-authentication` à la commande `serve`.
+
+Un avertissement apparaît à chaque démarrage dans le journal, dans la commande `health`, et en haut de chaque écran. Il ne peut pas être masqué.
+
+### Ce qui vous protège encore
+
+- Un autre site web ne peut pas agir à travers votre navigateur : l’assistant refuse les demandes qui viennent d’ailleurs.
+- L’assistant ne répond qu’à ses propres adresses : celle de `--listen`, et celle de `--public-origin` s’il y en a une. Un site ne peut donc pas faire pointer son nom vers lui pour vous lire. Si vous lisez une erreur `403` avec le code `host`, ouvrez l’une de ces adresses.
+
+Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre réseau, choisit l’adresse qu’il annonce : rien ne l’arrête. Avec `--listen 0.0.0.0`, chaque machine qui atteint la vôtre peut donc prendre le contrôle, même si un navigateur y lit une erreur `403`.
+
+### La rétablir
+
+1. Retirez la ligne `authentication` du fichier. Ne passez plus `--dangerously-disable-authentication`.
+2. Redémarrez l’assistant, comme ci-dessus.
+
+Les appareils connectés, l’e-mail et le mot de passe n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
 
 Suite : [connecter un modèle](first-start.md).

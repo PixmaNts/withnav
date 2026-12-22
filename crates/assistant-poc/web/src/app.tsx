@@ -10,8 +10,9 @@ import { Mails } from "./screens/mails"
 import { Workflows } from "./screens/workflows"
 import { Loading } from "./ui"
 import { normalize } from "./api"
-import { EngineError, exchange, probe, takePairingCode, type Backend } from "./engine/api"
-import { EngineApp, PairingPrompt } from "./engine/app"
+import { EngineError, exchange, followAuthentication, probe, takePairingCode, type Backend } from "./engine/api"
+import { EngineApp, PairingPrompt, POLL_MS } from "./engine/app"
+import { UnderNotice } from "./engine/no-authentication"
 import { showOidcEndIfConnected, takeOidcEnd } from "./engine/oidc"
 
 export type ScreenId = "aujourdhui" | "conversation" | "taches" | "mails" | "workflows"
@@ -92,6 +93,17 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash)
   }, [reconnect])
   const signedOut = useCallback(() => { setProblem(null); reconnect() }, [reconnect])
+  // On its own clock: no change of screen puts it off, and it runs under every screen the engine host can show.
+  const prototype = backend?.kind === "prototype"
+  useEffect(() => {
+    if (prototype) return
+    const timer = setInterval(() => void followAuthentication(), POLL_MS)
+    return () => clearInterval(timer)
+  }, [prototype])
+  return <UnderNotice><Served backend={backend} problem={problem} reconnect={reconnect} signedOut={signedOut} /></UnderNotice>
+}
+
+function Served({ backend, problem, reconnect, signedOut }: { backend: Backend | null; problem: string | null; reconnect: () => void; signedOut: () => void }) {
   if (backend === null) return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
   if (backend.kind === "unreachable") return <Unreachable reason={backend.reason} retry={reconnect} />
   if (backend.kind === "prototype") return <StoreProvider initial={normalize(backend.state)}><Layout /></StoreProvider>

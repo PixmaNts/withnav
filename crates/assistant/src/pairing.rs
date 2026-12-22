@@ -2,7 +2,7 @@
 //! browser may sign in with ([`account`]), and the optional provider it may sign in at
 //! ([`provider`]).
 
-use std::{path::Path, time::Duration};
+use std::{net::IpAddr, path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -71,6 +71,17 @@ pub struct Device {
     pub current: bool,
     /// `None` for a session opened by a release that did not keep it.
     pub opened_with: Option<Opening>,
+    /// The client address it was opened from, and the one it was last seen at, written together with
+    /// `last_used_at`; `None` for a session opened by a release that did not keep them.
+    pub opened_from: Option<String>,
+    pub last_from: Option<String>,
+}
+
+/// What is kept of the browser a session is opened for.
+#[derive(Clone, Debug, Default)]
+pub struct Newcomer {
+    pub name: Option<String>,
+    pub address: Option<IpAddr>,
 }
 
 /// A pairing code just minted from the page.
@@ -127,7 +138,7 @@ impl PairingStore {
              CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS browser_devices (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, name TEXT, last_used_at INTEGER);
              CREATE TABLE IF NOT EXISTS pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT);
-             CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, opened_from TEXT, last_from TEXT);
              CREATE TABLE IF NOT EXISTS password_account (id INTEGER PRIMARY KEY CHECK (id = 1), email TEXT NOT NULL, hash TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS oidc_provider (id INTEGER PRIMARY KEY CHECK (id = 1), issuer TEXT NOT NULL, client_id TEXT NOT NULL, name TEXT, subject TEXT);",
         )?;
@@ -189,14 +200,14 @@ impl PairingStore {
     /// Consume a live code and create a session in one transaction. A code minted by a browser is
     /// live only while that browser is paired.
     pub fn exchange(&mut self, code: &str, now: i64) -> anyhow::Result<Option<(String, i64)>> {
-        self.exchange_named(code, None, now)
+        self.exchange_for(code, &Newcomer::default(), now)
     }
 
-    /// [`Self::exchange`] for a browser listed under `name`.
-    pub fn exchange_named(
+    /// [`Self::exchange`] for `browser`, as it will be listed.
+    pub fn exchange_for(
         &mut self,
         code: &str,
-        name: Option<&str>,
+        browser: &Newcomer,
         now: i64,
     ) -> anyhow::Result<Option<(String, i64)>> {
         let tx = self.write()?;
@@ -220,7 +231,7 @@ impl PairingStore {
         } else {
             Opening::TerminalLink
         };
-        let opened = open_session(&tx, name, opening, now)?;
+        let opened = open_session(&tx, browser, opening, now)?;
         tx.commit()?;
         Ok(Some(opened))
     }
@@ -237,7 +248,8 @@ impl PairingStore {
         name_missing(&tx)?;
         let devices = tx
             .prepare(
-                "SELECT d.id, d.name, s.created_at, d.last_used_at, s.expires_at, s.hash = ?1, o.way
+                "SELECT d.id, d.name, s.created_at, d.last_used_at, s.expires_at, s.hash = ?1, o.way,
+                        o.opened_from, o.last_from
                  FROM browser_sessions s JOIN browser_devices d ON d.hash = s.hash
                  LEFT JOIN browser_openings o ON o.hash = s.hash
                  ORDER BY s.hash = ?1 DESC, s.created_at DESC, s.rowid DESC",
@@ -253,6 +265,8 @@ impl PairingStore {
                     opened_with: row
                         .get::<_, Option<String>>(6)?
                         .and_then(|way| Opening::read(&way)),
+                    opened_from: row.get(7)?,
+                    last_from: row.get(8)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -321,9 +335,14 @@ impl PairingStore {
         Ok(Some(removed))
     }
 
-    /// Record that the browser holding `secret` is in use, unless that was done in the last five
-    /// minutes. Waits for no other writer: the caller's request matters more than this date.
-    pub(crate) fn touch(&self, secret: &str, now: i64) -> anyhow::Result<()> {
+    /// Record that the browser holding `secret` is in use from `address`, unless that was done in the
+    /// last five minutes. Waits for no other writer: the caller's request matters more than this date.
+    pub(crate) fn touch(
+        &self,
+        secret: &str,
+        address: Option<IpAddr>,
+        now: i64,
+    ) -> anyhow::Result<()> {
         let hash = hash(secret);
         let recent = self
             .0
@@ -337,13 +356,20 @@ impl PairingStore {
             return Ok(());
         }
         self.0.busy_timeout(Duration::ZERO)?;
+        let tx = self.0.unchecked_transaction()?;
         // From the session's own row, so that a session revoked meanwhile gets none.
-        self.0.execute(
+        tx.execute(
             "INSERT INTO browser_devices (hash, id, last_used_at)
              SELECT hash, ?2, ?3 FROM browser_sessions WHERE hash = ?1
              ON CONFLICT (hash) DO UPDATE SET last_used_at = excluded.last_used_at",
             params![hash, self::secret()?, now],
         )?;
+        // A session opened by an older release has no row here, and gets none.
+        tx.execute(
+            "UPDATE browser_openings SET last_from = ?2 WHERE hash = ?1",
+            params![hash, address.map(|address| address.to_string())],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -393,11 +419,11 @@ impl PairingStore {
     }
 }
 
-/// Create the session of a browser that proved it may enter, listed under `name`, and drop those
+/// Create the session of `browser`, which proved it may enter, and drop those
 /// beyond 64; returns its secret and expiry.
 fn open_session(
     tx: &Transaction<'_>,
-    name: Option<&str>,
+    browser: &Newcomer,
     opening: Opening,
     now: i64,
 ) -> anyhow::Result<(String, i64)> {
@@ -409,11 +435,15 @@ fn open_session(
     )?;
     tx.execute(
         "INSERT INTO browser_devices (hash, id, name, last_used_at) VALUES (?1, ?2, ?3, ?4)",
-        params![hash(&session), secret()?, name, now],
+        params![hash(&session), secret()?, browser.name, now],
     )?;
     tx.execute(
-        "INSERT INTO browser_openings (hash, way) VALUES (?1, ?2)",
-        params![hash(&session), opening.as_str()],
+        "INSERT INTO browser_openings (hash, way, opened_from, last_from) VALUES (?1, ?2, ?3, ?3)",
+        params![
+            hash(&session),
+            opening.as_str(),
+            browser.address.map(|address| address.to_string())
+        ],
     )?;
     tx.execute_batch(
         "DELETE FROM browser_sessions WHERE rowid IN (
@@ -598,7 +628,7 @@ mod tests {
         assert!(store.cancel_link(&gone, &link.id, 13).unwrap().is_none());
         assert!(store.disconnect(&gone, &id, 13).unwrap().is_none());
         assert!(store.disconnect_others(&gone, 13).unwrap().is_none());
-        store.touch(&gone, 13).unwrap();
+        store.touch(&gone, None, 13).unwrap();
         let listed = store.list(&kept, 13).unwrap().unwrap();
         assert_eq!((listed.devices.len(), listed.links.len()), (1, 1));
         assert!(store.exchange(&link.code, 14).unwrap().is_some());

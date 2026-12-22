@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Button } from "@/components/ui/button"
 import { Callout, Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
+import { NoEffectMeanwhile, useAuthenticationOff } from "../no-authentication"
 import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword, type AdminSignIn } from "../admin-api"
 import { forgetOidcEnd, oidcEnd } from "../oidc"
 import { EmailField, PasswordField } from "../password-field"
@@ -28,12 +29,23 @@ const FIELD: Record<string, string> = {
   "/current_password required": "Saisissez le mot de passe actuel.",
 }
 
+const SUB = "Les façons d’ouvrir l’assistant dans un navigateur."
+
+export function SignInScreen(props: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
+  if (!useAuthenticationOff()) return <SignIn {...props} />
+  return (
+    <NoEffectMeanwhile title="Connexion" sub={SUB}>
+      Personne n’a besoin de lien ni de mot de passe : activer, changer ou désactiver le mot de passe ne changerait rien. L’e-mail et le mot de passe déjà choisis sont gardés, et resserviront quand vous la rétablirez.
+    </NoEffectMeanwhile>
+  )
+}
+
 /**
  * Administration › Connexion: the ways to open the assistant in a browser. The link is always there; each other way is
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
  * give it back. `leave` takes the browser to the identity provider.
  */
-export function SignInScreen({ onSignedOut, address = location, leave = (url) => location.assign(url) }: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
+function SignIn({ onSignedOut, address = location, leave = (url) => location.assign(url) }: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
   const [state, setState] = useState<AdminSignIn | null>(null)
   const password = state?.password
   // Back from the provider, where this screen sent the browser to link an identity.
@@ -56,7 +68,7 @@ export function SignInScreen({ onSignedOut, address = location, leave = (url) =>
 
   return (
     <div className="flex flex-col gap-4" data-section="admin-sign-in">
-      <PageHead title="Connexion" sub="Les façons d’ouvrir l’assistant dans un navigateur." />
+      <PageHead title="Connexion" sub={SUB} />
       {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
       <Group title="Lien à usage unique">
         <div className="flex flex-col gap-1 px-4 py-3">
@@ -178,7 +190,8 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
               <p className="m-0">
                 Cette page n’est pas ouverte à l’adresse déclarée de l’assistant, ou celle-ci est en http simple. Ouvrez-la à l’adresse
                 donnée à <code className="font-mono">--public-origin</code> ou, sans elle, à <code className="font-mono">--listen</code>.
-                Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code>.
+                Derrière un proxy, vérifiez aussi qu’il transmet l’en-tête <code className="font-mono">Host</code> et, si vous l’avez déclaré
+                comme proxy de confiance, qu’il envoie <code className="font-mono">X-Forwarded-Proto: https</code>.
               </p>
             ) : (
               <p className="m-0">

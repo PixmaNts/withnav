@@ -6,7 +6,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Opening, PairingStore, live, open_session, remove_others};
+use super::{Newcomer, Opening, PairingStore, live, open_session, remove_others};
 
 /// How long after a link of the command line opened a browser it may replace a forgotten password.
 /// The session lasts 30 days: a right as long would leave the password without protection against
@@ -55,13 +55,13 @@ impl PairingStore {
         Ok(stored(&self.0)?)
     }
 
-    /// Open a session for a browser that gave the password of `account`, listed under `name`;
-    /// returns its secret, `None` once the account changed. Otherwise a password replaced while the
-    /// old one was being checked would still let a browser in, after all were disconnected.
+    /// Open a session for a browser that gave the password of `account`; returns its secret, `None`
+    /// once the account changed. Otherwise a password replaced while the old one was being checked
+    /// would still let a browser in, after all were disconnected.
     pub fn open_with_password(
         &mut self,
         account: &Account,
-        name: Option<&str>,
+        browser: &Newcomer,
         now: i64,
     ) -> anyhow::Result<Option<String>> {
         let tx = self.write()?;
@@ -69,7 +69,7 @@ impl PairingStore {
             return Ok(None);
         }
         super::prune(&tx, now)?;
-        let (secret, _) = open_session(&tx, name, Opening::Password, now)?;
+        let (secret, _) = open_session(&tx, browser, Opening::Password, now)?;
         tx.commit()?;
         Ok(Some(secret))
     }
@@ -231,7 +231,7 @@ mod tests {
         let (first, second) = (account("first"), account("second"));
         assert!(
             store
-                .open_with_password(&first, None, 11)
+                .open_with_password(&first, &Newcomer::default(), 11)
                 .unwrap()
                 .is_some()
         );
@@ -246,7 +246,7 @@ mod tests {
         );
         assert!(
             store
-                .open_with_password(&first, None, 13)
+                .open_with_password(&first, &Newcomer::default(), 13)
                 .unwrap()
                 .is_none()
         );

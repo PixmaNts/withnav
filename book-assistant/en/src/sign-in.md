@@ -12,8 +12,8 @@ Other browsers now show the **« Se connecter »** (sign in) screen. The e-mail 
 
 If you read **« Impossible à cette adresse »** (not possible at this address), the page says why:
 
-- It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](devices.md#behind-an-https-proxy), or a private or Tailscale address.
-- It is not open at the assistant’s declared address. Open it at that address. A proxy must forward the `Host` header.
+- It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](behind-a-proxy.md), or a private or Tailscale address.
+- It is not open at the assistant’s declared address. Open it at that address. A proxy must send the `Host` and `X-Forwarded-Proto` headers, as [in the guide](behind-a-proxy.md#another-proxy).
 
 ## Sign in
 
@@ -136,5 +136,48 @@ The provider’s address is the one it calls “issuer”. It often has a path, 
 An error shown by Authelia about the callback address (`redirect_uri`) means that the one in its configuration is not exactly the one **« Connexion »** shows.
 
 To turn it off, click **« Désactiver »** (turn off) in the same part of the page. The settings, the linked identity and the secret are erased; connected browsers stay connected.
+
+## Turn authentication off (dangerous)
+
+**Whoever reaches the assistant’s address then controls it entirely.** With no link and no password, they can read your conversations and your files, use the tools and the keys you gave the assistant, create workflows and change every setting.
+
+Only one case is sensible: something in front of the assistant already controls who gets in. For example a proxy with its own login, or a private network where you are the only person. Never do it at an address open to the Internet.
+
+### Turn it off
+
+The assistant’s page has no such setting: you need access to its machine.
+
+1. Open the file `~/assistant-home/config/assistant.json`. Create it if it does not exist.
+2. Add this line, and keep the others:
+
+   ```json
+   {
+     "authentication": "off-anyone-can-take-control"
+   }
+   ```
+
+3. Restart the assistant:
+
+   ```sh
+   systemctl --user restart withnav-assistant
+   ```
+
+Any other value stops the assistant from starting. For a single run by hand, add `--dangerously-disable-authentication` to the `serve` command instead.
+
+A warning appears at every start in the log, in the `health` command, and at the top of every screen. It cannot be hidden.
+
+### What still protects you
+
+- Another website cannot act through your browser: the assistant refuses requests that come from elsewhere.
+- The assistant answers only at its own addresses: the one of `--listen`, and the one of `--public-origin` if there is one. So a website cannot make its name lead to it and read your data. If you read a `403` error with the code `host`, open one of these addresses.
+
+This stops websites only. A program, on your machine or on your network, chooses the address it announces: nothing stops it. With `--listen 0.0.0.0`, every machine that reaches yours can therefore take control, even though a browser there reads a `403` error.
+
+### Turn it back on
+
+1. Remove the `authentication` line from the file. Do not pass `--dangerously-disable-authentication` any more.
+2. Restart the assistant, as above.
+
+Connected devices, the e-mail and the password have not changed: they work again. To sign every device out before that, run `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Also remove this line before going back to an older version, which would refuse the file.
 
 Next: [connect a model](first-start.md).

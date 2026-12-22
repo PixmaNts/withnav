@@ -68,7 +68,8 @@ diagnostics and user feedback, and hosts the Cognition chat view.
 - **Universal package** (`withnav-<version>.vsix`, no binary; macOS, Nix, development): put a `nav`
   binary on `PATH`, or set `withnav.serverPath` to its absolute path. The extension appends `lsp`;
   do not put the subcommand in the setting. Old `withnav-lsp` and `navai-lsp` paths use `nav` in
-  the same directory, with a one-time notice to update the setting.
+  the same directory, with a one-time notice to update the setting. Update this `nav` with the
+  extension: before 0.11.1, it runs the tool calls of an MCP App without asking you.
 - **Windows x64:** `withnav-win32-x64-<version>.vsix` bundles `bin/nav.exe`. Explicit paths with
   spaces need no shell quotes; the LSP starts directly. The `bash` tool needs Git for Windows. See
   the [Windows install notes](https://withnav.dev/docs/install.html#native-windows-x64).

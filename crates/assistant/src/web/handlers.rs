@@ -21,10 +21,12 @@ use axum::{Extension, Json};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::no_authentication::no_session;
 use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
 use crate::persona_host::HostCore;
+use crate::public_access::Client;
 
 pub(crate) fn now_ms() -> i64 {
     let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
@@ -51,12 +53,17 @@ pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
     let data_dir = state.data_dir.clone();
     let browser_db = state.browser_db.clone();
     let health_now = engine.current_time_ms();
+    // What this host does, whatever the file says since it started.
+    let authentication = crate::health::authentication(state.open_as.is_some());
     match tokio::task::spawn_blocking(move || {
         let (config_dir, data_dir) = match (config_dir, data_dir) {
             (Some(config_dir), Some(data_dir)) => (config_dir, data_dir),
             _ => crate::health::layout_from_browser_db(&browser_db),
         };
-        crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
+        crate::health::HealthDetail {
+            authentication,
+            ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
+        }
     })
     .await
     {
@@ -67,11 +74,15 @@ pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
 
 pub(super) async fn exchange(
     State(state): State<HostState>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if foreign_origin(&headers, &state.origins) {
-        return problem::forbidden("origin");
+        return problem::origin(&headers);
+    }
+    if state.open_as.is_some() {
+        return no_session();
     }
     // A body over the limit or cut short is malformed input, like bad JSON.
     let Ok(body) = body else {
@@ -80,17 +91,21 @@ pub(super) async fn exchange(
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
-    let name = super::devices::browser_name(&headers);
+    let newcomer = super::devices::newcomer(&headers, client.address);
     let revocations = state.revocations.clone();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        let paired = store.exchange_named(&code, name.as_deref(), now_ms())?;
+        let paired = store.exchange_for(&code, &newcomer, now_ms())?;
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(paired)
     })
     .await
     {
-        Ok(Some((secret, _))) => cookie(&secret, SESSION_TTL / 1000, state.secure_cookies),
+        Ok(Some((secret, _))) => cookie(
+            &secret,
+            SESSION_TTL / 1000,
+            state.secure_cookies || client.https,
+        ),
         Ok(None) => problem::unauthenticated(),
         Err(_) => problem::internal(),
     }
@@ -116,6 +131,9 @@ pub(super) async fn session(
 ) -> Response {
     Json(match caller {
         Caller::Bearer => Session::Bearer,
+        Caller::Anyone => Session::NoAuthentication {
+            timezone: state.engine.owner_zone().0.to_owned(),
+        },
         Caller::Cookie { expires_at } => Session::Cookie {
             expires_at: rfc3339(expires_at),
             timezone: state.engine.owner_zone().0.to_owned(),
@@ -124,7 +142,14 @@ pub(super) async fn session(
     .into_response()
 }
 
-pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -> Response {
+pub(super) async fn logout(
+    State(state): State<HostState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    if state.open_as.is_some() {
+        return no_session();
+    }
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
@@ -136,7 +161,7 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     })
     .await
     {
-        Ok(()) => cookie("", 0, state.secure_cookies),
+        Ok(()) => cookie("", 0, state.secure_cookies || client.https),
         Err(_) => problem::internal(),
     }
 }

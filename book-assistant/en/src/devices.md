@@ -1,6 +1,6 @@
 # Open the assistant in a browser
 
-A browser must be **paired**, that is, recognised by the assistant, before it can open it. The assistant has no password: it gives a link that works only once.
+A browser must be **paired**, that is, recognised by the assistant, before it can open it. For this, the assistant gives a link that works only once. Later you can [turn on a password](sign-in.md), if you want one.
 
 ## The first browser
 
@@ -55,12 +55,7 @@ From now on, add `--url http://100.64.0.10:8711` to every `pair` command in this
 
 ### Behind an HTTPS proxy
 
-If you already have a trusted HTTPS proxy, leave the assistant on `127.0.0.1`.
-
-1. Open the service with `systemctl --user edit --full withnav-assistant`.
-2. At the end of the `ExecStart` line, add `--public-origin https://assistant.example.com`, with your address.
-3. Restart with `systemctl --user restart withnav-assistant`.
-4. Give this same address to `pair`, with `--url`.
+Leave the assistant on `127.0.0.1` and follow [Put the assistant behind an HTTPS proxy](behind-a-proxy.md).
 
 With this option, the assistant no longer receives [webhook calls](triggers.md#a-program-on-the-machine).
 

@@ -5,6 +5,7 @@ import { Page } from "../app"
 import { Callout, H1, Loading, More } from "../ui"
 import { EngineError, sessionUnanswered, signInWays, signInWithPassword, startOidc, type SignInWay } from "./api"
 import { forgetOidcEnd, oidcEnd, providerName } from "./oidc"
+import { OriginRefused } from "./origin-refused"
 import { EmailField, PasswordField } from "./password-field"
 import { passwordMayTravel, type Address } from "./transport"
 
@@ -42,6 +43,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
       {direct ? (
         <Page className="max-w-md">
           <H1 sub={password ? "Avec l’e-mail et le mot de passe choisis dans l’Administration." : "Avec votre compte chez le fournisseur choisi dans l’Administration."}>Se connecter</H1>
+          <OriginRefused />
           {refused}
           {password && <PasswordForm onSignedIn={reopen} onClosed={read} />}
           {password && provider && <p className="m-0 flex items-center gap-3 text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">ou</p>}
@@ -59,6 +61,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), leave
       ) : (
         <Page className="max-w-xl">
           <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
+          <OriginRefused />
           {refused}
           <LinkSteps />
           <p className="m-0 text-meta text-muted-foreground">Le lien ne sert qu’une fois.</p>

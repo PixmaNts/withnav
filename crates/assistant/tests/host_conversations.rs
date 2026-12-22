@@ -382,9 +382,13 @@ impl Host {
     }
 
     /// A paired browser's read.
+    /// A read of the owner's page, with the header it gives to those that act.
     async fn read(&self, path: &str) -> Response {
-        self.send("GET", path, "", &[("cookie", &self.cookie)])
-            .await
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("x-assistant-request", "1"),
+        ];
+        self.send("GET", path, "", &headers).await
     }
 
     /// A paired browser's mutation, with its CSRF header and Origin.
@@ -464,6 +468,12 @@ impl Host {
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "text/event-stream"
+        );
+        // Nginx would otherwise hold the events back, and a compressing proxy group them.
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store, no-transform"
         );
         response.into_body()
     }

@@ -1,3 +1,5 @@
+import { noteRefusal } from "../origin-refused-store"
+
 export type McpServer = {
   id: string; type: "http" | "stdio"; enabled: boolean; origin: string | null; program: string | null
   command: string[] | null
@@ -13,7 +15,7 @@ export type McpState = { revision: string; applies: "restart"; servers: McpServe
 export type McpDetail = { code: string; message: string; path?: string }
 
 export class McpError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly details: McpDetail[]) { super(code || String(status)) }
+  constructor(readonly status: number, readonly code: string, readonly details: McpDetail[]) { super(code || String(status)); noteRefusal(code) }
 }
 
 export async function mcpRequest(method = "GET", id?: string, body?: object): Promise<McpState> {

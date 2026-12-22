@@ -24,13 +24,17 @@ use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
 use super::super::handlers::{cookie, now_ms};
-use super::super::{HostState, SIGN_IN_OIDC_CALLBACK, browser, client, origin_allowed, problem};
+use super::super::{
+    HostState, SIGN_IN_OIDC_CALLBACK, browser, client_address, origin_allowed, problem,
+};
 use super::{
-    account_changed, as_owner, browser_name, check_current, current_missing, current_needed, field,
-    invalid, plain_http, read_body, safe_origin,
+    account_changed, as_owner, check_current, current_missing, current_needed, field, invalid,
+    newcomer, plain_http, read_body, safe_origin,
 };
 use crate::oidc::{self, Fault, FaultKind, Metadata, Refused, SecretProblem};
-use crate::pairing::{self, Access, Account, AccountChange, Proof, Provider, SESSION_TTL};
+use crate::pairing::{
+    self, Access, Account, AccountChange, Newcomer, Proof, Provider, SESSION_TTL,
+};
 use crate::{auth, secrets};
 
 /// Ties a round to the browser that started it.
@@ -266,7 +270,7 @@ pub(in crate::web) async fn start(State(state): State<HostState>, request: Reque
 async fn start_sign_in(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
     let origin = safe_origin(state, &request);
     let from_the_page = origin_allowed(request.headers(), &state.origins);
-    let client = client(&request);
+    let client = client_address(&request);
     let provider = open_provider(state, origin.is_some()).await?;
     let (Some(origin), Some(provider)) = (origin, provider) else {
         return Err(Box::new(problem::not_found()));
@@ -363,10 +367,10 @@ pub(in crate::web) async fn callback(
             Err(refusal) => *refusal,
         };
     };
-    let name = browser_name(headers);
+    let newcomer = newcomer(headers, client_address(&request));
     let (end, session) = match (parameter("error"), parameter("code")) {
         (Some("access_denied"), _) => (End::Denied, None),
-        (None, Some(code)) => conclude(&state, round, code.to_owned(), name).await,
+        (None, Some(code)) => conclude(&state, round, code.to_owned(), newcomer).await,
         _ => (End::ProviderError, None),
     };
     let response = match session {
@@ -385,7 +389,7 @@ async fn conclude(
     state: &HostState,
     round: Round,
     code: String,
-    name: Option<String>,
+    newcomer: Newcomer,
 ) -> (End, Option<String>) {
     // Read again: the settings of now, never the secret of one provider sent to another.
     let secret = match configured(state).await {
@@ -422,7 +426,7 @@ async fn conclude(
         let now = now_ms();
         let done = match purpose {
             Purpose::SignIn => {
-                let opened = store.open_with_identity(&provider, &subject, name.as_deref(), now)?;
+                let opened = store.open_with_identity(&provider, &subject, &newcomer, now)?;
                 match opened {
                     Some(secret) => (End::SignedIn, Some(secret)),
                     None => (End::NotLinked, None),
@@ -590,7 +594,7 @@ fn check_settings(
 }
 
 async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Response>> {
-    let (headers, client) = (request.headers().clone(), client(&request));
+    let (headers, client) = (request.headers().clone(), client_address(&request));
     if safe_origin(state, &request).is_none() {
         return Err(plain_http());
     }
@@ -666,7 +670,7 @@ pub(in crate::web) async fn link(State(state): State<HostState>, request: Reques
 }
 
 async fn start_link(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
-    let (headers, client) = (request.headers().clone(), client(&request));
+    let (headers, client) = (request.headers().clone(), client_address(&request));
     let Some(origin) = safe_origin(state, &request).map(str::to_owned) else {
         return Err(plain_http());
     };
@@ -701,7 +705,7 @@ pub(in crate::web) async fn off(State(state): State<HostState>, request: Request
 }
 
 async fn turn_off(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
-    let (headers, client) = (request.headers().clone(), client(&request));
+    let (headers, client) = (request.headers().clone(), client_address(&request));
     let allowed = safe_origin(state, &request).is_some();
     let OidcProof { current_password } = read_body(request).await?;
     let (access, provider) = access(state, &headers).await?;

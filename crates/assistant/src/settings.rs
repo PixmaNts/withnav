@@ -7,8 +7,8 @@ use std::path::Path;
 
 use assistant_api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
-    AdminConversationValues, AdminConversationWrite, AdminSettingsState, AdminSettingsWrite,
-    AdminTelegramSettings, AdminTimeZoneWrite,
+    AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettingsState,
+    AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
 };
 use assistant_api::web::Diagnostic;
 use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
@@ -16,11 +16,40 @@ use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
 use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
+use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram::{self, CONFIG_FILE};
 
 /// The settings are read by the Telegram channel and the automatic-task loop at start: a save
 /// applies at the next start.
 pub const APPLIES_RESTART: &str = "restart";
+
+/// The `assistant.json` key that turns authentication off. Written by hand only: no route of the
+/// page reads or changes it.
+pub(crate) const AUTHENTICATION: &str = "authentication";
+
+/// The one value of [`AUTHENTICATION`]: it says what it does, so that nobody sets it by mistake.
+pub(crate) const AUTHENTICATION_OFF: &str = "off-anyone-can-take-control";
+
+/// Whether an `authentication` value turns it off. Any other value is refused instead of guessed.
+pub(crate) fn authentication_off(value: Option<&serde_json::Value>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == AUTHENTICATION_OFF => Ok(true),
+        Some(_) => Err(format!(
+            "{AUTHENTICATION} must be left out, which keeps it on, or be \"{AUTHENTICATION_OFF}\", \
+             which lets whoever reaches the assistant control it"
+        )),
+    }
+}
+
+/// Whether the file as it is now turns authentication off; `false` for one no host would start on.
+pub(crate) fn read_authentication_off(config_dir: &Path) -> bool {
+    read_optional(&config_dir.join(SETTINGS_FILE))
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|document| authentication_off(document.get(AUTHENTICATION)) == Ok(true))
+}
 
 /// The `assistant.json` key holding the owner's zone.
 const TIMEZONE: &str = "timezone";
@@ -216,6 +245,146 @@ pub fn write_backups(
         match write_key(config_dir, &request.revision, BACKUPS, value)? {
             Some(current) => BackupsWriteOutcome::Stale { current },
             None => BackupsWriteOutcome::Applied,
+        },
+    )
+}
+
+/// The `assistant.json` key holding the public address and the trusted proxies. Like the backups'
+/// one, it is there only while something is set, so that an older release can start again.
+const PUBLIC_ACCESS: &str = "public_access";
+
+/// The two settings as the file holds them, each refused on its own: the command line can stand in
+/// for one of them alone.
+pub struct SavedAccess {
+    pub public_origin: Result<Option<String>, String>,
+    pub trusted_proxies: Result<Vec<Network>, String>,
+}
+
+impl SavedAccess {
+    fn both(reason: String) -> Self {
+        Self {
+            public_origin: Err(reason.clone()),
+            trusted_proxies: Err(reason),
+        }
+    }
+
+    /// What a host started with `flags` uses. A refused value names the file, the setting and the
+    /// option that replaces it.
+    pub fn with(self, flags: &PublicAccess) -> Result<PublicAccess, String> {
+        let advice = |option: &'static str| {
+            move |reason: String| {
+                format!(
+                    "config/{SETTINGS_FILE}: {reason}; correct it, or start with {option}, which \
+                     wins over the file"
+                )
+            }
+        };
+        Ok(PublicAccess {
+            public_origin: match &flags.public_origin {
+                Some(origin) => Some(origin.clone()),
+                None => self.public_origin.map_err(advice("--public-origin"))?,
+            },
+            trusted_proxies: if flags.trusted_proxies.is_empty() {
+                self.trusted_proxies.map_err(advice("--trusted-proxy"))?
+            } else {
+                flags.trusted_proxies.clone()
+            },
+        })
+    }
+}
+
+fn access_of(value: Option<&serde_json::Value>) -> SavedAccess {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Fields {
+        public_origin: serde_json::Value,
+        trusted_proxies: serde_json::Value,
+    }
+    let fields = match value.map(|value| serde_json::from_value::<Fields>(value.clone())) {
+        None => Fields::default(),
+        Some(Ok(fields)) => fields,
+        Some(Err(error)) => return SavedAccess::both(format!("{PUBLIC_ACCESS}: {error}")),
+    };
+    let origin = match serde_json::from_value::<Option<String>>(fields.public_origin) {
+        Ok(origin) => origin.map(|origin| parse_origin(&origin)).transpose(),
+        Err(error) => Err(error.to_string()),
+    };
+    let proxies = match serde_json::from_value::<Option<Vec<String>>>(fields.trusted_proxies) {
+        Ok(proxies) => proxies
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.parse())
+            .collect(),
+        Err(error) => Err(error.to_string()),
+    };
+    SavedAccess {
+        public_origin: origin.map_err(|e| format!("{PUBLIC_ACCESS}.public_origin: {e}")),
+        trusted_proxies: proxies.map_err(|e| format!("{PUBLIC_ACCESS}.trusted_proxies: {e}")),
+    }
+}
+
+/// The public address and the trusted proxies as `assistant.json` holds them now, and the file's
+/// revision.
+pub fn read_public_access(config_dir: &Path) -> Result<(SavedAccess, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let document: serde_json::Value = match &text {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
+        None => serde_json::Value::Null,
+    };
+    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    Ok((access_of(document.get(PUBLIC_ACCESS)), revision))
+}
+
+/// What one write of the public address and the trusted proxies came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccessWriteOutcome {
+    Applied,
+    Stale { current: String },
+    Refused(Vec<Diagnostic>),
+}
+
+/// Writes both settings in `assistant.json` at the revision read, as they were understood.
+pub fn write_public_access(
+    config_dir: &Path,
+    request: &AdminPublicAccessWrite,
+) -> Result<AccessWriteOutcome, String> {
+    let mut errors = Vec::new();
+    let origin = match request.public_origin.as_deref().map(parse_origin) {
+        Some(Err(message)) => {
+            errors.push(diagnostic("/public_origin", message));
+            None
+        }
+        Some(Ok(origin)) => Some(origin),
+        None => None,
+    };
+    let mut proxies: Vec<String> = Vec::new();
+    for (at, text) in request.trusted_proxies.iter().enumerate() {
+        match text.parse::<Network>() {
+            Ok(network) => {
+                let network = network.to_string();
+                if !proxies.contains(&network) {
+                    proxies.push(network);
+                }
+            }
+            Err(message) => errors.push(diagnostic(&format!("/trusted_proxies/{at}"), message)),
+        }
+    }
+    if !errors.is_empty() {
+        return Ok(AccessWriteOutcome::Refused(errors));
+    }
+    let mut value = serde_json::Map::new();
+    if let Some(origin) = origin {
+        value.insert("public_origin".to_owned(), serde_json::json!(origin));
+    }
+    if !proxies.is_empty() {
+        value.insert("trusted_proxies".to_owned(), serde_json::json!(proxies));
+    }
+    let value = (!value.is_empty()).then_some(serde_json::Value::Object(value));
+    Ok(
+        match write_key(config_dir, &request.revision, PUBLIC_ACCESS, value)? {
+            Some(current) => AccessWriteOutcome::Stale { current },
+            None => AccessWriteOutcome::Applied,
         },
     )
 }

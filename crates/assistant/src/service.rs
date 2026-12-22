@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use crate::backup::{set_dir_mode, set_file_mode};
 use crate::dirs::{AssistantDirs, create_private};
+use crate::public_access::{PublicAccess, parse_origin};
 use crate::telegram;
 
 /// The systemd user unit `install-service` writes and the updater restarts.
@@ -32,6 +33,11 @@ const ENV_DIR: &str = "withnav-assistant";
 const ENV_FILE: &str = "env";
 const CREDENTIALS_DIR: &str = "credentials";
 const BEARER_ENV: &str = "ASSISTANT_TOKEN";
+/// Where `serve` listens unless told otherwise.
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8711);
+const LISTEN: &str = "--listen";
+const PUBLIC_ORIGIN: &str = "--public-origin";
+const TRUSTED_PROXY: &str = "--trusted-proxy";
 
 /// Where `install-service` wrote its files.
 #[derive(Debug, Serialize)]
@@ -40,6 +46,9 @@ pub struct InstallReport {
     pub env: PathBuf,
     pub env_created: bool,
     pub credentials_dir: PathBuf,
+    /// The options the unit gives to `serve`; without one, the setting of the page applies.
+    #[serde(skip)]
+    pub access: PublicAccess,
     /// Seal commands for credentials that have no `.cred` file yet.
     pub seal_commands: Vec<String>,
     /// Environment variable names set on uncommented lines of the env file; never their values.
@@ -47,10 +56,14 @@ pub struct InstallReport {
 }
 
 /// Installs the user unit and env template for the home whose configuration lives in `dirs`.
+/// `listen`, and `access` with the public address and the trusted proxies, are what the unit gives
+/// to `serve`: what they leave out is kept from the unit being replaced, else `serve`'s default.
+/// `None` for `access` writes neither of its settings.
 pub fn install(
     home: &Path,
     dirs: &AssistantDirs,
-    listen: SocketAddr,
+    listen: Option<SocketAddr>,
+    access: Option<PublicAccess>,
     force: bool,
 ) -> anyhow::Result<InstallReport> {
     let (config_home, canonical_home) = ensure_config_home()?;
@@ -102,6 +115,9 @@ pub fn install(
         }
     };
 
+    let ServeOptions { listen, access } = with_unit_options(listen, access, &unit_path)?;
+    let listen = listen.unwrap_or(DEFAULT_LISTEN);
+
     let home = std::path::absolute(home)?;
     ensure_launch_pointer(&home)?;
     let credential_names = credential_names(&dirs.config_dir);
@@ -110,6 +126,7 @@ pub fn install(
         &home,
         &env_path,
         listen,
+        &access,
         &credentials_dir,
         &credential_names,
     );
@@ -143,6 +160,7 @@ pub fn install(
         env: env_path,
         env_created,
         credentials_dir,
+        access,
         seal_commands,
         uncommented_env_names,
     })
@@ -244,6 +262,304 @@ fn credential_names(config_dir: &Path) -> Vec<String> {
     }
     names.push(crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL.to_owned());
     names
+}
+
+/// What the unit gives to `serve`.
+#[derive(Debug, Default)]
+struct ServeOptions {
+    listen: Option<SocketAddr>,
+    access: PublicAccess,
+}
+
+/// `listen` and `access` as given, each setting left out taken from the `serve` command of the
+/// unit at `path`; without `access`, both of its settings are left empty. The unit is replaced, so
+/// what it holds must be known for certain: a public address dropped or altered locks the owner out.
+fn with_unit_options(
+    listen: Option<SocketAddr>,
+    access: Option<PublicAccess>,
+    path: &Path,
+) -> anyhow::Result<ServeOptions> {
+    let from_settings = access.is_none();
+    let mut options = ServeOptions {
+        listen,
+        access: access.unwrap_or_default(),
+    };
+    let missing_origin = !from_settings && options.access.public_origin.is_none();
+    let missing_proxies = !from_settings && options.access.trusted_proxies.is_empty();
+    if options.listen.is_some() && !missing_origin && !missing_proxies {
+        return Ok(options);
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(options),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let commands = exec_starts(&text);
+    let keep = || -> Result<ServeOptions, String> {
+        let command = match commands.as_slice() {
+            [] => return Ok(ServeOptions::default()),
+            [command] => command,
+            _ => return Err("it has several ExecStart= lines".to_owned()),
+        };
+        let given = serve_words(&exec_words(command)?)?;
+        let once = |option: &str| match given.values(option).as_slice() {
+            [] => Ok(None),
+            [value] => known(option, value).map(Some),
+            _ => Err(format!("{option} is given more than once")),
+        };
+        let mut kept = ServeOptions::default();
+        if options.listen.is_none() {
+            kept.listen = once(LISTEN)?
+                .map(|text| text.parse().map_err(|error| format!("{LISTEN}: {error}")))
+                .transpose()?;
+        }
+        if missing_origin {
+            kept.access.public_origin = once(PUBLIC_ORIGIN)?
+                .map(|text| {
+                    parse_origin(&text).map_err(|error| format!("{PUBLIC_ORIGIN}: {error}"))
+                })
+                .transpose()?;
+        }
+        if missing_proxies {
+            for value in given.values(TRUSTED_PROXY) {
+                let proxy = known(TRUSTED_PROXY, value)?
+                    .parse()
+                    .map_err(|error| format!("{TRUSTED_PROXY}: {error}"))?;
+                kept.access.trusted_proxies.push(proxy);
+            }
+        }
+        Ok(kept)
+    };
+    let kept = keep().map_err(|reason| {
+        anyhow::anyhow!(
+            "{} is left as it is: what it gives to serve cannot be kept for certain ({reason}). \
+             Its command is:\n  {}\nRun this again with the options it must keep: {LISTEN} \
+             <address>, {PUBLIC_ORIGIN} <address> and {TRUSTED_PROXY} <address or CIDR>, or \
+             --from-settings in place of the last two; or move that file aside first",
+            path.display(),
+            commands.join("\n  ")
+        )
+    })?;
+    options.listen = options.listen.or(kept.listen);
+    if missing_origin {
+        options.access.public_origin = kept.access.public_origin;
+    }
+    if missing_proxies {
+        options.access.trusted_proxies = kept.access.trusted_proxies;
+    }
+    Ok(options)
+}
+
+/// The values of the `ExecStart=` settings in force, as systemd.syntax(7) reads the file: a line
+/// ending in one backslash goes on, comments aside, and an empty value forgets the ones before.
+fn exec_starts(unit: &str) -> Vec<String> {
+    let unit = unit
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut settings = Vec::new();
+    let mut unfinished = String::new();
+    for line in unit.lines() {
+        let line = line.trim_start();
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        unfinished.push_str(line);
+        let backslashes = unfinished.bytes().rev().take_while(|b| *b == b'\\').count();
+        if backslashes % 2 == 1 {
+            unfinished.pop();
+            unfinished.push(' ');
+        } else {
+            settings.push(std::mem::take(&mut unfinished));
+        }
+    }
+    settings.push(unfinished);
+    let mut in_service = false;
+    let mut commands = Vec::new();
+    for setting in settings {
+        let setting = setting.trim();
+        if setting.starts_with('[') {
+            in_service = setting == "[Service]";
+        } else if in_service
+            && let Some((key, value)) = setting.split_once('=')
+            && key.trim_end() == "ExecStart"
+        {
+            match value.trim_start() {
+                "" => commands.clear(),
+                command => commands.push(command.to_owned()),
+            }
+        }
+    }
+    commands
+}
+
+/// One word of a command line; `None` when what systemd makes of it depends on something else than
+/// the unit: a specifier (`%h`) or a variable of the environment (`${NAME}`).
+type Word = Option<String>;
+
+/// The words of an `ExecStart=` value, unquoted and unescaped as systemd does, without the name
+/// `@` gives to the program. An error says why they cannot be known.
+fn exec_words(command: &str) -> Result<Vec<Word>, String> {
+    let program = command.trim_start_matches(['-', '@', ':', '+', '!', '|']);
+    let prefixes = &command[..command.len() - program.len()];
+    if prefixes.contains('|') {
+        return Err("a shell runs it".to_owned());
+    }
+    let mut words = Vec::new();
+    let mut rest = program.chars();
+    while let Some(raw) = next_word(&mut rest)? {
+        if raw == ";" {
+            return Err("it runs several commands".to_owned());
+        }
+        // `$NAME` alone becomes as many words as the variable holds, options included.
+        if raw
+            .strip_prefix('$')
+            .is_some_and(|name| !name.starts_with(['$', '{']))
+        {
+            return Err(format!("{raw} depends on the environment"));
+        }
+        let literal = raw.replace("%%", "").replace("$$", "");
+        words.push(
+            (!literal.contains('%') && !literal.contains("${"))
+                .then(|| raw.replace("%%", "%").replace("$$", "$")),
+        );
+    }
+    if prefixes.contains('@') && words.len() > 1 {
+        words.remove(1);
+    }
+    Ok(words)
+}
+
+/// The next word of `rest`, without its quotes and with its escapes read.
+fn next_word(rest: &mut std::str::Chars<'_>) -> Result<Option<String>, String> {
+    // Bytes, because `\xHH` and `\NNN` name one byte, which may be a part of a character.
+    let mut word: Option<Vec<u8>> = None;
+    let mut quote = None;
+    while let Some(character) = rest.next() {
+        match character {
+            '\\' => {
+                let escaped = unescape(rest)?;
+                word.get_or_insert_default().extend(escaped);
+            }
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(character);
+                word.get_or_insert_default();
+            }
+            _ if quote == Some(character) => quote = None,
+            _ if quote.is_none() && character.is_ascii_whitespace() => {
+                if word.is_some() {
+                    break;
+                }
+            }
+            _ => {
+                let mut buffer = [0; 4];
+                word.get_or_insert_default()
+                    .extend(character.encode_utf8(&mut buffer).bytes());
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("a quote is not closed".to_owned());
+    }
+    word.map(String::from_utf8)
+        .transpose()
+        .map_err(|_| "a word is not UTF-8".to_owned())
+}
+
+/// What the escape after a backslash stands for: those of systemd.syntax(7).
+fn unescape(rest: &mut std::str::Chars<'_>) -> Result<Vec<u8>, String> {
+    let kind = rest.next().ok_or("it ends with a backslash")?;
+    let wrong = || format!("the escape \\{kind} is not one of systemd's");
+    let mut number = |digits: String, count: usize, radix| {
+        let digits: String = digits.chars().chain(rest.by_ref().take(count)).collect();
+        u32::from_str_radix(&digits, radix)
+            .ok()
+            .filter(|value| *value != 0 && !digits.starts_with('+'))
+            .ok_or_else(wrong)
+    };
+    let byte = |value| {
+        u8::try_from(value)
+            .map(|byte| vec![byte])
+            .map_err(|_| wrong())
+    };
+    let character = |value| {
+        char::from_u32(value)
+            .map(|character| character.to_string().into_bytes())
+            .ok_or_else(wrong)
+    };
+    match kind {
+        'a' => Ok(vec![0x07]),
+        'b' => Ok(vec![0x08]),
+        'f' => Ok(vec![0x0c]),
+        'n' => Ok(vec![b'\n']),
+        'r' => Ok(vec![b'\r']),
+        't' => Ok(vec![b'\t']),
+        'v' => Ok(vec![0x0b]),
+        's' => Ok(vec![b' ']),
+        '\\' | '"' | '\'' => Ok(vec![kind as u8]),
+        'x' => byte(number(String::new(), 2, 16)?),
+        'u' => character(number(String::new(), 4, 16)?),
+        'U' => character(number(String::new(), 8, 16)?),
+        '0'..='7' => byte(number(kind.to_string(), 2, 8)?),
+        _ => Err(wrong()),
+    }
+}
+
+/// The options of a `serve` command, in order.
+struct Given(Vec<(&'static str, Word)>);
+
+impl Given {
+    fn values(&self, option: &str) -> Vec<&Word> {
+        self.0
+            .iter()
+            .filter(|(name, _)| *name == option)
+            .map(|(_, value)| value)
+            .collect()
+    }
+}
+
+/// The options `words` give to `serve`. Any word that is not one of those known here is an error:
+/// it would be lost in the new unit.
+fn serve_words(words: &[Word]) -> Result<Given, String> {
+    let mut words = words.iter().skip(1);
+    let mut serve = false;
+    let mut given = Vec::new();
+    while let Some(word) = words.next() {
+        let word = word
+            .as_deref()
+            .ok_or("an option depends on the environment or the machine")?;
+        if word == "serve" && !serve {
+            serve = true;
+            continue;
+        }
+        let (name, value) = match word.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (word, None),
+        };
+        let option = ["--home", LISTEN, PUBLIC_ORIGIN, TRUSTED_PROXY]
+            .into_iter()
+            .find(|option| *option == name && (serve || name == "--home"))
+            .ok_or_else(|| format!("{word:?} is not known here"))?;
+        let value = match value {
+            Some(value) => Some(value.to_owned()),
+            None => words
+                .next()
+                .ok_or_else(|| format!("{option} has no value"))?
+                .clone(),
+        };
+        given.push((option, value));
+    }
+    if !serve {
+        return Err("it does not run serve".to_owned());
+    }
+    Ok(Given(given))
+}
+
+fn known(option: &str, value: &Word) -> Result<String, String> {
+    value
+        .clone()
+        .ok_or_else(|| format!("{option} depends on the environment or the machine"))
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -419,6 +735,7 @@ fn render_unit(
     home: &Path,
     env_path: &Path,
     listen: SocketAddr,
+    access: &PublicAccess,
     credentials_dir: &Path,
     credential_names: &[String],
 ) -> String {
@@ -433,10 +750,18 @@ fn render_unit(
     let _ = writeln!(unit);
     let _ = writeln!(unit, "[Service]");
     let _ = writeln!(unit, "Type=simple");
-    let _ = writeln!(
+    let _ = write!(
         unit,
-        "ExecStart={binary} --home {home_argument} serve --listen {listen}"
+        "ExecStart={binary} --home {home_argument} serve {LISTEN} {listen}"
     );
+    // Neither value can hold a character systemd reads: an origin is ASCII without blanks.
+    if let Some(origin) = &access.public_origin {
+        let _ = write!(unit, " {PUBLIC_ORIGIN} {}", systemd_argument(origin, true));
+    }
+    for proxy in &access.trusted_proxies {
+        let _ = write!(unit, " {TRUSTED_PROXY} {proxy}");
+    }
+    let _ = writeln!(unit);
     let _ = writeln!(unit, "EnvironmentFile={env_setting}");
     for name in credential_names {
         let file = credentials_dir.join(format!("{name}.cred"));

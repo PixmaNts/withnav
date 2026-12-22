@@ -65,6 +65,14 @@ describe("devices", () => {
     expect(screen.getByText("<img src=x>")).toBeTruthy()
   })
 
+  it("says where each browser was opened from and last seen, and nothing when it is not known", async () => {
+    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_from: "203.0.113.7", last_from: "2001:db8::5" }, { ...PHONE, opened_from: null, last_from: null }, OLD] }))
+    await open()
+    const said = (id: string) => document.querySelector(`[data-device=${id}]`)!.textContent!
+    expect(said("a1")).toMatch(/Appairé le .*2026.* depuis 203\.0\.113\.7\. Dernière utilisation : .*à quelques minutes près, depuis 2001:db8::5\. Expire le/)
+    for (const id of ["b2", "c3"]) expect(said(id)).not.toMatch(/depuis|null|undefined/)
+  })
+
   it("shows a new link once, with its QR code, its remaining time and what it gives", async () => {
     serve(() => ({ ...LISTED, pending_links: [{ id: "l1", expires_in_seconds: 300 }] }), mint)
     await open()

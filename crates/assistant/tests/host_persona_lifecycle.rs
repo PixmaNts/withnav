@@ -75,12 +75,17 @@ impl Host {
             let text = text.replace("{root}", &root.path().display().to_string());
             std::fs::write(dirs.personas_dir.join(name), text).unwrap();
         }
-        let code = PairingStore::open(&dirs.browser_db())
+        let mut host = Self::start(root, dirs, provider, String::new()).await;
+        host.pair().await;
+        host
+    }
+
+    async fn pair(&mut self) {
+        let code = PairingStore::open(&self.dirs.browser_db())
             .unwrap()
             .mint_code(now_ms())
             .unwrap();
-        let mut host = Self::start(root, dirs, provider, String::new()).await;
-        let (_, response) = host
+        let (_, response) = self
             .send(
                 "POST",
                 "/api/v1/pair/exchange",
@@ -89,8 +94,7 @@ impl Host {
             )
             .await;
         let cookie = response[header::SET_COOKIE].to_str().unwrap();
-        host.cookie = cookie.split_once("; ").unwrap().0.to_owned();
-        host
+        self.cookie = cookie.split_once("; ").unwrap().0.to_owned();
     }
 
     /// Starts as `assistant serve` does: the deletions a previous host confirmed are finished
@@ -181,9 +185,11 @@ impl Host {
     }
 
     async fn read(&self, path: &str) -> (StatusCode, Value) {
-        self.send("GET", path, &Value::Null, &[("cookie", &self.cookie)])
-            .await
-            .0
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("x-assistant-request", "1"),
+        ];
+        self.send("GET", path, &Value::Null, &headers).await.0
     }
 
     async fn owner(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -1042,7 +1048,8 @@ async fn a_restored_pending_deletion_waits_for_a_new_confirmation() {
     let home = root.path().join("restored");
     assistant::restore::restore(&copy, &home).unwrap();
     let restored = AssistantDirs::under(&home).unwrap();
-    let host = Host::start(root, restored, provider, cookie).await;
+    let mut host = Host::start(root, restored, provider, String::new()).await;
+    host.pair().await;
     assert_eq!(host.change("notes").await.unwrap()["state"], "unmatched");
     assert!(host.history("notes").is_file() && host.folder("notes").join("a.txt").is_file());
     let kept = host
@@ -1051,7 +1058,7 @@ async fn a_restored_pending_deletion_waits_for_a_new_confirmation() {
     assert_eq!(kept.0, StatusCode::OK, "{}", kept.1);
     let host = host.restart().await;
     assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
-    let (root, _, provider, cookie) = host.stop().await;
+    let (root, _, provider, _) = host.stop().await;
     let host = Host::start(root, dirs, provider, cookie).await;
     assert!(!host.history("notes").exists() && !host.folder("notes").exists());
     host.personas.close().await;

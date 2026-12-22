@@ -425,8 +425,9 @@ function adminError(status: number, code: string | undefined, problem: Record<st
   return error
 }
 
-async function readAdmin(path: string): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
+/** `acts`: the host does more than read for it, so it asks for the header another website cannot send. */
+async function readAdmin(path: string, acts = false): Promise<unknown> {
+  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json", ...(acts ? { "x-assistant-request": "1" } : {}) } })
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
@@ -523,9 +524,9 @@ export async function clearAdminKey(provider: string): Promise<void> {
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
-/** The models one connection announces, without changing anything. */
+/** The models one connection announces: asks the provider, and the host keeps the list. */
 export async function discoverModels(provider: string): Promise<AdminDiscovery> {
-  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`))
+  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true))
   if (discovery) return discovery
   throw new EngineError(200, "réponse illisible")
 }
@@ -770,6 +771,62 @@ export async function writeAdminTimeZone(revision: string, timezone: string): Pr
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
+type AdminPublicAccessValues = { public_origin: string | null; trusted_proxies: string[] }
+
+/** The public address and the trusted proxies: saved, and as the running host uses them. */
+export type AdminPublicAccess = AdminPublicAccessValues & {
+  revision: string
+  /** Why the saved values cannot be used, after a hand edit. */
+  problem: string | null
+  running: AdminPublicAccessValues
+  /** The settings the start command gives, which win over the saved ones. */
+  from_command: string[]
+  listen: string
+  /** The origins the page may be open at without a public address. */
+  direct_origins: string[]
+  restart_needed: boolean
+}
+
+function publicAccessValues(v: unknown): AdminPublicAccessValues | null {
+  const o = objectValue(v)
+  return o && Array.isArray(o.trusted_proxies) ? { public_origin: str(o.public_origin) ?? null, trusted_proxies: o.trusted_proxies.filter((p) => typeof p === "string") } : null
+}
+
+function adminPublicAccess(v: unknown): AdminPublicAccess {
+  const o = objectValue(v)
+  const values = publicAccessValues(v)
+  const running = publicAccessValues(o?.running)
+  if (!o || !values || !running || typeof o.revision !== "string" || typeof o.listen !== "string" || !Array.isArray(o.from_command) || !Array.isArray(o.direct_origins)) {
+    throw new EngineError(200, "réponse illisible")
+  }
+  return {
+    ...values, running, revision: o.revision, listen: o.listen, problem: str(o.problem) ?? null, restart_needed: o.restart_needed === true,
+    from_command: o.from_command.filter((name) => typeof name === "string"), direct_origins: o.direct_origins.filter((origin) => typeof origin === "string"),
+  }
+}
+
+export const getPublicAccess = async () => adminPublicAccess(await readAdmin("/api/v1/admin/public-access"))
+
+/** Save both at the revision read, for the next start; `null` and an empty list remove them. */
+export async function writePublicAccess(revision: string, public_origin: string | null, trusted_proxies: string[]): Promise<AdminPublicAccess> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/public-access", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, public_origin, trusted_proxies }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return adminPublicAccess(body)
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
 /** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
 export type AdminRetention = {
   revision: number
@@ -928,7 +985,7 @@ export function updateStatus(v: unknown): UpdateStatus | null {
 
 /** Whether this host may update itself and the release offered; `refresh` asks the releases API again. */
 export async function getUpdate(refresh = false): Promise<UpdateView> {
-  const view = updateView(await readAdmin(refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update"))
+  const view = updateView(await readAdmin(refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update", true))
   if (view) return view
   throw new EngineError(200, "réponse illisible")
 }
@@ -1159,7 +1216,7 @@ export async function deleteBackup(name: string): Promise<void> {
 }
 
 /** One paired browser; `name` is `null` when the service does not know it. */
-export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean; opened_with?: string | null }
+export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean; opened_with?: string | null; opened_from?: string | null; last_from?: string | null }
 export type AdminDevices = { devices: AdminDevice[]; pending_links: { id: string; expires_in_seconds: number }[] }
 /** The one answer that holds a pairing link's code. */
 export type PairingLink = { id: string; code: string; expires_in_seconds: number }

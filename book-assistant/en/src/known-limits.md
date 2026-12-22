@@ -45,8 +45,8 @@ What may surprise you in version 0.11.1, and what to do instead.
 
 ## Backups and access
 
-**After a restore, old browsers are accepted again.** This applies to all those you disconnected since the backup.\
-→ Run `pair --revoke-all` before you restart, as in [the procedure](backup-update.md#restore-on-the-same-machine). Check **« Droits »** (permissions) too.
+**After a restore, the permissions you had removed since the backup are back.**\
+→ Check **« Droits »** (permissions), as in [the procedure](backup-update.md#restore-on-the-same-machine).
 
 **Backups are on the same disk as the assistant.**\
 → Copy them elsewhere, and the vault key separately.

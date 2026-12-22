@@ -1,4 +1,5 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
+import { noteRefusal } from "./origin-refused-store"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
 // (crates/assistant/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie
@@ -51,7 +52,8 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
 async function answered(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" }
   const raw = body instanceof Blob
-  if (method !== "GET") headers["x-assistant-request"] = "1"
+  // Reading a definition acts too: the host asks each MCP server for its tools, and starts those that are programs.
+  if (method !== "GET" || /^\/api\/v1\/personas\/[^/]+\/definition$/.test(path)) headers["x-assistant-request"] = "1"
   if (body !== undefined) headers["content-type"] = raw ? "application/octet-stream" : "application/json"
   let response: Response
   try {
@@ -68,6 +70,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
     let parsed: unknown
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
     const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
+    noteRefusal(code)
     throw new HttpError(response.status, problemMessage(parsed, response.status), code, parsed)
   }
   return response

@@ -8,6 +8,9 @@
 //! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
 //!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
 //!   (`403 origin`), a missing `Origin` included.
+//! - **OwnerAct**: a `GET` that does more than read (it calls something outside, starts a program or
+//!   stores what it found). As Owner, and it needs `X-Assistant-Request: 1` too (`403 csrf`): another
+//!   website can make a browser send a plain `GET`, never one with that header.
 //! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
 //!   request budget per client address; served only on a loopback listener without a public
 //!   origin ([`events`]).
@@ -16,6 +19,10 @@
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
 //! sign in with the owner's e-mail and password, or at the owner's identity provider, once the owner
 //! turned that on ([`sign_in`]).
+//!
+//! The owner can turn authentication off, from the file or the command line only: whoever reaches
+//! the address then passes for the paired browser, and every route answers only under this host's
+//! own names ([`no_authentication`]). The other checks above stay.
 
 mod admin;
 mod auto_tasks;
@@ -31,6 +38,7 @@ mod handlers;
 mod limit;
 mod mcp;
 mod missions;
+pub mod no_authentication;
 mod page;
 mod pause;
 mod persona_definition;
@@ -69,6 +77,7 @@ use withnav_harness::session::attachments::MAX_IMAGE_BYTES;
 
 use crate::auth;
 use crate::persona_files::MAX_FILE_BYTES;
+use crate::public_access::{self, Client, Network, PublicAccess};
 
 /// The credential a route accepts and the checks it adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,6 +85,8 @@ pub enum Class {
     Public,
     Read,
     Owner,
+    /// A `GET` that acts: declare it so, never as [`Class::Read`] or [`Class::Owner`].
+    OwnerAct,
     Source,
 }
 
@@ -155,6 +166,7 @@ const ADMIN_OIDC_CHECK: &str = "/api/v1/admin/sign-in/oidc/check";
 const ADMIN_OIDC_LINK: &str = "/api/v1/admin/sign-in/oidc/link";
 const ADMIN_OIDC_OFF: &str = "/api/v1/admin/sign-in/oidc/off";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_PUBLIC_ACCESS: &str = "/api/v1/admin/public-access";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
@@ -257,6 +269,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_OIDC_OFF, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_PUBLIC_ACCESS, Class::Owner),
+    route("PUT", ADMIN_PUBLIC_ACCESS, Class::Owner),
     route("GET", ADMIN_TIMEZONE, Class::Owner),
     route("PUT", ADMIN_TIMEZONE, Class::Owner),
     route("GET", ADMIN_RETENTION, Class::Owner),
@@ -273,7 +287,7 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_TELEGRAM_TOKEN, Class::Owner),
     route("POST", ADMIN_TELEGRAM_TEST, Class::Owner),
     route("POST", ADMIN_TELEGRAM_DETECT, Class::Owner),
-    route("GET", ADMIN_DISCOVER, Class::Owner),
+    route("GET", ADMIN_DISCOVER, Class::OwnerAct),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
@@ -282,7 +296,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
-    route("GET", ADMIN_UPDATE, Class::Owner),
+    route("GET", ADMIN_UPDATE, Class::OwnerAct),
     route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
     route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
@@ -303,7 +317,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
-    route("GET", DEFINITION, Class::Owner),
+    route("GET", DEFINITION, Class::OwnerAct),
     route("PUT", DEFINITION, Class::Owner),
     route("POST", PERSONA_PAUSE, Class::Owner),
     route("POST", PERSONA_RESUME, Class::Owner),
@@ -354,11 +368,7 @@ impl HostConfig {
         if let Some(origin) = &self.public_origin {
             return vec![origin.trim_end_matches('/').to_owned()];
         }
-        let mut origins = vec![format!("http://{}", self.listen)];
-        if self.listen.ip().is_loopback() {
-            origins.push(format!("http://localhost:{}", self.listen.port()));
-        }
-        origins
+        direct_origins(self.listen)
     }
 
     /// Session cookies carry `Secure` when browsers reach the host over HTTPS.
@@ -367,6 +377,23 @@ impl HostConfig {
             .as_deref()
             .is_some_and(|origin| origin.starts_with("https://"))
     }
+}
+
+/// The origins of a page opened at the listen address itself.
+fn direct_origins(listen: SocketAddr) -> Vec<String> {
+    let mut origins = vec![format!("http://{listen}")];
+    if listen.ip().is_loopback() {
+        origins.push(format!("http://localhost:{}", listen.port()));
+    }
+    origins
+}
+
+/// How browsers reach this host, and what the command line fixed of it.
+#[derive(Clone)]
+struct Access {
+    listen: SocketAddr,
+    running: PublicAccess,
+    flags: PublicAccess,
 }
 
 /// The request budgets of the public routes. Those a stranger has a reason to repeat are apart:
@@ -421,6 +448,9 @@ pub struct HostState {
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
+    access: Arc<Access>,
+    /// Authentication is off: whoever reaches this host under one of these names is the owner.
+    open_as: Option<Arc<no_authentication::OwnNames>>,
     public_limits: Arc<PublicLimits>,
     /// What every check of the owner's password goes through.
     passwords: Arc<sign_in::PasswordGate>,
@@ -477,6 +507,15 @@ impl HostState {
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
+            access: Arc::new(Access {
+                listen: config.listen,
+                running: PublicAccess {
+                    public_origin: config.public_origin.clone(),
+                    trusted_proxies: Vec::new(),
+                },
+                flags: PublicAccess::default(),
+            }),
+            open_as: None,
             public_limits: Arc::new(PublicLimits::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             passwords: Default::default(),
             oidc: Default::default(),
@@ -491,6 +530,21 @@ impl HostState {
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
         })
+    }
+
+    /// Read the forwarded headers of `trusted` proxies; `flags` is what the command line gave, for
+    /// the page to say that it wins over the saved settings.
+    pub fn with_trusted_proxies(mut self, trusted: Vec<Network>, flags: PublicAccess) -> Self {
+        let access = Arc::make_mut(&mut self.access);
+        access.running.trusted_proxies = trusted;
+        access.flags = flags;
+        self
+    }
+
+    /// Take whoever reaches this host, under one of the names `config` gives it, for the owner.
+    pub fn without_authentication(mut self, config: &HostConfig) -> Result<Self, &'static str> {
+        self.open_as = Some(Arc::new(no_authentication::OwnNames::of(config)?));
+        Ok(self)
     }
 
     /// Serve Administration › Mises à jour from `updates`.
@@ -556,7 +610,11 @@ impl HostState {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Caller {
     Bearer,
-    Cookie { expires_at: i64 },
+    Cookie {
+        expires_at: i64,
+    },
+    /// Authentication is off: nobody was asked anything.
+    Anyone,
 }
 
 fn handler(route: &Route) -> MethodRouter<HostState> {
@@ -652,6 +710,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         }
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
+        ("GET", ADMIN_PUBLIC_ACCESS) => get(settings::get_public_access),
+        ("PUT", ADMIN_PUBLIC_ACCESS) => put(settings::put_public_access),
         ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),
         ("PUT", ADMIN_TIMEZONE) => put(settings::put_time_zone),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
@@ -741,6 +801,9 @@ pub fn router(state: HostState) -> Router {
             Class::Public => handler.route_layer(from_fn_with_state(state.clone(), public)),
             Class::Read => handler.route_layer(from_fn_with_state(state.clone(), read)),
             Class::Owner => handler.route_layer(from_fn_with_state(state.clone(), owner)),
+            Class::OwnerAct => handler
+                .route_layer(middleware::from_fn(page_header))
+                .route_layer(from_fn_with_state(state.clone(), owner)),
             Class::Source => handler.route_layer(from_fn_with_state(state.clone(), source)),
         };
         let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
@@ -767,6 +830,12 @@ pub fn router(state: HostState) -> Router {
         // A mounted path with another method is an unclassified route too.
         .method_not_allowed_fallback(|| async { problem::not_found() })
         .layer(middleware::from_fn(no_store_api))
+        .layer(from_fn_with_state(state.clone(), known_client))
+        // Outermost: a request under another name learns nothing, not even which paths exist.
+        .layer(from_fn_with_state(
+            state.clone(),
+            no_authentication::own_names_only,
+        ))
         .with_state(state)
 }
 
@@ -783,7 +852,28 @@ async fn declared_method(
     }
 }
 
-/// Every `/api/` answer is private to its caller and never cached.
+/// Attaches the [`Client`] of every request: the only place that tells one from a proxy.
+async fn known_client(
+    State(state): State<HostState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
+    let client = public_access::client(
+        peer,
+        request.headers(),
+        &state.access.running.trusted_proxies,
+    );
+    request.extensions_mut().insert(client);
+    next.run(request).await
+}
+
+/// Every `/api/` answer is private to its caller and never cached. An event stream also passes
+/// through proxies as it comes: Nginx holds answers back unless told not to, and one that
+/// compresses them groups the events.
 async fn no_store_api(request: Request, next: Next) -> Response {
     let api = request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
@@ -792,19 +882,30 @@ async fn no_store_api(request: Request, next: Next) -> Response {
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    let headers = response.headers_mut();
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"))
+    {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-transform"),
+        );
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    }
     response
 }
 
-fn client(request: &Request) -> Option<IpAddr> {
+fn client_address(request: &Request) -> Option<IpAddr> {
     request
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip())
+        .get::<Client>()
+        .and_then(|client| client.address)
 }
 
 async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
     let limit = state.public_limits.of(request.uri().path());
-    match limit.admit(client(&request), Instant::now()) {
+    match limit.admit(client_address(&request), Instant::now()) {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }
@@ -812,7 +913,10 @@ async fn public(State(state): State<HostState>, request: Request, next: Next) ->
 
 /// The webhook source's budget; its credential is the handler's to check, against the engine.
 async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    match state.events_limit.admit(client(&request), Instant::now()) {
+    match state
+        .events_limit
+        .admit(client_address(&request), Instant::now())
+    {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }
@@ -834,14 +938,23 @@ impl Refusal {
     }
 }
 
-/// The caller's credential: a bearer if one is presented (valid or not), else the cookie.
-async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, Refusal> {
+/// The caller's credential: a bearer if one is presented (valid or not), else the cookie, whose
+/// browser is then recorded as seen at `address`. While authentication is off nobody needs the cookie
+/// and it is not read.
+async fn authenticate(
+    state: &HostState,
+    headers: &HeaderMap,
+    address: Option<IpAddr>,
+) -> Result<Caller, Refusal> {
     if headers.contains_key(header::AUTHORIZATION) {
         return if auth::authorized(headers, &state.token) {
             Ok(Caller::Bearer)
         } else {
             Err(Refusal::Unauthenticated)
         };
+    }
+    if state.open_as.is_some() {
+        return Ok(Caller::Anyone);
     }
     let Some(secret) = auth::session_cookie(headers) else {
         return Err(Refusal::Unauthenticated);
@@ -851,7 +964,7 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
         let now = handlers::now_ms();
         let expiry = store.session_expiry(&secret, now)?;
         // A date that could not be written is no reason to refuse a paired browser.
-        if expiry.is_some() && store.touch(&secret, now).is_err() {
+        if expiry.is_some() && store.touch(&secret, address, now).is_err() {
             tracing::debug!("the browser's last use was not recorded");
         }
         Ok(expiry)
@@ -865,7 +978,7 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
 }
 
 async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
-    match authenticate(&state, request.headers()).await {
+    match authenticate(&state, request.headers(), client_address(&request)).await {
         Ok(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -875,25 +988,37 @@ async fn read(State(state): State<HostState>, mut request: Request, next: Next) 
 }
 
 async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
-    let caller = match authenticate(&state, request.headers()).await {
+    let caller = match authenticate(&state, request.headers(), client_address(&request)).await {
         Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
         Ok(caller) => caller,
         Err(refusal) => return refusal.response(),
     };
     if request.method() != Method::GET {
         let headers = request.headers();
-        if headers
-            .get("x-assistant-request")
-            .is_none_or(|value| value != "1")
-        {
+        if !has_page_header(headers) {
             return problem::forbidden("csrf");
         }
         if !origin_allowed(headers, &state.origins) {
-            return problem::forbidden("origin");
+            return problem::origin(headers);
         }
     }
     request.extensions_mut().insert(caller);
     next.run(request).await
+}
+
+/// The header no other website can add: its browser would ask first, and nothing here grants it.
+fn has_page_header(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-assistant-request")
+        .is_some_and(|value| value == "1")
+}
+
+async fn page_header(request: Request, next: Next) -> Response {
+    if has_page_header(request.headers()) {
+        next.run(request).await
+    } else {
+        problem::forbidden("csrf")
+    }
 }
 
 /// Exactly one `Origin` header, equal to an allowed origin.

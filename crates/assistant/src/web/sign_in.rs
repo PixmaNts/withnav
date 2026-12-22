@@ -28,12 +28,14 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use super::devices::{as_owner, browser_name};
+use super::devices::{as_owner, newcomer};
 use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
-use super::{HostState, browser, client, origin_allowed, problem};
+use super::no_authentication::no_session;
+use super::{HostState, browser, client_address, origin_allowed, problem};
 use crate::pairing::{Access, Account, AccountChange, Proof, SESSION_TTL};
 use crate::password;
+use crate::public_access::Client;
 
 /// Room for a password of the longest size with every byte escaped in JSON, twice.
 pub(super) const MAX_BODY: usize = 16 * 1024;
@@ -110,6 +112,9 @@ impl PasswordGate {
 /// Whether a password may travel the way `request` came: its `Host` is the authority of an allowed
 /// origin, and that origin a safe transport. The settings alone do not tell: a host that listens on
 /// every address is also reached directly, over plain HTTP, whatever its public address says.
+///
+/// Once proxies are declared, an `https://` origin counts only for a request one of them says came
+/// over HTTPS: a proxy often serves the same name in clear on port 80. Without any, nobody can say.
 fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> bool {
     safe_origin(state, request).is_some()
 }
@@ -130,7 +135,12 @@ fn safe_origin<'a, B>(state: &'a HostState, request: &axum::http::Request<B>) ->
             return false;
         };
         let named = host_and_port(scheme, authority);
-        named.is_some() && named == host_and_port(scheme, host) && safe(origin)
+        named.is_some()
+            && named == host_and_port(scheme, host)
+            && safe(origin)
+            && (scheme != "https"
+                || state.access.running.trusted_proxies.is_empty()
+                || through_https(request))
     })
 }
 
@@ -139,6 +149,14 @@ fn safe(origin: &str) -> bool {
     origin
         .split_once("://")
         .is_some_and(|(scheme, authority)| scheme == "https" || private_host(authority))
+}
+
+/// Whether a trusted proxy says that the browser used HTTPS.
+fn through_https<B>(request: &axum::http::Request<B>) -> bool {
+    request
+        .extensions()
+        .get::<Client>()
+        .is_some_and(|client| client.https)
 }
 
 /// `authority` in lowercase with its port, the one of `scheme` when it names none.
@@ -154,7 +172,7 @@ fn host_and_port(scheme: &str, authority: &str) -> Option<(String, u16)> {
 /// Whether `authority` stays on the machine or on a private network, Tailscale included. A name
 /// other than `localhost` may lead anywhere, so it does not count as private. The page has the
 /// same rule for its own address (`engine/transport.ts`): keep them alike.
-fn private_host(authority: &str) -> bool {
+pub(super) fn private_host(authority: &str) -> bool {
     let Some((host, _)) = host_and_port("http", authority) else {
         return false;
     };
@@ -201,7 +219,7 @@ async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Box<Respo
 /// The account a browser may sign in with now, from where it asks: `allowed` is
 /// [`password_allowed`].
 async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account>, Box<Response>> {
-    if !allowed {
+    if state.open_as.is_some() || !allowed {
         return Ok(None);
     }
     browser::browser_operation(state.browser_db.clone(), |store| store.account())
@@ -209,10 +227,13 @@ async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account
         .map_err(|_| Box::new(problem::internal()))
 }
 
-/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`. Asks nothing of the identity provider.
+/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`, none while authentication is off. Asks nothing of the identity provider.
 pub(super) async fn ways(State(state): State<HostState>, request: Request) -> Response {
     let allowed = password_allowed(&state, &request);
     let open = async {
+        if state.open_as.is_some() {
+            return Ok(Vec::new());
+        }
         let mut ways = vec![SignInWay::Link];
         let account = open_account(&state, allowed).await?;
         ways.extend(account.map(|_| SignInWay::Password));
@@ -247,8 +268,9 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
     if !origin_allowed(request.headers(), &state.origins) {
         return Err(Box::new(problem::forbidden("origin")));
     }
-    let client = client(&request);
-    let name = browser_name(request.headers());
+    let client = client_address(&request);
+    let https = through_https(&request);
+    let browser = newcomer(request.headers(), client);
     let PasswordSignIn { email, password } = read_body(request).await?;
     // The hash is computed whatever the e-mail, so that a wrong one takes as long.
     let password = state.passwords.check(client, &account, password).await?;
@@ -261,7 +283,7 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
     }
     let revocations = state.revocations.clone();
     let opened = browser::browser_operation(state.browser_db.clone(), move |store| {
-        let opened = store.open_with_password(&account, name.as_deref(), now_ms())?;
+        let opened = store.open_with_password(&account, &browser, now_ms())?;
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(opened)
@@ -270,7 +292,11 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
     match opened {
         Ok(Some(secret)) => {
             state.passwords.slowdown.forget(client);
-            Ok(cookie(&secret, SESSION_TTL / 1000, state.secure_cookies))
+            Ok(cookie(
+                &secret,
+                SESSION_TTL / 1000,
+                state.secure_cookies || https,
+            ))
         }
         Ok(None) => Err(Box::new(problem::unauthenticated())),
         Err(_) => Err(Box::new(problem::internal())),
@@ -374,7 +400,10 @@ pub(super) async fn set_password(State(state): State<HostState>, request: Reques
 }
 
 async fn set(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
-    let (headers, client) = (request.headers().clone(), client(&request));
+    if state.open_as.is_some() {
+        return Err(Box::new(no_session()));
+    }
+    let (headers, client) = (request.headers().clone(), client_address(&request));
     if !password_allowed(state, &request) {
         return Err(plain_http());
     }
@@ -455,7 +484,7 @@ pub(super) async fn password_off(State(state): State<HostState>, request: Reques
 }
 
 async fn turn_off(state: &HostState, request: Request) -> Result<(), Box<Response>> {
-    let (headers, client) = (request.headers().clone(), client(&request));
+    let (headers, client) = (request.headers().clone(), client_address(&request));
     let allowed = password_allowed(state, &request);
     let PasswordOff { current_password } = read_body(request).await?;
     let access = as_owner(state, &headers, |store, secret, now| {

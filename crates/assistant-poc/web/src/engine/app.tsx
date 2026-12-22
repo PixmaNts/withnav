@@ -15,8 +15,10 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
+import { OriginRefused } from "./origin-refused"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
+import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
@@ -57,6 +59,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
  * on the Conversation screen there is no dock.
  */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
+  const authenticationOff = useAuthenticationOff()
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
@@ -97,6 +100,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
+    if (authenticationOff) return askSignOut()
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
     onSignedOut()
   }
@@ -122,9 +126,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const side = layout.nav === "left" || layout.nav === "right"
   if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
-  if (setup === "needed" && screen !== "administration") return <FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} />
+  if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+      <RefusedHere />
       {side
         ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
         : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />}
@@ -148,6 +153,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       </nav>
     </div>
   )
+}
+
+/** Over every screen: whatever is being changed, none of it goes through at this address. */
+function RefusedHere() {
+  return <div className="fixed inset-x-0 top-0 z-50 mx-auto max-w-3xl p-3 empty:hidden [&>*]:bg-background"><OriginRefused /></div>
 }
 
 type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null; update: string | null }

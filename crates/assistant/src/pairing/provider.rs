@@ -8,7 +8,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::account::{Account, AccountChange, Proof, accepted, stored as stored_account};
-use super::{Opening, PairingStore, live, open_session, remove_others};
+use super::{Newcomer, Opening, PairingStore, live, open_session, remove_others};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provider {
@@ -135,13 +135,13 @@ impl PairingStore {
         Ok(Some(DONE))
     }
 
-    /// Open a session for a browser that proved to be `subject` at `provider`, listed under `name`;
+    /// Open a session for a browser that proved to be `subject` at `provider`, listed as `browser`;
     /// returns its secret, `None` unless that is the identity linked now.
     pub fn open_with_identity(
         &mut self,
         provider: &Provider,
         subject: &str,
-        name: Option<&str>,
+        browser: &Newcomer,
         now: i64,
     ) -> anyhow::Result<Option<String>> {
         let tx = self.write()?;
@@ -152,7 +152,7 @@ impl PairingStore {
             return Ok(None);
         }
         super::prune(&tx, now)?;
-        let (secret, _) = open_session(&tx, name, Opening::Oidc, now)?;
+        let (secret, _) = open_session(&tx, browser, Opening::Oidc, now)?;
         tx.commit()?;
         Ok(Some(secret))
     }

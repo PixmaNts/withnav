@@ -1568,6 +1568,8 @@ pub enum Session {
     },
     /// The service's read-only bearer token.
     Bearer,
+    /// Authentication is off: whoever reaches the host is the owner.
+    NoAuthentication { timezone: String },
 }
 
 /// `POST /api/v1/pair/exchange` body.

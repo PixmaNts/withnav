@@ -18,16 +18,19 @@ const UNREAD_MS = 500;
  * frame. The focus goes to the card and not to a button: the app chooses when it calls, and a key
  * the Captain was typing in it must not answer. It is taken from the app's `frame` or from nowhere,
  * never from a control of the Captain, such as his message: `onAnnounce` then gives the text a live
- * region reads out. Render it with the question's id as `key`.
+ * region reads out. `whileOpen` offers the answer that lasts, only for an app that cannot change page.
+ * Render it with the question's id as `key`.
  */
 export function McpAppQuestionCard({
   asked,
   frame,
+  whileOpen,
   onAnnounce,
   onAnswer,
 }: {
   asked: AskedCall;
   frame: RefObject<HTMLIFrameElement | null>;
+  whileOpen: boolean;
   onAnnounce: (text: string) => void;
   onAnswer: (answer: McpAppApproval) => void;
 }) {
@@ -79,9 +82,11 @@ export function McpAppQuestionCard({
         <button type="button" className="btn" disabled={!read} onClick={() => onAnswer("once")}>
           {words.once}
         </button>
-        <button type="button" className="btn ghost" disabled={!read} onClick={() => onAnswer("while_open")}>
-          For this tool while this app is open
-        </button>
+        {whileOpen && (
+          <button type="button" className="btn ghost" disabled={!read} onClick={() => onAnswer("while_open")}>
+            For this tool while this app is open
+          </button>
+        )}
         <button type="button" className="btn ghost" disabled={!read} onClick={() => onAnswer("refused")}>
           {words.reject}
         </button>

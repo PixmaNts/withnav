@@ -14,7 +14,10 @@ requests land in `develop`.
   with the server, the tool and its arguments: once, for this tool while the app stays open, or
   reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
   marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
-  resume it.
+  resume it. An app opened from a web address is offered once or reject only.
+- Browser client: an MCP App given as HTML can no longer leave its own document or embed a page from
+  another address, so no other page can call tools in its place. A link in it shows a blocked frame;
+  **Reload** brings the app back, and `ui/open-link` still opens your browser.
 - `POST /v1/mcp/{server}/call` requires `session_id` and accepts `approval` (`once`, `while_open`,
   `refused`); it answers 409 `mcp_approval_required` when you must be asked.
 

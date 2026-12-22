@@ -13,6 +13,9 @@ interface PanelEntry {
   // The calls of the document on screen, and the tools the Captain allowed while the app is open.
   calls: McpAppCalls;
   allowed: Set<string>;
+  // Whether that answer is offered: only for a document WithNav serves, whose frame can go to no
+  // other page. An app given as an address changes page freely.
+  whileOpen: boolean;
   // Known to the extension and to the page on screen only, new for each document: every message to
   // the page carries it, because the app can post to that page too.
   key: string;
@@ -32,7 +35,7 @@ function post(entry: PanelEntry, key: string, message: object): void {
 
 /** The calls of one document of the app, whose questions the panel page draws outside its frame. */
 function documentCalls(entry: PanelEntry): McpAppCalls {
-  const { backend, app, key } = entry;
+  const { backend, app, key, whileOpen } = entry;
   return new McpAppCalls(
     async (name, args, approval) => {
       if (!backend.callMcpTool) throw new Error("MCP tool calls are not supported by this backend");
@@ -42,7 +45,7 @@ function documentCalls(entry: PanelEntry): McpAppCalls {
     asked => {
       if (!asked) return post(entry, key, { type: "question", question: null });
       const { id, server, tool, why } = asked;
-      post(entry, key, { type: "question", question: { id, server, tool, why, arguments: JSON.stringify(asked.arguments, null, 2) } });
+      post(entry, key, { type: "question", question: { id, server, tool, why, arguments: JSON.stringify(asked.arguments, null, 2), whileOpen } });
     },
   );
 }
@@ -75,7 +78,7 @@ export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Pr
       vscode.ViewColumn.Beside ?? vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    const created = { panel, backend, app, render: 0, allowed: new Set<string>(), key: randomNonce(), disposed: false } as PanelEntry;
+    const created = { panel, backend, app, render: 0, allowed: new Set<string>(), whileOpen: false, key: randomNonce(), disposed: false } as PanelEntry;
     created.calls = documentCalls(created);
     entry = created;
     activePanels.set(key, created);
@@ -110,8 +113,10 @@ export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Pr
   entry.calls.close();
   await new Promise(resolve => setImmediate(resolve));
   if (entry.disposed || entry.render !== render) return;
-  // A reload keeps what the Captain allowed for this app; another opening starts with nothing.
-  if (entry.app !== app || entry.backend !== backend) entry.allowed = new Set();
+  entry.whileOpen = !!frameUrl;
+  // A reload keeps what the Captain allowed for this app; another opening starts with nothing, and
+  // so does a reload that falls back to the app's address.
+  if (entry.app !== app || entry.backend !== backend || !entry.whileOpen) entry.allowed = new Set();
   // Switch the context together with the HTML: until then the displayed app's
   // RPCs keep going to the backend that opened it.
   entry.backend = backend;
@@ -126,12 +131,13 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
   // Snapshot the context: a reopen during an await must not mix backends.
   const { backend, app, calls, key } = entry;
   if (msg.type === "answer") {
-    if (["once", "while_open", "refused"].includes(msg.answer)) calls.answer(msg.id, msg.answer);
+    const offered = entry.whileOpen ? ["once", "while_open", "refused"] : ["once", "refused"];
+    if (offered.includes(msg.answer)) calls.answer(msg.id, msg.answer);
     return;
   }
   if (msg.type === "navigated") {
-    // The app went to another page by itself: what the Captain answered, and what still waits for
-    // him, was about the page before.
+    // The app went to another page by itself, as one given as an address may: what still waits for
+    // the Captain was about the page before.
     calls.close();
     entry.allowed = new Set();
     entry.calls = documentCalls(entry);
@@ -234,7 +240,8 @@ export function renderMcpAppHtml(
     ? "allow-scripts allow-same-origin allow-forms allow-downloads"
     : "allow-scripts allow-forms";
   // The panel may embed only the one origin of a document WithNav served, so a frame that
-  // navigates itself cannot land on another page that the bridge would still answer. An
+  // navigates itself cannot land on another page that the bridge would still answer: each app
+  // document there has a single-use secret address, and nav's own page refuses to be framed. An
   // external `app.url` keeps the wider list it had, since such pages redirect.
   const frameSources = showUrl ? EXTERNAL_FRAME_SOURCES : (originOf(frameSrc) ?? "'none'");
   const policy = `default-src 'none'; frame-src ${frameSources}; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';`;
@@ -355,6 +362,7 @@ export function renderMcpAppHtml(
       const answers = add("div", "");
       answers.className = "answers";
       for (const [label, answer] of [["Allow once", "once"], ["Allow for this tool while this app is open", "while_open"], ["Reject", "refused"]]) {
+        if (answer === "while_open" && !question.whileOpen) continue;
         const button = add("button", label, answers);
         button.type = "button";
         button.disabled = true;

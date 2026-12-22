@@ -6,6 +6,7 @@ import { McpAppHost } from "./McpAppHost";
 import { api } from "../api/client";
 import { HttpError } from "../api/errors";
 import type { OpenMcpApp } from "../api/types";
+import { appFrameDocument } from "../lib/mcpAppFrame";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => vi.restoreAllMocks());
@@ -17,7 +18,7 @@ it("decodes a base64 blob resource as UTF-8", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(async () => root.render(<McpAppHost app={{ sessionId: "S1", callId: "c1", server: "draw", tool: "show", resourceUri: "ui://draw/app" }} expanded={false} onToggleExpand={() => {}} onClose={() => {}} />));
-  expect(host.querySelector("iframe")!.getAttribute("srcdoc")).toBe(html);
+  expect(host.querySelector("iframe")!.getAttribute("srcdoc")).toBe(appFrameDocument(html, "draw: show"));
   await act(async () => root.unmount());
 });
 
@@ -214,6 +215,34 @@ describe("a tool call of the app", () => {
     expect(buttonOf("Show less").getAttribute("aria-expanded")).toBe("true");
     await act(async () => buttonOf("Show less").click());
     expect(shown()).toHaveLength(20_000);
+  });
+
+  const OPEN = "For this tool while this app is open";
+  const answers = () => [...card()!.querySelectorAll(".actions button")].map((b) => b.textContent);
+
+  it("offers an app given as an address one call at a time only", async () => {
+    const { call, frame, mcpCall } = await open(descriptor({ html: undefined, url: "http://127.0.0.1:9/app" }));
+    expect(frame().getAttribute("src")).toBe("http://127.0.0.1:9/app");
+    await call(1);
+    expect(answers()).toEqual(["Once", "Reject"]);
+    await press("Once");
+    await call(2);
+    expect(card()).not.toBeNull();
+    expect(approvals(mcpCall)).toEqual([["save", undefined], ["save", "once"], ["save", undefined]]);
+  });
+
+  it("keeps no answer of the app's own document when a reload falls back to its address", async () => {
+    const read = vi.spyOn(api, "mcpResource").mockResolvedValue({ uri: "ui://draw/app", mime_type: "text/html", text: "<p>one</p>" });
+    const { call, attach, frame } = await open(descriptor({ html: undefined, resourceUri: "ui://draw/app", url: "http://127.0.0.1:9/app" }));
+    await call(1);
+    expect(answers()).toEqual(["Once", OPEN, "Reject"]);
+    await press(OPEN);
+    read.mockRejectedValue(new Error("gone"));
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Reload MCP App"]')!.click());
+    expect(frame().getAttribute("src")).toBe("http://127.0.0.1:9/app");
+    attach();
+    await call(2);
+    expect(answers()).toEqual(["Once", "Reject"]);
   });
 
   it("wraps a long tool name instead of cutting it", async () => {

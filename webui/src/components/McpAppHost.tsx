@@ -1,8 +1,9 @@
 import { ArrowsInSimple, ArrowsOutSimple, ArrowClockwise, ArrowSquareOut, X } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { api } from "../api/client";
 import type { OpenMcpApp } from "../api/types";
 import { McpAppCalls, type AskedCall } from "../lib/mcpAppCalls";
+import { appFrameDocument } from "../lib/mcpAppFrame";
 import { McpAppQuestionCard } from "./McpAppQuestion";
 
 interface Props {
@@ -44,8 +45,8 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
   // The frame whose first document finished loading; each document asked for has its own frame.
   const loaded = useRef<EventTarget | null>(null);
   const renewCalls = useRef<() => void>(() => {});
-  // Another load of the same frame is a page the app went to by itself: what the Captain answered,
-  // and what still waits for him, was about the page before.
+  // Another load of the same frame is a page the app went to by itself, as an app given as an address
+  // may: what still waits for the Captain was about the page before.
   const frameLoaded = (event: SyntheticEvent<HTMLIFrameElement>) => {
     if (loaded.current === event.currentTarget) renewCalls.current();
     loaded.current = event.currentTarget;
@@ -226,6 +227,11 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
   }, [app, allowed, reloadKey]);
 
   const showUrlFallback = !html && !loading && !!app.url;
+  // The pages of an address change freely, so no answer lasts for them, not even one given to the
+  // app's own document before a reload that could not read it again.
+  useLayoutEffect(() => {
+    if (showUrlFallback) allowed.clear();
+  }, [showUrlFallback, allowed]);
 
   return (
     <div className="mcp-app-host">
@@ -277,7 +283,7 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
         </div>
       </div>
       <div className="sr-only" role="status">{announced}</div>
-      {asked && <McpAppQuestionCard key={asked.id} asked={asked} frame={iframeRef} onAnnounce={setAnnounced} onAnswer={(answer) => calls.current?.answer(asked.id, answer)} />}
+      {asked && <McpAppQuestionCard key={asked.id} asked={asked} frame={iframeRef} whileOpen={!showUrlFallback} onAnnounce={setAnnounced} onAnswer={(answer) => calls.current?.answer(asked.id, answer)} />}
       {loading && <div className="panel-empty">Loading MCP App ({app.server})…</div>}
       {error && !showUrlFallback && <div className="panel-empty bad">{error}</div>}
       {html && (
@@ -286,7 +292,7 @@ function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
           ref={iframeRef}
           className="mcp-app-frame"
           sandbox="allow-scripts allow-forms"
-          srcDoc={html}
+          srcDoc={appFrameDocument(html, `${app.server}: ${app.tool}`)}
           onLoad={frameLoaded}
           title={`${app.server}: ${app.tool}`}
         />

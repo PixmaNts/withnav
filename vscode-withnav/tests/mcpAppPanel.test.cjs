@@ -295,7 +295,7 @@ test("a question names the server, the tool and its arguments, and Once runs tha
   const { b, app, panel, answer, call } = await opened();
   await call(1);
   const first = questions(panel)[0].id;
-  assert.deepEqual(questions(panel), [{ id: first, server: app.server, tool: "save", why: "no permission rule covers this call", arguments: '{\n  "x": 1\n}' }]);
+  assert.deepEqual(questions(panel), [{ id: first, server: app.server, tool: "save", why: "no permission rule covers this call", arguments: '{\n  "x": 1\n}', whileOpen: true }]);
   assert.deepEqual(replies(panel), []);
   await answer("once");
   assert.equal(questions(panel).at(-1), null);
@@ -400,7 +400,7 @@ function page(t) {
     focusElsewhere: () => { focused = false; },
   };
 }
-const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', ...over });
+const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', whileOpen: true, ...over });
 
 test("the page draws the question outside the frame, takes the focus on no button and gives it back", t => {
   const { document, frame, sent, receive, box, elapse } = page(t);
@@ -463,6 +463,33 @@ test("the extension sends the arguments whole, and the card wraps a long tool na
   assert.notEqual(style.textOverflow, "ellipsis");
   assert.notEqual(style.whiteSpace, "nowrap");
   assert.equal(dom.window.getComputedStyle(box).overflowWrap, "anywhere");
+});
+
+test("an app given as an address is offered one call at a time only", async t => {
+  const { b, panel, answer, call } = await opened({ html: undefined, url: "http://127.0.0.1:9/app" });
+  await call(1);
+  assert.equal(questions(panel).at(-1).whileOpen, false);
+  await answer("while_open");
+  assert.deepEqual(replies(panel), [], "an answer that was not offered is none");
+  await answer("once");
+  await call(2);
+  assert.notEqual(questions(panel).at(-1), null);
+  assert.deepEqual(approvals(b), [["save", undefined], ["save", "once"], ["save", undefined]]);
+  const { receive, box } = page(t);
+  receive({ type: "question", question: question({ whileOpen: false }) });
+  assert.deepEqual([...box.querySelectorAll(".answers button")].map(b => b.textContent), ["Allow once", "Reject"]);
+});
+
+test("a reload that falls back to the app's address keeps no answer of its own document", async () => {
+  const { b, panel, answer, call } = await opened({ url: "http://127.0.0.1:9/app" });
+  await call(1);
+  assert.equal(questions(panel).at(-1).whileOpen, true);
+  await answer("while_open");
+  b.mcpAppFrame = async () => { throw new Error("gone"); };
+  await panel.messages.fire({ type: "reload" });
+  assert.match(panel.html, /src="http:\/\/127\.0\.0\.1:9\/app"/);
+  await call(2);
+  assert.equal(questions(panel).at(-1).whileOpen, false);
 });
 
 test("the page reports each document the frame loads after the one it was given", t => {

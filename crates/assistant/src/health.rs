@@ -52,6 +52,12 @@ pub struct HealthDetail {
     pub last_automatic_backup: Option<String>,
     /// Whether a browser can sign in with the owner's e-mail and password; nothing of either.
     pub password_sign_in: bool,
+    /// Whether a browser can sign in at the owner's identity provider; nothing of either.
+    pub oidc_sign_in: bool,
+    /// Why it cannot although an identity is linked: `vault_locked`, `vault_error` or
+    /// `secret_missing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc_problem: Option<&'static str>,
     pub telegram: TelegramHealth,
     pub vault: VaultHealth,
 }
@@ -100,7 +106,15 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
     let last_automatic_backup = crate::auto_backup::last_success(data_dir);
-    let password_sign_in = password_sign_in(&data_dir.join("browser.db"));
+    let browser_db = data_dir.join("browser.db");
+    let password_sign_in = exists(&browser_db, "SELECT 1 FROM password_account");
+    let identity = "SELECT 1 FROM oidc_provider WHERE subject IS NOT NULL";
+    let linked = exists(&browser_db, identity);
+    let oidc_problem = linked
+        .then(|| crate::oidc::client_secret(Some(config_dir)).err())
+        .flatten()
+        .map(|problem| problem.as_str());
+    let oidc_sign_in = linked && oidc_problem.is_none();
     match open_engine_read_only(engine_db) {
         Ok(connection) => {
             let _ = connection.busy_timeout(Duration::from_secs(5));
@@ -168,6 +182,8 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 last_cron_admission,
                 last_automatic_backup,
                 password_sign_in,
+                oidc_sign_in,
+                oidc_problem,
                 telegram,
                 vault: vault_health(config_dir),
             }
@@ -187,6 +203,8 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             last_cron_admission: None,
             last_automatic_backup,
             password_sign_in,
+            oidc_sign_in,
+            oidc_problem,
             telegram,
             vault: vault_health(config_dir),
         },
@@ -306,17 +324,13 @@ fn open_engine_read_only(engine_db: &Path) -> rusqlite::Result<Connection> {
     open_read_only(engine_db, immutable)
 }
 
-/// Whether the account of `browser.db` exists. Read without writing, like the engine database;
-/// `false` for a file that is missing, unreadable or of a release without the option.
-fn password_sign_in(browser_db: &Path) -> bool {
+/// Whether `query` finds a row in `browser.db`. Read without writing, like the engine database;
+/// `false` for a file that is missing, unreadable or of a release without the table.
+fn exists(browser_db: &Path, query: &str) -> bool {
     open_read_only(browser_db, sidecars_absent(browser_db))
         .and_then(|connection| {
             connection.busy_timeout(Duration::from_secs(5))?;
-            connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM password_account)",
-                [],
-                |row| row.get(0),
-            )
+            connection.query_row(&format!("SELECT EXISTS ({query})"), [], |row| row.get(0))
         })
         .unwrap_or(false)
 }

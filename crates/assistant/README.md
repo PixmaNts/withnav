@@ -27,7 +27,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
-| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
 | `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
@@ -65,7 +65,7 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
   Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
   browser opened by this link may replace a forgotten password once without the current one;
-  `--revoke-all` keeps the password.
+  `--revoke-all` keeps the password and the linked identity.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -205,6 +205,15 @@ neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, l
 or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. This is judged on the address the browser
 uses: opened directly at another address than the service's own, the page offers the link only. See
 [ADR 0042](../../docs/adr/0042-optional-password-login.md).
+
+The same screen turns on a third way in, off by default too: an OpenID Connect provider such as Authelia.
+The owner registers the callback address the page shows (`<address>/api/v1/sign-in/oidc/callback`), saves
+the provider's address, the client identifier and its secret, then links one identity by signing in there
+once. Only that identity opens a session. The secret is in the vault as `oidc_client_secret`; with the
+vault locked, this way is closed and `health` says so (`oidc_problem`). The provider must use HTTPS, except
+on the loopback, with a certificate the system knows (or `SSL_CERT_FILE`). It is asked only when someone
+presses the button, so the link, the password and the start never wait for it. The guide has the Authelia client to copy. See
+[ADR 0045](../../docs/adr/0045-oidc-login.md).
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass

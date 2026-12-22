@@ -1,5 +1,6 @@
 //! Durable, single-use browser pairing, revocable browser sessions, and the optional account a
-//! browser may sign in with ([`account`]).
+//! browser may sign in with ([`account`]), and the optional provider it may sign in at
+//! ([`provider`]).
 
 use std::{path::Path, time::Duration};
 
@@ -7,8 +8,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use sha2::{Digest, Sha256};
 
 mod account;
+mod provider;
 
 pub use account::{Access, Account, AccountChange, Proof, REPLACE_TTL};
+pub use provider::Provider;
 
 /// Lifetime of a pairing code in milliseconds.
 pub const CODE_TTL: i64 = 5 * 60 * 1000;
@@ -27,10 +30,17 @@ pub enum Opening {
     /// A link made by a browser already connected.
     BrowserLink,
     Password,
+    /// The identity linked at the owner's OpenID Connect provider.
+    Oidc,
 }
 
 impl Opening {
-    const ALL: [Self; 3] = [Self::TerminalLink, Self::BrowserLink, Self::Password];
+    const ALL: [Self; 4] = [
+        Self::TerminalLink,
+        Self::BrowserLink,
+        Self::Password,
+        Self::Oidc,
+    ];
 
     /// The word stored in `browser.db` and given by the API.
     pub fn as_str(self) -> &'static str {
@@ -38,6 +48,7 @@ impl Opening {
             Self::TerminalLink => "terminal_link",
             Self::BrowserLink => "browser_link",
             Self::Password => "password",
+            Self::Oidc => "oidc",
         }
     }
 
@@ -117,7 +128,8 @@ impl PairingStore {
              CREATE TABLE IF NOT EXISTS browser_devices (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, name TEXT, last_used_at INTEGER);
              CREATE TABLE IF NOT EXISTS pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT);
              CREATE TABLE IF NOT EXISTS browser_openings (hash TEXT PRIMARY KEY, way TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS password_account (id INTEGER PRIMARY KEY CHECK (id = 1), email TEXT NOT NULL, hash TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS password_account (id INTEGER PRIMARY KEY CHECK (id = 1), email TEXT NOT NULL, hash TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS oidc_provider (id INTEGER PRIMARY KEY CHECK (id = 1), issuer TEXT NOT NULL, client_id TEXT NOT NULL, name TEXT, subject TEXT);",
         )?;
         Ok(Self(db))
     }
@@ -521,7 +533,8 @@ fn secret() -> anyhow::Result<String> {
     Ok(hex::encode(bytes))
 }
 
-fn hash(secret: &str) -> String {
+/// `secret` as it is stored.
+pub(crate) fn hash(secret: &str) -> String {
     // Indexed lookups compare digests, so comparison timing does not expose a secret prefix.
     hex::encode(Sha256::digest(secret.as_bytes()))
 }

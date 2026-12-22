@@ -1,48 +1,59 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { ArrowClockwiseIcon, LinkSimpleIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, LinkSimpleIcon, SignInIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Page } from "../app"
 import { Callout, H1, Loading, More } from "../ui"
-import { EngineError, sessionUnanswered, signInWays, signInWithPassword } from "./api"
+import { EngineError, sessionUnanswered, signInWays, signInWithPassword, startOidc, type SignInWay } from "./api"
+import { forgetOidcEnd, oidcEnd, providerName } from "./oidc"
 import { EmailField, PasswordField } from "./password-field"
 import { passwordMayTravel, type Address } from "./transport"
 
 /** `failed`: the session or the ways could not be read. The link is always open, so it is offered all the same. */
-type Ways = { status: "reading" } | { status: "read"; password: boolean } | { status: "failed" }
+type Ways = { status: "reading" } | { status: "read"; open: SignInWay[] } | { status: "failed" }
 
 /**
- * The page of a browser that is not signed in. The link is always a way in; the password is one once the owner turned
- * it on, and only at an address where it may travel. Nothing but the loading state shows before the page knows, so that
- * one screen never flashes before the other. `reopen` starts the page over, to find out who this browser is.
+ * The page of a browser that is not signed in. The link is always a way in; the password and the identity provider are
+ * once the owner turned them on, and only at an address where a password may travel. Nothing but the loading state shows before the page knows, so that
+ * one screen never flashes before the other. `reopen` starts the page over, to find out who this browser is; `leave` takes
+ * it to the identity provider.
  */
-export function PairingPrompt({ problem, reopen = () => location.reload(), address = location }: { problem: string | null; reopen?: () => void; address?: Address }) {
+export function PairingPrompt({ problem, reopen = () => location.reload(), leave = (url) => location.assign(url), address = location }: { problem: string | null; reopen?: () => void; leave?: (url: string) => void; address?: Address }) {
   const [silent] = useState(sessionUnanswered)
   const [ways, setWays] = useState<Ways>({ status: silent ? "failed" : "reading" })
+  const [end] = useState(oidcEnd)
+  useEffect(forgetOidcEnd, [])
   const safe = passwordMayTravel(address)
   const read = useCallback(() => {
-    signInWays().then((open) => setWays({ status: "read", password: open.includes("password") }), () => setWays({ status: "failed" }))
+    signInWays().then((open) => setWays({ status: "read", open }), () => setWays({ status: "failed" }))
   }, [])
   useEffect(() => { if (!silent) read() }, [silent, read])
-  const password = safe && ways.status === "read" && ways.password
-  useEffect(() => { document.title = password ? "Se connecter — Assistant" : "Appairer — Assistant WithNav" }, [password])
+  const open = safe && ways.status === "read" ? ways.open : []
+  const password = open.some((way) => way.kind === "password")
+  const provider = open.find((way) => way.kind === "oidc")
+  const direct = password || provider !== undefined
+  useEffect(() => { document.title = direct ? "Se connecter — Assistant" : "Appairer — Assistant WithNav" }, [direct])
   // The same markup as while the page looks for its server, just before this.
   if (ways.status === "reading") return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
-  const refused = problem && <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>
+  const refused = problem
+    ? <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>
+    : end && <div role="alert"><Callout tone="bad" title="Connexion interrompue"><p className="m-0">{end.text}</p></Callout></div>
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
-      {password ? (
+      {direct ? (
         <Page className="max-w-md">
-          <H1 sub="Avec l’e-mail et le mot de passe choisis dans l’Administration.">Se connecter</H1>
+          <H1 sub={password ? "Avec l’e-mail et le mot de passe choisis dans l’Administration." : "Avec votre compte chez le fournisseur choisi dans l’Administration."}>Se connecter</H1>
           {refused}
-          <PasswordForm onSignedIn={reopen} onClosed={read} />
+          {password && <PasswordForm onSignedIn={reopen} onClosed={read} />}
+          {password && provider && <p className="m-0 flex items-center gap-3 text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">ou</p>}
+          {provider && <ProviderButton name={providerName(provider.name)} first={!password} leave={leave} onClosed={read} />}
           <div className="flex flex-col gap-1 border-t pt-3">
             <More label="Se connecter avec un lien"><LinkSteps /></More>
-            <More label="Mot de passe oublié ?">
+            {password && <More label="Mot de passe oublié ?">
               <p>Sur la machine de l’assistant, lancez :</p>
               <Command />
               <p>Ouvrez le lien affiché dans ce navigateur, puis, dans les dix minutes, Administration › Connexion : vous y choisissez un nouveau mot de passe sans donner l’ancien.</p>
               <p>Il faut un lien du terminal : après un lien créé depuis un autre appareil, l’ancien est demandé.</p>
-            </More>
+            </More>}
           </div>
         </Page>
       ) : (
@@ -54,7 +65,7 @@ export function PairingPrompt({ problem, reopen = () => location.reload(), addre
           {!safe && (
             <p role="note" className="m-0 border-t pt-3 text-muted-foreground">
               Cette page est ouverte en http simple, à une adresse publique ou sous un nom de domaine : un mot de passe y circulerait en clair,
-              elle n’en demande donc pas. Si vous en avez activé un, ouvrez l’assistant à son adresse https.
+              elle n’en demande donc pas. Si vous en avez activé un, ou un fournisseur d’identité, ouvrez l’assistant à son adresse https.
             </p>
           )}
           {ways.status === "failed" && (
@@ -94,6 +105,45 @@ function refusal(error: unknown): string {
   if (error.code === "rate_limited") return `Trop d’essais à la suite. ${again}`
   if (error.code === "busy") return `Le serveur est occupé. ${again}`
   return `La connexion a échoué (${error.message}).`
+}
+
+/** Why the browser was not sent to the provider. */
+function departureRefusal(error: unknown): string {
+  if (error instanceof EngineError) {
+    if (error.code === "provider_unreachable") return "Le fournisseur ne répond pas. Réessayez plus tard, ou connectez-vous autrement."
+    if (error.code === "provider_invalid") return "Le fournisseur a répondu autre chose que prévu. Connectez-vous autrement, puis vérifiez ses réglages dans Administration › Connexion."
+    if (error.status === 404) return "Cette façon de se connecter vient d’être désactivée."
+  }
+  return refusal(error)
+}
+
+/** `first`: nothing else is offered before it. */
+function ProviderButton({ name, first, leave, onClosed }: { name: string; first: boolean; leave: (url: string) => void; onClosed: () => void }) {
+  const [refused, setRefused] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  // The browser's back button may bring this page back as it was left, waiting.
+  useEffect(() => {
+    const back = (event: PageTransitionEvent) => { if (event.persisted) setBusy(false) }
+    window.addEventListener("pageshow", back)
+    return () => window.removeEventListener("pageshow", back)
+  }, [])
+  const go = async () => {
+    setBusy(true)
+    setRefused(null)
+    try { leave(await startOidc()) } catch (error) {
+      setBusy(false)
+      setRefused(departureRefusal(error))
+      if (error instanceof EngineError && error.status === 404) onClosed()
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {refused && <div role="alert"><Callout tone="bad"><p className="m-0">{refused}</p></Callout></div>}
+      <Button type="button" variant={first ? "default" : "outline"} className="h-auto min-h-11 w-full whitespace-normal" disabled={busy} onClick={() => void go()}>
+        <SignInIcon aria-hidden /><span className="min-w-0 [overflow-wrap:anywhere]">Se connecter avec {name}</span>
+      </Button>
+    </div>
+  )
 }
 
 function PasswordForm({ onSignedIn, onClosed }: { onSignedIn: () => void; onClosed: () => void }) {

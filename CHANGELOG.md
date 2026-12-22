@@ -14,6 +14,12 @@ requests land in `develop`.
   link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
   visit beside your HTTPS proxy gets the link only; the proxy must forward `Host`. Appareils says which
   browsers signed in with it, and health says only whether it is on (`password_sign_in`).
+- Assistant, Administration › Connexion: you can sign in with your account at an OpenID Connect provider,
+  such as Authelia. **Off by default**, with or without the password, and links work as before. The page
+  shows the callback address to register and checks the provider's address; you then link one identity, the
+  only one that gets in. The client's secret is in the vault (`oidc_client_secret`). A provider that is
+  down holds up neither the start, the link nor the password. Health gives `oidc_sign_in` and, when the
+  secret cannot be read, `oidc_problem`. The guide has the Authelia client to copy.
 
 ### Removed
 

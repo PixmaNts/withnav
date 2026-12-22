@@ -1,10 +1,13 @@
-//! Signing in without a link, and the owner's page that turns it on. One way exists besides the
-//! pairing link: the owner's e-mail and password, off until a connected browser sets them.
+//! Signing in without a link, and the owner's page that turns it on. Two ways exist besides the
+//! pairing link, off until a connected browser sets them: the owner's e-mail and password, here, and
+//! the owner's identity provider, in [`oidc`].
 //!
 //! - `GET /api/v1/sign-in` tells anybody which ways are open. Another way adds its
 //!   [`SignInWay`] there, its [`Opening`](crate::pairing::Opening), and a field to the state of
 //!   `GET /api/v1/admin/sign-in`.
 //! - Every check of the password goes through the [`PasswordGate`], signing in or not.
+
+pub(super) mod oidc;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -108,6 +111,11 @@ impl PasswordGate {
 /// origin, and that origin a safe transport. The settings alone do not tell: a host that listens on
 /// every address is also reached directly, over plain HTTP, whatever its public address says.
 fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> bool {
+    safe_origin(state, request).is_some()
+}
+
+/// The allowed origin `request` came to, when a password may travel there.
+fn safe_origin<'a, B>(state: &'a HostState, request: &axum::http::Request<B>) -> Option<&'a str> {
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let host = match (hosts.next(), hosts.next()) {
         (Some(host), None) => host.to_str().ok(),
@@ -115,17 +123,22 @@ fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> b
         (None, _) => request.uri().authority().map(Authority::as_str),
         _ => None,
     };
-    host.is_some_and(|host| {
-        state.origins.iter().any(|origin| {
-            let Some((scheme, authority)) = origin.split_once("://") else {
-                return false;
-            };
-            let named = host_and_port(scheme, authority);
-            named.is_some()
-                && named == host_and_port(scheme, host)
-                && (scheme == "https" || private_host(authority))
-        })
+    let host = host?;
+    let mut origins = state.origins.iter().map(String::as_str);
+    origins.find(|origin| {
+        let Some((scheme, authority)) = origin.split_once("://") else {
+            return false;
+        };
+        let named = host_and_port(scheme, authority);
+        named.is_some() && named == host_and_port(scheme, host) && safe(origin)
     })
+}
+
+/// Whether a password may travel to `origin`.
+fn safe(origin: &str) -> bool {
+    origin
+        .split_once("://")
+        .is_some_and(|(scheme, authority)| scheme == "https" || private_host(authority))
 }
 
 /// `authority` in lowercase with its port, the one of `scheme` when it names none.
@@ -196,14 +209,21 @@ async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account
         .map_err(|_| Box::new(problem::internal()))
 }
 
-/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`.
+/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`. Asks nothing of the identity provider.
 pub(super) async fn ways(State(state): State<HostState>, request: Request) -> Response {
-    match open_account(&state, password_allowed(&state, &request)).await {
-        Ok(account) => {
-            let mut ways = vec![SignInWay::Link];
-            ways.extend(account.map(|_| SignInWay::Password));
-            Json(SignInWays { ways }).into_response()
-        }
+    let allowed = password_allowed(&state, &request);
+    let open = async {
+        let mut ways = vec![SignInWay::Link];
+        let account = open_account(&state, allowed).await?;
+        ways.extend(account.map(|_| SignInWay::Password));
+        let provider = oidc::open_provider(&state, allowed).await?;
+        ways.extend(provider.map(|provider| SignInWay::Oidc {
+            name: provider.name,
+        }));
+        Ok::<_, Box<Response>>(ways)
+    };
+    match open.await {
+        Ok(ways) => Json(SignInWays { ways }).into_response(),
         Err(refusal) => *refusal,
     }
 }
@@ -259,13 +279,20 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Box<Re
 
 /// `GET /api/v1/admin/sign-in`: what the owner turned on, without the e-mail.
 pub(super) async fn state(State(state): State<HostState>, request: Request) -> Response {
-    let allowed_here = password_allowed(&state, &request);
-    match as_owner(&state, request.headers(), |store, secret, now| {
-        store.account_access(secret, now)
+    let origin = safe_origin(&state, &request);
+    let allowed_here = origin.is_some();
+    let shown = state.clone();
+    let here = origin.map(str::to_owned);
+    match as_owner(&state, request.headers(), move |store, secret, now| {
+        let provider = store.provider()?;
+        Ok(store
+            .account_access(secret, now)?
+            .map(|access| (access, oidc::admin_state(&shown, here.as_deref(), provider))))
     })
     .await
     {
-        Ok(access) => Json(AdminSignIn {
+        Ok((access, oidc)) => Json(AdminSignIn {
+            oidc,
             password: AdminPassword {
                 on: access.account.is_some(),
                 allowed_here,

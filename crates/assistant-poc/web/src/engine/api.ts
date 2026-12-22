@@ -377,28 +377,43 @@ export async function exchange(code: string): Promise<void> {
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
 }
 
-/** The ways a browser can sign in now, by name; one this page does not know is the caller's to ignore. */
-export async function signInWays(): Promise<string[]> {
+/** One way to sign in, with the name the owner gave it when it has one. */
+export type SignInWay = { kind: string; name?: string }
+
+/** The ways a browser can sign in now; one this page does not know is the caller's to ignore. */
+export async function signInWays(): Promise<SignInWay[]> {
   const body = await withinFirstScreen((signal) => getOne("/api/v1/sign-in", signal))
   if (!body || !Array.isArray(body.ways)) throw new EngineError(200, "réponse illisible")
-  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [way.kind] : []))
+  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [{ kind: way.kind, name: str(way.name) }] : []))
+}
+
+/** A `POST` of the sign-in screen; throws with the delay to respect unless it succeeded. */
+async function postSignIn(path: string, body?: unknown): Promise<Response> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.ok) return response
+  const error = new EngineError(response.status, await problemCode(response))
+  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
+  throw error
 }
 
 /** Trade the owner's e-mail and password for the session cookie. */
 export async function signInWithPassword(email: string, password: string): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch("/api/v1/sign-in/password", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      body: JSON.stringify({ email, password }),
-    })
-  } catch { throw new EngineError(null, null) }
-  if (response.status === 204) return
-  const error = new EngineError(response.status, await problemCode(response))
-  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
-  throw error
+  await postSignIn("/api/v1/sign-in/password", { email, password })
+}
+
+/** Start signing in at the identity provider; returns where the browser goes for that. */
+export async function startOidc(): Promise<string> {
+  const body: unknown = await (await postSignIn("/api/v1/sign-in/oidc")).json().catch(() => null)
+  if (isObject(body) && typeof body.location === "string") return body.location
+  throw new EngineError(200, "réponse illisible")
 }
 
 export async function logout(): Promise<void> {

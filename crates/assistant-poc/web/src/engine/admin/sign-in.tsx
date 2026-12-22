@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Button } from "@/components/ui/button"
 import { Callout, Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
-import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword } from "../admin-api"
+import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword, type AdminSignIn } from "../admin-api"
+import { forgetOidcEnd, oidcEnd } from "../oidc"
 import { EmailField, PasswordField } from "../password-field"
 import { passwordMayTravel, type Address } from "../transport"
+import { OidcGroup, type Note } from "./oidc"
 import { Group, PageHead } from "./parts"
 import { describe } from "./shared"
 
@@ -26,24 +28,27 @@ const FIELD: Record<string, string> = {
   "/current_password required": "Saisissez le mot de passe actuel.",
 }
 
-type Note = { bad: boolean; text: string }
-
 /**
  * Administration › Connexion: the ways to open the assistant in a browser. The link is always there; each other way is
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
- * give it back.
+ * give it back. `leave` takes the browser to the identity provider.
  */
-export function SignInScreen({ onSignedOut, address = location }: { onSignedOut: () => void; address?: Address }) {
-  const [password, setPassword] = useState<AdminPassword | null>(null)
-  const [note, setNote] = useState<Note | null>(null)
+export function SignInScreen({ onSignedOut, address = location, leave = (url) => location.assign(url) }: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
+  const [state, setState] = useState<AdminSignIn | null>(null)
+  const password = state?.password
+  // Back from the provider, where this screen sent the browser to link an identity.
+  const [note, setNote] = useState<Note | null>(() => { const end = oidcEnd(); return end && { bad: !end.ok, text: end.text } })
+  useEffect(forgetOidcEnd, [])
+  const [unread, setUnread] = useState(false)
 
   const read = useCallback(async () => {
     try {
-      setPassword((await getSignIn()).password)
+      setState(await getSignIn())
+      setUnread(false)
       return true
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` })
+      else { setUnread(true); setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` }) }
       return false
     }
   }, [onSignedOut])
@@ -59,9 +64,10 @@ export function SignInScreen({ onSignedOut, address = location }: { onSignedOut:
           <p className="m-0 text-muted-foreground">Sur la machine de l’assistant, <code className="font-mono">assistant pair</code> donne un lien même si aucun navigateur n’est connecté.</p>
         </div>
       </Group>
-      {!password && !note && <Loading rows={2} label="Connexion" />}
-      {!password && note?.bad && <div><Button size="sm" onClick={() => { setNote(null); void read() }}>Réessayer</Button></div>}
+      {!state && !unread && <Loading rows={2} label="Connexion" />}
+      {!state && unread && <div><Button size="sm" onClick={() => { setNote(null); setUnread(false); void read() }}>Réessayer</Button></div>}
       {password && <PasswordGroup password={password} safe={passwordMayTravel(address)} read={read} say={setNote} onSignedOut={onSignedOut} />}
+      {state && <OidcGroup oidc={state.oidc} safe={passwordMayTravel(address)} currentNeeded={state.password.current_password_needed} read={read} quiet={() => setNote(null)} onSignedOut={onSignedOut} leave={leave} />}
     </div>
   )
 }

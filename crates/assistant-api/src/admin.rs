@@ -677,6 +677,67 @@ pub struct PairingLink {
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminSignIn {
     pub password: AdminPassword,
+    pub oidc: AdminOidc,
+}
+
+/// The state of the OpenID Connect provider: never its secret, nor the identity linked.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminOidc {
+    pub configured: bool,
+    /// The owner's identity is known: the way in exists, unless `problem` says why not.
+    pub linked: bool,
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub name: Option<String>,
+    /// `vault_locked`, `vault_error` or `secret_missing`.
+    pub problem: Option<String>,
+    /// As [`AdminPassword::allowed_here`].
+    pub allowed_here: bool,
+    /// The callback address to register at the provider; `null` when the host has no address where
+    /// this way may be used.
+    pub callback: Option<String>,
+}
+
+/// `PUT /api/v1/admin/sign-in/oidc` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcSettings {
+    pub issuer: String,
+    pub client_id: String,
+    /// Absent to keep the known one, for the same address and client only.
+    pub client_secret: Option<String>,
+    pub name: Option<String>,
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/oidc/check` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcCheck {
+    pub issuer: String,
+}
+
+/// What is wrong with a provider's address, `null` for nothing.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcChecked {
+    /// `address`, `plain_http`, `unreachable`, `certificate`, `not_a_provider` or `issuer_differs`.
+    pub problem: Option<String>,
+    /// Technical, in English.
+    pub detail: Option<String>,
+}
+
+/// The body of `POST /api/v1/admin/sign-in/oidc/link` and `/off`. No `Debug`, as above.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcProof {
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/oidc/off`.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcOff {
+    /// The client's secret could not be erased from the vault, which is locked.
+    pub secret_left: bool,
 }
 
 /// The state of the password, without the e-mail.

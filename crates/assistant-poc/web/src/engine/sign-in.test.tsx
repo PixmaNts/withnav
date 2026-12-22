@@ -231,3 +231,95 @@ describe("signing in", () => {
     expect(password()).toBeTruthy()
   })
 })
+
+describe("signing in at the identity provider", () => {
+  const OIDC = { kind: "oidc", name: "Authelia" }
+  const open_ = (ways: unknown[]) => () => ({ status: 200, body: { ways } })
+  const leave = vi.fn()
+  const prompt = async () => {
+    const { PairingPrompt } = await import("./app")
+    render(<PairingPrompt problem={null} leave={leave} />)
+    await settle()
+  }
+  const provider = (start: () => Reply): ((path: string) => Reply) => (path) => (path === "/api/v1/sign-in/oidc" ? start() : { status: 401, code: "unauthenticated" })
+  beforeEach(() => { leave.mockReset(); vi.resetModules() })
+
+  it("offers the provider by its name, without the password when that one is off", async () => {
+    serve(open_([LINK, OIDC]), undefined, provider(() => ({ status: 200, body: { location: "https://auth.example/authorize" } })))
+    await prompt()
+    expect(screen.getByRole("heading", { level: 1, name: "Se connecter" })).toBeTruthy()
+    expect(screen.queryByLabelText("Mot de passe")).toBeNull()
+    expect(document.body.textContent).not.toMatch(/mot de passe/i)
+    expect(screen.getByText("Se connecter avec un lien").closest("details")!.open).toBe(false)
+    fireEvent.click(screen.getByRole("button", { name: "Se connecter avec Authelia" }))
+    await waitFor(() => expect(leave).toHaveBeenCalledWith("https://auth.example/authorize"))
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
+  })
+
+  it("has a name of its own without one, beside the password form", async () => {
+    serve(open_([LINK, PASSWORD, { kind: "oidc" }]))
+    await prompt()
+    expect(password()).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Se connecter avec votre fournisseur" })).toBeTruthy()
+  })
+
+  it.each([
+    [{ status: 502, code: "provider_unreachable" }, /Le fournisseur ne répond pas/],
+    [{ status: 502, code: "provider_invalid" }, /Le fournisseur a répondu autre chose/],
+    [{ status: 429, code: "rate_limited", retryAfter: 7 }, /Trop d’essais.*7 s/],
+    [{ status: 0 }, /Le serveur ne répond pas/],
+  ] as [Reply, RegExp][])("says why it could not go there, and can try again (%o)", async (reply, said) => {
+    serve(open_([LINK, OIDC]), undefined, provider(() => reply))
+    await prompt()
+    const button = screen.getByRole("button", { name: "Se connecter avec Authelia" }) as HTMLButtonElement
+    fireEvent.click(button)
+    expect((await screen.findByRole("alert")).textContent).toMatch(said)
+    expect(button.disabled).toBe(false)
+    expect(leave).not.toHaveBeenCalled()
+  })
+
+  it("is ready again when the browser comes back to this page from its history", async () => {
+    serve(open_([LINK, OIDC]), undefined, provider(() => ({ status: 200, body: { location: "https://auth.example/authorize" } })))
+    await prompt()
+    const button = screen.getByRole("button", { name: "Se connecter avec Authelia" }) as HTMLButtonElement
+    fireEvent.click(button)
+    await waitFor(() => expect(leave).toHaveBeenCalled())
+    expect(button.disabled).toBe(true)
+    fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }))
+    await waitFor(() => expect(button.disabled).toBe(false))
+  })
+
+  it("is not offered at an address that is not safe", async () => {
+    serve(open_([LINK, OIDC]))
+    const { PairingPrompt } = await import("./sign-in")
+    render(<PairingPrompt problem={null} address={new URL("http://assistant.example/")} />)
+    await settle()
+    expect(screen.getByRole("heading", { name: PAIRING })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Authelia/ })).toBeNull()
+  })
+
+  it.each([
+    ["not_linked", /n’est pas celle liée/], ["denied", /abandonnée ou refusée/], ["stale", /expiré.*déjà servi/], ["unreachable", /ne répond pas/],
+    ["identity_refused", /vérifications/], ["signed_in", /cookies/], ["never-heard-of", /a échoué/],
+  ])("says how it ended, and leaves nothing of it in the address (%s)", async (end, said) => {
+    serve(open_([LINK, OIDC]))
+    await open(`oidc=${end}`)
+    expect(screen.getByText(said)).toBeTruthy()
+    expect(location.hash).toBe("")
+    expect(document.body.textContent).not.toContain(end)
+  })
+
+  it("opens the page without a word once signed in, and Connexion when a link ended", async () => {
+    const paired = (path: string): Reply => (path === "/api/v1/session" ? { status: 200, body: { via: "cookie", expires_at: "2027-01-01T00:00:00Z" } } : path === "/api/v1/admin/sign-in"
+      ? { status: 200, body: { password: { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }, oidc: { configured: true, linked: true, issuer: "https://a.example", client_id: "a", name: null, problem: null, allowed_here: true, callback: null } } }
+      : path === "/api/v1/admin" ? { status: 200, body: { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "assistant", files_in_sync: true, gone_models: [] } } : { status: 404, code: "not_found" })
+    window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never
+    serve(open_([LINK]), undefined, paired)
+    await open("oidc=signed_in")
+    expect(location.hash).toBe("")
+    cleanup()
+    await open("oidc=linked")
+    expect(location.hash).toBe("#administration/connexion")
+    expect(await screen.findByText(/Identité liée/)).toBeTruthy()
+  })
+})

@@ -13,6 +13,7 @@ const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], 
 const OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
 const ON = { on: true, allowed_here: true, current_password_needed: true, replace_seconds_left: null }
 const RIGHT = { ...ON, current_password_needed: false, replace_seconds_left: 480 }
+const OIDC = { configured: false, linked: false, issuer: null, client_id: null, name: null, problem: null, allowed_here: true, callback: null }
 const NEW = "four words in here"
 
 function serve(password: () => unknown, route: (call: Call) => Reply | undefined = () => undefined) {
@@ -21,7 +22,7 @@ function serve(password: () => unknown, route: (call: Call) => Reply | undefined
     const call: Call = { method: init?.method ?? "GET", path: new URL(String(input), "http://127.0.0.1:8711").pathname, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: init?.body ? JSON.parse(String(init.body)) : undefined }
     calls.push(call)
     const reply = route(call) ?? (call.path === "/api/v1/admin" ? { status: 200, body: STATE }
-      : call.path === "/api/v1/admin/sign-in" ? { status: 200, body: { password: password() } } : { status: 404, code: "not_found" })
+      : call.path === "/api/v1/admin/sign-in" ? { status: 200, body: { password: password(), oidc: { ...OIDC, allowed_here: false } } } : { status: 404, code: "not_found" })
     if (reply.status === 0) throw new TypeError("connection lost")
     if (reply.status === 204) return new Response(null, { status: 204 })
     return new Response(JSON.stringify(reply.code ? { code: reply.code, errors: reply.errors ?? [] } : reply.body), { status: reply.status, headers: { "content-type": reply.code ? "application/problem+json" : "application/json" } })
@@ -50,7 +51,8 @@ describe("Administration › Connexion", () => {
       return { status: 200, body: { disconnected: 0, links_cancelled: 0 } }
     })
     await open()
-    expect(screen.getByText("Désactivé")).toBeTruthy()
+    // The password and the identity provider each say theirs.
+    expect(screen.getAllByText("Désactivé")).toHaveLength(2)
     expect((screen.getByLabelText("E-mail") as HTMLInputElement).autocomplete).toBe("username")
     expect((screen.getByLabelText("Mot de passe") as HTMLInputElement).autocomplete).toBe("new-password")
     expect(screen.queryByLabelText("Mot de passe actuel")).toBeNull()
@@ -81,7 +83,7 @@ describe("Administration › Connexion", () => {
   it("refuses plain http from its own address, even when the server allows it, and says what to do", async () => {
     serve(() => OFF)
     render(<SignInScreen onSignedOut={signedOut} address={new URL("http://assistant.example/")} />)
-    await screen.findByText("Désactivé")
+    await screen.findAllByText("Désactivé")
     expect(document.body.textContent).toMatch(/http simple.*en clair.*https.*--public-origin.*Tailscale/)
     expect(document.querySelector("input")).toBeNull()
   })
@@ -182,7 +184,7 @@ describe("Administration › Connexion", () => {
     click("Désactiver")
     type("Mot de passe actuel, pour désactiver", "the current one")
     click("Oui, désactiver")
-    expect(await screen.findByText("Désactivé")).toBeTruthy()
+    expect(await screen.findAllByText("Désactivé")).toBeTruthy()
     expect(writes()[0]).toMatchObject({ method: "POST", path: "/api/v1/admin/sign-in/password/off", body: { current_password: "the current one" } })
   })
 

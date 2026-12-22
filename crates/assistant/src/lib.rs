@@ -38,6 +38,7 @@ pub mod mission_tools;
 pub mod missions;
 pub mod n1;
 pub mod note_runs;
+pub mod oidc;
 pub mod pairing;
 pub(crate) mod password;
 pub(crate) mod persona_agents;

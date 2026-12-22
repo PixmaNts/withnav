@@ -14,7 +14,8 @@
 //!
 //! Pairing codes are minted by the local `assistant pair` command and, for a browser already
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
-//! sign in with the owner's e-mail and password once the owner turned that on ([`sign_in`]).
+//! sign in with the owner's e-mail and password, or at the owner's identity provider, once the owner
+//! turned that on ([`sign_in`]).
 
 mod admin;
 mod auto_tasks;
@@ -144,9 +145,15 @@ const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
 const PAIR_EXCHANGE: &str = "/api/v1/pair/exchange";
 const SIGN_IN: &str = "/api/v1/sign-in";
 const SIGN_IN_PASSWORD: &str = "/api/v1/sign-in/password";
+const SIGN_IN_OIDC: &str = "/api/v1/sign-in/oidc";
+const SIGN_IN_OIDC_CALLBACK: &str = "/api/v1/sign-in/oidc/callback";
 const ADMIN_SIGN_IN: &str = "/api/v1/admin/sign-in";
 const ADMIN_PASSWORD: &str = "/api/v1/admin/sign-in/password";
 const ADMIN_PASSWORD_OFF: &str = "/api/v1/admin/sign-in/password/off";
+const ADMIN_OIDC: &str = "/api/v1/admin/sign-in/oidc";
+const ADMIN_OIDC_CHECK: &str = "/api/v1/admin/sign-in/oidc/check";
+const ADMIN_OIDC_LINK: &str = "/api/v1/admin/sign-in/oidc/link";
+const ADMIN_OIDC_OFF: &str = "/api/v1/admin/sign-in/oidc/off";
 const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
@@ -185,6 +192,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", PAIR_EXCHANGE, Class::Public),
     route("GET", SIGN_IN, Class::Public),
     route("POST", SIGN_IN_PASSWORD, Class::Public),
+    route("POST", SIGN_IN_OIDC, Class::Public),
+    route("GET", SIGN_IN_OIDC_CALLBACK, Class::Public),
     route("GET", "/api/v1/session", Class::Read),
     route("POST", "/api/v1/logout", Class::Owner),
     route("GET", "/api/v1/tasks", Class::Read),
@@ -242,6 +251,10 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_SIGN_IN, Class::Owner),
     route("PUT", ADMIN_PASSWORD, Class::Owner),
     route("POST", ADMIN_PASSWORD_OFF, Class::Owner),
+    route("PUT", ADMIN_OIDC, Class::Owner),
+    route("POST", ADMIN_OIDC_CHECK, Class::Owner),
+    route("POST", ADMIN_OIDC_LINK, Class::Owner),
+    route("POST", ADMIN_OIDC_OFF, Class::Owner),
     route("GET", ADMIN_CONVERSATIONS, Class::Owner),
     route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
     route("GET", ADMIN_TIMEZONE, Class::Owner),
@@ -362,6 +375,7 @@ impl HostConfig {
 struct PublicLimits {
     link: limit::RateLimit,
     password: limit::RateLimit,
+    oidc: limit::RateLimit,
     others: limit::RateLimit,
 }
 
@@ -371,6 +385,7 @@ impl PublicLimits {
         Self {
             link: limit(),
             password: limit(),
+            oidc: limit(),
             others: limit(),
         }
     }
@@ -379,6 +394,7 @@ impl PublicLimits {
         match path {
             PAIR_EXCHANGE => &self.link,
             SIGN_IN_PASSWORD => &self.password,
+            SIGN_IN_OIDC | SIGN_IN_OIDC_CALLBACK => &self.oidc,
             _ => &self.others,
         }
     }
@@ -408,6 +424,8 @@ pub struct HostState {
     public_limits: Arc<PublicLimits>,
     /// What every check of the owner's password goes through.
     passwords: Arc<sign_in::PasswordGate>,
+    /// Sign-ins under way at the owner's identity provider.
+    oidc: Arc<sign_in::oidc::Rounds>,
     /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
     conversations: Option<Conversations>,
@@ -461,6 +479,7 @@ impl HostState {
             secure_cookies: config.secure_cookies(),
             public_limits: Arc::new(PublicLimits::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             passwords: Default::default(),
+            oidc: Default::default(),
             conversations: None,
             owner_turns: Default::default(),
             auto_turns: Default::default(),
@@ -551,6 +570,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", SIGN_IN_PASSWORD) => {
             post(sign_in::with_password).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
         }
+        ("POST", SIGN_IN_OIDC) => post(sign_in::oidc::start),
+        ("GET", SIGN_IN_OIDC_CALLBACK) => get(sign_in::oidc::callback),
         ("GET", "/api/v1/session") => get(handlers::session),
         ("POST", "/api/v1/logout") => post(handlers::logout),
         ("GET", "/api/v1/tasks") => get(handlers::tasks),
@@ -616,6 +637,18 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         }
         ("POST", ADMIN_PASSWORD_OFF) => {
             post(sign_in::password_off).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
+        ("PUT", ADMIN_OIDC) => {
+            put(sign_in::oidc::save).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
+        ("POST", ADMIN_OIDC_CHECK) => {
+            post(sign_in::oidc::check).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
+        ("POST", ADMIN_OIDC_LINK) => {
+            post(sign_in::oidc::link).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
+        }
+        ("POST", ADMIN_OIDC_OFF) => {
+            post(sign_in::oidc::off).layer(DefaultBodyLimit::max(sign_in::MAX_BODY))
         }
         ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
         ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),

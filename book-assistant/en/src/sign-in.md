@@ -57,4 +57,84 @@ Are the ten minutes over? Ask for another link. It must be a link from the termi
 
 The e-mail and the password are erased. Connected browsers stay connected; to add one, you need a link again.
 
+## Sign in with Authelia or another provider
+
+This is optional too, with or without a password. You enter with the account you already have at an OpenID Connect provider: Authelia, Authentik, Keycloak… Only one identity can enter, yours, which you link once. Links always work.
+
+The assistant must be open at an address where a password would be accepted, and the provider must use `https`.
+
+### Declare the assistant in Authelia
+
+1. In the assistant, open **« Administration »**, then **« Connexion »** (sign-in). Copy the **« Adresse de retour à déclarer chez le fournisseur »** (callback address to register at the provider).
+2. Make a secret. Keep the “Random Password” for the assistant, and the “Digest” for Authelia:
+
+   ```sh
+   authelia crypto hash generate pbkdf2 --variant sha512 --random --random.length 72 --random.charset rfc3986
+   ```
+
+3. In Authelia’s configuration, add this client, with your “Digest” and your callback address:
+
+   ```yaml
+   identity_providers:
+     oidc:
+       clients:
+         - client_id: 'assistant'
+           client_name: 'Assistant'
+           client_secret: '$pbkdf2-sha512$310000$…'
+           authorization_policy: 'one_factor'
+           require_pkce: true
+           pkce_challenge_method: 'S256'
+           redirect_uris:
+             - 'https://assistant.example.com/api/v1/sign-in/oidc/callback'
+           scopes:
+             - 'openid'
+           token_endpoint_auth_method: 'client_secret_basic'
+   ```
+
+4. Restart Authelia.
+
+Use `authorization_policy: 'two_factor'` if your Authelia accounts have a second factor. Authelia asks for your consent at each sign-in; `pre_configured_consent_duration: '1 month'` lets it remember.
+
+If Authelia has no client yet, it first needs a key and an `hmac_secret`: see [its documentation](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/).
+
+### Set it up in the assistant
+
+1. In **« Connexion »**, type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click **« Vérifier »** (check).
+2. Type the client identifier, `assistant`, and the “Random Password”. It goes to the [secrets vault](first-start.md) and is never shown again.
+3. Give a name for the button, for example “Authelia”, then click **« Enregistrer »** (save).
+4. Click **« Lier mon identité »** (link my identity). Sign in at Authelia and accept.
+
+Back in the assistant, you read **« Identité liée »** (identity linked). The sign-in screen now offers **« Se connecter avec Authelia »** (sign in with Authelia). Someone else who has an account at Authelia does not get in.
+
+If a password is on, it is asked for to link, to change a provider already linked and to turn it off.
+
+### With another provider
+
+Create a “confidential” (or “web”) client there, with these settings:
+
+| Setting | Value |
+|---|---|
+| Flow | authorization code (`authorization_code`) |
+| PKCE | `S256` |
+| Callback address | the one **« Connexion »** shows, to the letter |
+| Scope | `openid` |
+| Client authentication | `client_secret_basic`, or `client_secret_post` |
+
+The provider’s address is the one it calls “issuer”. It often has a path, like `https://auth.example.com/realms/home` for Keycloak, and sometimes a slash at the end.
+
+### If it does not work
+
+| You read | What to do |
+|---|---|
+| **« Le fournisseur ne répond pas »** (the provider does not answer) | Enter with a link or the password. Check that the assistant’s machine reaches this address. |
+| **« ne reconnaît pas le certificat »** (does not recognise the certificate) | Add your certificate authority to those of that machine’s system. |
+| **« se présente sous une autre adresse »** (calls itself by another address) | Copy the address given in the detail, final slash included. |
+| **« ne reconnaît pas l’assistant »** (does not recognise the assistant) | The identifier or the secret differs. The assistant takes the secret in clear, Authelia its digest. |
+| **« Cette identité n’est pas celle liée »** (this identity is not the one linked) | Sign out at the provider, then try again with your account. |
+| **« En panne »** (broken) in **« Connexion »** | The secret cannot be read in the vault: the page says why. |
+
+An error shown by Authelia about the callback address (`redirect_uri`) means that the one in its configuration is not exactly the one **« Connexion »** shows.
+
+To turn it off, click **« Désactiver »** (turn off) in the same part of the page. The settings, the linked identity and the secret are erased; connected browsers stay connected.
+
 Next: [connect a model](first-start.md).

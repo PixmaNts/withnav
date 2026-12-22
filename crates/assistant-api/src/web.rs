@@ -1590,6 +1590,18 @@ pub enum SignInWay {
     /// A single-use pairing link: always open.
     Link,
     Password,
+    /// The owner's OpenID Connect provider, under the name the owner gave it.
+    Oidc {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+/// `POST /api/v1/sign-in/oidc`, or `/api/v1/admin/sign-in/oidc/link`: where the page sends the
+/// browser.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcDeparture {
+    pub location: String,
 }
 
 /// `POST /api/v1/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.

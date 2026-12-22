@@ -154,7 +154,7 @@ impl PairingStore {
 }
 
 /// Whether `proof` still holds in the transaction that writes; the terminal's right is used up.
-fn accepted(
+pub(super) fn accepted(
     tx: &Transaction<'_>,
     session_hash: &str,
     proof: Proof,
@@ -190,7 +190,7 @@ fn replace_left(db: &Connection, session_hash: &str, now: i64) -> rusqlite::Resu
         .map(|(age, ttl)| ttl - age))
 }
 
-fn stored(db: &Connection) -> rusqlite::Result<Option<Account>> {
+pub(super) fn stored(db: &Connection) -> rusqlite::Result<Option<Account>> {
     db.query_row("SELECT email, hash FROM password_account", [], |row| {
         Ok(Account {
             email: row.get(0)?,

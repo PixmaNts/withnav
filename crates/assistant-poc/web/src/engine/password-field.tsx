@@ -17,12 +17,12 @@ export type TextFieldProps = {
 }
 
 /** What an input and the lines under it share: the error replaces the help as its description. */
-const described = ({ id, problem, help }: TextFieldProps) => ({
+export const described = ({ id, problem, help }: TextFieldProps) => ({
   "aria-invalid": problem ? true : undefined,
   "aria-describedby": problem ? `${id}-error` : help ? `${id}-help` : undefined,
 })
 
-function Below({ id, problem, help }: TextFieldProps) {
+export function Below({ id, problem, help }: TextFieldProps) {
   if (problem) return <p id={`${id}-error`} role="alert" className="m-0 text-meta font-medium text-destructive">{problem}</p>
   return help ? <p id={`${id}-help`} className="m-0 text-meta text-muted-foreground">{help}</p> : null
 }

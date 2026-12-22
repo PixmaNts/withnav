@@ -1197,14 +1197,19 @@ export async function disconnectOtherDevices(): Promise<number> {
 
 /** The password as the owner's page may know it: never the e-mail. */
 export type AdminPassword = { on: boolean; allowed_here: boolean; current_password_needed: boolean; replace_seconds_left: number | null }
-export type AdminSignIn = { password: AdminPassword }
+/** The identity provider: never its secret, nor the identity linked. `problem` says why a linked one signs nobody in. */
+export type AdminOidc = {
+  configured: boolean; linked: boolean; issuer: string | null; client_id: string | null; name: string | null; problem: string | null; allowed_here: boolean; callback: string | null
+}
+export type AdminSignIn = { password: AdminPassword; oidc: AdminOidc }
 
 const SIGN_IN = "/api/v1/admin/sign-in"
 
 export async function getSignIn(): Promise<AdminSignIn> {
   const o = objectValue(await callAdmin("GET", SIGN_IN))
   const password = objectValue(o?.password)
-  if (password && [password.on, password.allowed_here, password.current_password_needed].every((v) => typeof v === "boolean")) return o as unknown as AdminSignIn
+  const oidc = objectValue(o?.oidc)
+  if (oidc && typeof oidc.configured === "boolean" && password && [password.on, password.allowed_here, password.current_password_needed].every((v) => typeof v === "boolean")) return o as unknown as AdminSignIn
   throw new EngineError(200, "réponse illisible")
 }
 
@@ -1216,4 +1221,27 @@ export async function setSignInPassword(account: { email?: string; password: str
 
 export async function turnPasswordOff(current_password?: string): Promise<void> {
   await callAdmin("POST", `${SIGN_IN}/password/off`, { current_password })
+}
+
+export async function saveOidc(settings: { issuer: string; client_id: string; client_secret?: string; name?: string; current_password?: string }): Promise<void> {
+  await callAdmin("PUT", `${SIGN_IN}/oidc`, settings)
+}
+
+/** What is wrong with a provider's address, both `null` for nothing. */
+export async function checkOidc(issuer: string): Promise<{ problem: string | null; detail: string | null }> {
+  const o = objectValue(await callAdmin("POST", `${SIGN_IN}/oidc/check`, { issuer }))
+  if (o) return { problem: str(o.problem) ?? null, detail: str(o.detail) ?? null }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Start linking the owner's identity; returns where the browser goes for that. */
+export async function linkOidc(proof: { current_password?: string }): Promise<string> {
+  const o = objectValue(await callAdmin("POST", `${SIGN_IN}/oidc/link`, proof))
+  if (typeof o?.location === "string") return o.location
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Forget the provider; returns whether its secret had to stay in the vault. */
+export async function turnOidcOff(proof: { current_password?: string }): Promise<boolean> {
+  return objectValue(await callAdmin("POST", `${SIGN_IN}/oidc/off`, proof))?.secret_left === true
 }

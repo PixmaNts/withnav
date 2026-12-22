@@ -12,6 +12,7 @@ import { Loading } from "./ui"
 import { normalize } from "./api"
 import { EngineError, exchange, probe, takePairingCode, type Backend } from "./engine/api"
 import { EngineApp, PairingPrompt } from "./engine/app"
+import { showOidcEndIfConnected, takeOidcEnd } from "./engine/oidc"
 
 export type ScreenId = "aujourdhui" | "conversation" | "taches" | "mails" | "workflows"
 type Item = { id: ScreenId; label: string; tab: string; icon: typeof SunHorizonIcon }
@@ -72,8 +73,10 @@ export function App() {
   useEffect(() => {
     let live = true
     void (async () => {
+      takeOidcEnd()
       const refused = await pairOnce()
       const found = await probe()
+      if (live && found.kind === "engine" && found.paired) showOidcEndIfConnected()
       if (live) { setProblem(refused); setBackend(found) }
     })()
     return () => { live = false }

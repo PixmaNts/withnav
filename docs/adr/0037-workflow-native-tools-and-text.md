@@ -40,5 +40,5 @@ The harness gives a direct MCP caller the text blocks of an answer beside its st
 redacted, then cut at the size of a session's output. A conversation's answers are unchanged.
 
 `fetch` converts HTML in a child process started from the running program, which must answer the
-harness's converter command. The assistant's program does not, so a page arrives as flattened text
-after the harness's own note. The card and the Coordinator's skill say so.
+harness's converter command: the assistant's program answers it before anything else. A page it
+cannot convert within its limits arrives as flattened text after the harness's own note.

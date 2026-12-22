@@ -449,6 +449,12 @@ fn load_provider_credentials(home: Option<&std::path::Path>) -> anyhow::Result<(
 }
 
 fn main() -> ExitCode {
+    // `fetch` starts this same program under a memory limit to convert a page: nothing else runs
+    // first, not even logging.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = withnav_harness::tools::fetch::conversion_child(&args) {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("ASSISTANT_LOG")

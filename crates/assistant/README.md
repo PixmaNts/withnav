@@ -308,8 +308,8 @@ A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob
 workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
 ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
-the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as plain
-text after a note, since this program holds no HTML converter. See the
+the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
+Markdown, or as plain text after a note when it cannot be converted. See the
 [native tool contract](assets/skills/workflow-steps/SKILL.md#read-a-file-or-a-page-with-a-native-tool).
 
 A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier

@@ -12,7 +12,7 @@ requests land in `develop`.
   the workflow's persona. The right is granted to the approved version, files stay in the persona's
   folder, and what would ask the owner is refused. Tools that write or run commands are refused.
   The right is listed and withdrawn in Administration › Droits like an MCP tool's. `fetch` gives an
-  HTML page as plain text, without its structure.
+  HTML page as Markdown.
 - Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
   cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
   run page says when a text was cut.

@@ -429,9 +429,9 @@ when the step kept only the beginning.
 the persona's definition and grants, its working folder and the permission rules again; what would
 ask the owner is refused, so `fetch` needs a written allow rule. The call is an effect of class
 `read`: after a crash it is made again, where an MCP call (`non_idempotent`) stops the run with an
-incident, and one that gives no answer in time fails the step without an incident. An HTML page
-fetched as `markdown` (the default) or `text` arrives as plain text after a note saying it was not
-converted: this program holds no HTML converter.
+incident, and one that gives no answer in time fails the step without an incident. An HTML page is
+converted to `markdown` (the default) or `text`; one that cannot be converted within the limits
+arrives as plain text after a note that says so.
 
 For a committed `decide` node, a run path item may include `decision`, the selected branch name
 validated against that run's pinned definition, and `usage` with known `input_tokens` and

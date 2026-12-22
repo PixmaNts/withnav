@@ -147,7 +147,7 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
 
 /** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
-export const FETCH_LIMITS = "Une page HTML arrive en texte simple, sans titres ni liens, après une note qui le signale. Un fichier texte ou JSON arrive tel quel."
+export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
 
 /** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
 function TextRequest({ card }: { card: EngineCard }) {

@@ -77,7 +77,7 @@ describe("a tool step that keeps a text", () => {
     const card = cardOf(["native:fetch"])
     card.change!.definition = JSON.stringify({ persona: "budget", steps: [{ ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }] })
     render(<CardView card={card} onAnswer={async () => {}} />)
-    expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en texte simple, sans titres ni liens, après une note qui le signale")
+    expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en Markdown, ou en texte simple après une note")
   })
 
   it("shows in a run that the text was cut", () => {

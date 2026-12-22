@@ -142,8 +142,13 @@ requests land in `develop`.
 
 ### Fixed
 
+- Assistant: conversations restored into another folder are listed again. They were in the copy, but
+  attached to the old folder.
 - Chat on a phone: the model picker no longer opens the keyboard by itself, uses the height available,
   has a close button, and keeps its results visible while you search.
+- Assistant on a phone: while the keyboard is open, the page's header and tabs step aside and the
+  message's controls hold on one row, so the conversation stays readable. Closing the model picker no
+  longer opens the keyboard.
 - Assistant, workflows: a task an update gives a result read outside the workflow is marked as
   outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
   service. Removing a `fetch` rule names the workflows whose agent step needs it.

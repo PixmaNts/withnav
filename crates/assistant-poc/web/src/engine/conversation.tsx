@@ -198,7 +198,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
 
   const close = useCallback(() => {
     setOverlay(null)
-    requestAnimationFrame(() => composer.current?.focus())
+    // On a touch screen, focusing the message would open the keyboard over the conversation.
+    if (!window.matchMedia?.("(pointer: coarse)").matches) requestAnimationFrame(() => composer.current?.focus())
   }, [])
 
   /** Skills are read from a live conversation only: listing them on a stopped one would need a resume. */

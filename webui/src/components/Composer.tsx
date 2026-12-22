@@ -424,7 +424,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             disabled={!!disabled}
             title={said.model}
           >
-            {modelLabel} ▾
+            <span className="model-path">{modelLabel.slice(0, modelLabel.lastIndexOf("/") + 1)}</span>
+            {modelLabel.slice(modelLabel.lastIndexOf("/") + 1)} ▾
           </button>
           {caps.delegate && (
             <button
@@ -457,7 +458,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               disabled={(!text.trim() && !files.length) || sending || !!disabled || !!props.blocked}
               title={running ? labels.queued : undefined}
             >
-              <ArrowUp size={12} aria-hidden /> {said.send}
+              <ArrowUp size={12} aria-hidden /> <span className="send-word">{said.send}</span>
             </button>
           )}
         </div>

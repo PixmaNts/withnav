@@ -92,3 +92,11 @@
     grid-template-areas: "dock main nav";
   }
 }
+/* A phone with its keyboard open leaves less than half a screen: while the owner types, the page's name and the tabs
+   give their height to what he is reading. They return with the keyboard closed. */
+@media (max-width: 760px) and (max-height: 520px) {
+  .wn-shell:has(> main:focus-within, > .wn-chat-full:focus-within) > .wn-narrow,
+  .wn-shell:has(> main:focus-within, > .wn-chat-full:focus-within) > .wn-tabs {
+    display: none;
+  }
+}

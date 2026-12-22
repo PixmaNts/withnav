@@ -16,6 +16,7 @@
 
 mod admin;
 mod auto_tasks;
+mod backups;
 mod browser;
 mod conversations;
 mod events;
@@ -36,6 +37,7 @@ mod simulation;
 mod telegram;
 mod timers;
 mod update;
+mod webhook;
 
 pub use conversations::Conversations;
 pub use serve::serve;
@@ -105,6 +107,9 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
+const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
+const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
@@ -181,6 +186,11 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_BACKUPS, Class::Owner),
+    route("POST", ADMIN_BACKUPS, Class::Owner),
+    route("DELETE", ADMIN_BACKUP, Class::Owner),
+    route("GET", ADMIN_CONVERSATIONS, Class::Owner),
+    route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
     route("GET", ADMIN_RETENTION, Class::Owner),
     route("PUT", ADMIN_RETENTION, Class::Owner),
     route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
@@ -217,6 +227,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/sources", Class::Read),
     route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
     route("GET", "/api/v1/sources/webhook", Class::Read),
+    route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
@@ -284,6 +295,10 @@ pub struct HostState {
     /// live there.
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The home's directories, which a backup from the owner's page copies.
+    dirs: Option<Arc<crate::AssistantDirs>>,
+    /// One backup is written or deleted at a time.
+    backups_busy: Arc<tokio::sync::Semaphore>,
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
@@ -332,6 +347,8 @@ impl HostState {
             browser_db,
             config_dir: None,
             data_dir: None,
+            dirs: None,
+            backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
@@ -372,6 +389,7 @@ impl HostState {
     pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
         self.config_dir = Some(dirs.config_dir.clone());
         self.data_dir = Some(dirs.data_dir.clone());
+        self.dirs = Some(Arc::new(dirs.clone()));
         self
     }
 
@@ -450,6 +468,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
         ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_BACKUPS) => get(backups::list),
+        ("POST", ADMIN_BACKUPS) => post(backups::create),
+        ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
+        ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
+        ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
         ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
         ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
@@ -481,6 +504,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/sources") => get(events::sources),
         ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),
         ("GET", "/api/v1/sources/webhook") => get(events::status),
+        ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),

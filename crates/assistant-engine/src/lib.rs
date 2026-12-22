@@ -47,3 +47,23 @@ pub use store::latest_schema_version;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 #[doc(hidden)]
 pub mod test_support;
+
+/// The bytes the current user may still write on the filesystem holding `path`. An error rather
+/// than a guess when it cannot be measured; quotas are not counted.
+#[cfg(unix)]
+pub fn available_bytes(path: &std::path::Path) -> std::io::Result<u64> {
+    let stat = nix::sys::statvfs::statvfs(path).map_err(std::io::Error::from)?;
+    #[allow(clippy::useless_conversion)] // statvfs integer widths vary across Unix targets.
+    u64::from(stat.blocks_available())
+        .checked_mul(u64::from(stat.fragment_size()))
+        .ok_or_else(|| std::io::Error::other("filesystem free-space overflow"))
+}
+
+/// The bytes the current user may still write: not measured on this platform.
+#[cfg(not(unix))]
+pub fn available_bytes(_: &std::path::Path) -> std::io::Result<u64> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "filesystem space probing is unavailable on this platform",
+    ))
+}

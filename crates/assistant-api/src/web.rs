@@ -755,6 +755,29 @@ pub struct Sources {
     pub sources: Vec<SourceItem>,
 }
 
+/// `POST /api/v1/sources/webhook`: create the source for a new workflow, or, with `replace` and
+/// the generation the owner saw, give it a new token for another new workflow.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebhookCreate {
+    pub workflow: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub generation: Option<i64>,
+}
+
+/// The one answer that holds the source's token; it cannot be read again. No `Debug`, so it is
+/// never written to a log by formatting it.
+#[derive(Serialize)]
+pub struct WebhookCreated {
+    pub token: String,
+    pub generation: i64,
+    pub workflow: String,
+    /// Where events are posted on this server.
+    pub path: String,
+}
+
 /// `GET /api/v1/sources/webhook`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebhookStatus {

@@ -54,7 +54,7 @@ const NAV: { id: Tab; label: string }[] = [
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
-const SCREEN_OF_ARG: Partial<Record<string, Tab>> = { "mises-a-jour": "updates", droits: "rights", "serveurs-mcp": "mcp" }
+const SCREEN_OF_ARG: Partial<Record<string, Tab>> = { "mises-a-jour": "updates", droits: "rights", roles: "roles", "serveurs-mcp": "mcp" }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000

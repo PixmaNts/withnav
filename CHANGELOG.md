@@ -13,6 +13,17 @@ requests land in `develop`.
   confirmation that says what will stop working. A withdrawal applies at the next call. A
   workflow's withdrawn right comes back only when you approve a card that names it: a new version
   or a rollback that needs it says when you withdrew it.
+- Assistant, Administration › Réglages: the conversation settings of `config.json` (permission
+  review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
+  the webhook source can be created, its token replaced and the source stopped from the page, the
+  token shown once (`POST /api/v1/sources/webhook`); backups can be written beside the data,
+  listed and deleted (`/api/v1/admin/backups`); the page says which time zone is used and where.
+  No persona file tool may touch the page's backup folder. The administration now writes
+  `config.json` under the same lock as its other writers, and a rolled-back save keeps the
+  settings written meanwhile.
+  A backup names what it leaves out (persona folders outside `persona_roots`, links) in its
+  manifest, on the page and in the output of `backup` and `restore`; a temporary file that
+  vanishes during the copy no longer fails it.
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm

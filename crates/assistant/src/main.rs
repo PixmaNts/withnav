@@ -172,6 +172,13 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
     Ok(dirs.configured()?)
 }
 
+/// One line per folder or link a backup does not hold.
+fn print_not_included(left_out: &[assistant_api::admin::NotIncluded]) {
+    for entry in left_out {
+        println!("Non inclus : {}", entry.path);
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Serve {
@@ -261,10 +268,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
         Commands::Backup { dir } => {
-            let report = assistant::backup::backup(dirs(cli.home)?, &dir)?;
+            let dirs = dirs(cli.home)?;
+            print_not_included(&assistant::backup::not_included(&dirs));
+            let report = assistant::backup::backup(dirs, &dir)?;
             println!("backup: {}", report.directory.display());
             println!("databases: {}", report.databases);
             println!("files: {}", report.files);
+            print_not_included(&report.not_included);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Restore { dir } => {
@@ -289,6 +299,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!(
                 "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
             );
+            print_not_included(&assistant::backup::recorded_not_included(&dir));
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"

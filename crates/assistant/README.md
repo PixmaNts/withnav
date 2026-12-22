@@ -571,7 +571,9 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,
-with no business data. The owner provisions it offline, while no server holds that home:
+with no business data. The owner creates it from the web app (Administration › Réglages), which
+shows the token once and can replace or stop it while the server runs, or provisions it offline,
+while no server holds that home:
 
 ```sh
 assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
@@ -608,7 +610,7 @@ answers `404` like an unmounted path, whatever is provisioned. It takes the sour
 token alone: the server's read token and the owner's browser cookie are no credential there, and
 that token opens no other route. The owner stops the source from the web
 (`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
-after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+after it the source acknowledges nothing, duplicates included, until a new provisioning at
 a new generation, with its own token and its own approval. Runs already admitted go on to their
 end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
@@ -871,6 +873,21 @@ owner. A host that starts while the status shows a step but no helper runs (a re
 helper) records the update as interrupted, and the screen offers the install again.
 
 ## Administration
+
+Administration › Réglages also holds:
+
+- **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
+  `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
+  on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
+  effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
+- **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
+  (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
+  restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
+  the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
+  Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
+  file tool may touch that folder. A copy on the same disk does not survive the disk.
+- **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
+  Telegram times; each schedule names Europe/Paris or UTC.
 
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model

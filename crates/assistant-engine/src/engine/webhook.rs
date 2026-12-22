@@ -81,8 +81,9 @@ impl Engine {
     /// Provision the home's webhook source for new workflow `workflow`, with `verifier` the
     /// SHA-256 (lowercase hex) of its bearer token, which the engine never sees. With `replace`,
     /// an existing source moves to its next generation: its token and its approval admit nothing
-    /// more. Called by the offline command only: the engine's writer lock keeps it from running
-    /// while a server holds the database.
+    /// more. Called by the offline command, which the engine's writer lock keeps from running
+    /// while a server holds the database, and by that server for its owner; a request's token is
+    /// compared with the stored verifier at each admission, so a replacement applies at once.
     pub async fn provision_webhook(
         &self,
         workflow: &str,

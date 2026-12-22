@@ -605,7 +605,7 @@ fn execute(step: &Value, reading: &Reading, origin: &Origin<'_>) -> Option<StepD
         });
     }
     if step.pointer("/task/update").is_some() {
-        return update_step(step.get("task")?, &env, origin.persona);
+        return update_step(step.get("task")?, &env, origin);
     }
     None
 }
@@ -853,7 +853,7 @@ fn find_step(
 /// A step that moves an existing task: the target id and state are expressions over what the
 /// steps before it committed, so a definition closes the invoice a search or a decision named.
 /// `None` when the id or the state is not text, or the state is not one the domain has.
-fn update_step(update: &Value, env: &eval::Env, acting_persona: &str) -> Option<StepDone> {
+fn update_step(update: &Value, env: &eval::Env, origin: &Origin<'_>) -> Option<StepDone> {
     let task_id = match evaluate(update.get("update")?, env)? {
         Value::String(id) if !id.trim().is_empty() && fits(&id, MAX_TITLE) => id,
         _ => return None,
@@ -885,7 +885,10 @@ fn update_step(update: &Value, env: &eval::Env, acting_persona: &str) -> Option<
             target: TaskState::from_name(&state)?,
             expected_revision,
             result,
-            acting_persona: acting_persona.to_owned(),
+            external_text: update
+                .get("result")
+                .is_some_and(|result| origin::reads_outside(result, &origin.outside)),
+            acting_persona: origin.persona.to_owned(),
         }),
         seen: None,
     })

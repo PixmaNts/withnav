@@ -22,6 +22,11 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Appareils: add a browser or a phone from the page, with a single-use
+  link of five minutes shown once and its QR code; see the paired browsers, with their last use; and
+  disconnect one, or all the others with every pending link. Until now only `assistant pair` made a
+  link. A disconnected browser's open conversation streams close too. Browsers already paired stay
+  so, as « Appareil inconnu ».
 - Assistant, Workflows: you can retire a workflow and bring it back from its page. Retired, it
   starts no new run from any trigger and no persona can call it; runs already admitted finish; its
   history, versions and settings stay. Events received meanwhile are not replayed (unlike a
@@ -124,6 +129,11 @@ requests land in `develop`.
 
 ### Fixed
 
+- Assistant, workflows: a task an update gives a result read outside the workflow is marked as
+  outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
+  service. Removing a `fetch` rule names the workflows whose agent step needs it.
+- Assistant: the page said that tasks over the automatic limits stop and ask you, and that an
+  activated schedule cannot be stopped. They wait for a free place, and retiring stops it.
 - Assistant, workflows: a task whose title or data comes from a tool's answer, a called workflow or
   a step computed from one is marked as outside text, as one made from the event already was.
 - Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with

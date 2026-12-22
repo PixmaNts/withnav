@@ -240,6 +240,21 @@ fn callers(
     Ok(callers)
 }
 
+/// The workflows the steps of `definition` call, nested or as an agent's tool.
+pub(super) fn callees(definition: &Value) -> BTreeSet<String> {
+    blocks::all(&definition["steps"])
+        .into_iter()
+        .flat_map(|step| {
+            let nested = step.pointer("/call/workflow").and_then(Value::as_str);
+            let listed = agent_tools(step).into_iter().filter_map(|tool| {
+                tool.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX)
+                    .map(str::to_owned)
+            });
+            nested.map(str::to_owned).into_iter().chain(listed)
+        })
+        .collect()
+}
+
 /// The tools an agent step lists; none for another step.
 fn agent_tools(step: &Value) -> Vec<String> {
     step.pointer("/agent/tools")

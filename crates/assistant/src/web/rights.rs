@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 
 use assistant_api::web::{
-    RightsView, RuleGrantItem, WorkflowRightItem, WorkflowRightKind, WorkflowRightWithdrawal,
+    AgentStepTools, RightsView, RuleGrantItem, WorkflowRightItem, WorkflowRightKind,
+    WorkflowRightWithdrawal,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -92,25 +93,51 @@ fn called_action(right: &WorkflowRightItem) -> Option<String> {
     Some(format!("mcp__{server}__{tool}"))
 }
 
+/// The actions unattended steps are called under, each with its workflow and persona: the tool
+/// steps' rights in effect, and the agent steps that list `fetch`, the one native tool of an agent
+/// step a written rule decides.
+struct Calls(Vec<(String, String, String)>);
+
+impl Calls {
+    fn of(workflows: &[WorkflowRightItem], agents: &[AgentStepTools]) -> Self {
+        let tools = workflows
+            .iter()
+            .filter(|right| right.withdrawn_at.is_none() && right.state == "enabled")
+            .filter_map(|right| {
+                Some((
+                    called_action(right)?,
+                    right.workflow.clone(),
+                    right.persona.clone()?,
+                ))
+            });
+        let agents = agents
+            .iter()
+            .filter(|step| step.state == "enabled" && step.tools.iter().any(|t| t == "fetch"))
+            .filter_map(|step| {
+                Some(("fetch".into(), step.workflow.clone(), step.persona.clone()?))
+            });
+        Self(tools.chain(agents).collect())
+    }
+}
+
 fn rule_item(
     host: &HostCore,
     grant: Grant,
-    workflows: &[WorkflowRightItem],
+    calls: &Calls,
     matching: &HashMap<String, Vec<i64>>,
 ) -> RuleGrantItem {
     let Grant { rule, last_used_at } = grant;
     let (scope, folder, personas) = reach(host, &rule.scope);
-    let affects = workflows
+    let affects: std::collections::BTreeSet<String> = calls
+        .0
         .iter()
-        .filter(|right| {
-            right.withdrawn_at.is_none()
-                && right.state == "enabled"
-                && right.persona.as_ref().is_some_and(|p| personas.contains(p))
-                && called_action(right)
-                    .and_then(|action| matching.get(&action))
+        .filter(|(action, _, persona)| {
+            personas.contains(persona)
+                && matching
+                    .get(action)
                     .is_some_and(|ids| ids.contains(&rule.id))
         })
-        .map(|right| right.workflow.clone())
+        .map(|(_, workflow, _)| workflow.clone())
         .collect();
     RuleGrantItem {
         id: rule.id,
@@ -127,7 +154,7 @@ fn rule_item(
         .to_owned(),
         created_at: rule.created_at,
         last_used_at,
-        affects,
+        affects: affects.into_iter().collect(),
         covered_by: Vec::new(),
     }
 }
@@ -137,18 +164,18 @@ fn rule_item(
 async fn rules(
     host: &HostCore,
     service: &Service,
-    workflows: &[WorkflowRightItem],
+    calls: &Calls,
 ) -> Result<Vec<RuleGrantItem>, ServerError> {
     let grants = service.permission_grants().await?;
     let actions = grants
         .iter()
         .map(|grant| grant.rule.action.clone())
-        .chain(workflows.iter().filter_map(called_action))
+        .chain(calls.0.iter().map(|(action, _, _)| action.clone()))
         .collect();
     let matching = service.permission_rules_matching(actions).await?;
     let mut items: Vec<RuleGrantItem> = grants
         .into_iter()
-        .map(|grant| rule_item(host, grant, workflows, &matching))
+        .map(|grant| rule_item(host, grant, calls, &matching))
         .collect();
     let covered: Vec<Vec<i64>> = items
         .iter()
@@ -186,6 +213,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
             Ok(tools) => tools,
             Err(_) => return unavailable(),
         };
+    let calls = Calls::of(&workflows, &agent_tools);
     let mut view = RightsView {
         rules_available: false,
         rules: Vec::new(),
@@ -195,7 +223,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Response {
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
         if let Some(service) = conversations.host.services.values().next() {
-            view.rules = match rules(&conversations.host, service, &view.workflows).await {
+            view.rules = match rules(&conversations.host, service, &calls).await {
                 Ok(rules) => rules,
                 Err(error) => {
                     tracing::error!(%error, "reading the permission rules failed");

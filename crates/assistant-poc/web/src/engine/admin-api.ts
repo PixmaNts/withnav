@@ -1142,3 +1142,40 @@ export async function createBackup(): Promise<void> {
 export async function deleteBackup(name: string): Promise<void> {
   await callAdmin("DELETE", `/api/v1/admin/backups/${encodeURIComponent(name)}`)
 }
+
+/** One paired browser; `name` is `null` when the service does not know it. */
+export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean }
+export type AdminDevices = { devices: AdminDevice[]; pending_links: { id: string; expires_in_seconds: number }[] }
+/** The one answer that holds a pairing link's code. */
+export type PairingLink = { id: string; code: string; expires_in_seconds: number }
+
+const DEVICES = "/api/v1/admin/devices"
+
+export async function listDevices(): Promise<AdminDevices> {
+  const o = objectValue(await callAdmin("GET", DEVICES))
+  if (o && Array.isArray(o.devices) && Array.isArray(o.pending_links)) return o as unknown as AdminDevices
+  throw new EngineError(200, "réponse illisible")
+}
+
+export async function createPairingLink(): Promise<PairingLink> {
+  const o = objectValue(await callAdmin("POST", `${DEVICES}/links`))
+  if (o && typeof o.id === "string" && typeof o.code === "string" && typeof o.expires_in_seconds === "number") return o as unknown as PairingLink
+  // The link exists and its code is gone with this reply: the outcome is not a refusal.
+  const lost = new EngineError(201, "réponse illisible")
+  lost.unknown = true
+  throw lost
+}
+
+export async function cancelPairingLink(id: string): Promise<void> {
+  await callAdmin("DELETE", `${DEVICES}/links/${encodeURIComponent(id)}`)
+}
+
+export async function disconnectDevice(id: string): Promise<void> {
+  await callAdmin("DELETE", `${DEVICES}/${encodeURIComponent(id)}`)
+}
+
+/** Disconnects every browser but this one and cancels every pending link; returns how many browsers. */
+export async function disconnectOtherDevices(): Promise<number> {
+  const o = objectValue(await callAdmin("POST", `${DEVICES}/disconnect-others`))
+  return typeof o?.disconnected === "number" ? o.disconnected : 0
+}

@@ -1,5 +1,6 @@
-# Signing in with Authelia: Caddy in front of both, and a real browser on a second machine.
-{ ... }:
+# Signing in with Authelia: Caddy in front of both, and a real browser on a second machine. The secrets
+# and the account are made by the commands of the guide, read from its page.
+{ lib, ... }:
 let
   # Its PBKDF2 digest is in the client's declaration below. Of the tests alone.
   clientSecret = "a-client-secret-of-the-tests";
@@ -50,7 +51,7 @@ in
           server.address = "tcp://127.0.0.1:9091/";
           log.level = "info";
           ntp.disable_startup_check = true;
-          authentication_backend.file.path = "/etc/authelia/users.yml";
+          authentication_backend.file.path = "/var/lib/authelia-main/users.yml";
           access_control.default_policy = "one_factor";
           session.cookies = [
             {
@@ -75,43 +76,12 @@ in
           ];
         };
       };
-      # Two accounts whose password is "password".
-      environment.etc."authelia/users.yml" = {
-        user = "authelia-main";
-        mode = "0400";
-        text = builtins.toJSON {
-          users = pkgs.lib.genAttrs [ "alice" "mallory" ] (name: {
-            displayname = name;
-            email = "${name}@example.test";
-            password = "$argon2id$v=19$m=65536,t=3,p=4$2ohUAfh9yetl+utr4tLcCQ$AsXx0VlwjvNnCsa70u4HKZvFkC8Gwajr2pHGKcND/xs";
-          });
-        };
-      };
-      systemd.services.make-secrets = {
-        before = [
-          "bosco.service"
-          "authelia-main.service"
-        ];
-        requiredBy = [
-          "bosco.service"
-          "authelia-main.service"
-        ];
-        path = [ pkgs.openssl ];
-        serviceConfig.Type = "oneshot";
-        serviceConfig.RemainAfterExit = true;
-        script = ''
-          umask 077
-          mkdir -p /var/lib/secrets /var/lib/authelia-secrets
-          head -c 32 /dev/urandom > /var/lib/secrets/bosco-vault.key
-          cd /var/lib/authelia-secrets
-          for name in jwt storage session hmac; do
-            openssl rand -hex 32 > $name
-          done
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem
-          # Authelia's own user reads them, with the module of NixOS 26.05.
-          chown -R authelia-main: .
-        '';
-      };
+      environment.systemPackages = [
+        pkgs.authelia
+        pkgs.openssl
+      ];
+      # Nothing is ready at the first start, as for a reader of the guide.
+      systemd.services.bosco.wantedBy = lib.mkForce [ ];
     };
 
   nodes.client =
@@ -132,10 +102,36 @@ in
 
   testScript = ''
     import json
+    import re
+
+    PAGE = open("${../../book-bosco/en/src/nixos.md}", encoding="utf-8").read()
+
+
+    def as_the_guide_says(word):
+        """Runs the one block of commands of the guide that has `word`."""
+        blocks = [b for b in re.findall(r"```sh\n(.*?)```", PAGE, re.S) if word in b]
+        assert len(blocks) == 1, (word, blocks)
+        server.succeed("cd /root && " + "\n".join(line.strip() for line in blocks[0].splitlines()))
+
 
     server.start()
-    server.wait_for_unit("bosco.service")
     server.wait_for_unit("caddy.service")
+
+    with subtest("the guide's commands make the vault's key, Authelia's secrets and an account"):
+        as_the_guide_says("head -c 32 /dev/urandom")
+        as_the_guide_says("authelia-secrets")
+        hashed = server.succeed("authelia crypto hash generate argon2 --password password")
+        digest = hashed.split("Digest:")[1].strip()
+        account = re.search(r"```yaml\n(.*?)```", PAGE, re.S)
+        assert account
+        lines = [line[3:] for line in account[1].splitlines()]
+        users = "\n".join(lines).replace("$argon2id$…", digest)
+        users += users[len("users:") :].replace("alice", "mallory")
+        server.succeed(f"cat > /root/users.yml <<'EOF'\n{users}\nEOF")
+        as_the_guide_says("users.yml")
+        server.systemctl("start bosco")
+
+    server.wait_for_unit("bosco.service")
     server.wait_for_unit("authelia-main.service")
     server.wait_until_succeeds("curl -sf https://auth.example.test/api/health", timeout=60)
     server.wait_until_succeeds("curl -sf http://127.0.0.1:8711/api/v1/health", timeout=60)

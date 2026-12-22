@@ -188,6 +188,8 @@
               },
           )
           machine.succeed("test -e '/home/alice/some notes/from bosco'")
+          t.assertEqual(seen["credential"], "root 440")
+          t.assertIn("user:bosco:r-- group::--- mask::r-- other::---", seen["credential_rules"])
 
       with subtest("what the page writes outlives a restart and a reboot, and so do its browsers"):
           zone = call("GET", "admin/timezone")
@@ -221,13 +223,14 @@
           machine.succeed("systemctl stop bosco")
           version = machine.succeed(f"{engine} 'PRAGMA user_version'").strip()
           machine.succeed(f"{engine} 'PRAGMA user_version = 9999'")
+          kept = machine.succeed(f"sha256sum {HOME}/data/engine.db")
           machine.execute("systemctl start bosco")
           machine.wait_until_succeeds(
               "journalctl -u bosco | grep 'database version 9999 is newer than supported'", timeout=30
           )
           machine.fail(f"curl -sf {URL}/api/v1/health")
           machine.succeed("systemctl stop bosco")
-          t.assertEqual(machine.succeed(f"{engine} 'PRAGMA user_version'").strip(), "9999")
+          t.assertEqual(machine.succeed(f"sha256sum {HOME}/data/engine.db"), kept)
           machine.succeed(f"{engine} 'PRAGMA user_version = {version}'")
 
       with subtest("a backup is restored as the guide says; its browsers must sign in again"):

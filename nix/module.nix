@@ -35,9 +35,40 @@ let
   versionFile = "${cfg.stateDir}/.version";
   vaultKeyCopy = "/run/bosco/vault.key";
 
-  # `%` starts a specifier in every setting of a unit; only those that take a list read quotes.
-  unitText = lib.replaceStrings [ "%" ] [ "%%" ];
-  unitWord = path: ''"${unitText path}"'';
+  # A path that systemd, systemd-tmpfiles and the shell all read as it is written. Each has its own
+  # quoting, and a path one of them misreads names another folder, whose owner would then change.
+  plainPath =
+    lib.types.addCheck types.externalPath (
+      path:
+      !lib.any (character: lib.hasInfix character path) [
+        "%"
+        "\""
+        "'"
+        "\\"
+        ":"
+        "$"
+        "\n"
+      ]
+      && !lib.any (
+        part:
+        lib.elem part [
+          ""
+          "."
+          ".."
+        ]
+      ) (lib.tail (lib.splitString "/" path))
+    )
+    // {
+      description = "absolute path outside the Nix store, with no `..`, no slash at the end and none of the characters % \" ' \\ : $";
+    };
+  # The settings of a unit that take a list split it at spaces.
+  unitWord = path: ''"${path}"'';
+
+  within = folder: path: path == folder || lib.hasPrefix "${folder}/" path;
+  secretFiles =
+    lib.attrValues cfg.credentials
+    ++ optional (cfg.vaultKeyFile != null) cfg.vaultKeyFile
+    ++ optional (cfg.environmentFile != null) cfg.environmentFile;
 
   serve = [
     bosco
@@ -80,10 +111,9 @@ let
           lib.replaceStrings [ "." ] [ "-" ] cfg.package.version
         }
         echo "version $previous becomes ${cfg.package.version}: writing the backup $name first"
-        mkdir -p -m 0700 ${escapeShellArg backups}
         # Without room for a copy Bosco still starts: its own upgrade of the database keeps
         # the previous file beside it.
-        ${bosco} --home ${escapeShellArg cfg.stateDir} backup ${escapeShellArg backups}/"$name" ||
+        mkdir -p -m 0700 ${escapeShellArg backups} && ${bosco} --home ${escapeShellArg cfg.stateDir} backup ${escapeShellArg backups}/"$name" ||
           echo "warning: the backup before the new version failed; starting without it" >&2
       fi
     ''}
@@ -159,7 +189,7 @@ in
       description = ''
         The address browsers open when an HTTPS proxy stands in front, without a slash at the end.
         Bosco then accepts changes from this address only. With `null`, the page can set it, in
-        Administration.
+        Administration; `bosco pair` then needs it too, with `--url`.
       '';
     };
 
@@ -174,7 +204,7 @@ in
     };
 
     stateDir = mkOption {
-      type = types.externalPath;
+      type = plainPath;
       default = "/var/lib/bosco";
       description = ''
         The folder that holds everything Bosco keeps: its configuration, which the page writes, its
@@ -183,13 +213,14 @@ in
     };
 
     backupDir = mkOption {
-      type = types.nullOr types.externalPath;
+      type = types.nullOr plainPath;
       default = null;
       example = "/mnt/backup/bosco";
       description = ''
         The folder the backups go to, for example on another disk; `null` leaves them in the folder
-        `backups` of {option}`services.bosco.stateDir`. Backups made before a change of this option
-        stay where they are. On a file system without Unix owners, the user `bosco` must be able to
+        `backups` of {option}`services.bosco.stateDir`. Give Bosco a folder of its own: it becomes
+        private to the user `bosco`. Backups made before a change of this option stay where they
+        are. On a file system without Unix owners, the user `bosco` must be able to
         write in it.
       '';
     };
@@ -199,12 +230,13 @@ in
       default = true;
       description = ''
         Whether to write a backup before another version of Bosco starts for the first time. It is
-        listed with the others on the page, and never deleted by itself.
+        listed with the others on the page, and never deleted by itself. If it cannot be written,
+        Bosco starts all the same and the journal says so.
       '';
     };
 
     vaultKeyFile = mkOption {
-      type = types.nullOr types.externalPath;
+      type = types.nullOr plainPath;
       default = null;
       example = "/var/lib/secrets/bosco-vault.key";
       description = ''
@@ -215,7 +247,7 @@ in
     };
 
     environmentFile = mkOption {
-      type = types.nullOr types.externalPath;
+      type = types.nullOr plainPath;
       default = null;
       example = "/run/secrets/bosco.env";
       description = ''
@@ -225,7 +257,7 @@ in
     };
 
     credentials = mkOption {
-      type = types.attrsOf types.externalPath;
+      type = types.attrsOf plainPath;
       default = { };
       example = {
         OPENROUTER_API_KEY = "/run/secrets/openrouter";
@@ -233,7 +265,8 @@ in
       };
       description = ''
         Files that each hold one secret, given to the service as systemd credentials. The name is
-        that of a provider's key, as its connection uses it, `telegram-bot-token`, or `host-token` for
+        that of a provider's key, as its connection uses it and read when the service starts after
+        that connection was saved; `telegram-bot-token`; or `host-token` for
         the token of the programs that read Bosco's health. Each wins over the same value in
         {option}`services.bosco.environmentFile`.
       '';
@@ -250,7 +283,7 @@ in
     };
 
     readWritePaths = mkOption {
-      type = types.listOf types.externalPath;
+      type = types.listOf plainPath;
       default = [ ];
       example = [ "/home/alice/notes" ];
       description = ''
@@ -282,8 +315,26 @@ in
   config = mkIf cfg.enable {
     assertions = [
       {
-        assertion = !cfg.credentials ? vault-key;
+        assertion = !(cfg.credentials ? vault-key || cfg.credentials ? vault-key-file);
         message = "services.bosco.credentials cannot hold the vault's key: use services.bosco.vaultKeyFile.";
+      }
+      {
+        assertion = lib.all (name: builtins.match "[A-Za-z0-9_.-]+" name != null) (
+          lib.attrNames cfg.credentials
+        );
+        message = "services.bosco.credentials: a name has only letters, digits and _ . -";
+      }
+      {
+        assertion =
+          !lib.any (
+            path: within cfg.stateDir path || (cfg.backupDir != null && within cfg.backupDir path)
+          ) secretFiles;
+        message = "services.bosco: a secret's file must be outside stateDir and backupDir, which backups copy or hold.";
+      }
+      {
+        assertion =
+          cfg.backupDir == null || !(within cfg.stateDir cfg.backupDir || within cfg.backupDir cfg.stateDir);
+        message = "services.bosco.backupDir must be neither inside stateDir nor around it.";
       }
       {
         # systemd 260 then starts nothing and only says "Failed to deserialize: Invalid argument".
@@ -349,13 +400,13 @@ in
         ExecStart = start;
         User = user;
         Group = user;
-        WorkingDirectory = unitText cfg.stateDir;
+        WorkingDirectory = cfg.stateDir;
         RuntimeDirectory = "bosco";
         RuntimeDirectoryMode = "0700";
-        EnvironmentFile = optional (cfg.environmentFile != null) (unitText cfg.environmentFile);
+        EnvironmentFile = optional (cfg.environmentFile != null) cfg.environmentFile;
         LoadCredential =
-          optional (cfg.vaultKeyFile != null) (unitText "vault-key-file:${cfg.vaultKeyFile}")
-          ++ lib.mapAttrsToList (name: file: unitText "${name}:${file}") cfg.credentials;
+          optional (cfg.vaultKeyFile != null) "vault-key-file:${cfg.vaultKeyFile}"
+          ++ lib.mapAttrsToList (name: file: "${name}:${file}") cfg.credentials;
         Restart = "on-failure";
         RestartSec = 5;
         RestartSteps = 6;

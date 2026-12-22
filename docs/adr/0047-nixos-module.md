@@ -59,6 +59,9 @@ and what is written in it ends in a store everyone on the machine can read.
 - Going back to an older system does not bring the data back. An older program refuses a newer `engine.db`
   without touching it, and the service keeps trying; the way back is to restore the backup.
 - systemd 260 starts nothing when the path of a credential has a space; the module refuses such a path.
+- systemd, systemd-tmpfiles and the shell quote a path differently, and one of them could give another folder
+  to the service. The module refuses the few characters they read differently instead of escaping them.
+- A secret's file inside the state or backup folder is refused: backups would hold it beside what it opens.
 
 Tried on 2026-12-22 in virtual machines with NixOS unstable (`nix flake check` runs them), with Caddy,
 Authelia and Chromium.

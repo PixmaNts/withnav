@@ -38,9 +38,9 @@ On the server:
 sudo bosco pair
 ```
 
-Open the link in your browser within 5 minutes. It works once.
+Open the link in your browser within 5 minutes. It works once. If you set the public address in the page rather than in `publicUrl`, add `--url` and that address.
 
-`bosco` is the program, run on the service’s files: `sudo bosco health`, `sudo bosco backup /path`. Without `sudo`, it refuses and shows you the command to type. Do not use `bosco install-service` here.
+`bosco` is the program, run on the service’s files: `sudo bosco health`, `sudo bosco backup /path`. The path must be absolute, in a folder where the user `bosco` can write. Without `sudo`, it refuses and shows you the command to type. Do not use `bosco install-service` here.
 
 ## The vault
 
@@ -65,7 +65,7 @@ Without a key, the [secrets vault](first-start.md) stays locked: the page can ke
    sudo bosco vault status
    ```
 
-**Keep a copy of this file somewhere else.** No backup holds it, and nobody can read your secrets without it.
+**Keep a copy of this file somewhere else.** No backup holds it, and nobody can read your secrets without it. For that reason, the module refuses a secret’s file inside `/var/lib/bosco`, which backups copy.
 
 sops-nix and agenix work too: give the path of the file they write. For a binary key with sops-nix, use `format = "binary"`.
 
@@ -82,11 +82,12 @@ services.bosco.credentials = {
 };
 ```
 
-Each file holds one value. The name of a model key is the one its connection uses. `services.bosco.environmentFile` takes one file of `NAME=value` lines instead.
+Each file holds one value. The name of a model key is the one its connection uses. Bosco reads it when it starts, for the connections already saved: save the connection in the page first, then run `sudo systemctl restart bosco`. `services.bosco.environmentFile` takes one file of `NAME=value` lines instead.
 
 ## With Caddy and Authelia
 
 ```nix
+{ pkgs, ... }:
 {
   services.bosco = {
     enable = true;
@@ -105,6 +106,8 @@ Each file holds one value. The name of a model key is the one its connection use
     '';
   };
   networking.firewall.allowedTCPPorts = [ 80 443 ];
+
+  environment.systemPackages = [ pkgs.authelia pkgs.openssl ];
 
   services.authelia.instances.main = {
     enable = true;
@@ -145,15 +148,40 @@ Each file holds one value. The name of a model key is the one its connection use
 }
 ```
 
-Authelia’s secrets must belong to its user, `authelia-main`, which exists after a first `nixos-rebuild switch`. Make them then, and restart `authelia-main`:
+After a first `nixos-rebuild switch`, the user `authelia-main` exists, but Authelia does not start yet: this is normal. Give it its secrets and your account:
 
-```sh
-sudo install -d -m 700 /var/lib/authelia-secrets
-sudo sh -c 'umask 077; cd /var/lib/authelia-secrets
-  for name in jwt storage session hmac; do openssl rand -hex 32 > $name; done
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem'
-sudo chown -R authelia-main: /var/lib/authelia-secrets
-```
+1. Make its secrets:
+
+   ```sh
+   sudo install -d -m 700 /var/lib/authelia-secrets
+   sudo sh -c 'umask 077; cd /var/lib/authelia-secrets
+     for name in jwt storage session hmac; do openssl rand -hex 32 > $name; done
+     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem'
+   sudo chown -R authelia-main: /var/lib/authelia-secrets
+   ```
+
+2. Choose your password. The command asks for it and prints its digest, after `Digest:`:
+
+   ```sh
+   authelia crypto hash generate argon2
+   ```
+
+3. Write your account in a file `users.yml`, with this digest:
+
+   ```yaml
+   users:
+     alice:
+       displayname: "Alice"
+       email: "alice@example.com"
+       password: "$argon2id$…"
+   ```
+
+4. Put this file in its place, then start Authelia:
+
+   ```sh
+   sudo install -o authelia-main -g authelia-main -m 600 users.yml /var/lib/authelia-main/users.yml
+   sudo systemctl restart authelia-main
+   ```
 
 If you already have Authelia, add only the client. The page [Sign in](sign-in.md#sign-in-with-authelia-or-another-provider) says how to make the secret and its digest.
 
@@ -192,6 +220,8 @@ Every night a backup goes to `/var/lib/bosco/backups`. Put them on another disk:
 services.bosco.backupDir = "/mnt/backup/bosco";
 ```
 
+Give it a folder of its own: it becomes private to the user `bosco`.
+
 To restore one:
 
 ```sh
@@ -215,7 +245,7 @@ sudo nixos-rebuild switch --flake .#server
 
 The page offers no update here: it says « Version de développement » (development version), which is normal.
 
-Before a new version starts for the first time, a backup is written. It is named `backup-…-before-…`, and you delete it yourself in the page.
+Before a new version starts for the first time, a backup is written. If it fails, for want of space for example, Bosco starts all the same and the journal says so: `journalctl -u bosco`. It is named `backup-…-before-…`, and you delete it yourself in the page.
 
 ### Go back
 

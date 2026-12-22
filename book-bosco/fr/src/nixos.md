@@ -38,9 +38,9 @@ Sur le serveur :
 sudo bosco pair
 ```
 
-Ouvrez le lien dans votre navigateur dans les 5 minutes. Il sert une fois.
+Ouvrez le lien dans votre navigateur dans les 5 minutes. Il sert une fois. Si vous avez réglé l’adresse publique dans la page plutôt que dans `publicUrl`, ajoutez `--url` et cette adresse.
 
-`bosco` est le programme, lancé sur les fichiers du service : `sudo bosco health`, `sudo bosco backup /chemin`. Sans `sudo`, il refuse et vous montre la commande à taper. N’utilisez pas `bosco install-service` ici.
+`bosco` est le programme, lancé sur les fichiers du service : `sudo bosco health`, `sudo bosco backup /chemin`. Le chemin doit être absolu, dans un dossier où l’utilisateur `bosco` peut écrire. Sans `sudo`, il refuse et vous montre la commande à taper. N’utilisez pas `bosco install-service` ici.
 
 ## Le coffre
 
@@ -65,7 +65,7 @@ Sans clé, le [coffre des secrets](first-start.md) reste verrouillé : la page 
    sudo bosco vault status
    ```
 
-**Gardez une copie de ce fichier ailleurs.** Aucune sauvegarde ne le contient, et personne ne peut lire vos secrets sans lui.
+**Gardez une copie de ce fichier ailleurs.** Aucune sauvegarde ne le contient, et personne ne peut lire vos secrets sans lui. Pour cette raison, le module refuse un fichier de secret placé dans `/var/lib/bosco`, que les sauvegardes copient.
 
 sops-nix et agenix conviennent aussi : donnez le chemin du fichier qu’ils écrivent. Pour une clé binaire avec sops-nix, utilisez `format = "binary"`.
 
@@ -82,11 +82,12 @@ services.bosco.credentials = {
 };
 ```
 
-Chaque fichier contient une valeur. Le nom d’une clé de modèle est celui que sa connexion utilise. `services.bosco.environmentFile` prend plutôt un seul fichier de lignes `NOM=valeur`.
+Chaque fichier contient une valeur. Le nom d’une clé de modèle est celui que sa connexion utilise. Bosco la lit à son démarrage, pour les connexions déjà enregistrées : enregistrez d’abord la connexion dans la page, puis lancez `sudo systemctl restart bosco`. `services.bosco.environmentFile` prend plutôt un seul fichier de lignes `NOM=valeur`.
 
 ## Avec Caddy et Authelia
 
 ```nix
+{ pkgs, ... }:
 {
   services.bosco = {
     enable = true;
@@ -105,6 +106,8 @@ Chaque fichier contient une valeur. Le nom d’une clé de modèle est celui que
     '';
   };
   networking.firewall.allowedTCPPorts = [ 80 443 ];
+
+  environment.systemPackages = [ pkgs.authelia pkgs.openssl ];
 
   services.authelia.instances.main = {
     enable = true;
@@ -145,15 +148,40 @@ Chaque fichier contient une valeur. Le nom d’une clé de modèle est celui que
 }
 ```
 
-Les secrets d’Authelia doivent appartenir à son utilisateur, `authelia-main`, qui existe après un premier `nixos-rebuild switch`. Créez-les à ce moment, puis redémarrez `authelia-main` :
+Après un premier `nixos-rebuild switch`, l’utilisateur `authelia-main` existe, mais Authelia ne démarre pas encore : c’est normal. Donnez-lui ses secrets et votre compte :
 
-```sh
-sudo install -d -m 700 /var/lib/authelia-secrets
-sudo sh -c 'umask 077; cd /var/lib/authelia-secrets
-  for name in jwt storage session hmac; do openssl rand -hex 32 > $name; done
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem'
-sudo chown -R authelia-main: /var/lib/authelia-secrets
-```
+1. Créez ses secrets :
+
+   ```sh
+   sudo install -d -m 700 /var/lib/authelia-secrets
+   sudo sh -c 'umask 077; cd /var/lib/authelia-secrets
+     for name in jwt storage session hmac; do openssl rand -hex 32 > $name; done
+     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem'
+   sudo chown -R authelia-main: /var/lib/authelia-secrets
+   ```
+
+2. Choisissez votre mot de passe. La commande le demande et affiche son empreinte, après `Digest:` :
+
+   ```sh
+   authelia crypto hash generate argon2
+   ```
+
+3. Écrivez votre compte dans un fichier `users.yml`, avec cette empreinte :
+
+   ```yaml
+   users:
+     alice:
+       displayname: "Alice"
+       email: "alice@example.com"
+       password: "$argon2id$…"
+   ```
+
+4. Mettez ce fichier à sa place, puis démarrez Authelia :
+
+   ```sh
+   sudo install -o authelia-main -g authelia-main -m 600 users.yml /var/lib/authelia-main/users.yml
+   sudo systemctl restart authelia-main
+   ```
 
 Si vous avez déjà Authelia, ajoutez seulement le client. La page [Se connecter](sign-in.md#se-connecter-avec-authelia-ou-un-autre-fournisseur) dit comment créer le secret et son empreinte.
 
@@ -192,6 +220,8 @@ Chaque nuit, une sauvegarde va dans `/var/lib/bosco/backups`. Mettez-les sur un 
 services.bosco.backupDir = "/mnt/backup/bosco";
 ```
 
+Donnez-lui un dossier à lui seul : il devient privé, à l’utilisateur `bosco`.
+
 Pour en restaurer une :
 
 ```sh
@@ -215,7 +245,7 @@ sudo nixos-rebuild switch --flake .#server
 
 La page ne propose pas de mise à jour ici : elle dit « Version de développement », c’est normal.
 
-Avant le premier démarrage d’une nouvelle version, une sauvegarde est écrite. Elle s’appelle `backup-…-before-…`, et c’est vous qui la supprimez dans la page.
+Avant le premier démarrage d’une nouvelle version, une sauvegarde est écrite. Si elle échoue, faute de place par exemple, Bosco démarre quand même et le journal le dit : `journalctl -u bosco`. Elle s’appelle `backup-…-before-…`, et c’est vous qui la supprimez dans la page.
 
 ### Revenir en arrière
 

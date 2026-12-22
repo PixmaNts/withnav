@@ -93,8 +93,12 @@
           t.assertTrue(call("GET", "admin/sign-in")["password"]["allowed_here"])
 
       with subtest("a browser cannot choose its address"):
-          paired("-H 'X-Forwarded-For: 203.0.113.9' -H 'Forwarded: for=203.0.113.9'")
-          t.assertEqual({d["opened_from"] for d in call("GET", "admin/devices")["devices"]}, {CLIENT})
+          before = len(call("GET", "admin/devices")["devices"])
+          answer = paired("-H 'X-Forwarded-For: 203.0.113.9' -H 'Forwarded: for=203.0.113.9'")
+          t.assertIn(" 204", answer.splitlines()[0])
+          devices = call("GET", "admin/devices")["devices"]
+          t.assertEqual(len(devices), before + 1)
+          t.assertEqual({d["opened_from"] for d in devices}, {CLIENT})
 
       with subtest("another address is refused, and Bosco is reached only through the proxy"):
           t.assertIn(" 403", paired("", origin="https://other.example.test").splitlines()[0])

@@ -244,6 +244,15 @@ impl Sequencer {
         }
     }
 
+    pub fn session_id(&self) -> Ulid {
+        self.session_id
+    }
+
+    /// Whether the session has ended, so that nothing more can be published.
+    pub fn is_closed(&self) -> bool {
+        self.ingress_tx.is_closed()
+    }
+
     /// Submits an unsequenced candidate. Never blocks and never drops: the
     /// only failure is a closed session.
     pub fn publish(&self, candidate: Candidate) -> Result<(), BusError> {

@@ -13,7 +13,8 @@
 //!   `isError` result is still 200). A call made by an MCP App, decided by the permission rules of
 //!   the session it was opened from; no permission flow is asked. 409 `mcp_approval_required` with
 //!   `question:{server,tool,permission,why}` when the Captain must answer: the client shows it with
-//!   the arguments and sends the call again with `approval` `once`, `while_open` or `refused`. 403
+//!   the arguments and sends the call again with `approval` `once`, `while_open` or `refused`, or
+//!   `closed` when the app closed before he answered (recorded as cancelled). 403
 //!   `mcp_permission_denied` for a written `deny`, whatever the approval, and `mcp_refused` for
 //!   `refused`; 503 `mcp_rules_unavailable` when the rules cannot be read. A session that is unknown
 //!   (404) or closed (409 `resume_required`) is refused.

@@ -128,17 +128,24 @@ impl Service {
         let decision = decide::decide_with(&input, Ok(lookup), &NoFlows).await;
 
         let refused = call.approval == Some(McpAppApproval::Refused);
+        let closed = call.approval == Some(McpAppApproval::Closed);
         // Who settled the call and the Captain's answer when it was him, or why it is refused.
         let (settled, answer) = match &decision.verdict {
-            Verdict::Deny { message, .. } => {
-                (Err(McpUiError::PermissionDenied(message.clone())), None)
+            Verdict::Deny { rule, message } => {
+                // The app and the Captain who opened it read this: the rule is his own.
+                let message = rule.as_ref().map_or_else(
+                    || message.clone(),
+                    |rule| format!("Denied by your rule {} {}", rule.action, rule.resource),
+                );
+                (Err(McpUiError::PermissionDenied(message)), None)
             }
+            _ if closed => (Err(McpUiError::Refused), None),
             _ if refused => (Err(McpUiError::Refused), Some("reject")),
             Verdict::Run { approved_by } => (Ok(approved_by.as_str()), None),
             Verdict::AskCaptain { reason, .. } => match call.approval {
                 Some(McpAppApproval::Once) => (Ok("captain"), Some("allow_once")),
                 Some(McpAppApproval::WhileOpen) => (Ok("captain"), Some("allow_while_open")),
-                Some(McpAppApproval::Refused) | None => {
+                Some(McpAppApproval::Refused | McpAppApproval::Closed) | None => {
                     return Err(McpUiError::ApprovalRequired(Box::new(McpAppQuestion {
                         server: tool.server_id().to_owned(),
                         tool: tool.original_name().to_owned(),
@@ -150,7 +157,7 @@ impl Service {
             },
         };
         if let Some(store) = &store {
-            let row = row(
+            let mut row = row(
                 &session,
                 &agent,
                 &handle,
@@ -159,6 +166,10 @@ impl Service {
                 settled.as_ref().ok().copied(),
                 answer,
             );
+            // A rule that denies still did: only an undecided call is cancelled.
+            if closed && !matches!(decision.verdict, Verdict::Deny { .. }) {
+                row.outcome = Outcome::Cancelled;
+            }
             // Off the call's path, as for an agent's call: waiting here on another connection's
             // write would let a `deny` written meanwhile go unread.
             store.detach(move |store| {

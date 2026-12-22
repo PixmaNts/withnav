@@ -360,7 +360,7 @@ test("a reload refuses what waits, before the new document can hear the reply", 
   await panel.messages.fire({ type: "reload" });
   await settle();
   assert.deepEqual(seen, [[1, REFUSED, before], [2, REFUSED, before]]);
-  assert.deepEqual(approvals(b).slice(2), [["save", "refused"], ["save", "refused"]]);
+  assert.deepEqual(approvals(b).slice(2), [["save", "closed"], ["save", "closed"]]);
 });
 
 test("closing the panel refuses what waits and writes nothing to it", async () => {
@@ -370,7 +370,7 @@ test("closing the panel refuses what waits and writes nothing to it", async () =
   panel.dispose();
   await settle();
   assert.equal(panel.posted.length, posted, "a disposed webview throws when it is written to");
-  assert.deepEqual(approvals(b), [["save", undefined], ["save", "refused"]]);
+  assert.deepEqual(approvals(b), [["save", undefined], ["save", "closed"]]);
 });
 
 const KEY = "the value only the extension knows";
@@ -409,7 +409,7 @@ test("the page draws the question outside the frame, takes the focus on no butto
   receive({ type: "question", question: question() });
   assert.equal(box.hidden, false);
   assert.equal(box.getAttribute("role"), "group");
-  assert.equal(box.getAttribute("aria-label"), "Permission: the app of draw wants to use <b>save</b>");
+  assert.equal(box.getAttribute("aria-label"), "Permission: the draw app wants to use <b>save</b>");
   assert.match(box.textContent, /no permission rule covers this call/);
   assert.equal(box.querySelector("pre").textContent, '{"x":"<img src=x>"}');
   assert.equal(box.querySelector("b, img"), null, "what the app sent is text, never markup");
@@ -517,7 +517,7 @@ test("another document in the frame gets no answer given to the one before, and 
   await panel.messages.fire({ type: "navigated" });
   await settle();
   assert.equal(questions(panel).at(-1), null);
-  assert.deepEqual(approvals(b).at(-1), ["delete", "refused"]);
+  assert.deepEqual(approvals(b).at(-1), ["delete", "closed"]);
   answered({ secret: 1 });
   await settle();
   assert.deepEqual(replies(panel).map(r => r.id), [1], "the new page hears nothing meant for the one before");
@@ -609,7 +609,7 @@ test("no answer is taken for 500 ms after each question is drawn", t => {
 
 test("the question leaves the focus on a control of the Captain, or elsewhere in the editor, and is announced", t => {
   const { document, frame, receive, box, status, focusElsewhere } = page(t);
-  const label = "Permission: the app of draw wants to use <b>save</b>";
+  const label = "Permission: the draw app wants to use <b>save</b>";
   assert.equal(status.getAttribute("role"), "status");
   const reload = document.getElementById("reload");
   reload.focus();

@@ -40,7 +40,7 @@ diagnostic. It does not switch to another model silently.
 | Layer off | Effect |
 |---|---|
 | Reflex | No inline suggestions. |
-| Instinct | The permission flow cannot judge: your rules apply, and a call with no rule asks you. Supervision of long turns falls back to a visible, renewable 500-step cap. |
+| Instinct | The permission flow cannot judge: your rules apply, and a call with no rule asks you. Supervision of long turns falls back to a renewable 500-step cap, shown when a turn reaches it. |
 | Metacognition | No remarks, no parallel review of permission questions (you answer every card). Compaction summaries use the session's model. |
 
 `nav doctor` reports each layer and why it is off. See

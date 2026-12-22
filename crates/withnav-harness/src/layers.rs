@@ -31,6 +31,35 @@ pub fn assigned(
     Ok(assigned)
 }
 
+/// Why the instinct layer cannot run although a model is assigned to it, in words safe to show
+/// (no URL, no key). `None` when no model is assigned: an optional layer left out of the
+/// configuration has not failed, and no client has to say so. `models` is `None` when the
+/// catalogue could not be read.
+pub fn instinct_problem(config_dir: &Path, models: Option<&ModelsConfig>) -> Option<String> {
+    let Ok(settings) = crate::settings::load(config_dir) else {
+        return Some("config.json cannot be read".into());
+    };
+    match settings.layer_assignment(Layer::Instinct) {
+        Ok(None) => return None,
+        Ok(Some(_)) => {}
+        Err(error) => return Some(error),
+    }
+    let Some(models) = models else {
+        return Some("models.json cannot be read".into());
+    };
+    let reason = match AssignmentResolver::new(models, &settings).layer_assignment(Layer::Instinct)
+    {
+        Ok(LayerAssignment::Disabled(reason)) => reason.to_string(),
+        Err(error) => error,
+        Ok(LayerAssignment::Enabled(_)) => "its client could not be built; run `nav doctor`".into(),
+    };
+    Some(
+        reason
+            .trim_start_matches("layer 'instinct' disabled: ")
+            .to_owned(),
+    )
+}
+
 /// Builds the configured System One client, retaining its fixed two-second deadline.
 pub fn instinct(
     models: &ModelsConfig,

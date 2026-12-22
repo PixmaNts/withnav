@@ -127,7 +127,6 @@ async fn a_yolo_turn_keeps_its_event_order() {
 const YOLO: &[&str] = &[
     "session.start",
     "message.received",
-    "command.result name=watchdog",
     "turn.start",
     "llm.response",
     "tool.pre_call tool_call_id=w1 name=write",
@@ -192,10 +191,8 @@ async fn an_answered_question_with_held_siblings_keeps_its_event_order() {
 const ANSWERED: &[&str] = &[
     "session.start",
     "message.received",
-    "command.result name=watchdog",
     "turn.start",
     "llm.response",
-    "command.result name=flow_notice",
     "permission.requested tool_call_id=w1 tool=write",
     "turn.end",
     "agent.state",
@@ -274,7 +271,6 @@ async fn an_ask_with_a_sibling_keeps_its_event_order() {
 const ASK: &[&str] = &[
     "session.start",
     "message.received",
-    "command.result name=watchdog",
     "turn.start",
     "llm.response",
     "agent.yield",

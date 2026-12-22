@@ -334,8 +334,8 @@ export function renderMcpAppHtml(
         tookFromApp = false;
         return;
       }
-      const title = "The app of " + question.server + " wants to use " + question.tool;
-      const label = "Permission: the app of " + question.server + " wants to use " + question.tool;
+      const title = "The " + question.server + " app wants to use " + question.tool;
+      const label = "Permission: the " + question.server + " app wants to use " + question.tool;
       card.setAttribute("aria-label", label);
       add("div", "Permission needed").className = "kicker";
       add("h3", title);

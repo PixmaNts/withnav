@@ -40,9 +40,9 @@ export class McpAppCalls {
       const question = questionOf(error);
       if (!question) throw error;
       const answer = await this.ask(question, args);
-      if (answer !== "refused") return this.send(name, args, answer);
+      if (answer !== "refused" && answer !== "closed") return this.send(name, args, answer);
       // Reported for the permission history only: the call does not run either way.
-      void this.send(name, args, "refused").catch(() => {});
+      void this.send(name, args, answer).catch(() => {});
       throw new Error(REFUSED);
     }
   }
@@ -69,12 +69,12 @@ export class McpAppCalls {
   close(): void {
     this.closed = true;
     if (!this.waiting.length) return;
-    for (const call of this.waiting.splice(0)) call.settle("refused");
+    for (const call of this.waiting.splice(0)) call.settle("closed");
     this.show(null);
   }
 
   private async ask(question: McpAppQuestion, args: Record<string, unknown>): Promise<McpAppApproval> {
-    if (this.closed) return "refused";
+    if (this.closed) return "closed";
     if (this.allowed.has(question.permission)) return "while_open";
     // Not the Captain's refusal: it is not reported as his.
     if (this.waiting.length >= MAX_WAITING) throw new Error(`Refused: ${MAX_WAITING} calls of this app already wait for the Captain's answer.`);

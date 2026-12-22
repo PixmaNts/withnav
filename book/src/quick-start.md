@@ -82,7 +82,10 @@ In a project folder, pick one:
 
 - **VS Code:** open the folder and click the WithNav icon in the secondary side bar (the one on the
   right by default) to open the Nav chat, or run **WithNav: Focus Nav Chat**.
-  See [VS Code extension](vscode.md).
+  See [VS Code extension](vscode.md). The folder must be trusted: in Restricted Mode, VS Code
+  turns the extension off and there is no WithNav icon or command. Choose **Manage** in the banner
+  and trust the folder. If the side bar then still shows another chat, WithNav is behind the `…`
+  menu at the top of that bar, next to the **Chat** tab.
 - **Terminal:** run `nav` (or `nav tui`).
 - **Browser:** run `nav web`.
 - **One task:** `nav run -p "explain what this repository does"`.

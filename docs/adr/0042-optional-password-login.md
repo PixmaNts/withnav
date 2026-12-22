@@ -1,7 +1,7 @@
 # The owner can sign in with an e-mail and a password, off by default
 
 Status: accepted (owner, 2026-12-22: a simple sign-in with an e-mail and a password, and it must stay
-optional). OpenID Connect comes later as a second option beside it.
+optional). An OpenID Connect provider is a second option beside it ([ADR 0045](0045-oidc-login.md)).
 
 ## Context
 

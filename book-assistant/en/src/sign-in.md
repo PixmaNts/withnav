@@ -55,7 +55,7 @@ Are the ten minutes over? Ask for another link. It must be a link from the termi
 2. Click **« Désactiver »** (turn off).
 3. Type the current password if it is asked for, then click **« Oui, désactiver »** (yes, turn off).
 
-The e-mail and the password are erased. Connected browsers stay connected; to add one, you need a link again.
+The e-mail and the password are erased. Connected browsers stay connected; to add one, you need a link again, or your identity provider if it is on.
 
 ## Sign in with Authelia or another provider
 
@@ -137,6 +137,8 @@ An error shown by Authelia about the callback address (`redirect_uri`) means tha
 
 To turn it off, click **« Désactiver »** (turn off) in the same part of the page. The settings, the linked identity and the secret are erased; connected browsers stay connected.
 
+If the secrets vault is locked at that moment, this way in closes all the same. The secret itself stays encrypted in the vault: it is no longer used, and the next provider you set up replaces it.
+
 ## Turn authentication off (dangerous)
 
 **Whoever reaches the assistant’s address then controls it entirely.** With no link and no password, they can read your conversations and your files, use the tools and the keys you gave the assistant, create workflows and change every setting.
@@ -178,6 +180,6 @@ This stops websites only. A program, on your machine or on your network, chooses
 1. Remove the `authentication` line from the file. Do not pass `--dangerously-disable-authentication` any more.
 2. Restart the assistant, as above.
 
-Connected devices, the e-mail and the password have not changed: they work again. To sign every device out before that, run `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Also remove this line before going back to an older version, which would refuse the file.
+Connected devices, the e-mail, the password and the identity provider have not changed: they work again. To sign every device out before that, run `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Also remove this line before going back to an older version, which would refuse the file.
 
 Next: [connect a model](first-start.md).

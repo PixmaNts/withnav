@@ -60,9 +60,9 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/admin/providers/{id}/models` | OwnerAct | `200 {"provider", "ok", "models": [{"id", "context_window"?, "max_output_tokens"?, "supports_tools", "effort_tiers", "declared"}]}`: what the connection really announces, and whether the catalogue already names it. One request for the model list and nothing else; the key is used and never echoed. `404 not_found` for an unknown connection; `503 admin_host` when the connection cannot be read (the message names the reason, never the key or the upstream body). Needs `X-Assistant-Request: 1`, else `403 csrf`: it asks the provider and stores the list |
 | `POST /api/v1/admin/providers/{id}/test` | Owner | `200 {"provider", "ok", "status"?, "models"?, "error"?, "elapsed_ms"}`: one connectivity probe. Nothing is stored and no inference is billed |
 | `POST /api/v1/admin/models/{alias}/decision-test` | Owner | no body: asks the saved decision model one fixed synthetic question with a known answer, through the call a real decision makes (10 s at most; the provider may bill it). `200 {"alias", "ok", "elapsed_ms", "reason"?}`, `elapsed_ms` 0 when nothing was sent, `reason` one of `unknown_alias`, `not_decision_model`, `disabled` (the model or its connection), `no_key`, `timeout`, `invalid_answer` (not the form of a decision), `wrong_answer` (well formed but not the known one, `unsure` included), `provider_unavailable` (unreachable or an error status). Never the provider's text, a key or a header. One test at a time: a second one answers `409 test_running`. URL-encode the alias |
-| `GET /api/v1/admin/secrets` | Owner | `{"items": [{"name", "set_at"}], "state": "unlocked"\|"locked:key_missing"\|"locked:key_wrong"}`: the named secrets' names and set times (listable even while the vault is locked), never their values, and the vault's state |
-| `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value |
-| `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked |
+| `GET /api/v1/admin/secrets` | Owner | `{"items": [{"name", "set_at"}], "state": "unlocked"\|"locked:key_missing"\|"locked:key_wrong"}`: the named secrets' names and set times (listable even while the vault is locked), never their values, and never `oidc_client_secret`, which only the identity provider's routes handle, and the vault's state |
+| `PUT /api/v1/admin/secrets/{name}` | Owner | body `{"value"}` (1 to 4 096 bytes; name `[a-z0-9_]{1,40}`): `204`; `409 vault_locked` while the vault is locked; `400` naming the field, never echoing the value, and for `oidc_client_secret` naming Administration › Connexion |
+| `DELETE /api/v1/admin/secrets/{name}` | Owner | `204`, or `404`; `409 vault_locked` while the vault is locked; `400` for `oidc_client_secret`, as above |
 | `GET /api/v1/admin/settings` | Owner | `{revision, applies, telegram: {quiet_start, quiet_end, notify_enabled, max_per_hour, web_url, digest_at} \| null, auto_tasks: {per_persona, total, per_hour}}` (`telegram` is `null` without `config/telegram.json`) |
 | `GET /api/v1/admin/mcp` | Owner | `200` with `{revision, applies: "restart", servers}`; HTTP origins only (never the path or query), a local command's whole argv (may contain confidential arguments), header and environment names with `set` markers |
 | `POST /api/v1/admin/mcp` | Owner | `{revision, id, type?, url?, headers?, command?, env?, startup_timeout_ms?, call_timeout_ms?, enabled?, confirm_command?}` creates an HTTP or stdio server; `201` with the list |
@@ -253,12 +253,13 @@ one. Neither the password, its hash nor the e-mail is logged or returned.
 
 **Identity provider.** Off until a connected browser saves the settings and links an identity. A round starts
 with one of the two `POST` that answer `{location}`: they also set `assistant_oidc` (`HttpOnly`,
-`SameSite=Lax`, limited to the callback's path, 10 minutes), and the page goes to `location`. The provider
+`SameSite=Lax`, limited to the callback's path, 10 minutes, not cleared before), and the page goes to `location`. The provider
 sends the browser back to the callback, which answers `303` to `/#oidc=<word>`: `signed_in`, `linked`,
 `stale` (unknown, used, over ten minutes old, or another browser's), `denied`, `provider_error`,
 `unreachable`, `client_refused`, `identity_refused` (the token did not check), `not_linked` (someone else),
 `changed` or `right_over` (what a link was decided on is no longer so), `closed` or `failed`. Only
-`signed_in` sets a session cookie. A round serves once. The provider is `https://`, or `http://` on the
+`signed_in` sets a session cookie. A round serves once, at the address it was started for: elsewhere the callback is `404` and spends nothing.
+While authentication is off, these routes answer `409 authentication_off`. The provider is `https://`, or `http://` on the
 loopback; its redirects are not followed. Linking, changing a linked provider and turning it off need what
 changing the password needs. Neither the client's secret, a code, a token nor the identity is logged or returned.
 

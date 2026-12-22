@@ -7,7 +7,7 @@ The assistant must know two things:
 - its **public address**, the one you type in the browser. It accepts changes only from there;
 - the address of its **trusted proxy**. It believes what this proxy says about the browser, and nobody else.
 
-The proxy does not replace signing in: each browser still needs [a link](devices.md) or [the password](sign-in.md). Even so, a proxy open to the Internet shows that screen to everyone. A private network remains safer.
+The proxy does not replace signing in: each browser still needs [a link](devices.md), [the password](sign-in.md) or [your identity provider](sign-in.md#sign-in-with-authelia-or-another-provider). Even so, a proxy open to the Internet shows that screen to everyone. A private network remains safer.
 
 ## Set up the proxy
 
@@ -72,9 +72,9 @@ http:
 
 It must send three headers to the assistant:
 
-- `Host`, the one the browser asked for. Without it, the password is not offered;
+- `Host`, the one the browser asked for. Without it, neither the password nor the identity provider is offered;
 - `X-Forwarded-For`, the browser’s address, alone or added at the end of the list received;
-- `X-Forwarded-Proto`, `https` when the browser came over HTTPS. It must replace the value the browser sent. Without it, the password is not offered.
+- `X-Forwarded-Proto`, `https` when the browser came over HTTPS. It must replace the value the browser sent. Without it, neither the password nor the identity provider is offered.
 
 Caddy and Traefik send them by themselves. The assistant does not read the `Forwarded` header.
 
@@ -139,7 +139,7 @@ systemctl --user restart withnav-assistant
 ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
 ```
 
-**The page does not offer the password.** The proxy does not send `Host` or `X-Forwarded-Proto`, or the page is open over `http`. See [what it must send](#another-proxy).
+**The page offers neither the password nor the identity provider.** The proxy does not send `Host` or `X-Forwarded-Proto`, or the page is open over `http`. See [what it must send](#another-proxy).
 
 **“warning: a public address is set without a trusted proxy”.** All browsers count as one in the request limit. Add `--trusted-proxy`.
 

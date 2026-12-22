@@ -139,14 +139,12 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
     let authentication = authentication(authentication_off(config_dir, data_dir));
     let last_automatic_backup = crate::auto_backup::last_success(data_dir);
     let browser_db = data_dir.join("browser.db");
-    let password_sign_in = exists(&browser_db, "SELECT 1 FROM password_account");
-    let identity = "SELECT 1 FROM oidc_provider WHERE subject IS NOT NULL";
-    let linked = exists(&browser_db, identity);
-    let oidc_problem = linked
-        .then(|| crate::oidc::client_secret(Some(config_dir)).err())
-        .flatten()
-        .map(|problem| problem.as_str());
-    let oidc_sign_in = linked && oidc_problem.is_none();
+    let password_sign_in =
+        first(&browser_db, "SELECT 1 FROM password_account", |_| Ok(())).is_some();
+    let secret = linked_provider(&browser_db)
+        .map(|provider| crate::oidc::client_secret(Some(config_dir), &provider));
+    let oidc_sign_in = matches!(secret, Some(Ok(_)));
+    let oidc_problem = secret.and_then(Result::err).map(|problem| problem.as_str());
     match open_engine_read_only(engine_db) {
         Ok(connection) => {
             let _ = connection.busy_timeout(Duration::from_secs(5));
@@ -358,15 +356,26 @@ fn open_engine_read_only(engine_db: &Path) -> rusqlite::Result<Connection> {
     open_read_only(engine_db, immutable)
 }
 
-/// Whether `query` finds a row in `browser.db`. Read without writing, like the engine database;
-/// `false` for a file that is missing, unreadable or of a release without the table.
-fn exists(browser_db: &Path, query: &str) -> bool {
+/// The first row of `query` in `browser.db`. Read without writing, like the engine database; `None`
+/// also for a file that is missing, unreadable or of a release without the table.
+fn first<T>(
+    browser_db: &Path,
+    query: &str,
+    read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Option<T> {
     open_read_only(browser_db, sidecars_absent(browser_db))
         .and_then(|connection| {
             connection.busy_timeout(Duration::from_secs(5))?;
-            connection.query_row(&format!("SELECT EXISTS ({query})"), [], |row| row.get(0))
+            connection.query_row(query, [], read)
         })
-        .unwrap_or(false)
+        .ok()
+}
+
+/// The provider an identity is linked at.
+fn linked_provider(browser_db: &Path) -> Option<crate::pairing::Provider> {
+    let query = "SELECT issuer, client_id, name, subject FROM oidc_provider
+                 WHERE subject IS NOT NULL";
+    first(browser_db, query, crate::pairing::Provider::read)
 }
 
 fn open_read_only(database: &Path, immutable: bool) -> rusqlite::Result<Connection> {

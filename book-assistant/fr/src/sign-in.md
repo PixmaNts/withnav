@@ -55,7 +55,7 @@ Les dix minutes sont passées ? Demandez un autre lien. Il faut un lien du termi
 2. Cliquez sur « Désactiver ».
 3. Saisissez le mot de passe actuel s’il est demandé, puis cliquez sur « Oui, désactiver ».
 
-L’e-mail et le mot de passe sont effacés. Les navigateurs connectés le restent ; pour en ajouter un, il faut de nouveau un lien.
+L’e-mail et le mot de passe sont effacés. Les navigateurs connectés le restent ; pour en ajouter un, il faut de nouveau un lien, ou votre fournisseur d’identité s’il est activé.
 
 ## Se connecter avec Authelia ou un autre fournisseur
 
@@ -137,6 +137,8 @@ Une erreur affichée par Authelia sur l’adresse de retour (`redirect_uri`) veu
 
 Pour le désactiver, cliquez sur « Désactiver » dans la même partie de la page. Les réglages, l’identité liée et le secret sont effacés ; les navigateurs connectés le restent.
 
+Si le coffre des secrets est verrouillé à ce moment, cette façon d’entrer se ferme quand même. Le secret, lui, reste chiffré dans le coffre : il ne sert plus, et le prochain fournisseur que vous réglerez le remplacera.
+
 ## Désactiver l’authentification (dangereux)
 
 **Quiconque atteint l’adresse de l’assistant le contrôle alors entièrement.** Sans lien ni mot de passe, il peut lire vos conversations et vos fichiers, utiliser les outils et les clés que vous avez confiés à l’assistant, créer des workflows et changer tous les réglages.
@@ -178,6 +180,6 @@ Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre
 1. Retirez la ligne `authentication` du fichier. Ne passez plus `--dangerously-disable-authentication`.
 2. Redémarrez l’assistant, comme ci-dessus.
 
-Les appareils connectés, l’e-mail et le mot de passe n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
+Les appareils connectés, l’e-mail, le mot de passe et le fournisseur d’identité n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
 
 Suite : [connecter un modèle](first-start.md).

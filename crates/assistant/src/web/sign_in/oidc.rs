@@ -24,12 +24,13 @@ use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
 use super::super::handlers::{cookie, now_ms};
+use super::super::no_authentication::no_session;
 use super::super::{
     HostState, SIGN_IN_OIDC_CALLBACK, browser, client_address, origin_allowed, problem,
 };
 use super::{
     account_changed, as_owner, check_current, current_missing, current_needed, field, invalid,
-    newcomer, plain_http, read_body, safe_origin,
+    newcomer, plain_http, read_body, safe_origin, through_https,
 };
 use crate::oidc::{self, Fault, FaultKind, Metadata, Refused, SecretProblem};
 use crate::pairing::{
@@ -77,6 +78,15 @@ struct Round {
     purpose: Purpose,
 }
 
+/// Why a callback finds no round.
+#[derive(Clone, Copy)]
+enum NoRound {
+    /// Unknown, used, too old, or another browser's.
+    Stale,
+    /// It comes back to another address of this host.
+    Elsewhere,
+}
+
 /// What the provider last said of itself, or why it did not.
 struct Known {
     issuer: String,
@@ -105,20 +115,24 @@ impl Rounds {
         pending.insert(state, round);
     }
 
-    /// The round of `state`, once, for the browser that started it.
-    fn finish(&self, state: &str, browser: &str) -> Option<Round> {
+    /// The round of `state`, once, for the browser that started it and at the address it comes back
+    /// to, `callback`.
+    fn finish(&self, state: &str, browser: &str, callback: &str) -> Result<Round, NoRound> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let round = pending.get(state)?;
+        let round = pending.get(state).ok_or(NoRound::Stale)?;
         if round.started.elapsed() >= ROUND_TIME {
             pending.remove(state);
-            return None;
+            return Err(NoRound::Stale);
         }
         // Another browser spends nothing: whoever saw the address could end the owner's round.
         let same: bool = round.browser.as_bytes().ct_eq(browser.as_bytes()).into();
         if !same {
-            return None;
+            return Err(NoRound::Stale);
         }
-        pending.remove(state)
+        if round.callback != callback {
+            return Err(NoRound::Elsewhere);
+        }
+        pending.remove(state).ok_or(NoRound::Stale)
     }
 
     /// What the provider at `issuer` says of itself, asked now unless that is known.
@@ -160,6 +174,14 @@ fn least_useful(pending: &HashMap<String, Round>) -> Option<String> {
         .map(|(state, _)| state.clone())
 }
 
+/// While authentication is off, this way is neither used nor changed.
+fn in_use(state: &HostState) -> Result<(), Box<Response>> {
+    match state.open_as {
+        Some(_) => Err(Box::new(no_session())),
+        None => Ok(()),
+    }
+}
+
 /// The provider a browser may sign in at now, from where it asks, and its secret. `allowed` is
 /// [`safe_origin`]'s answer.
 pub(super) async fn open_provider(
@@ -172,7 +194,8 @@ pub(super) async fn open_provider(
     let config_dir = state.config_dir.clone();
     browser::browser_operation(state.browser_db.clone(), move |store| {
         Ok(store.provider()?.filter(|provider| {
-            provider.subject.is_some() && oidc::client_secret(config_dir.as_deref()).is_ok()
+            provider.subject.is_some()
+                && oidc::client_secret(config_dir.as_deref(), provider).is_ok()
         }))
     })
     .await
@@ -186,7 +209,10 @@ async fn configured(state: &HostState) -> Result<Option<Configured>, Box<Respons
     let config_dir = state.config_dir.clone();
     browser::browser_operation(state.browser_db.clone(), move |store| {
         let provider = store.provider()?;
-        Ok(provider.map(|provider| (provider, oidc::client_secret(config_dir.as_deref()))))
+        Ok(provider.map(|provider| {
+            let secret = oidc::client_secret(config_dir.as_deref(), &provider);
+            (provider, secret)
+        }))
     })
     .await
     .map_err(|_| Box::new(problem::internal()))
@@ -200,7 +226,7 @@ fn callback_at(origin: &str) -> String {
 /// Sends the browser to the provider: `200 {location}` and the cookie that ties the round to it.
 async fn depart(
     state: &HostState,
-    client: Option<IpAddr>,
+    (client, https): (Option<IpAddr>, bool),
     origin: &str,
     provider: Provider,
     purpose: Purpose,
@@ -220,7 +246,11 @@ async fn depart(
         location: departure.location,
     })
     .into_response();
-    let bound = round_cookie(&browser, ROUND_TIME.as_secs(), state.secure_cookies);
+    let bound = round_cookie(
+        &browser,
+        ROUND_TIME.as_secs(),
+        state.secure_cookies || https,
+    );
     response.headers_mut().insert(header::SET_COOKIE, bound);
     let round = Round {
         browser,
@@ -236,7 +266,9 @@ async fn depart(
     Ok(response)
 }
 
-/// An empty value with age 0 clears it. `Lax`: see the module's documentation.
+/// `Lax`: see the module's documentation. Never cleared: a round that ends could not tell it from
+/// the one of a newer round, started in another tab meanwhile. It ends with its round's time and
+/// means nothing without it.
 fn round_cookie(value: &str, max_age: u64, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
     let mut value = HeaderValue::from_str(&format!(
@@ -268,9 +300,10 @@ pub(in crate::web) async fn start(State(state): State<HostState>, request: Reque
 }
 
 async fn start_sign_in(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+    in_use(state)?;
     let origin = safe_origin(state, &request);
     let from_the_page = origin_allowed(request.headers(), &state.origins);
-    let client = client_address(&request);
+    let from = (client_address(&request), through_https(&request));
     let provider = open_provider(state, origin.is_some()).await?;
     let (Some(origin), Some(provider)) = (origin, provider) else {
         return Err(Box::new(problem::not_found()));
@@ -278,7 +311,7 @@ async fn start_sign_in(state: &HostState, request: Request) -> Result<Response, 
     if !from_the_page {
         return Err(Box::new(problem::forbidden("origin")));
     }
-    depart(state, client, origin, provider, Purpose::SignIn).await
+    depart(state, from, origin, provider, Purpose::SignIn).await
 }
 
 /// How a round ended, as the page is told.
@@ -338,12 +371,19 @@ fn back_to_the_page(mut response: Response, end: End) -> Response {
 
 /// `GET /api/v1/sign-in/oidc/callback`: where the provider sends the browser back. Always `303` to
 /// the page with a word on how it ended, never kept in the history; `404` for a home without a
-/// provider, and where this way may not be used.
+/// provider, where this way may not be used and at another address than the round's, which it does
+/// not spend.
 pub(in crate::web) async fn callback(
     State(state): State<HostState>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     request: Request,
 ) -> Response {
+    if let Err(refusal) = in_use(&state) {
+        return *refusal;
+    }
+    let Some(origin) = safe_origin(&state, &request) else {
+        return problem::not_found();
+    };
     let query = query.map(|Query(query)| query).unwrap_or_default();
     // Exactly one: a parameter given twice is none of a provider's.
     let parameter = |name: &str| {
@@ -356,16 +396,18 @@ pub(in crate::web) async fn callback(
     let headers = request.headers();
     let round = parameter("state")
         .zip(auth::cookie(headers, ROUND_COOKIE))
-        .and_then(|(given, browser)| state.oidc.finish(given, browser));
-    let Some(round) = round else {
-        let here = safe_origin(&state, &request).is_some();
-        return match configured(&state).await {
-            Ok(Some(_)) if here => {
-                back_to_the_page(StatusCode::SEE_OTHER.into_response(), End::Stale)
-            }
-            Ok(_) => problem::not_found(),
-            Err(refusal) => *refusal,
-        };
+        .ok_or(NoRound::Stale)
+        .and_then(|(given, browser)| state.oidc.finish(given, browser, &callback_at(origin)));
+    let round = match round {
+        Ok(round) => round,
+        Err(NoRound::Elsewhere) => return problem::not_found(),
+        Err(NoRound::Stale) => {
+            return match configured(&state).await {
+                Ok(Some(_)) => back_to_the_page(StatusCode::SEE_OTHER.into_response(), End::Stale),
+                Ok(None) => problem::not_found(),
+                Err(refusal) => *refusal,
+            };
+        }
     };
     let newcomer = newcomer(headers, client_address(&request));
     let (end, session) = match (parameter("error"), parameter("code")) {
@@ -374,13 +416,14 @@ pub(in crate::web) async fn callback(
         _ => (End::ProviderError, None),
     };
     let response = match session {
-        Some(secret) => cookie(&secret, SESSION_TTL / 1000, state.secure_cookies),
+        Some(secret) => cookie(
+            &secret,
+            SESSION_TTL / 1000,
+            state.secure_cookies || through_https(&request),
+        ),
         None => StatusCode::SEE_OTHER.into_response(),
     };
-    let mut response = back_to_the_page(response, end);
-    let spent = round_cookie("", 0, state.secure_cookies);
-    response.headers_mut().append(header::SET_COOKIE, spent);
-    response
+    back_to_the_page(response, end)
 }
 
 /// Trades the code for an identity and does what the round was for; the secret of the session
@@ -486,7 +529,7 @@ pub(super) fn admin_state(
 ) -> AdminOidc {
     let problem = provider
         .as_ref()
-        .and_then(|_| oidc::client_secret(state.config_dir.as_deref()).err())
+        .and_then(|provider| oidc::client_secret(state.config_dir.as_deref(), provider).err())
         .map(|problem| problem.as_str().to_owned());
     let allowed_here = origin.is_some();
     // Asked at another address, the page still says what to register.
@@ -594,6 +637,7 @@ fn check_settings(
 }
 
 async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Response>> {
+    in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
     if safe_origin(state, &request).is_none() {
         return Err(plain_http());
@@ -618,10 +662,15 @@ async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Re
     let secret = match (settings.client_secret, state.config_dir.clone()) {
         (Some(secret), Some(config_dir)) => {
             // Said before the password is checked; read again when the secret is kept.
-            match oidc::client_secret(Some(&config_dir)) {
-                Ok(_) | Err(SecretProblem::Missing) => Some((config_dir, secret)),
+            match oidc::client_secret(Some(&config_dir), &next) {
+                Ok(_) | Err(SecretProblem::Missing) => {}
                 Err(problem) => return Err(no_secret(problem)),
             }
+            let Some(kept) = oidc::kept_secret(&next, secret) else {
+                let why = "it does not fit in the vault with its address";
+                return Err(invalid(vec![field("/client_secret", "too_long", why)]));
+            };
+            Some((config_dir, kept))
         }
         (Some(_), None) => return Err(no_secret(SecretProblem::VaultError)),
         (None, _) => None,
@@ -647,7 +696,10 @@ async fn save_settings(state: &HostState, request: Request) -> Result<(), Box<Re
 
 /// `POST /api/v1/admin/sign-in/oidc/check`: asks the address what it is, without saving anything.
 /// `200 {problem, detail}`, both `null` when it is a provider this program can use.
-pub(in crate::web) async fn check(request: Request) -> Response {
+pub(in crate::web) async fn check(State(state): State<HostState>, request: Request) -> Response {
+    if let Err(refusal) = in_use(&state) {
+        return *refusal;
+    }
     let OidcCheck { issuer } = match read_body(request).await {
         Ok(body) => body,
         Err(refusal) => return *refusal,
@@ -670,7 +722,9 @@ pub(in crate::web) async fn link(State(state): State<HostState>, request: Reques
 }
 
 async fn start_link(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+    in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
+    let https = through_https(&request);
     let Some(origin) = safe_origin(state, &request).map(str::to_owned) else {
         return Err(plain_http());
     };
@@ -691,7 +745,7 @@ async fn start_link(state: &HostState, request: Request) -> Result<Response, Box
         account: access.account,
         proof,
     };
-    depart(state, client, &origin, provider, purpose).await
+    depart(state, (client, https), &origin, provider, purpose).await
 }
 
 /// `POST /api/v1/admin/sign-in/oidc/off`: forgets the settings, the identity and the secret;
@@ -705,6 +759,7 @@ pub(in crate::web) async fn off(State(state): State<HostState>, request: Request
 }
 
 async fn turn_off(state: &HostState, request: Request) -> Result<Response, Box<Response>> {
+    in_use(state)?;
     let (headers, client) = (request.headers().clone(), client_address(&request));
     let allowed = safe_origin(state, &request).is_some();
     let OidcProof { current_password } = read_body(request).await?;
@@ -772,8 +827,8 @@ mod tests {
             rounds.start(format!("crowd-{n}"), from);
         }
         assert_eq!(rounds.pending.lock().unwrap().len(), MAX_ROUNDS);
-        assert!(rounds.finish("crowd-0", "browser").is_none());
-        assert!(rounds.finish("mine", "browser").is_some());
-        assert!(rounds.finish("link", "browser").is_some());
+        assert!(rounds.finish("crowd-0", "browser", "").is_err());
+        assert!(rounds.finish("mine", "browser", "").is_ok());
+        assert!(rounds.finish("link", "browser", "").is_ok());
     }
 }

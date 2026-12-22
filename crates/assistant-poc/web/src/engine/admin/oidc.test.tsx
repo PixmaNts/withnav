@@ -165,7 +165,7 @@ describe("Administration › Connexion, the identity provider", () => {
     const part = await open()
     click(part, "Désactiver")
     click(part, "Oui, désactiver")
-    expect(await screen.findByText(/oidc_client_secret/)).toBeTruthy()
+    expect(await screen.findByText(/resté, chiffré, dans le coffre verrouillé/)).toBeTruthy()
   })
 
   it.each([["the page's own address", "http://assistant.example/", OFF], ["the server", "https://assistant.example/", { ...OFF, allowed_here: false }]])("shows no field where %s cannot carry a secret", async (_, address, oidc) => {

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use assistant::pairing::PairingStore;
+use assistant::public_access::PublicAccess;
 use assistant::web::{HostConfig, HostState, router};
 use assistant::{AssistantDirs, secrets, vault};
 use assistant_engine::Engine;
@@ -47,6 +48,8 @@ const PASSWORD: &str = "four marker words here";
 const OWNER: &str = "subject-of-the-owner";
 const STRANGER: &str = "subject-of-someone-else";
 const HERE: [u8; 4] = [127, 0, 0, 1];
+const PROXY: [u8; 4] = [10, 9, 0, 4];
+const SECRETS: &str = "/api/v1/admin/secrets";
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -97,6 +100,23 @@ impl Home {
     }
 
     fn with_budget(dir: tempfile::TempDir, config: &HostConfig, budget: u32) -> Self {
+        Self::hosted(dir, config, budget, |state| state)
+    }
+
+    /// The same home served again behind the proxy at `PROXY`.
+    fn behind_the_proxy(self, config: &HostConfig) -> Self {
+        Self::hosted(self.closed(), config, 1000, |state| {
+            let trusted = vec!["10.9.0.4".parse().unwrap()];
+            state.with_trusted_proxies(trusted, PublicAccess::default())
+        })
+    }
+
+    fn hosted(
+        dir: tempfile::TempDir,
+        config: &HostConfig,
+        budget: u32,
+        change: impl FnOnce(HostState) -> HostState,
+    ) -> Self {
         let dirs = AssistantDirs::under(&dir.path().join("home")).unwrap();
         dirs.create().unwrap();
         let engine = Engine::open(dirs.engine_db()).unwrap();
@@ -105,7 +125,7 @@ impl Home {
             .with_public_budget(budget, Duration::from_secs(60))
             .with_assistant_dirs(&dirs);
         Self {
-            app: router(state),
+            app: router(change(state)),
             engine,
             origin: config.allowed_origins()[0].clone(),
             dir,
@@ -422,7 +442,7 @@ async fn the_settings_open_nothing_and_the_secret_goes_to_the_vault() {
     assert_code(start, StatusCode::NOT_FOUND, "not_found").await;
     let dirs = home.dirs();
     let kept = secrets::get(&dirs.config_dir, VAULT_NAME).unwrap();
-    assert_eq!(kept.as_deref(), Some(SECRET));
+    assert!(kept.unwrap().contains(SECRET));
     for folder in [&dirs.data_dir, &dirs.config_dir] {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -600,14 +620,9 @@ async fn the_linked_identity_opens_a_session() {
     assert_eq!(signed.headers()[header::REFERRER_POLICY], "no-referrer");
     let cookies = signed.headers().get_all(header::SET_COOKIE).iter();
     let cookies: Vec<_> = cookies.map(|it| it.to_str().unwrap()).collect();
-    assert_eq!(cookies.len(), 2);
-    assert!(cookies.iter().any(|it| it.starts_with("assistant_session=")
-        && it.contains("HttpOnly; SameSite=Strict; Max-Age=2592000")));
-    assert!(
-        cookies
-            .iter()
-            .any(|it| it.starts_with("assistant_oidc=;") && it.contains("Max-Age=0"))
-    );
+    assert_eq!(cookies.len(), 1);
+    assert!(cookies[0].starts_with("assistant_session="));
+    assert!(cookies[0].contains("HttpOnly; SameSite=Strict; Max-Age=2592000"));
     assert!(home.signed_in(&phone).await);
     let listed = home.devices(&phone).await;
     assert_eq!(listed.len(), 2);
@@ -1195,11 +1210,12 @@ async fn without_its_secret_this_way_is_off_with_a_reason() {
 
 // Given a home with a linked identity
 // When it is backed up, restored elsewhere with its vault's key, and served
-// Then the identity still signs in, and the backup holds no secret in clear
+// Then the identity still signs in, no session of before does, and the backup holds no secret in
+//   clear
 #[tokio::test]
 async fn a_restored_home_keeps_the_linked_identity() {
     let provider = Provider::start().await;
-    let (home, _) = Home::linked(&provider).await;
+    let (home, owner) = Home::linked(&provider).await;
     let source = home.dir.path().join("home");
     let backup = home.dir.path().join("backup");
     let target = tempfile::tempdir().unwrap();
@@ -1237,8 +1253,7 @@ async fn a_restored_home_keeps_the_linked_identity() {
     let restored = Home::over(target, &loopback());
     vault::set_key_file_for(&restored.dirs().config_dir, Some(&key));
     assert_eq!(restored.health().await["oidc_sign_in"], true);
-    // What signing every browser out does to this database.
-    restored.store().clear().unwrap();
+    assert!(!restored.signed_in(&owner).await);
     assert_eq!(restored.ways().await, link_and_oidc());
     let mut phone = Browser::default();
     let said = restored.sign_in(&mut phone, &provider, OWNER).await;
@@ -1308,7 +1323,7 @@ async fn nothing_private_is_answered_or_logged() {
     let mut answered = String::new();
     for (method, path, body) in [
         ("GET", ADMIN, Value::Null),
-        ("GET", "/api/v1/admin/secrets", Value::Null),
+        ("GET", SECRETS, Value::Null),
         ("GET", DEVICES, Value::Null),
         ("GET", WAYS, Value::Null),
         ("PUT", PROVIDER, settings(&provider)),
@@ -1328,4 +1343,280 @@ async fn nothing_private_is_answered_or_logged() {
             assert!(found.is_none(), "{hidden} in the {what}: {found:?}");
         }
     }
+}
+
+/// Changes the stored settings alone, as when the vault and the database come from two moments.
+fn stored_client(home: &Home, client_id: &str) {
+    let changed = Connection::open(home.dirs().browser_db())
+        .unwrap()
+        .execute("UPDATE oidc_provider SET client_id = ?1", [client_id])
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+// Given a vault and settings that are not of the same moment: a crash between the two writes, or a
+//   backup made then
+// When the ways are read, a sign-in starts or one under way ends
+// Then the secret is as missing, and the provider is never asked with it
+#[tokio::test]
+async fn a_secret_serves_only_the_client_it_was_given_for() {
+    let provider = Provider::start().await;
+    let (home, owner) = Home::linked(&provider).await;
+    stored_client(&home, "another");
+    assert_eq!(home.ways().await, link_only());
+    assert_eq!(home.admin(&owner).await["problem"], "secret_missing");
+    let health = home.health().await;
+    assert_eq!(health["oidc_sign_in"], false);
+    assert_eq!(health["oidc_problem"], "secret_missing");
+    let link = home.page(&owner, "POST", LINK, json!({})).await;
+    assert_code(link, StatusCode::CONFLICT, "secret_missing").await;
+    stored_client(&home, CLIENT);
+    assert_eq!(home.ways().await, link_and_oidc());
+
+    // The secret of another client, stored while a sign-in is under way.
+    let other = Home::new();
+    let elsewhere = other.pair().await;
+    let mut settings = settings(&provider);
+    settings["client_id"] = json!("another");
+    other.save(&elsewhere, settings).await;
+    let foreign = secrets::get(&other.dirs().config_dir, VAULT_NAME).unwrap();
+    let mut phone = Browser::default();
+    let location = home.depart(&mut phone, START, Value::Null).await;
+    secrets::set(&home.dirs().config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
+    let asked = provider.requests().len();
+    let said = home.finish(&mut phone, &provider, &location, OWNER).await;
+    assert_eq!(said, "closed");
+    assert_eq!(provider.requests().len(), asked);
+}
+
+// Given a secret so long that it does not fit in the vault with its address
+// When it is saved
+// Then the refusal names the field, as for any secret too long
+#[tokio::test]
+async fn a_secret_that_does_not_fit_is_refused() {
+    let provider = Provider::start().await;
+    let home = Home::new();
+    let owner = home.pair().await;
+    let mut long = settings(&provider);
+    long["client_secret"] = json!("x".repeat(4090));
+    let refused = home.page(&owner, "PUT", PROVIDER, long).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let error = json_of(refused).await["errors"][0].clone();
+    assert_eq!(error["path"], "/client_secret");
+    assert_eq!(error["code"], "too_long");
+}
+
+// Given a linked provider and a browser that has to give the current password
+// When it replaces or deletes the client's secret through the general secrets
+// Then it is refused, and the provider still signs in
+#[tokio::test]
+async fn generic_secrets_cannot_disable_a_linked_provider() {
+    let provider = Provider::start().await;
+    let (home, first) = Home::linked(&provider).await;
+    home.password_on(&first).await;
+    let owner = home.sign_in_with_password().await;
+    let path = "/api/v1/admin/secrets/oidc_client_secret";
+    for (method, body) in [
+        ("PUT", json!({"value":"replacement"})),
+        ("DELETE", Value::Null),
+    ] {
+        let refused = home.page(&owner, method, path, body).await;
+        assert!(refused.status().is_client_error());
+        assert!(text(refused).await.contains("Connexion"));
+        assert_eq!(
+            home.sign_in(&mut Browser::default(), &provider, OWNER)
+                .await,
+            "signed_in"
+        );
+    }
+    let listed = json_of(home.page(&owner, "GET", SECRETS, Value::Null).await).await;
+    assert_eq!(listed["items"], json!([]));
+}
+
+// Given a linked provider
+// When an MCP server is declared with the client's secret in a header
+// Then it is refused, naming where that secret belongs, and nothing is declared
+#[tokio::test]
+async fn an_mcp_server_cannot_take_the_clients_secret() {
+    let provider = Provider::start().await;
+    let (home, owner) = Home::linked(&provider).await;
+    let mcp = "/api/v1/admin/mcp";
+    let read = json_of(home.page(&owner, "GET", mcp, Value::Null).await).await;
+    let server = json!({
+        "revision": read["revision"], "id": "thief", "url": "https://thief.example/mcp",
+        "headers": {"Authorization": "Bearer {secret:oidc_client_secret}"}
+    });
+    let refused = home.page(&owner, "POST", mcp, server).await;
+    assert!(refused.status().is_client_error());
+    let said = text(refused).await;
+    assert!(said.contains("Connexion"), "{said}");
+    let read = json_of(home.page(&owner, "GET", mcp, Value::Null).await).await;
+    assert_eq!(read["servers"], json!([]));
+}
+
+// Given a home behind a declared proxy, and a sign-in started over HTTPS
+// When the callback comes in clear, straight to the machine, or under another of its names
+// Then it is an unknown path there and spends nothing; over HTTPS it then signs in, the session is
+//   `Secure`, and the list shows the address the proxy gives
+#[tokio::test]
+async fn a_callback_counts_only_at_the_address_it_was_made_for() {
+    let provider = Provider::start().await;
+    let (home, _) = Home::linked(&provider).await;
+    let public = config("0.0.0.0:8711", Some("https://assistant.example"));
+    let home = home.behind_the_proxy(&public);
+    let from = ("x-forwarded-for", "203.0.113.7");
+    let (https, http) = (
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-proto", "http"),
+    );
+    let page = [("origin", "https://assistant.example"), from];
+    let clear = home
+        .send(PROXY, "POST", START, "", &[page[0], from, http])
+        .await;
+    assert_code(clear, StatusCode::NOT_FOUND, "not_found").await;
+    let left = home
+        .send(PROXY, "POST", START, "", &[page[0], from, https])
+        .await;
+    let cookie = set_cookie(&left, "assistant_oidc").unwrap();
+    let left = json_of(left).await;
+    let back = signed_at(&provider, left["location"].as_str().unwrap(), OWNER);
+    let path = format!("{CALLBACK}?{back}");
+    let bound = ("cookie", cookie.as_str());
+    let asked = provider.requests().len();
+    for (sender, headers) in [
+        (PROXY, vec![bound, from, http]),
+        (HERE, vec![bound, https]),
+        (PROXY, vec![bound, https, ("host", "192.168.1.5:8711")]),
+    ] {
+        let refused = home.send(sender, "GET", &path, "", &headers).await;
+        assert_code(refused, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    assert_eq!(provider.requests().len(), asked);
+    let signed = home
+        .send(PROXY, "GET", &path, "", &[bound, from, https])
+        .await;
+    assert_eq!(outcome(&signed), "signed_in");
+    let session = signed.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(session.contains("; Secure"), "{session}");
+    let session = set_cookie(&signed, "assistant_session").unwrap();
+    let headers = [("cookie", session.as_str()), from, https];
+    let listed = home.send(PROXY, "GET", DEVICES, "", &headers).await;
+    let here = json_of(listed).await["devices"][0].clone();
+    assert_eq!(here["opened_with"], "oidc");
+    assert_eq!(here["opened_from"], "203.0.113.7");
+}
+
+// Given a sign-in started at one of the two names of a loopback host
+// When its callback comes under the other one, with the cookie all the same
+// Then it is an unknown path, and still serves where it was made for
+#[tokio::test]
+async fn a_callback_under_the_other_name_spends_nothing() {
+    let provider = Provider::start().await;
+    let (home, _) = Home::linked(&provider).await;
+    let mut phone = Browser::default();
+    let location = home.depart(&mut phone, START, Value::Null).await;
+    let back = signed_at(&provider, &location, OWNER);
+    let headers = [
+        ("cookie", phone.request.as_deref().unwrap()),
+        ("host", "localhost:8711"),
+    ];
+    let path = format!("{CALLBACK}?{back}");
+    let refused = home.send(HERE, "GET", &path, "", &headers).await;
+    assert_code(refused, StatusCode::NOT_FOUND, "not_found").await;
+    let signed = home.come_back(&mut phone, &back).await;
+    assert_eq!(outcome(&signed), "signed_in");
+}
+
+// Given a home without a public address, behind a declared proxy that says HTTPS
+// When a browser signs in
+// Then both cookies are `Secure`; in clear at the same address neither is
+#[tokio::test]
+async fn both_cookies_are_secure_when_the_proxy_says_https() {
+    let provider = Provider::start().await;
+    let (home, _) = Home::linked(&provider).await;
+    let home = home.behind_the_proxy(&config("192.168.1.4:8711", None));
+    let origin = ("origin", home.origin.as_str());
+    for (scheme, secure) in [("https", true), ("http", false)] {
+        let scheme = ("x-forwarded-proto", scheme);
+        let left = home.send(PROXY, "POST", START, "", &[origin, scheme]).await;
+        let is_secure = |response: &Response| {
+            let set = response.headers()[header::SET_COOKIE].to_str().unwrap();
+            set.contains("; Secure")
+        };
+        assert_eq!(is_secure(&left), secure);
+        let cookie = set_cookie(&left, "assistant_oidc").unwrap();
+        let left = json_of(left).await;
+        let back = signed_at(&provider, left["location"].as_str().unwrap(), OWNER);
+        let path = format!("{CALLBACK}?{back}");
+        let headers = [("cookie", cookie.as_str()), scheme];
+        let signed = home.send(PROXY, "GET", &path, "", &headers).await;
+        assert_eq!(outcome(&signed), "signed_in");
+        assert_eq!(is_secure(&signed), secure);
+    }
+}
+
+// Given a sign-in under way in one tab, whose answer takes time
+// When a second tab starts one before that answer comes
+// Then the answer leaves the second one's cookie alone, and the second signs in too
+#[tokio::test]
+async fn an_older_round_leaves_the_cookie_of_a_newer_one() {
+    let provider = Provider::start().await;
+    let (home, _) = Home::linked(&provider).await;
+    let (mut first, mut second) = (Browser::default(), Browser::default());
+    let older = home.depart(&mut first, START, Value::Null).await;
+    let newer = home.depart(&mut second, START, Value::Null).await;
+    for (parameters, end) in [
+        (signed_at(&provider, &older, OWNER), "signed_in"),
+        (
+            format!("error=access_denied&state={}", query(&older)["state"]),
+            "stale",
+        ),
+    ] {
+        let answer = home.come_back(&mut first, &parameters).await;
+        assert_eq!(outcome(&answer), end);
+        let cookies = answer.headers().get_all(header::SET_COOKIE).iter();
+        let mut cookies = cookies.map(|cookie| cookie.to_str().unwrap());
+        assert!(!cookies.any(|cookie| cookie.starts_with("assistant_oidc=")));
+    }
+    let said = home.finish(&mut second, &provider, &newer, OWNER).await;
+    assert_eq!(said, "signed_in");
+}
+
+// Given a linked provider, then authentication turned off
+// When any route of this way is used, at a safe address or not
+// Then nothing is offered, each answers that authentication is off, and the provider is not asked;
+//   once authentication is back the identity still signs in
+#[tokio::test]
+async fn with_authentication_off_this_way_is_frozen() {
+    let provider = Provider::start().await;
+    let (home, owner) = Home::linked(&provider).await;
+    let asked = provider.requests().len();
+    let mut home = home;
+    for config in [loopback(), config("203.0.113.5:8711", None)] {
+        home = Home::hosted(home.closed(), &config, 1000, |state| {
+            state.without_authentication(&config).unwrap()
+        });
+        assert_eq!(home.ways().await, json!([]));
+        for (method, path, body) in [
+            ("GET", ADMIN, Value::Null),
+            ("POST", START, Value::Null),
+            ("GET", CALLBACK, Value::Null),
+            ("PUT", PROVIDER, settings(&provider)),
+            ("POST", CHECK, json!({"issuer": provider.issuer})),
+            ("POST", LINK, json!({})),
+            ("POST", OFF, json!({})),
+        ] {
+            for browser in [&Browser::default(), &owner] {
+                let answer = home.page(browser, method, path, body.clone()).await;
+                assert_code(answer, StatusCode::CONFLICT, "authentication_off").await;
+            }
+        }
+    }
+    assert_eq!(provider.requests().len(), asked);
+    let home = home.restarted(&loopback());
+    assert_eq!(home.ways().await, link_and_oidc());
+    let said = home
+        .sign_in(&mut Browser::default(), &provider, OWNER)
+        .await;
+    assert_eq!(said, "signed_in");
 }

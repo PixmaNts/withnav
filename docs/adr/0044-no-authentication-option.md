@@ -34,8 +34,9 @@ because a browser never sends it under another name.
   downloads and unknown paths included. Another `Host`, none, or two, get `403 host`.
 - **The bearer and the webhook keep their rules.** A bearer that is presented is still checked and still
   only reads.
-- **What exists is frozen for the page.** Sessions, links and the password are neither used nor changed
-  by it: their routes answer `409 authentication_off`. All of it works again once authentication is back.
+- **What exists is frozen for the page.** Sessions, links, the password and the identity
+  provider ([ADR 0045](0045-oidc-login.md)) are neither used nor changed by it: their routes answer
+  `409 authentication_off`. All of it works again once authentication is back.
   The terminal is the owner's own: `assistant pair` still makes a link and says that it is of no use
   meanwhile, and `pair --revoke-all` signs every browser out for good.
 - **A `GET` that acts asks for the request header too**, with authentication on or off: any website can

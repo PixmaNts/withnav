@@ -17,10 +17,13 @@ use openidconnect::{
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError, TokenResponse,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::pairing::Provider;
 use crate::secrets::{self, SecretError};
 
-/// The name the client's secret has in the vault.
+/// The name the client's secret has in the vault. Only Administration › Connexion writes it
+/// ([`secrets::reserved`]).
 pub const CLIENT_SECRET: &str = "oidc_client_secret";
 /// One request to the provider, connection included.
 const REQUEST_TIME: Duration = Duration::from_secs(5);
@@ -368,10 +371,41 @@ impl SecretProblem {
     }
 }
 
-/// The client's secret, or why it cannot be read.
-pub fn client_secret(config_dir: Option<&Path>) -> Result<String, SecretProblem> {
+/// What the vault keeps, in one value: the secret with the client it was given for. The vault and
+/// the settings are two files, which a crash or a backup can leave at two different moments; a secret
+/// kept alone could then be sent to another provider.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    issuer: String,
+    client_id: String,
+    secret: String,
+}
+
+/// `secret`, given for the client of `provider`, as the vault keeps it; `None` when it is too long
+/// for it.
+pub fn kept_secret(provider: &Provider, secret: String) -> Option<String> {
+    let kept = Kept {
+        issuer: provider.issuer.clone(),
+        client_id: provider.client_id.clone(),
+        secret,
+    };
+    serde_json::to_string(&kept)
+        .ok()
+        .filter(|value| secrets::valid_value(value))
+}
+
+/// The secret of the client of `provider`, or why it cannot be read. One given for another client is
+/// as missing.
+pub fn client_secret(
+    config_dir: Option<&Path>,
+    provider: &Provider,
+) -> Result<String, SecretProblem> {
     match config_dir.map(|dir| secrets::get(dir, CLIENT_SECRET)) {
-        Some(Ok(Some(secret))) => Ok(secret),
+        Some(Ok(Some(value))) => serde_json::from_str::<Kept>(&value)
+            .ok()
+            .filter(|kept| kept.issuer == provider.issuer && kept.client_id == provider.client_id)
+            .map(|kept| kept.secret)
+            .ok_or(SecretProblem::Missing),
         Some(Ok(None)) | None => Err(SecretProblem::Missing),
         Some(Err(SecretError::Locked(_))) => Err(SecretProblem::VaultLocked),
         Some(Err(_)) => Err(SecretProblem::VaultError),

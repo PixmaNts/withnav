@@ -1,11 +1,11 @@
 //! The one OpenID Connect provider a browser may sign in at, and the one identity it may do it
 //! with. Its row exists once the owner saved the settings; `subject` is filled once linked. The
-//! client's secret is not here but in the vault.
+//! client's secret is not here but in the vault, with the client it was given for.
 //!
 //! Like for the password, what takes time (the provider's answers) is done between two calls: each
 //! change names what it was decided on, and does nothing once that is no longer what is stored.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::account::{Account, AccountChange, Proof, accepted, stored as stored_account};
 use super::{Newcomer, Opening, PairingStore, live, open_session, remove_others};
@@ -23,6 +23,16 @@ pub struct Provider {
 }
 
 impl Provider {
+    /// A row of `issuer, client_id, name, subject`.
+    pub(crate) fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            issuer: row.get(0)?,
+            client_id: row.get(1)?,
+            name: row.get(2)?,
+            subject: row.get(3)?,
+        })
+    }
+
     pub fn same_client(&self, other: &Self) -> bool {
         self.issuer == other.issuer && self.client_id == other.client_id
     }
@@ -37,8 +47,8 @@ impl PairingStore {
     /// Store the settings of `next` in place of `previous`, for the browser holding `session`;
     /// `None` once that session is revoked. The linked identity stays with the same client and goes
     /// with another; changing the settings of a linked provider needs `proof`. `keep_secret` runs
-    /// once all is checked and before the settings are written, so that a new secret is never
-    /// stored beside an address it was not meant for.
+    /// once all is checked and before the settings are committed: a refused change keeps no secret,
+    /// and a crash in between leaves one that names a client the settings do not.
     pub fn set_provider(
         &mut self,
         session: &str,
@@ -183,14 +193,7 @@ fn stored(db: &Connection) -> rusqlite::Result<Option<Provider>> {
     db.query_row(
         "SELECT issuer, client_id, name, subject FROM oidc_provider",
         [],
-        |row| {
-            Ok(Provider {
-                issuer: row.get(0)?,
-                client_id: row.get(1)?,
-                name: row.get(2)?,
-                subject: row.get(3)?,
-            })
-        },
+        Provider::read,
     )
     .optional()
 }
@@ -259,7 +262,7 @@ mod tests {
 
     // Given settings whose secret cannot be kept
     // When they are saved
-    // Then the previous ones stay: the secret and the address it is for never part
+    // Then the previous ones stay
     #[test]
     fn settings_are_not_written_without_their_secret() {
         let (_dir, mut store, session, account) = setup();

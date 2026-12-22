@@ -181,7 +181,10 @@ pub(super) async fn list_secrets(State(state): State<HostState>) -> Response {
     };
     match crate::secrets::list(config_dir) {
         Ok(items) => Json(AdminSecrets {
-            items,
+            items: items
+                .into_iter()
+                .filter(|item| crate::secrets::reserved(&item.name).is_none())
+                .collect(),
             state: status.state.as_str().to_owned(),
         })
         .into_response(),
@@ -206,6 +209,9 @@ pub(super) async fn put_secret(
     };
     if !crate::secrets::valid_name(&name) {
         return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    if let Some(why) = crate::secrets::reserved(&name) {
+        return invalid_secret_field("name", why);
     }
     let Ok(body) = body else {
         return problem::malformed();
@@ -248,6 +254,9 @@ pub(super) async fn delete_secret(
     };
     if !crate::secrets::valid_name(&name) {
         return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    if let Some(why) = crate::secrets::reserved(&name) {
+        return invalid_secret_field("name", why);
     }
     match crate::secrets::remove(config_dir, &name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

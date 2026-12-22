@@ -7,7 +7,7 @@ L’assistant doit savoir deux choses :
 - son **adresse publique**, celle que vous tapez dans le navigateur. Il n’accepte de changement que depuis elle ;
 - l’adresse de son **proxy de confiance**. Il croit ce que ce proxy lui dit du navigateur, et personne d’autre.
 
-Le proxy ne remplace pas la connexion : un navigateur doit toujours passer par [un lien](devices.md) ou par [le mot de passe](sign-in.md). Même ainsi, un proxy ouvert à Internet expose cet écran à tout le monde. Un réseau privé reste plus sûr.
+Le proxy ne remplace pas la connexion : un navigateur doit toujours passer par [un lien](devices.md), par [le mot de passe](sign-in.md) ou par [votre fournisseur d’identité](sign-in.md#se-connecter-avec-authelia-ou-un-autre-fournisseur). Même ainsi, un proxy ouvert à Internet expose cet écran à tout le monde. Un réseau privé reste plus sûr.
 
 ## Configurer le proxy
 
@@ -72,9 +72,9 @@ http:
 
 Il doit envoyer trois en-têtes à l’assistant :
 
-- `Host`, celui que le navigateur a demandé. Sans lui, le mot de passe n’est pas proposé ;
+- `Host`, celui que le navigateur a demandé. Sans lui, ni le mot de passe ni le fournisseur d’identité ne sont proposés ;
 - `X-Forwarded-For`, l’adresse du navigateur, seule ou ajoutée à la fin de la liste reçue ;
-- `X-Forwarded-Proto`, `https` quand le navigateur est venu en HTTPS. Il doit remplacer la valeur envoyée par le navigateur. Sans lui, le mot de passe n’est pas proposé.
+- `X-Forwarded-Proto`, `https` quand le navigateur est venu en HTTPS. Il doit remplacer la valeur envoyée par le navigateur. Sans lui, ni le mot de passe ni le fournisseur d’identité ne sont proposés.
 
 Caddy et Traefik les envoient d’eux-mêmes. L’assistant ne lit pas l’en-tête `Forwarded`.
 
@@ -139,7 +139,7 @@ systemctl --user restart withnav-assistant
 ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
 ```
 
-**La page ne propose pas le mot de passe.** Le proxy n’envoie pas `Host` ou `X-Forwarded-Proto`, ou la page est ouverte en `http`. Voyez [ce qu’il doit envoyer](#un-autre-proxy).
+**La page ne propose ni le mot de passe ni le fournisseur d’identité.** Le proxy n’envoie pas `Host` ou `X-Forwarded-Proto`, ou la page est ouverte en `http`. Voyez [ce qu’il doit envoyer](#un-autre-proxy).
 
 **« warning: a public address is set without a trusted proxy ».** Tous les navigateurs comptent comme un seul dans la limite de demandes. Ajoutez `--trusted-proxy`.
 

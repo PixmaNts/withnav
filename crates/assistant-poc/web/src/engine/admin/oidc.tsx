@@ -197,7 +197,7 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
   const off = () => {
     if (refuse(missingProof())) return
     void run(async () => (await turnOidcOff(proof()))
-      ? "Fournisseur désactivé. Son secret est resté dans le coffre, qui est verrouillé : supprimez oidc_client_secret dans Secrets quand il sera ouvert."
+      ? "Fournisseur désactivé. Son secret est resté, chiffré, dans le coffre verrouillé. Il ne sert plus ; il sera remplacé si vous réglez de nouveau un fournisseur."
       : "Fournisseur désactivé.")
   }
 

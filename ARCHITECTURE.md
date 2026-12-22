@@ -6,13 +6,25 @@ goes. Vocabulary is defined in [`CONTEXT.md`](CONTEXT.md); the decisions behind 
 from agents who did not know the piece already existed.
 
 This file is the one map of the code, kept with it. The other documents are listed in
-[`docs/README.md`](docs/README.md). Two of them show an earlier state and are not kept up to date:
-the diagrams of November 2026 ([`docs/architecture/current.md`](docs/architecture/current.md)) and
-the target design drawn at the same time ([`docs/architecture/v1/`](docs/architecture/v1/README.md)),
-whose future is not decided.
+[`docs/README.md`](docs/README.md). One of them does not describe the code: the target design of
+November 2026 ([`docs/architecture/v1/`](docs/architecture/v1/README.md)), whose future is not decided.
 
 Layers, models and agents follow [ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md);
 their contract is in [Selection and wire ownership](#selection-and-wire-ownership).
+
+## Principles
+
+- **Judgement lives in prompts, agents, skills and flows; code keeps the invariants**: protocol
+  validation, permission boundaries, process lifecycle, cancellation, durable order, bounds and path
+  checks.
+- **A proxy is never taken for success.** `task.done` says that the agent finished answering, not that
+  the work is right. Nothing forces an agent to continue because a list is not empty or tokens remain,
+  and it can always stop honestly: a final answer, or a question (`ask`).
+- **An agent never blocks on another.** A subagent runs in the background and its result is delivered
+  later (ADR 0009). A message is accepted while a turn runs.
+- **The loop and the model client are written here**, on `reqwest`, not on an agent framework: streaming,
+  cancellation, the assembly of tool calls and the points where a turn may pause are what this project
+  must control, and a framework would have to be wrapped to give them back.
 
 ## What runs
 
@@ -230,6 +242,55 @@ exist skipped), each with its git branch and change count; `GET /v1/intent?works
 parsed `.withnav/intent.md`.
 
 ## Data flows
+
+**A message, from the client to the model and back.**
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as server/routes.rs
+  participant V as session Service
+  participant Q as bus sequencer
+  participant R as bus runtime
+  participant A as run_agent
+  participant M as ModelClient
+  C->>S: POST /v1/sessions/{id}/messages
+  S->>V: send (skill, images, secrets hidden)
+  V->>Q: accept_command
+  Q->>Q: give it a seq, store it
+  Q-->>C: SSE message.received
+  Q->>R: inbox
+  R->>A: start the turn
+  loop each step
+    A->>A: safe boundary, budget, image plan
+    A->>M: chat_turn
+    M-->>A: text, reasoning and tool-call deltas
+    A->>A: decide, then run each tool call in turn
+    A-->>R: AgentEvent
+    R->>Q: publish
+    Q-->>C: SSE llm.*, tool.*
+  end
+  R->>Q: turn.end
+  Q-->>C: SSE turn.end
+```
+
+A step that finds the request over its budget goes back to the runtime, which compacts and carries the
+same turn on. A tool call that needs the Captain ends the turn as yielded. The request and response
+bodies are listed at the top of `src/server/routes.rs`, the event payloads in
+`crates/withnav-client-api/src/event.rs`.
+
+**Two records of one conversation.** `withnav.db` keeps the events, which clients replay, and the
+transcript, which is what the model sees. Neither is rebuilt from the other. A resume loads the
+transcript and its checkpoint, continues the event numbering, and restores a pending `ask`. A tool call
+that had no result when the process stopped is settled as interrupted: it is never run again.
+
+**What a request contains.** In this order: the agent contract, the role prompt of the primary agent,
+the rules message, the skills catalog, then the history. Rules never override the contract or the role.
+Rules, skills and agent files are read once, when a session is created or resumed, and no file watcher
+exists: an edit takes effect at the next session or resume. The bounds are constants of the module that
+reads: 16 KiB per rules file and 64 KiB in all (`instructions.rs`); 200 agent files per folder, 64 KiB
+each (`definitions.rs`); for skills, 8 folder levels, 20,000 folder entries, about 8,192 tokens of
+catalog and 256 characters per description (`skills.rs`, `skills/catalog.rs`).
 
 Scratch roots default to private `$XDG_RUNTIME_DIR/withnav` (fallback `~/.cache/withnav/scratch`) and
 shared `<temp_dir>/withnav`, snapshotted in `permissions.scratch_dirs`. Each is created with mode
@@ -1300,5 +1361,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   with editor-context instructions when attached; the turn reads a snapshot of the selected agent when it starts
   (`RuntimeStatus.selection`), so a tool dispatch can read the agent of its turn from `actor.role`.
   Agent files are discovered with `AgentRoots` (give it the home, never read `~` in a test).
+- Theme colours have no single source: each client holds its own copy, edited by hand. They are
+  `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
+  `crates/assistant-poc/web/src/styles/themes.css` (assistant, with some text colours changed for more
+  contrast). The extension follows the VS Code theme. The brand is drawn in
+  `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.
 - Comments name the domain reason and dated evidence; never a ticket or plan id.

@@ -10,7 +10,8 @@ publishes.
 
 - *current*: describes the product or the code of today. If it is wrong, correct it.
 - *specification*: says what must be built and why. Parts of it may not be built yet.
-- *historical design*: kept for its reasoning, not kept up to date. Do not implement from it.
+
+An outdated document is deleted, not kept here: git has the earlier versions.
 
 ## Where to start
 
@@ -29,6 +30,7 @@ publishes.
 | [`book/src/`](../book/src/SUMMARY.md) | How do I install, configure and use nav? Published at <https://withnav.dev/docs/>. | user | current |
 | [`instinct-flow.md`](instinct-flow.md) | How do I write a flow? Also a page of the guide. | user | current |
 | [`vscode-withnav/README.md`](../vscode-withnav/README.md) | What does the VS Code extension do? Also a page of the guide. | user | current |
+| [`book-assistant/en/`](../book-assistant/en/), [`book-assistant/fr/`](../book-assistant/fr/) | How do I use the personal assistant? In English and in French. | user | current |
 | [`examples/agents/`](../examples/agents/), [`models.example.json`](../models.example.json), [`config.example.json`](../config.example.json) | What does a working agent or configuration look like? | user | current |
 
 ## How the code works
@@ -39,6 +41,8 @@ publishes.
 | [`CONTEXT.md`](../CONTEXT.md) | What does each word of the project mean? | contributor | current |
 | [`webui/README.md`](../webui/README.md) | How do I work on the browser client? | contributor | current |
 | [`crates/instinct-flow/README.md`](../crates/instinct-flow/README.md) | How does a program use the flow engine? | contributor | current |
+| [`architecture/v1/`](architecture/v1/README.md) | Which modular workspace could the code become? | maintainer | target design of November 2026, future not decided |
+| [`design/`](design/) | What is the brand: names of the crew, colours, logos? Open `WithNav Brand.dc.html` through a local web server. | contributor, maintainer | current |
 | [`agents/`](agents/) | How do AI agents use the issue tracker, the labels and the vocabulary? | contributor (AI agents), maintainer | current |
 
 ## Decisions
@@ -61,17 +65,4 @@ The personal assistant is a second product on the same engine.
 | [`crates/assistant/API.md`](../crates/assistant/API.md) | What are its HTTP routes? | contributor | current |
 | [`architecture/assistant-engine.md`](architecture/assistant-engine.md) | What must the product do? | contributor, maintainer | specification |
 | [`architecture/assistant-tech/`](architecture/assistant-tech/README.md) | How must each part be built? | contributor, maintainer | specification |
-| [`architecture/assistant-plan/`](architecture/assistant-plan/00-general.md) | In which order was it planned, and how was each step to be proven? | maintainer | historical design (the original plan, December 2026) |
 | [`crates/assistant-n1-worker/README.md`](../crates/assistant-n1-worker/README.md) | How does the process that runs small transform programs work? | contributor | current |
-
-## History
-
-| Document | Question it answers | For | State |
-| --- | --- | --- | --- |
-| [`SPEC.md`](SPEC.md) | What was the first design of the agent core? | maintainer | historical design |
-| [`PLAN.md`](PLAN.md) | What was the plan of its first phase? | maintainer | historical design |
-| [`architecture/current.md`](architecture/current.md) | What did the code look like in November 2026, in diagrams? | maintainer | historical |
-| [`architecture/v1/`](architecture/v1/README.md) | Which modular workspace was the code meant to become? | maintainer | target design of November 2026, future not decided |
-| [`design/`](design/README.md) | How were the screens drawn before they were built? | contributor, maintainer | historical design |
-| [`FLOWS_MIGRATION.md`](../src/navigator/FLOWS_MIGRATION.md) | How did the first pipeline become flows? | maintainer | historical |
-| [`crates/assistant-poc/README.md`](../crates/assistant-poc/README.md) | How did the assistant's prototype work? Its `web/` folder is still the assistant's page. | maintainer | historical |

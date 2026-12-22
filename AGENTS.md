@@ -8,8 +8,8 @@ Guidance for AI agents working in WithNav (formerly Navai / `rust-agent`).
 new code goes. Check its "Where new code goes" list before writing a helper or a test harness: the
 one you need probably exists.
 
-[`docs/README.md`](docs/README.md): the index of every other document, with its state (current,
-specification or historical).
+[`docs/README.md`](docs/README.md): the index of every other document, with its state (current
+or specification).
 
 ## Branches and pull requests
 
@@ -43,6 +43,8 @@ specification or historical).
 - **Ask the owner first.** Publishing a release, merging into `main` and installing on his servers need
   his explicit agreement.
 - **Never run `git stash`.** The stash is shared by every worktree.
+- **Delete, do not label.** An outdated document or dead code is deleted, not marked as historical or
+  archived: git keeps it. First move what is still true to a living document.
 - **Finish, show, stop.** No endless polishing.
 
 ## Agent skills

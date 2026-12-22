@@ -1,7 +1,7 @@
 /* The Conversation tab's shadow root: nav web's stylesheet reads its tokens (--bg, --tx, --ac…) from this host, mapped
    onto the assistant's Moss theme (styles/themes.css). The root holds only the thread and the composer; the page draws
-   the conversation list, the header and the context around it. Below, nav's thread is restyled after the design
-   reference's conversation screen: one centred column, the owner's words as bubbles, the persona's turns marked with
+   the conversation list, the header and the context around it. Below, nav's thread is restyled
+   for this page: one centred column, the owner's words as bubbles, the persona's turns marked with
    its face, quiet tool rows and a rounded composer. --persona-col, --persona-initial and --persona-name come from the host element. */
 :host {
   --bg: var(--wn-bg);

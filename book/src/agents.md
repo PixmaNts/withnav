@@ -107,7 +107,8 @@ You review a diff and list the changes that have no test.
 | `access` | `read-only` or `full`. `full` when absent. |
 
 `build` and `plan` are reserved. A file with one of those names never replaces the built-in and is
-reported. A malformed header rejects that file only. Other keys are kept but have no effect.
+reported. A malformed header rejects that file only. Other keys are kept but have no effect. Files are
+read when a session starts or is resumed: at most 200 per folder, 64 KiB each.
 
 Two complete examples,
 [`examples/agents`](https://github.com/PixmaNts/withnav/tree/develop/examples/agents), can be copied

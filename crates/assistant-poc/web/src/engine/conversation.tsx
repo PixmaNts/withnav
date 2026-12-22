@@ -39,14 +39,14 @@ export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
 type Props = { onSignedOut: () => void; work: EngineWork; reread: () => void; docked?: boolean; onWaitingChange?: (count: number) => void }
 
 /**
- * The Conversation tab, laid out as the design reference's conversation screen: the personas and their conversations
+ * The Conversation tab: the personas and their conversations
  * on the left, one thread in the centre, its context on the right (a sheet each on narrow screens). The thread and the
  * composer are nav web's own chat (transcript, composer, model picker, permission and question cards), kept in a shadow
  * root with nav's stylesheet; everything around them is this page's. A conversation keeps its persona: picking another
  * one switches the list and never changes an open transcript. What nav offers beyond messages, images, skills, models
  * and answers (agent switch, bypass, secrets, commands) is absent here.
  *
- * `docked`: the same screen beside another one (design v4, « Chat beside »). It shows the thread the owner is in
+ * `docked`: the same screen beside another one. It shows the thread the owner is in
  * (chat-route.ts) rather than the hash's, and picking, starting or deleting a thread there never changes the hash, so
  * the screen beside stays where it is.
  */
@@ -710,7 +710,7 @@ function PersonaSection({ persona, conversation, model, tools, onUnauthorized }:
       <dl className="m-0 flex flex-col gap-1">
         <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{model ?? "choisi à l’envoi"}</dd>
         <dt className="text-muted-foreground">Dossier de travail</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{body?.root ?? "…"}</dd>
-        {/* Label and count on one line, as the design reference's 72px / 1fr row. */}
+        {/* Label and count on one line: a 72px / 1fr row. */}
         <div className="mb-1 grid grid-cols-[72px_minmax(0,1fr)] items-baseline gap-x-2" data-section="tools-row">
         <dt className="text-muted-foreground">Outils</dt>
         <dd className="m-0 [overflow-wrap:anywhere]" data-section="tools-summary">

@@ -77,7 +77,6 @@ export const DEFINITION_SAVED = "assistant:definition-saved"
 
 const APPLIES_FR: Record<string, string> = {
   "from the next start of Bosco": "au prochain démarrage de Bosco",
-  "from the next start of the assistant": "au prochain démarrage de Bosco",
   "new conversations; MCP grants from the next start": "aux nouvelles conversations ; les outils MCP au prochain démarrage de Bosco",
   "new conversations": "aux nouvelles conversations ; celles en cours gardent leur version",
 }

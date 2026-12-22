@@ -296,40 +296,50 @@ jobs:
           (cd acceptance && npm ci)
           python3 acceptance/run.py --assistant built/assistant --no-skip
 
-  # CI runs on the tagged commit when it reaches main. Nothing is published before its checks pass.
-  # rust-windows is not in the list: it is not required to merge either.
+  # CI runs on the tagged commit when it reaches main. Nothing is published before its jobs pass.
+  # rust-windows is not in the list: it is not required to merge either. When a job of CI failed for
+  # a passing reason, rerun it there, then rerun the failed jobs of this workflow.
   tests:
     name: CI passed on this commit
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      checks: read
+      actions: read
     steps:
-      - name: Wait for the checks of the tagged commit
+      - name: Wait for the CI run of main on the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           required=(rust webui assistant-web "extension (ubuntu-latest)" "extension (windows-latest)")
-          # A run cancelled by a newer push, or a commit CI never saw, must not wait for ever.
+          api="repos/$GITHUB_REPOSITORY/actions"
           for attempt in $(seq 80); do
-            runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
-              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || runs=""
-            waiting=()
-            for name in "${required[@]}"; do
-              states="$(awk -F'\t' -v n="$name" '$1 == n { print $2 " " $3 }' <<< "$runs" | sort -u)"
-              if grep -qE '^completed ' <<< "$states" && grep -qvE '^completed success$' <<< "$(grep '^completed ' <<< "$states")"; then
-                echo "$name: $states: nothing is published" >&2
-                exit 1
-              fi
-              [ "$states" = "completed success" ] || waiting+=("$name")
-            done
-            if [ "${#waiting[@]}" -eq 0 ]; then echo "every required check passed"; exit 0; fi
-            echo "attempt $attempt, waiting for: ${waiting[*]}"
+            # Only the run of main counts: the same commit may also have passed on develop.
+            if ! run="$(gh api "$api/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" \
+              --jq '.workflow_runs | max_by(.run_number) | .id // empty')"; then
+              echo "attempt $attempt: GitHub did not answer"
+            elif [ -z "$run" ]; then
+              echo "attempt $attempt: no CI run of main on this commit yet"
+            elif ! jobs="$(gh api --paginate "$api/runs/$run/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')"; then
+              echo "attempt $attempt: GitHub did not answer"
+            else
+              waiting=()
+              for name in "${required[@]}"; do
+                state="$(awk -F'\t' -v n="$name" '$1 == n { print $2 " " $3 }' <<< "$jobs")"
+                case "$state" in
+                  "completed success") ;;
+                  completed*) echo "CI run $run, $name: ${state#completed }. Nothing is published." >&2; exit 1 ;;
+                  *) waiting+=("$name") ;;
+                esac
+              done
+              if [ "${#waiting[@]}" -eq 0 ]; then echo "CI run $run: every required job passed"; exit 0; fi
+              echo "attempt $attempt, CI run $run, waiting for: ${waiting[*]}"
+            fi
             sleep 60
           done
-          echo "still waiting after 80 minutes: is the tagged commit on main?" >&2
+          echo "no result after 80 minutes: is the tagged commit on main?" >&2
           exit 1
 
   publish:

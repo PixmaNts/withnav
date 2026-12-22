@@ -905,6 +905,9 @@ the later 0.6 scope, not this contract.
   holds what the persona would start; a deletion is agreed to on an exact list, then finished at
   the next start, once its conversation database is closed (`docs/adr/0036-persona-lifecycle.md`).
 
+- `store/cancel.rs` is the only code that ends a run early: the owner's cancellation of one run, and
+  the retirement of its workflow. A run somebody executes is asked to stop, never ended under it.
+
 - Retiring a workflow and bringing it back: `store/retire.rs`. The confirmation's sentences and the
   action are built from the same facts. A retired workflow (`disabled`) starts nothing, but its
   admitted runs finish: an execution check excludes `invalid`, never requires `enabled`.

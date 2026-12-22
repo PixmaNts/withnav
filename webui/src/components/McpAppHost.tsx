@@ -5,26 +5,48 @@ import type { OpenMcpApp } from "../api/types";
 import { McpAppCalls, type AskedCall } from "../lib/mcpAppCalls";
 import { McpAppQuestionCard } from "./McpAppQuestion";
 
-export function McpAppHost({
-  app,
-  expanded,
-  onToggleExpand,
-  onClose,
-}: {
+interface Props {
   app: OpenMcpApp;
   expanded: boolean;
   onToggleExpand: () => void;
   onClose: () => void;
-}) {
+}
+
+const openings = new WeakMap<OpenMcpApp, number>();
+let lastOpening = 0;
+
+/** A number for each opening of an app: call ids are only unique within one conversation. */
+function openingOf(app: OpenMcpApp): number {
+  let opening = openings.get(app);
+  if (opening === undefined) openings.set(app, (opening = ++lastOpening));
+  return opening;
+}
+
+/**
+ * Another opening is another host: the document, what waits and what was allowed go in the same
+ * commit, so no page ever runs under the server and the rules of the one opened after it.
+ */
+export function McpAppHost(props: Props) {
+  return <OpenedApp key={openingOf(props.app)} {...props} />;
+}
+
+function OpenedApp({ app, expanded, onToggleExpand, onClose }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [html, setHtml] = useState<string | null>(app.html ?? null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!app.html && !!app.resourceUri);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [asked, setAsked] = useState<AskedCall | null>(null);
+  const [announced, setAnnounced] = useState("");
   const calls = useRef<McpAppCalls | null>(null);
-  // Kept across a reload: the app stays open. Another opening starts with nothing allowed.
-  const allowed = useMemo(() => new Set<string>(), [app]);
+  // Kept across a reload: the app stays open.
+  const allowed = useMemo(() => new Set<string>(), []);
+  // The document goes with the click: until it is read again, and when that fails, none is shown.
+  const reload = () => {
+    setHtml(app.html ?? null);
+    setLoading(!app.html && !!app.resourceUri);
+    setReloadKey((k) => k + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -212,7 +234,7 @@ export function McpAppHost({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setReloadKey((k) => k + 1)}
+            onClick={reload}
             title="Reload MCP App"
             aria-label="Reload MCP App"
           >
@@ -238,7 +260,8 @@ export function McpAppHost({
           </button>
         </div>
       </div>
-      {asked && <McpAppQuestionCard key={asked.id} asked={asked} onAnswer={(answer) => calls.current?.answer(asked.id, answer)} />}
+      <div className="sr-only" role="status">{announced}</div>
+      {asked && <McpAppQuestionCard key={asked.id} asked={asked} frame={iframeRef} onAnnounce={setAnnounced} onAnswer={(answer) => calls.current?.answer(asked.id, answer)} />}
       {loading && <div className="panel-empty">Loading MCP App ({app.server})…</div>}
       {error && !showUrlFallback && <div className="panel-empty bad">{error}</div>}
       {html && (

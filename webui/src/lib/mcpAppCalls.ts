@@ -7,6 +7,8 @@ import { HttpError } from "../api/errors";
 import type { McpAppApproval, McpAppQuestion } from "../api/types";
 
 export const REFUSED = "The Captain refused this tool call.";
+/** Calls that may wait for an answer at once: an app that polls must not pile up questions. */
+const MAX_WAITING = 20;
 
 /** A question on screen: what the server says of the call, with the arguments the app sent. */
 export interface AskedCall extends McpAppQuestion {
@@ -54,12 +56,14 @@ export class McpAppCalls {
     const [answered] = at < 0 ? [] : this.waiting.splice(at, 1);
     if (!answered) return;
     answered.settle(answer);
-    if (answer === "while_open") {
+    if (answer !== "once") {
+      // Both answers are about the tool: its calls that already wait get the same one. Only
+      // `while_open` is kept for its next calls.
       const { permission } = answered.asked;
-      this.allowed.add(permission);
+      if (answer === "while_open") this.allowed.add(permission);
       const covered = this.waiting.filter((w) => w.asked.permission === permission);
       this.waiting = this.waiting.filter((w) => w.asked.permission !== permission);
-      for (const call of covered) call.settle("while_open");
+      for (const call of covered) call.settle(answer);
     }
     this.show(this.waiting[0]?.asked ?? null);
   }
@@ -72,9 +76,11 @@ export class McpAppCalls {
     this.show(null);
   }
 
-  private ask(question: McpAppQuestion, args: Record<string, unknown>): Promise<McpAppApproval> {
-    if (this.closed) return Promise.resolve("refused");
-    if (this.allowed.has(question.permission)) return Promise.resolve("while_open");
+  private async ask(question: McpAppQuestion, args: Record<string, unknown>): Promise<McpAppApproval> {
+    if (this.closed) return "refused";
+    if (this.allowed.has(question.permission)) return "while_open";
+    // Not the Captain's refusal: it is not reported as his.
+    if (this.waiting.length >= MAX_WAITING) throw new Error(`Refused: ${MAX_WAITING} calls of this app already wait for the Captain's answer.`);
     return new Promise((settle) => {
       this.waiting.push({ asked: { ...question, id: nextQuestion++, arguments: args }, settle });
       if (this.waiting.length === 1) this.show(this.waiting[0]!.asked);

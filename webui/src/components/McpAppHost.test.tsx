@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpAppHost } from "./McpAppHost";
 import { api } from "../api/client";
 import { HttpError } from "../api/errors";
@@ -30,8 +30,11 @@ const asks = (tool = "save") =>
 describe("a tool call of the app", () => {
   let root: Root | undefined;
   const host = document.createElement("div");
+  // Only the delay before a question can be answered runs on the test's clock.
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => root?.unmount());
     root = undefined;
     host.remove();
@@ -65,9 +68,11 @@ describe("a tool call of the app", () => {
     return { mcpCall, replies, call, send, frame, render, attach };
   }
   const card = () => host.querySelector<HTMLElement>('[role="group"]');
-  const press = (label: string) => {
-    const button = [...card()!.querySelectorAll("button")].find((b) => b.textContent === label);
-    return act(async () => button!.click());
+  const buttonOf = (label: string) => [...card()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  const elapse = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  const press = async (label: string) => {
+    await elapse(500);
+    await act(async () => buttonOf(label).click());
   };
   const REFUSED = { code: -32000, message: "The Captain refused this tool call." };
   const approvals = (mcpCall: { mock: { calls: unknown[][] } }) => mcpCall.mock.calls.map((c) => [c[2], c[4]]);
@@ -118,6 +123,7 @@ describe("a tool call of the app", () => {
     await press("Reject");
     // Another opening of the app starts with no answer.
     await render(descriptor());
+    attach();
     await call(5);
     expect(card()).not.toBeNull();
   });
@@ -195,5 +201,115 @@ describe("a tool call of the app", () => {
     await call(1, "save", { text: "x".repeat(50_000) });
     expect(card()!.querySelector(".preview")!.textContent!.length).toBe(20_000);
     expect(card()!.textContent).toMatch(/Arguments shortened: [\d,.\s]+ more characters are not shown/);
+  });
+
+  it("hears nothing from a window that is not its frame, a null source included", async () => {
+    const { mcpCall } = await open();
+    const data = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "save" } };
+    for (const source of [null, window]) await act(async () => void window.dispatchEvent(new MessageEvent("message", { source, data })));
+    await act(async () => void window.dispatchEvent(new MessageEvent("message", { source: null, data: { type: "question", question: { id: 1 } } })));
+    expect(mcpCall).not.toHaveBeenCalled();
+    expect(card()).toBeNull();
+  });
+
+  it("takes no answer for 500 ms after each question is drawn", async () => {
+    const { replies, call } = await open();
+    await call(1, "read");
+    await call(2, "delete");
+    const disabled = () => [...card()!.querySelectorAll("button")].map((b) => b.disabled);
+    expect(disabled()).toEqual([true, true, true]);
+    await elapse(499);
+    await act(async () => buttonOf("Once").click());
+    expect(replies).toEqual([]);
+    await press("Once");
+    // The second click of a double click lands on the next question, drawn at the same place.
+    expect(card()!.getAttribute("aria-label")).toContain("delete");
+    expect(disabled()).toEqual([true, true, true]);
+    await act(async () => buttonOf("Once").click());
+    await elapse(499);
+    await act(async () => buttonOf("Once").click());
+    expect(replies.map((r) => r.id)).toEqual([1]);
+    await elapse(1);
+    expect(disabled()).toEqual([false, false, false]);
+    await act(async () => buttonOf("Once").click());
+    expect(replies.map((r) => r.id)).toEqual([1, 2]);
+  });
+
+  it("never leaves an app on screen under another server's name", async () => {
+    const { mcpCall, render, frame } = await open();
+    const old = frame().contentWindow!;
+    let fail: (error: Error) => void = () => {};
+    vi.spyOn(api, "mcpResource").mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+    // The same call id: ids are only unique within one conversation.
+    await render(descriptor({ server: "bank", html: undefined, resourceUri: "ui://bank/app" }));
+    const fromOld = () => act(async () => void window.dispatchEvent(new MessageEvent("message", { source: old, data: { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "pay" } } })));
+    expect(host.querySelector("iframe")).toBeNull();
+    await fromOld();
+    await act(async () => fail(new Error("no such resource")));
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.textContent).toContain("no such resource");
+    await fromOld();
+    expect(mcpCall).not.toHaveBeenCalled();
+    await render(descriptor({ server: "shop", html: "<p>shop</p>" }));
+    expect(frame().contentWindow).not.toBe(old);
+  });
+
+  it("clears the document on a reload until it is read again, and when that fails", async () => {
+    const read = vi.spyOn(api, "mcpResource").mockResolvedValue({ uri: "ui://draw/app", mime_type: "text/html", text: "<p>one</p>" });
+    await open(descriptor({ html: undefined, resourceUri: "ui://draw/app" }));
+    let fail: (error: Error) => void = () => {};
+    read.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Reload MCP App"]')!.click());
+    expect(host.querySelector("iframe")).toBeNull();
+    await act(async () => fail(new Error("gone")));
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.textContent).toContain("gone");
+  });
+
+  it("leaves the Captain's own focus alone and announces the question instead", async () => {
+    const box = document.createElement("textarea");
+    document.body.append(box);
+    try {
+      const { call } = await open();
+      const status = host.querySelector('[role="status"]')!;
+      box.focus();
+      await call(1);
+      expect(document.activeElement).toBe(box);
+      expect(status.textContent).toBe("Permission: the app of draw wants to use save");
+      await press("Once");
+      expect(document.activeElement).toBe(box);
+      expect(status.textContent).toBe("");
+      // Nowhere: the question takes it, and nothing is said twice.
+      box.blur();
+      await call(2);
+      expect(document.activeElement).toBe(card());
+      expect(status.textContent).toBe("");
+    } finally {
+      box.remove();
+    }
+  });
+
+  it("refuses with one Reject every call of the tool that already waits", async () => {
+    const { mcpCall, replies, call } = await open();
+    await call(1);
+    await call(2, "other");
+    await call(3);
+    await press("Reject");
+    expect(replies.map((r) => [r.id, r.error])).toEqual([[1, REFUSED], [3, REFUSED]]);
+    expect(approvals(mcpCall).filter((c) => c[1] === "refused")).toEqual([["save", "refused"], ["save", "refused"]]);
+    expect(card()!.getAttribute("aria-label")).toContain("other");
+    // Nothing is remembered: the tool asks again.
+    await press("Once");
+    await call(4);
+    expect(card()!.getAttribute("aria-label")).toContain("save");
+  });
+
+  it("lets 20 calls wait and refuses the next at once, saying why", async () => {
+    const { mcpCall, replies, call } = await open();
+    for (let id = 1; id <= 20; id++) await call(id, `tool${id}`);
+    expect(replies).toEqual([]);
+    await call(21, "tool21");
+    expect(replies).toEqual([{ jsonrpc: "2.0", id: 21, error: { code: -32000, message: "Refused: 20 calls of this app already wait for the Captain's answer." } }]);
+    expect(approvals(mcpCall).filter((c) => c[1])).toEqual([]);
   });
 });

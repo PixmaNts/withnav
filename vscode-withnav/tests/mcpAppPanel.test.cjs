@@ -265,7 +265,7 @@ function askingBackend() {
 }
 const callOf = (id, name = "save", args = { x: id }) => ({ type: "rpc", id, method: "tools/call", params: { name, arguments: args } });
 const questions = panel => panel.posted.filter(m => m.type === "question").map(m => m.question);
-const replies = panel => panel.posted.filter(m => m.type === "rpcReply");
+const replies = panel => panel.posted.filter(m => m.type === "rpcReply").map(({ key, ...reply }) => reply);
 const approvals = b => b.calls.filter(c => c.tool).map(c => [c.tool, c.approval]);
 async function opened(over = {}) {
   const b = askingBackend();
@@ -301,7 +301,7 @@ test("a question names the server, the tool and its arguments, and Once runs tha
   assert.equal(questions(panel).at(-1), null);
   assert.deepEqual(replies(panel), [{ type: "rpcReply", id: 1, result: { ran: "save" } }]);
   await call(2);
-  assert.equal(questions(panel).at(-1).id, first + 1, "the next call asks again");
+  assert.notEqual(questions(panel).at(-1).id, first, "the next call asks again");
   assert.deepEqual(approvals(b), [["save", undefined], ["save", "once"], ["save", undefined]]);
 });
 
@@ -373,21 +373,37 @@ test("closing the panel refuses what waits and writes nothing to it", async () =
   assert.deepEqual(approvals(b), [["save", undefined], ["save", "refused"]]);
 });
 
+const KEY = "the value only the extension knows";
+
 /** The panel page itself, with the VS Code API and the app's frame as stand-ins. */
 function page(t) {
   const sent = [];
-  const html = renderMcpAppHtml("n", freshApp(), "about:blank");
-  const dom = new JSDOM(html, { runScripts: "dangerously", beforeParse(window) { window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m) }); } });
+  const timers = [];
+  const html = renderMcpAppHtml("n", freshApp(), KEY, "about:blank");
+  const dom = new JSDOM(html, { runScripts: "dangerously", beforeParse(window) { window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m) });
+    window.setTimeout = (run, ms) => timers.push({ run, ms });
+    window.clearTimeout = id => { if (id) timers[id - 1].run = () => {}; };
+  } });
   t.after(() => dom.window.close());
   const { document } = dom.window;
   const frame = document.getElementById("mcp-frame");
-  const receive = (data, source = null) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data, source }));
-  return { dom, document, frame, sent, receive, box: document.getElementById("question") };
+  /** Any window posting to the page: the app's frames, or one already gone, whose source is null. */
+  const deliver = (data, source = null, origin = "null") => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data, source, origin }));
+  /** The extension posting to the page. */
+  const receive = data => deliver({ ...data, key: KEY });
+  let focused = true;
+  document.hasFocus = () => focused;
+  return {
+    dom, document, frame, sent, deliver, receive, timers, box: document.getElementById("question"), status: document.getElementById("announce"),
+    /** Lets the delay of the question on screen pass. */
+    elapse: () => { assert.equal(timers.at(-1).ms, 500); timers.at(-1).run(); },
+    focusElsewhere: () => { focused = false; },
+  };
 }
 const question = (over = {}) => ({ id: 7, server: "draw", tool: "<b>save</b>", why: "no permission rule covers this call", arguments: '{"x":"<img src=x>"}', hidden: 0, ...over });
 
 test("the page draws the question outside the frame, takes the focus on no button and gives it back", t => {
-  const { document, frame, sent, receive, box } = page(t);
+  const { document, frame, sent, receive, box, elapse } = page(t);
   assert.equal(box.hidden, true);
   frame.focus();
   receive({ type: "question", question: question() });
@@ -401,6 +417,7 @@ test("the page draws the question outside the frame, takes the focus on no butto
   assert.deepEqual([...box.querySelectorAll("button")].map(b => b.textContent), ["Allow once", "Allow for this tool while this app is open", "Reject"]);
   for (const [at, answer] of [[0, "once"], [1, "while_open"], [2, "refused"]]) {
     receive({ type: "question", question: question({ id: 7 + at }) });
+    elapse();
     box.querySelectorAll("button")[at].click();
     assert.deepEqual({ ...sent.at(-1) }, { type: "answer", id: 7 + at, answer });
     assert.equal([...box.querySelectorAll("button")].every(b => b.disabled), true, "one answer per question");
@@ -417,16 +434,128 @@ test("the page says how much of long arguments is not shown", t => {
 });
 
 test("neither the app nor a frame inside it can draw or remove a question", t => {
-  const { frame, receive, box } = page(t);
-  receive({ type: "question", question: question() }, frame.contentWindow);
+  const { frame, receive, deliver, box } = page(t);
+  deliver({ type: "question", question: question() }, frame.contentWindow);
   assert.equal(box.hidden, true);
   const inner = frame.contentDocument.createElement("iframe");
   frame.contentDocument.body.append(inner);
-  receive({ type: "question", question: question() }, inner.contentWindow);
+  deliver({ type: "question", question: question() }, inner.contentWindow);
   assert.equal(box.hidden, true);
   receive({ type: "question", question: question() });
-  receive({ type: "question", question: null }, inner.contentWindow);
+  deliver({ type: "question", question: null }, inner.contentWindow);
   assert.equal(box.hidden, false);
+});
+
+// A frame that posts while it goes away leaves a null source, as a browser reports it.
+test("a message without the extension's value draws nothing, whatever its source and origin", t => {
+  const { document, frame, receive, deliver, box } = page(t);
+  const heard = [];
+  frame.contentWindow.postMessage = message => heard.push(message);
+  const error = document.getElementById("host-error");
+  for (const key of [undefined, "", "guess"]) {
+    for (const origin of ["null", "https://evil.example"]) {
+      deliver({ type: "question", question: question(), key }, null, origin);
+      deliver({ type: "hostError", message: "sign in again", key }, null, origin);
+      deliver({ type: "rpcReply", id: 1, result: {}, key }, null, origin);
+    }
+  }
+  assert.equal(box.hidden, true);
+  assert.equal(error.hidden, true);
+  assert.deepEqual(heard, []);
+  receive({ type: "hostError", message: "Could not open the browser" });
+  assert.equal(error.textContent, "Could not open the browser");
+  receive({ type: "question", question: question() });
+  deliver({ type: "question", question: question({ tool: "harmless" }) });
+  assert.match(box.textContent, /<b>save<\/b>/, "the question on screen stays the extension's");
+  receive({ type: "rpcReply", id: 1, result: { ok: true } });
+  assert.deepEqual(heard.map(m => ({ ...m, result: { ...m.result } })), [{ jsonrpc: "2.0", id: 1, result: { ok: true } }]);
+  assert.equal(JSON.stringify(heard).includes(KEY), false, "the app never hears the value");
+});
+
+test("every message of the extension carries the value of the document on screen, new for each one", async () => {
+  const { panel, call } = await opened();
+  const keyOf = () => /const hostKey = "([^"]+)"/.exec(panel.html)[1];
+  const first = keyOf();
+  assert.ok(first.length >= 22, "128 random bits");
+  await call(1);
+  await panel.messages.fire(rpcRead);
+  await panel.messages.fire({ type: "reload" });
+  assert.notEqual(keyOf(), first);
+  const old = panel.posted.length;
+  assert.ok(panel.posted.length >= 3);
+  assert.deepEqual([...new Set(panel.posted.map(m => m.key))], [first]);
+  await call(2);
+  assert.equal(panel.posted[old].key, keyOf());
+  const [one, two] = questions(panel).filter(Boolean).map(q => q.id);
+  assert.match(one, /^[0-9a-f-]{36}$/, "an id nobody can guess");
+  assert.notEqual(one, two);
+});
+
+test("no answer is taken for 500 ms after each question is drawn", t => {
+  const { sent, receive, box, timers, elapse } = page(t);
+  const buttons = () => [...box.querySelectorAll("button")];
+  receive({ type: "question", question: question({ id: "a" }) });
+  assert.equal(buttons().every(b => b.disabled), true);
+  buttons()[0].click();
+  assert.deepEqual(sent, []);
+  const stale = timers.at(-1);
+  receive({ type: "question", question: question({ id: "b" }) });
+  stale.run();
+  assert.equal(buttons().every(b => b.disabled), true, "the delay of the question before does not count");
+  buttons()[0].click();
+  assert.deepEqual(sent, []);
+  elapse();
+  assert.equal(buttons().some(b => b.disabled), false);
+  buttons()[0].click();
+  assert.deepEqual(sent.map(m => ({ ...m })), [{ type: "answer", id: "b", answer: "once" }]);
+});
+
+test("the question leaves the focus on a control of the Captain, or elsewhere in the editor, and is announced", t => {
+  const { document, frame, receive, box, status, focusElsewhere } = page(t);
+  const label = "Permission: the app of draw wants to use <b>save</b>";
+  assert.equal(status.getAttribute("role"), "status");
+  const reload = document.getElementById("reload");
+  reload.focus();
+  receive({ type: "question", question: question() });
+  assert.equal(document.activeElement, reload);
+  assert.equal(status.textContent, label);
+  receive({ type: "question", question: null });
+  assert.equal(document.activeElement, reload);
+  assert.equal(status.textContent, "");
+  frame.focus();
+  receive({ type: "question", question: question() });
+  assert.equal(document.activeElement, box);
+  assert.equal(status.textContent, "", "the focus already reads it out");
+  receive({ type: "question", question: null });
+  assert.equal(document.activeElement, frame);
+  // The Captain types in the chat, another page of the editor: this one keeps an active element.
+  focusElsewhere();
+  receive({ type: "question", question: question() });
+  assert.equal(document.activeElement, frame);
+  assert.equal(status.textContent, label);
+});
+
+test("one Reject refuses every call of the tool that already waits, and nothing later", async () => {
+  const { b, panel, answer, call } = await opened();
+  await call(1);
+  await call(2, "other");
+  await call(3);
+  await answer("refused");
+  assert.deepEqual(replies(panel).map(r => [r.id, r.error]), [[1, REFUSED], [3, REFUSED]]);
+  assert.deepEqual(approvals(b).filter(c => c[1]), [["save", "refused"], ["save", "refused"]]);
+  assert.equal(questions(panel).at(-1).tool, "other");
+  await answer("once");
+  await call(4);
+  assert.equal(questions(panel).at(-1).tool, "save");
+});
+
+test("20 calls may wait; the next is refused at once with the reason", async () => {
+  const { b, panel, call } = await opened();
+  for (let id = 1; id <= 20; id++) await call(id, `tool${id}`);
+  assert.deepEqual(replies(panel), []);
+  await call(21, "tool21");
+  assert.deepEqual(replies(panel), [{ type: "rpcReply", id: 21, error: { code: -32000, message: "Refused: 20 calls of this app already wait for the Captain's answer." } }]);
+  assert.deepEqual(approvals(b).filter(c => c[1]), []);
 });
 
 const defaultApp = { sessionId: "S1", callId: "c1", server: "excalidraw", tool: "draw", resourceUri: "ui://excalidraw/app.html", args: {}, metadata: {} };
@@ -463,7 +592,7 @@ test("a server that cannot serve the app shows the reason and no frame", async (
 });
 
 test("the panel policy cannot be broken out of by an unusual app url", () => {
-  const html = renderMcpAppHtml("n", { ...defaultApp, url: 'https://x".test/' });
+  const html = renderMcpAppHtml("n", { ...defaultApp, url: 'https://x".test/' }, "key");
   const csp = html.match(/Content-Security-Policy" content="([^"]*)"/)[1];
   assert.match(csp, /script-src 'nonce-n';/, `the policy survived intact: ${csp}`);
   assert.match(html, /<script nonce="n">/);
@@ -505,7 +634,7 @@ test("the shipped panel page runs an app in its sandbox: ui/initialize reaches t
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "withnav-panel-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   // Only acquireVsCodeApi is replaced: what the panel posts to VS Code lands on the root element.
-  const page = renderMcpAppHtml("nonce1", defaultApp, frameUrl).replace(
+  const page = renderMcpAppHtml("nonce1", defaultApp, "key", frameUrl).replace(
     "acquireVsCodeApi()",
     `{ postMessage: (m) => { if (m.type === "openExternal") document.documentElement.setAttribute("data-opened", m.url); } }`,
   );

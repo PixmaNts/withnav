@@ -6,17 +6,17 @@
 import type { McpAppApproval, McpAppQuestion } from "./chatProtocol";
 
 export const REFUSED = "The Captain refused this tool call.";
+/** Calls that may wait for an answer at once: an app that polls must not pile up questions. */
+const MAX_WAITING = 20;
 
 /** A question on screen: what the server says of the call, with the arguments the app sent. */
 export interface AskedCall extends McpAppQuestion {
-  id: number;
+  /** Unguessable: the page that answers also hosts the app's frame. */
+  id: string;
   arguments: Record<string, unknown>;
 }
 
 export type SendCall = (name: string, args: Record<string, unknown>, approval?: McpAppApproval) => Promise<unknown>;
-
-/** Never reused, so an answer to a question of a replaced document can match no other. */
-let nextQuestion = 1;
 
 export class McpAppCalls {
   private waiting: { asked: AskedCall; settle: (answer: McpAppApproval) => void }[] = [];
@@ -48,17 +48,19 @@ export class McpAppCalls {
   }
 
   /** The Captain's answer to the question on screen. */
-  answer(id: number, answer: McpAppApproval): void {
+  answer(id: string, answer: McpAppApproval): void {
     const at = this.waiting.findIndex((w) => w.asked.id === id);
     const [answered] = at < 0 ? [] : this.waiting.splice(at, 1);
     if (!answered) return;
     answered.settle(answer);
-    if (answer === "while_open") {
+    if (answer !== "once") {
+      // Both answers are about the tool: its calls that already wait get the same one. Only
+      // `while_open` is kept for its next calls.
       const { permission } = answered.asked;
-      this.allowed.add(permission);
+      if (answer === "while_open") this.allowed.add(permission);
       const covered = this.waiting.filter((w) => w.asked.permission === permission);
       this.waiting = this.waiting.filter((w) => w.asked.permission !== permission);
-      for (const call of covered) call.settle("while_open");
+      for (const call of covered) call.settle(answer);
     }
     this.show(this.waiting[0]?.asked ?? null);
   }
@@ -71,11 +73,13 @@ export class McpAppCalls {
     this.show(null);
   }
 
-  private ask(question: McpAppQuestion, args: Record<string, unknown>): Promise<McpAppApproval> {
-    if (this.closed) return Promise.resolve("refused");
-    if (this.allowed.has(question.permission)) return Promise.resolve("while_open");
+  private async ask(question: McpAppQuestion, args: Record<string, unknown>): Promise<McpAppApproval> {
+    if (this.closed) return "refused";
+    if (this.allowed.has(question.permission)) return "while_open";
+    // Not the Captain's refusal: it is not reported as his.
+    if (this.waiting.length >= MAX_WAITING) throw new Error(`Refused: ${MAX_WAITING} calls of this app already wait for the Captain's answer.`);
     return new Promise((settle) => {
-      this.waiting.push({ asked: { ...question, id: nextQuestion++, arguments: args }, settle });
+      this.waiting.push({ asked: { ...question, id: crypto.randomUUID(), arguments: args }, settle });
       if (this.waiting.length === 1) this.show(this.waiting[0]!.asked);
     });
   }

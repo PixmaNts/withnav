@@ -13,6 +13,9 @@ interface PanelEntry {
   // The calls of the document on screen, and the tools the Captain allowed while the app is open.
   calls: McpAppCalls;
   allowed: Set<string>;
+  // Known to the extension and to the page on screen only, new for each document: every message to
+  // the page carries it, because the app can post to that page too.
+  key: string;
   // Writing to a disposed webview throws.
   disposed: boolean;
   // Incremented by every open; a render whose resource read was overtaken by a
@@ -25,13 +28,14 @@ const activePanels = new Map<string, PanelEntry>();
 /** Characters of a call's arguments the page draws; the rest is announced, never dropped silently. */
 const ARGUMENT_CHARS = 20_000;
 
-function post(entry: PanelEntry, message: unknown): void {
-  if (!entry.disposed) void entry.panel.webview.postMessage(message);
+/** Posts to the page of `key`; a page that replaced it meanwhile ignores the message. */
+function post(entry: PanelEntry, key: string, message: object): void {
+  if (!entry.disposed) void entry.panel.webview.postMessage({ ...message, key });
 }
 
 /** The calls of one document of the app, whose questions the panel page draws outside its frame. */
 function documentCalls(entry: PanelEntry): McpAppCalls {
-  const { backend, app } = entry;
+  const { backend, app, key } = entry;
   return new McpAppCalls(
     async (name, args, approval) => {
       if (!backend.callMcpTool) throw new Error("MCP tool calls are not supported by this backend");
@@ -39,10 +43,10 @@ function documentCalls(entry: PanelEntry): McpAppCalls {
     },
     entry.allowed,
     asked => {
-      if (!asked) return post(entry, { type: "question", question: null });
+      if (!asked) return post(entry, key, { type: "question", question: null });
       const text = JSON.stringify(asked.arguments, null, 2);
       const { id, server, tool, why } = asked;
-      post(entry, {
+      post(entry, key, {
         type: "question",
         question: { id, server, tool, why, arguments: text.slice(0, ARGUMENT_CHARS), hidden: Math.max(0, text.length - ARGUMENT_CHARS) },
       });
@@ -78,7 +82,7 @@ export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Pr
       vscode.ViewColumn.Beside ?? vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    const created = { panel, backend, app, render: 0, allowed: new Set<string>(), disposed: false } as PanelEntry;
+    const created = { panel, backend, app, render: 0, allowed: new Set<string>(), key: randomNonce(), disposed: false } as PanelEntry;
     created.calls = documentCalls(created);
     entry = created;
     activePanels.set(key, created);
@@ -119,14 +123,15 @@ export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Pr
   // RPCs keep going to the backend that opened it.
   entry.backend = backend;
   entry.app = app;
+  entry.key = randomNonce();
   entry.calls = documentCalls(entry);
-  entry.panel.webview.html = renderMcpAppHtml(randomNonce(), app, frameUrl, loadError);
+  entry.panel.webview.html = renderMcpAppHtml(randomNonce(), app, entry.key, frameUrl, loadError);
 }
 
 async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
   if (!msg || typeof msg !== "object") return;
   // Snapshot the context: a reopen during an await must not mix backends.
-  const { backend, app, calls } = entry;
+  const { backend, app, calls, key } = entry;
   if (msg.type === "answer") {
     if (["once", "while_open", "refused"].includes(msg.answer)) calls.answer(msg.id, msg.answer);
     return;
@@ -137,7 +142,7 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        post(entry, { type: "hostError", message: `Could not open the browser: ${reason}` });
+        post(entry, key, { type: "hostError", message: `Could not open the browser: ${reason}` });
       }
     }
     return;
@@ -153,12 +158,12 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
         const name = typeof params?.name === "string" ? params.name : "";
         const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
         const result = await calls.call(name, args);
-        post(entry, { type: "rpcReply", id, result });
+        post(entry, key, { type: "rpcReply", id, result });
       } else if (method === "resources/read") {
         if (!backend.readMcpResource) throw new Error("MCP resource reads are not supported by this backend");
         const uri = typeof params?.uri === "string" ? params.uri : "";
         const res = await backend.readMcpResource(app.server, uri);
-        post(entry, {
+        post(entry, key, {
           type: "rpcReply",
           id,
           result: {
@@ -174,7 +179,7 @@ async function handlePanelMessage(entry: PanelEntry, msg: any): Promise<void> {
         });
       }
     } catch (error) {
-      post(entry, {
+      post(entry, key, {
         type: "rpcReply",
         id,
         error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
@@ -201,9 +206,11 @@ function originOf(url: string | undefined): string | undefined {
 /** What an external `app.url` page has always been allowed to embed, redirects included. */
 const EXTERNAL_FRAME_SOURCES = "http://127.0.0.1:* http://localhost:* https:";
 
+/** `hostKey` is what the page recognizes the extension's messages by; it is never sent to the app. */
 export function renderMcpAppHtml(
   nonce: string,
   app: McpAppDescriptor,
+  hostKey: string,
   frameUrl?: string,
   loadError?: string,
 ): string {
@@ -244,6 +251,8 @@ export function renderMcpAppHtml(
     .title { font-family: var(--vscode-editor-font-family, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .actions { display: flex; gap: 6px; }
     button { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2)); color: var(--vscode-button-secondaryForeground, inherit); border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3)); border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .error { padding: 14px; color: var(--vscode-errorForeground, #f44); }
     #question { margin: 8px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.4)); border-left: 3px solid var(--vscode-editorWarning-foreground, var(--vscode-focusBorder, #b80)); border-radius: 6px; overflow-wrap: anywhere; }
     #question[hidden] { display: none; }
@@ -266,44 +275,48 @@ export function renderMcpAppHtml(
   </div>
   ${loadError && !showUrl ? `<div class="error">${escapeHtml(loadError)}</div>` : ""}
   <div class="error" id="host-error" role="alert" hidden></div>
+  <div id="announce" role="status"></div>
   <div id="question" role="group" tabindex="-1" hidden></div>
   ${frameSrc ? `<iframe id="mcp-frame" sandbox="${sandbox}" ${srcAttr}></iframe>` : ""}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
+    const hostKey = ${JSON.stringify(hostKey).replace(/</g, "\\u003c")};
     const app = ${payloadJson};
     const frame = document.getElementById("mcp-frame");
     document.getElementById("reload")?.addEventListener("click", () => vscode.postMessage({ type: "reload" }));
     document.getElementById("open-ext")?.addEventListener("click", () => app.url && vscode.postMessage({ type: "openExternal", url: app.url }));
-    // Whether a message comes from the app, or from a frame the app put in its own page: neither may
-    // speak for the extension.
-    const fromApp = (source) => {
-      for (let at = source; at && frame; at = at.parent) {
-        if (at === frame.contentWindow) return true;
-        if (at === at.parent) break;
-      }
-      return false;
-    };
     const card = document.getElementById("question");
-    let focusBefore = null;
+    const announce = document.getElementById("announce");
+    // How long a question is on screen before it takes an answer. Its buttons appear where those of
+    // the question before were, or where the app baited a click: that click was not meant for it.
+    const UNREAD_MS = 500;
+    let unread = 0;
+    // Whether the app's frame had the focus when a question took it.
+    let tookFromApp = false;
     const add = (tag, text, parent = card) => {
       const node = parent.appendChild(document.createElement(tag));
       node.textContent = text;
       return node;
     };
     // The focus goes to the card and not to a button: the app chooses when it calls, and a key the
-    // Captain was typing in it must not answer.
+    // Captain was typing in it must not answer. It is taken from the app's frame or from nowhere, never
+    // from a control of the Captain or from another view of the editor: the live region speaks then.
     const drawQuestion = (question) => {
-      // Given back only if the Captain has not moved it elsewhere himself.
-      const held = card.contains(document.activeElement) || document.activeElement === document.body;
-      if (card.hidden) focusBefore = document.activeElement;
+      clearTimeout(unread);
+      const active = document.activeElement;
+      const inApp = !!frame && active === frame;
+      const free = document.hasFocus() && (!active || active === document.body || card.contains(active));
       card.replaceChildren();
       card.hidden = !question;
+      announce.textContent = "";
       if (!question) {
-        if (held && focusBefore && focusBefore.isConnected) focusBefore.focus();
+        if (free && tookFromApp) frame.focus();
+        tookFromApp = false;
         return;
       }
       const title = "The app of " + question.server + " wants to use " + question.tool;
-      card.setAttribute("aria-label", "Permission: the app of " + question.server + " wants to use " + question.tool);
+      const label = "Permission: the app of " + question.server + " wants to use " + question.tool;
+      card.setAttribute("aria-label", label);
       add("div", "Permission needed").className = "kicker";
       add("h3", title);
       add("p", question.why);
@@ -317,31 +330,40 @@ export function renderMcpAppHtml(
       for (const [label, answer] of [["Allow once", "once"], ["Allow for this tool while this app is open", "while_open"], ["Reject", "refused"]]) {
         const button = add("button", label, answers);
         button.type = "button";
+        button.disabled = true;
         button.addEventListener("click", () => {
           for (const other of answers.children) other.disabled = true;
           vscode.postMessage({ type: "answer", id: question.id, answer });
         });
       }
-      card.focus();
+      unread = setTimeout(() => {
+        for (const button of answers.children) button.disabled = false;
+      }, UNREAD_MS);
+      if (free || (inApp && document.hasFocus())) {
+        if (inApp) tookFromApp = true;
+        card.focus();
+      } else {
+        announce.textContent = label;
+      }
     };
     window.addEventListener("message", (event) => {
       const data = event.data;
       if (!data || typeof data !== "object") return;
-      if (data.type === "question") {
-        if (!fromApp(event.source)) drawQuestion(data.question);
-        return;
-      }
-      if (data.type === "hostError" && !fromApp(event.source)) {
-        const box = document.getElementById("host-error");
-        box.textContent = String(data.message || "");
-        box.hidden = false;
-        return;
-      }
-      if (data.type === "rpcReply" && frame?.contentWindow) {
-        const msg = data.error
-          ? { jsonrpc: "2.0", id: data.id, error: data.error }
-          : { jsonrpc: "2.0", id: data.id, result: data.result };
-        frame.contentWindow.postMessage(msg, "*");
+      // The extension is known by its key and by nothing else: the app, or a frame it nested, can post
+      // here with any type, and a frame that posts while it is removed even leaves a null source.
+      if (data.key === hostKey) {
+        if (data.type === "question") drawQuestion(data.question);
+        if (data.type === "hostError") {
+          const box = document.getElementById("host-error");
+          box.textContent = String(data.message || "");
+          box.hidden = false;
+        }
+        if (data.type === "rpcReply" && frame?.contentWindow) {
+          const msg = data.error
+            ? { jsonrpc: "2.0", id: data.id, error: data.error }
+            : { jsonrpc: "2.0", id: data.id, result: data.result };
+          frame.contentWindow.postMessage(msg, "*");
+        }
         return;
       }
       if (!frame || event.source !== frame.contentWindow || data.jsonrpc !== "2.0") return;

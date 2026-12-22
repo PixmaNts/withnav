@@ -1,5 +1,5 @@
 import { ShieldCheck } from "@phosphor-icons/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { McpAppApproval } from "../api/types";
 import type { AskedCall } from "../lib/mcpAppCalls";
 import { useChatWords } from "../session/labels";
@@ -8,25 +8,54 @@ import { useChatWords } from "../session/labels";
 const ARGUMENT_CHARS = 20_000;
 
 /**
+ * How long a question is on screen before it takes an answer. Its buttons appear where those of the
+ * question before were, or where the app baited a click: that click was not meant for it.
+ */
+const UNREAD_MS = 500;
+
+/**
  * The permission card of a tool call an MCP App asks for, drawn by the page, outside the app's
  * frame. The focus goes to the card and not to a button: the app chooses when it calls, and a key
- * the Captain was typing in it must not answer. Render it with the question's id as `key`.
+ * the Captain was typing in it must not answer. It is taken from the app's `frame` or from nowhere,
+ * never from a control of the Captain, such as his message: `onAnnounce` then gives the text a live
+ * region reads out. Render it with the question's id as `key`.
  */
-export function McpAppQuestionCard({ asked, onAnswer }: { asked: AskedCall; onAnswer: (answer: McpAppApproval) => void }) {
+export function McpAppQuestionCard({
+  asked,
+  frame,
+  onAnnounce,
+  onAnswer,
+}: {
+  asked: AskedCall;
+  frame: RefObject<HTMLIFrameElement | null>;
+  onAnnounce: (text: string) => void;
+  onAnswer: (answer: McpAppApproval) => void;
+}) {
   const words = useChatWords().permission;
   const card = useRef<HTMLDivElement>(null);
+  const [read, setRead] = useState(false);
+  const label = `Permission: the app of ${asked.server} wants to use ${asked.tool}`;
+  useEffect(() => {
+    const timer = setTimeout(() => setRead(true), UNREAD_MS);
+    return () => clearTimeout(timer);
+  }, []);
   useEffect(() => {
     const before = document.activeElement;
+    const inApp = before !== null && before === frame.current;
+    if (!inApp && before && before !== document.body) {
+      onAnnounce(label);
+      return () => onAnnounce("");
+    }
     card.current?.focus();
     return () => {
       // Only when the focus went away with the card: the Captain may have moved it himself.
-      if (document.activeElement === document.body && before instanceof HTMLElement && before.isConnected) before.focus();
+      if (inApp && document.activeElement === document.body && before.isConnected) (before as HTMLElement).focus();
     };
-  }, []);
+  }, [frame, label, onAnnounce]);
   const text = JSON.stringify(asked.arguments, null, 2);
   const hidden = text.length - ARGUMENT_CHARS;
   return (
-    <div ref={card} tabIndex={-1} className="perm waiting" style={{ margin: 8, flexShrink: 0 }} role="group" aria-label={`Permission: the app of ${asked.server} wants to use ${asked.tool}`}>
+    <div ref={card} tabIndex={-1} className="perm waiting" style={{ margin: 8, flexShrink: 0 }} role="group" aria-label={label}>
       <div className="perm-head">
         <ShieldCheck size={15} aria-hidden />
         <span>The app of {asked.server} wants to use</span>
@@ -38,13 +67,13 @@ export function McpAppQuestionCard({ asked, onAnswer }: { asked: AskedCall; onAn
         {text.slice(0, ARGUMENT_CHARS)}
       </div>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => onAnswer("once")}>
+        <button type="button" className="btn" disabled={!read} onClick={() => onAnswer("once")}>
           {words.once}
         </button>
-        <button type="button" className="btn ghost" onClick={() => onAnswer("while_open")}>
+        <button type="button" className="btn ghost" disabled={!read} onClick={() => onAnswer("while_open")}>
           For this tool while this app is open
         </button>
-        <button type="button" className="btn ghost" onClick={() => onAnswer("refused")}>
+        <button type="button" className="btn ghost" disabled={!read} onClick={() => onAnswer("refused")}>
           {words.reject}
         </button>
       </div>

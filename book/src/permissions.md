@@ -221,13 +221,14 @@ WithNav's configuration or database.
 
 An MCP App is a page supplied by an MCP server; it can call that server's tools, never another's.
 Each call is decided by your rules for that tool, in the conversation the app was opened from: a
-`deny` rule stops it, an `allow` rule, bypass or yolo lets it run. Otherwise you are asked, next to
+`deny` rule stops it unless yolo is on, an `allow` rule, bypass or yolo lets it run. Otherwise you are asked, next to
 the app and never inside it: **Once**, for this tool while the app stays open (nothing is saved), or
 **Reject**. An app opened from a web address can change page freely, so only **Once** and **Reject**
 are offered for it; a rule of yours is the way to allow one of its tools for good. The permission flow is not consulted: you made no request it could compare the call with.
 **Reject** also refuses the calls of that tool already waiting. Closing or reloading the app rejects
 everything that waits. `nav permissions history` marks these decisions
-`from an MCP App`.
+`from an MCP App`. This is decided by `nav`, from version 0.11.1: an older one behind a newer client runs
+these calls without any check.
 
 ## Validated skills and flows
 

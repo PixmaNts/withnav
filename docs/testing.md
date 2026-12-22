@@ -18,7 +18,7 @@ Three levels. Each one runs what the previous one cannot see.
 | nav's web client, `webui/` | `npm run typecheck`, `npm test`, then `npm run build` and commit `dist/` |
 | the assistant's page, `crates/assistant-poc/web/` | the same, and commit `dist-single/`. It uses parts of `webui/src`: run both when you change those |
 | the VS Code extension | `npm run compile`, `npm test` in `vscode-withnav/` |
-| the assistant's behaviour as a user sees it | the [acceptance journeys](../acceptance/README.md) `first_run` and `backup_restore`, about two minutes. GitHub runs the journeys only when a pull request changes `acceptance/` or the packaging |
+| the assistant's behaviour as a user sees it | the [acceptance journeys](../acceptance/README.md) `first_run`, `sign_in` and `backup_restore`, a little over two minutes. GitHub runs the journeys only when a pull request changes `acceptance/` or the packaging |
 
 A fixed bug comes with the test that failed before the fix. A test that fails now and then is a bug too:
 make it wait for what it needs instead of a delay.

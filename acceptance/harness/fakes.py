@@ -134,6 +134,12 @@ class Bot(Fake):
             self.changed.notify_all()
         return callback["id"]
 
+    def handled(self, callback_id):
+        """Whether the assistant asked for what comes after this tap, so is done with it."""
+        after = int(callback_id.removeprefix("tap-")) + 1
+        with self.changed:
+            return any(offset is not None and offset >= after for offset in self.polls)
+
     def answered(self, callback_id):
         with self.changed:
             return [a for a in self.callback_answers if a.get("callback_query_id") == callback_id]

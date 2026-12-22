@@ -140,14 +140,19 @@ def run(report, world):
     tap = bot.tap(question, "envoyer")
     report.wait("the old question's button is told off", lambda: bot.answered(tap))
     note(copy, "direct", "nouveau")
+    # Every worker of the assistant looks for work at least once a minute. A schedule set further
+    # than that, once it ran, shows that each of them had its chance to send something again.
+    later = datetime.now(timezone.utc) + timedelta(seconds=70)
+    at = later.isoformat(timespec="seconds")
+    fresh = workflow("later", {"event": "clock.once@1", "at": at}, "'plus tard'")
+    copy.approve(copy.propose(model, fresh))
     report.wait(
-        "new work runs normally, and only it is sent",
+        "new work runs normally, a new schedule included",
         sent,
-        lambda messages: len(messages) > len(once),
+        lambda messages: "nouveau" in messages and "plus tard" in messages,
+        seconds=120,
     )
-    polls = len(bot.polls)
-    report.wait("the channel goes on polling after it", lambda: len(bot.polls) >= polls + 5)
-    report.equal("nothing was sent again", sent(), sorted([*once, "nouveau"]))
+    report.equal("nothing was sent again", sent(), sorted([*once, "nouveau", "plus tard"]))
     told = bot.messages[messages:]
     report.check(
         "Telegram got the restore notice alone, once",

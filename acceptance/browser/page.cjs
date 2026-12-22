@@ -67,6 +67,9 @@ async function firstStart(page, errors) {
 
 async function mainScreens(page, errors) {
   await page.goto(link)
+  await page.locator("[data-section=shell]").waitFor()
+  await settled(page)
+  check("the page logs no console error while it pairs", errors.length === 0, errors.join(" | "))
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 800 })
     for (const [hash, label] of SCREENS) {

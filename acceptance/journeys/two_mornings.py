@@ -115,8 +115,11 @@ def run(report, world):
     env = write_config(world.folder / "home", model, mcp=servers, telegram=bot)
     assistant = Assistant(world, "home", env).start().pair()
 
+    def all_tasks():
+        return assistant.items("tasks?limit=200")
+
     def tasks():
-        return {t["title"]: t for t in assistant.items("tasks?limit=200")}
+        return {t["title"]: t for t in all_tasks()}
 
     def runs(state):
         return assistant.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
@@ -163,13 +166,18 @@ def run(report, world):
     )
     model.replies["Lampe laiton"] = ANSWER
 
-    stranger = bot.tap(question, "oui", by=666)
+    # The stranger picks the other answer, alone, so that an answer taken from him would show.
+    stranger = bot.tap(question, "non", by=666)
+    report.wait("the assistant has read a stranger's tap", lambda: bot.handled(stranger))
+    waiting = assistant.items("cards?state=pending")
+    report.check("a stranger's tap leaves the question waiting", len(waiting) == 1, waiting)
     yes = bot.tap(question, "oui")
-    report.wait("the owner's button is acknowledged", lambda: bot.answered(yes))
+    taken = report.wait("the owner's button is acknowledged", lambda: bot.answered(yes))
+    report.check("… as the answer, not as a late one", not taken[0].get("text"), taken)
     report.wait(
         "its keyboard is removed", lambda: question["message_id"] in bot.cleared_keyboards
     )
-    report.check("a stranger's button is ignored", not bot.answered(stranger), bot.callback_answers)
+    report.check("the stranger gets no reply", not bot.answered(stranger), bot.callback_answers)
     report.known_failure(
         "the answered run goes on within 10 s",
         "a run started by a schedule goes on only at its worker's next tick, up to a minute after"
@@ -193,7 +201,7 @@ def run(report, world):
     )[0]
     report.wait("« non » is acknowledged", lambda n=bot.tap(question, "non"): bot.answered(n))
     report.wait("the first run ends well", lambda: runs("succeeded"), seconds=90)
-    report.equal("« non » creates no task", list(tasks()), [BRASS["title"]])
+    report.equal("« non » creates no task", [t["title"] for t in all_tasks()], [BRASS["title"]])
     report.equal(
         "the model judged each offer once, on the fields the program cleaned",
         model.decisions,
@@ -249,6 +257,11 @@ def run(report, world):
     )
     report.equal("nothing was sent twice", bot.notices(), [result, notice])
     report.equal("no offer was judged twice", len(model.decisions), 4)
-    report.equal("two tasks exist", sorted(tasks()), sorted([BRASS["title"], STEEL["title"]]))
+    report.equal(
+        "two tasks exist, one for each accepted offer",
+        sorted(t["title"] for t in all_tasks()),
+        sorted([BRASS["title"], STEEL["title"]]),
+    )
+    report.equal("still nothing was ordered", orders.calls, [])
     report.equal("no run failed", runs("failed") + runs("stopped") + runs("timed_out"), [])
     report.equal("the fakes got only expected requests", world.unexpected(), [])

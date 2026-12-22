@@ -47,7 +47,7 @@ Retiring it and putting it back in service is not enough.
 
 ## Limit the number of runs
 
-Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The card shows the limit. Once it is reached, later starts are ignored until midnight. It does not apply to workflows started by an HTTP source.
+Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The card shows the limit. Once it is reached, later starts are ignored until midnight.
 
 ## Erasing of details
 

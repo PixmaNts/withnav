@@ -10,12 +10,6 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 **Un serveur injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. Trois échecs de suite le mettent hors service.\
 → Ne vous en servez pas pour surveiller un service qui peut tomber. Séparez en plusieurs workflows ce qui ne doit pas s’arrêter ensemble. Pour réparer : [après trois échecs](control-workflows.md#réparer-un-workflow-arrêté-après-trois-échecs).
 
-**Un workflow lancé par une source HTTP reprend tard après une question.** Votre réponse est enregistrée, mais l’exécution ne reprend qu’à la prochaine lecture réussie de la source. Si la source est arrêtée ou en panne, elle reste bloquée. L’attente du résultat d’un autre workflow a le même défaut.\
-→ Ne mettez pas de question dans ces workflows. Faites-leur créer une tâche pour vous.
-
-**La limite d’exécutions par jour ignore les sources HTTP.** La carte l’affiche, mais elle ne s’applique pas à ces départs.\
-→ Espacez plutôt les lectures de la source.
-
 **Une source HTTP en panne ne vous prévient pas.**\
 → Regardez « Sources HTTP », dans « Workflows », de temps en temps.
 

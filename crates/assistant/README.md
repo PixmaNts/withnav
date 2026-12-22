@@ -615,11 +615,12 @@ terms are sent to the configured adapter.
 
 ## A daily cap
 
-`limits.runs_per_day` (1 to 1000) caps, per day in the owner's time zone, the runs started by a schedule, a
-note, a task closure, the webhook or a call. Runs are counted by when their event was received. Once the
-cap is reached, until midnight: a cron occurrence or a one-off instant is skipped (not run later), a
-note or a call is refused (`runs_per_day_reached`), a task closure is missed by that workflow, a webhook
-is refused as when the workflow cannot take it (a duplicate is still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
+`limits.runs_per_day` (1 to 1000) caps, per day in the owner's time zone, the runs a workflow may start,
+counted by when their event was received. Once the cap is reached, until midnight: a cron occurrence or a
+one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
+closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
+other workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
+duplicate is still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
 per day that it was reached.
 
 ## Pausing a workflow
@@ -687,7 +688,8 @@ dropped); its `id_field` value is the event's id, and an id already admitted is 
 Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
 `request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
 there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
-restarts, and a fetch in flight is not admitted; only a new approved version starts it again.
+restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
+its events already started go on without it: after an answer, a called workflow's end or a restart.
 
 The host performs the fixed GET independently; user code receives data and has no network
 capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
@@ -882,7 +884,7 @@ for them is answered Allow once or Reject (Always is refused from the web app); 
 removes `bash`. An `agent` step of an approved workflow may list them too, without a question at run time
 (see above). In a conversation, a command gets the host's `PATH`, `HOME`,
 `LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
-token, its provider keys).
+token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`assistant` records the validation in

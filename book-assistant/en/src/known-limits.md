@@ -10,12 +10,6 @@ What may surprise you in version 0.11.0, and what to do instead.
 **An unreachable server stops the run.** A workflow cannot go on after a step fails. Three failures in a row put it out of service.\
 → Do not use it to watch a service that may go down. Split into several workflows what must not stop together. To repair: [after three failures](control-workflows.md#repair-a-workflow-stopped-after-three-failures).
 
-**A workflow started by an HTTP source resumes late after a question.** Your answer is saved, but the run resumes only at the next successful read of the source. If the source is stopped or broken, the run stays stuck. Waiting for the result of another workflow has the same flaw.\
-→ Do not put questions in these workflows. Have them create a task for you.
-
-**The daily run limit ignores HTTP sources.** The card shows it, but it does not apply to these starts.\
-→ Space out the reads of the source instead.
-
 **A broken HTTP source does not warn you.**\
 → Look at **« Sources HTTP »** (HTTP sources), in **« Workflows »** (workflows), from time to time.
 

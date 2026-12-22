@@ -47,7 +47,7 @@ Le retirer puis le remettre en service ne suffit pas.
 
 ## Limiter le nombre d’exécutions
 
-Demandez-le au Coordinateur, par exemple : `limite ce workflow à 5 exécutions par jour`. La carte affiche la limite. Une fois atteinte, les départs suivants sont ignorés jusqu’à minuit. Elle ne s’applique pas aux workflows lancés par une source HTTP.
+Demandez-le au Coordinateur, par exemple : `limite ce workflow à 5 exécutions par jour`. La carte affiche la limite. Une fois atteinte, les départs suivants sont ignorés jusqu’à minuit.
 
 ## Effacement du détail
 

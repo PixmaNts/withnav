@@ -323,7 +323,8 @@ async fn a_persona_in_use_is_not_retired() {
         .create_mission(mission("shopper", Some(10), None))
         .await
         .unwrap();
-    let PersonaRetired::InUse(found) = engine.retire_persona("shopper").await.unwrap() else {
+    let PersonaRetired::InUse(found) = engine.retire_persona("shopper", "first").await.unwrap()
+    else {
         panic!("a persona in use was retired");
     };
     assert_eq!(found, engine.persona_use("shopper").unwrap());
@@ -352,6 +353,7 @@ async fn a_persona_in_use_is_not_retired() {
         "persona"
     );
     assert!(engine.paused_personas().unwrap().is_empty());
+    assert!(engine.persona_deletions().unwrap().is_empty());
 
     engine
         .close_delegated_task(
@@ -370,7 +372,7 @@ async fn a_persona_in_use_is_not_retired() {
         StopMission::Stopped(_)
     ));
     assert!(matches!(
-        engine.retire_persona("shopper").await.unwrap(),
+        engine.retire_persona("shopper", "first").await.unwrap(),
         PersonaRetired::InUse(_)
     ));
     engine
@@ -380,7 +382,7 @@ async fn a_persona_in_use_is_not_retired() {
         )
         .await;
     assert!(matches!(
-        engine.retire_persona("shopper").await.unwrap(),
+        engine.retire_persona("shopper", "first").await.unwrap(),
         PersonaRetired::Done { tasks: 1, .. }
     ));
 }
@@ -432,14 +434,14 @@ async fn retiring_a_persona_moves_its_open_tasks_and_revokes_its_rights() {
         )
         .await;
     assert_eq!(
-        engine.retire_persona("shopper").await.unwrap(),
+        engine.retire_persona("shopper", "first").await.unwrap(),
         PersonaRetired::Done {
             tasks: 2,
             grants: 1
         }
     );
     assert_eq!(
-        engine.retire_persona("shopper").await.unwrap(),
+        engine.retire_persona("shopper", "first").await.unwrap(),
         PersonaRetired::Done {
             tasks: 0,
             grants: 0
@@ -463,7 +465,18 @@ async fn retiring_a_persona_moves_its_open_tasks_and_revokes_its_rights() {
         ),
         "g-ops"
     );
-    assert!(engine.paused_personas().unwrap().contains("shopper"));
-    engine.forget_retired_persona("shopper").await.unwrap();
-    assert!(engine.paused_personas().unwrap().is_empty());
+    assert_eq!(
+        engine.persona_deletions().unwrap(),
+        BTreeMap::from([("shopper".to_owned(), "first".to_owned())])
+    );
+    engine.pause_persona("ops").await.unwrap();
+    for id in ["shopper", "ops"] {
+        engine.forget_retired_persona(id).await.unwrap();
+    }
+    assert!(engine.persona_deletions().unwrap().is_empty());
+    assert_eq!(
+        engine.paused_personas().unwrap(),
+        BTreeSet::from(["ops".to_owned()]),
+        "a pause of the owner's is not a retirement"
+    );
 }

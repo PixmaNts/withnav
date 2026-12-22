@@ -9,10 +9,13 @@ requests land in `develop`.
 ### Added
 
 - Assistant, Personas: a persona can be created from the page (empty or copied from another one),
-  given a displayed name, paused, resumed and deleted. A paused persona starts nothing new and
-  refuses messages. Deleting one, after typing its id, erases its conversations, memory and own
-  folder at the next start and gives its open tasks to you; a folder you chose is never erased, the
-  Coordinator cannot be deleted, and a deleted built-in persona can be restored.
+  given a displayed name, paused, resumed and deleted. The name is also shown in Work and
+  Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait
+  between two steps and go on at the resume. Deleting one, after typing its id, erases its
+  conversations, memory, own folder and model assignment at the next start and gives its open tasks
+  to you; a folder you chose is never erased, the page lists what was left in place, the
+  Coordinator cannot be deleted, and a deleted built-in persona can be restored. A pending deletion
+  brought by a restored backup erases nothing until you confirm it again.
 - Assistant, Administration: model variants, extra provider headers, the proxy flag and the
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.

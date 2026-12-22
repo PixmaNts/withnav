@@ -8,21 +8,26 @@
 //!
 //! 1. **When the owner confirms** ([`request`]): a marker file (`<personas_dir>/<id>.deleted`) is
 //!    written, the persona leaves the definitions in effect, the engine gives its open tasks to
-//!    the owner and revokes its rights, and its sessions and MCP servers are closed. From the
-//!    marker on no start ever serves it again ([`crate::personas::Roster::load`]).
+//!    the owner, revokes its rights and records the deletion, all in one transaction, and its
+//!    definition is moved aside (`<id>.md.deleted`), where no release looks for one. Its sessions
+//!    and MCP servers are closed. No start serves a persona that has a marker
+//!    ([`crate::personas::Roster::load`]).
 //! 2. **At the next start, before any persona is served** ([`finish_deletions`]): its
-//!    conversations, remembered facts, permission rules, own folder and skills are erased, and
-//!    its definition file last.
+//!    conversations, remembered facts, permission rules, own folder, skills and model assignment
+//!    are erased, and its definition last.
+//!
+//! A marker alone erases nothing: it may have been forged, or come with a backup. The engine must
+//! hold the record of that very deletion ([`record`]), made in this copy of `engine.db`. A marker
+//! without it is reported, and the owner keeps the persona ([`dismiss`]) or deletes it anew.
 //!
 //! Every step of the second half may be done again: a start cut short repeats it, and a step that
-//! fails keeps the marker with its reason, for the owner to read and the next start to retry. A
-//! marker whose first half never finished is completed the same way, or withdrawn, the persona
-//! being then served whole again, when something came to depend on the persona meanwhile.
+//! fails keeps the marker with its reason, for the owner to read and the next start to retry.
 //!
 //! The only folder ever erased is `<persona_roots>/<id>`, the one the assistant made for the
-//! persona, and only when the owner was shown it and nothing about it is unusual ([`own_folder`]).
-//! Any other working folder is the owner's and is left as it is.
+//! persona, and only when it is still the folder the owner agreed to, not merely its path, and
+//! nothing about it is unusual ([`own_folder`]). Whatever is left in place is listed.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,6 +35,9 @@ use assistant_engine::{Engine, PersonaRetired, PersonaUse};
 use serde::{Deserialize, Serialize};
 
 use crate::dirs::AssistantDirs;
+use crate::persona_erase::{
+    Folder, Identity, Kept, erase_file, erase_locks, erase_tree, measure, settle_skills,
+};
 use crate::persona_host::HostCore;
 use crate::personas::{Persona, Roster, definition_file, deletion_marker};
 
@@ -40,44 +48,108 @@ pub(crate) const PAUSED: &str = "this persona is paused: resume it in Personas t
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
-    /// Confirmed; the engine may not have let go of the persona yet, and nothing is erased.
-    Requested,
-    /// The engine let go: its data is to be erased, or partly is.
-    Erasing,
-    /// Nothing is left. Kept for a built-in persona, which would otherwise come back.
+    /// Confirmed; its data is to be erased, or partly is, once the engine holds its record.
+    Pending,
+    /// Nothing is left to erase. Kept for a built-in persona, which would otherwise come back,
+    /// and for a report the owner has not read yet.
     Erased,
+}
+
+/// The folder the owner agreed to erase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Agreed {
+    path: PathBuf,
+    #[serde(flatten)]
+    identity: Identity,
 }
 
 /// `<personas_dir>/<id>.deleted`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Marker {
     stage: Stage,
-    /// The folder the owner agreed to erase; no other one is erased later.
-    folder: Option<PathBuf>,
+    /// Which deletion this is; the engine's record names it too.
+    #[serde(default)]
+    deletion: String,
+    folder: Option<Agreed>,
     /// The working folder its definition named, left in place.
     root: Option<PathBuf>,
+    /// The skills the host had installed, by name, with the digest of their text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    skills: BTreeMap<String, String>,
+    /// What was left in place, until the owner has read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
     /// Why the last attempt to erase stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
-/// A persona's folder as the owner is shown it before it is erased.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Folder {
-    pub path: PathBuf,
-    pub files: u64,
-    pub bytes: u64,
-    /// Symbolic links in it: the links go, what they point to stays.
-    pub links: u64,
+impl Marker {
+    fn erased(kept: Vec<Kept>) -> Self {
+        Self {
+            stage: Stage::Erased,
+            deletion: String::new(),
+            folder: None,
+            root: None,
+            skills: BTreeMap::new(),
+            kept,
+            error: None,
+        }
+    }
 }
 
-/// A folder that is not erased, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Kept {
-    pub path: PathBuf,
-    /// `elsewhere`, `moved`, `link`, `overlap`, `mount` or `unreadable`.
-    pub code: &'static str,
-    pub detail: String,
+/// What the engine records of deletion `deletion`: its name, and which file `engine.db` is. A
+/// restored or copied home holds the same text in another file, so a deletion confirmed in the
+/// first home never runs in the second.
+fn record(engine: &Engine, deletion: &str) -> Result<String, String> {
+    let path = engine.database_path();
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0_u64;
+    // An inode number is given again once its file is gone; its creation time is not. A file
+    // system that keeps none leaves the inode and the path.
+    let born = meta
+        .created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |at| at.as_nanos());
+    let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("{deletion} {inode} {born} {}", path.display()))
+}
+
+/// Whether the engine, whose records are `known`, let `id` go for this very deletion.
+fn matches(engine: &Engine, known: &BTreeMap<String, String>, id: &str, marker: &Marker) -> bool {
+    !marker.deletion.is_empty()
+        && known.get(id).is_some_and(|known| {
+            record(engine, &marker.deletion).is_ok_and(|expected| *known == expected)
+        })
+}
+
+/// Where the definition of a deleted persona waits, out of reach of any release.
+fn aside(personas_dir: &Path, id: &str) -> PathBuf {
+    personas_dir.join(format!("{id}.md.deleted"))
+}
+
+fn is_regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Puts back a definition moved aside, never over one that is there.
+fn put_back(personas_dir: &Path, id: &str) -> Result<(), String> {
+    let (from, to) = (
+        aside(personas_dir, id),
+        personas_dir.join(format!("{id}.md")),
+    );
+    if !is_regular(&from) || is_there(&to) {
+        return Ok(());
+    }
+    std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
 }
 
 /// Something to settle before the persona can be deleted.
@@ -106,7 +178,8 @@ pub(crate) struct DeletionView {
     pub conversations: u64,
     /// Remembered facts, removed ones included: the register kept their text.
     pub facts: u64,
-    /// The folder that is erased; `null` when there is none, or it is kept.
+    /// The folder that is erased, with whatever the persona adds to it until the next start;
+    /// `null` when there is none, or it is kept.
     pub folder: Option<Folder>,
     pub kept: Vec<Kept>,
     /// Tasks that become the owner's.
@@ -147,9 +220,14 @@ pub(crate) struct Change {
     pub persona: String,
     pub builtin: bool,
     /// `created` (served from the next start), `pending_restart` (deleted, erased at the next
-    /// start), `failed` (erasing stopped, tried again at the next start) or `deleted` (a built-in
-    /// persona that can be restored).
+    /// start), `failed` (erasing stopped, tried again at the next start), `unmatched` (a marker
+    /// the engine has no record for: nothing is erased, the persona is not served until the owner
+    /// keeps it), `kept` (deleted, something left in place) or `deleted` (a built-in persona that
+    /// can be restored).
     pub state: &'static str,
+    /// What was left in place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -165,75 +243,21 @@ pub(crate) enum RestoreError {
     Failed(String),
 }
 
+/// A refused [`dismiss`].
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DismissError {
+    #[error("no deletion of this persona is recorded")]
+    NotDeleted,
+    #[error("this deletion is confirmed; it finishes at the assistant's next start")]
+    Pending,
+    #[error("{0} is not a file the assistant wrote; move it away by hand first")]
+    ByHand(PathBuf),
+    #[error("{0}")]
+    Failed(String),
+}
+
 fn lies_in(path: &Path, folder: &Path) -> bool {
     path.starts_with(folder) || folder.starts_with(path)
-}
-
-/// The mount points of this process's view of the file system; empty where the system does not
-/// say, the device comparison of [`measure`] then being the only check.
-fn mount_points() -> Vec<PathBuf> {
-    let Ok(table) = std::fs::read_to_string("/proc/self/mountinfo") else {
-        return Vec::new();
-    };
-    // The fifth field, with space, tab, newline and backslash written as octal escapes.
-    table
-        .lines()
-        .filter_map(|line| line.split(' ').nth(4))
-        .map(|field| {
-            PathBuf::from(
-                field
-                    .replace("\\040", " ")
-                    .replace("\\011", "\t")
-                    .replace("\\012", "\n")
-                    .replace("\\134", "\\"),
-            )
-        })
-        .collect()
-}
-
-/// Counts what is in `folder` without following a link or entering another file system.
-///
-/// # Errors
-/// Why the folder must be kept: a part of it cannot be read, or another file system is mounted
-/// in it.
-fn measure(folder: &Path) -> Result<Folder, (&'static str, String)> {
-    let unreadable =
-        |path: &Path, error: std::io::Error| ("unreadable", format!("{}: {error}", path.display()));
-    if let Some(mount) = mount_points()
-        .into_iter()
-        .find(|mount| mount.starts_with(folder))
-    {
-        return Err(("mount", format!("{} is a mount point", mount.display())));
-    }
-    #[cfg(unix)]
-    let device = |meta: &std::fs::Metadata| std::os::unix::fs::MetadataExt::dev(meta);
-    #[cfg(not(unix))]
-    let device = |_: &std::fs::Metadata| 0_u64;
-    let own = device(&std::fs::symlink_metadata(folder).map_err(|e| unreadable(folder, e))?);
-    let mut found = Folder {
-        path: folder.to_path_buf(),
-        files: 0,
-        bytes: 0,
-        links: 0,
-    };
-    let mut pending = vec![folder.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, e))? {
-            let path = entry.map_err(|e| unreadable(&dir, e))?.path();
-            let meta = std::fs::symlink_metadata(&path).map_err(|e| unreadable(&path, e))?;
-            if meta.is_symlink() {
-                found.links += 1;
-            } else if device(&meta) != own {
-                return Err(("mount", format!("{} is another disk", path.display())));
-            } else if meta.is_dir() {
-                pending.push(path);
-            } else {
-                found.files += 1;
-                found.bytes += meta.len();
-            }
-        }
-    }
-    Ok(found)
 }
 
 /// What the other personas and the running host say about the folders in use.
@@ -254,8 +278,8 @@ pub(crate) struct Surroundings<'a> {
 /// Kept unless all of this holds: the assistant chose the place (`assistant.json` does not move
 /// `persona_roots`, which could then name any folder of the owner's); neither it nor its parent is
 /// a symbolic link; it is a folder, apart from the assistant's and WithNav's own folders, from
-/// every other persona's and from a working folder the owner named; no Git checkout holds it; and
-/// it can be read whole with no other file system mounted in it.
+/// every other persona's and from a working folder the owner named; it is in no Git checkout and
+/// holds none; and it can be read whole with no other file system mounted in it.
 pub(crate) fn own_folder(
     around: &Surroundings<'_>,
     persona: &Persona,
@@ -263,13 +287,7 @@ pub(crate) fn own_folder(
 ) -> Result<Option<Folder>, Kept> {
     let parent = &around.dirs.persona_roots;
     let own = parent.join(persona.id());
-    let keep = |code: &'static str, detail: String| {
-        Err(Kept {
-            path: own.clone(),
-            code,
-            detail,
-        })
-    };
+    let keep = |code: &str, detail: String| Err(Kept::new(&own, code, detail));
     let meta = match std::fs::symlink_metadata(&own) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -335,16 +353,32 @@ pub(crate) fn own_folder(
         Ok(Some(why)) => return keep("overlap", why),
         Err(error) => return keep("unreadable", error.to_string()),
     }
-    match measure(&own) {
-        Ok(folder) => Ok(Some(folder)),
-        Err((code, detail)) => keep(code, detail),
-    }
+    measure(&own).map(Some)
+}
+
+/// What SQLite keeps beside a database.
+const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+fn beside(database: &Path, suffix: &str) -> PathBuf {
+    let mut path = database.to_path_buf().into_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 /// The conversations of the database `path`, subagents' included, and how many the owner sees.
 fn conversations(path: &Path) -> Result<(Vec<String>, u64), String> {
-    if !path.exists() {
+    // Anything but a file is not the assistant's database, and is not read as one.
+    if !is_regular(path) {
         return Ok((Vec::new(), 0));
+    }
+    // SQLite would follow a link there, or fail without naming what is in its way.
+    for side in SIDE_FILES.map(|suffix| beside(path, suffix)) {
+        if is_there(&side) && !is_regular(&side) {
+            return Err(format!(
+                "{} is not a file of the database; move it away",
+                side.display()
+            ));
+        }
     }
     let read = || -> rusqlite::Result<(Vec<String>, u64)> {
         let db = rusqlite::Connection::open_with_flags(
@@ -371,6 +405,9 @@ fn history(dirs: &AssistantDirs, id: &str) -> PathBuf {
 }
 
 fn read_marker(path: &Path) -> Result<Marker, String> {
+    if !is_regular(path) {
+        return Err(format!("{} is not a file", path.display()));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -526,6 +563,19 @@ fn named_roots(core: &HostCore, persona: &Persona) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The skills this host installed for `persona`, by name, with the digest of their text.
+fn installed_skills(core: &HostCore, persona: &Persona) -> BTreeMap<String, String> {
+    crate::persona_host::shipped_skills(persona, core.live.current().definition(persona))
+        .into_iter()
+        .map(|(name, text)| {
+            (
+                name.to_owned(),
+                crate::persona_editor::digest(text.as_bytes()),
+            )
+        })
+        .collect()
+}
+
 /// What deleting `persona` would do now; reads only.
 ///
 /// # Errors
@@ -572,11 +622,7 @@ pub(crate) async fn view(
         let mut kept: Vec<Kept> = Vec::new();
         for root in named.iter().filter(|root| **root != own) {
             if !kept.iter().any(|k| &k.path == root) {
-                kept.push(Kept {
-                    path: root.clone(),
-                    code: "elsewhere",
-                    detail: "you chose this folder".into(),
-                });
+                kept.push(Kept::new(root, "elsewhere", "you chose this folder"));
             }
         }
         let live = core.live.current();
@@ -586,6 +632,14 @@ pub(crate) async fn view(
                 .iter()
                 .filter(|(other, _)| **other != persona && live.definition(*other).is_some())
                 .map(|(_, root)| root.clone()),
+        );
+        kept.extend(
+            settle_skills(
+                &core.dirs.personas_dir.join(id),
+                &installed_skills(&core, &persona),
+                false,
+            )
+            .map_err(failed)?,
         );
         let around = Surroundings {
             dirs: &core.dirs,
@@ -641,16 +695,24 @@ pub(crate) async fn request(
     if !shown.blockers.is_empty() {
         return Err(DeleteError::InUse(shown.blockers));
     }
-    let erased = shown.folder.map(|folder| folder.path);
-    if erased.as_deref() != folder {
+    let agreed = shown.folder.map(|folder| Agreed {
+        path: folder.path,
+        identity: folder.identity,
+    });
+    if agreed.as_ref().map(|agreed| agreed.path.as_path()) != folder {
         return Err(DeleteError::Changed);
     }
     let personas_dir = &core.dirs.personas_dir;
     let before = core.live.current();
-    let mut marker = Marker {
-        stage: Stage::Requested,
-        folder: erased,
+    let deletion = ulid::Ulid::generate().to_string();
+    let recorded = record(&core.engine, &deletion).map_err(DeleteError::Failed)?;
+    let marker = Marker {
+        stage: Stage::Pending,
+        deletion,
+        folder: agreed,
         root: named_roots(core, persona).into_iter().next_back(),
+        skills: installed_skills(core, persona),
+        kept: Vec::new(),
         error: None,
     };
     write_marker(personas_dir, id, &marker).map_err(DeleteError::Failed)?;
@@ -662,7 +724,7 @@ pub(crate) async fn request(
     core.engine
         .set_personas(core.live.current().personas().map(Persona::id));
     let retired = match turn_running(core, persona).await {
-        Ok(false) => match core.engine.retire_persona(id).await {
+        Ok(false) => match core.engine.retire_persona(id, &recorded).await {
             Ok(PersonaRetired::Done { tasks, grants }) => Ok((tasks, grants)),
             Ok(PersonaRetired::InUse(found)) => Err(DeleteError::InUse(engine_blockers(&found))),
             Err(error) => Err(DeleteError::Failed(error.to_string())),
@@ -688,11 +750,13 @@ pub(crate) async fn request(
             return Err(refused);
         }
     };
-    marker.stage = Stage::Erasing;
-    if let Err(error) = write_marker(personas_dir, id, &marker) {
-        // The marker still says requested: the next start retires the persona again, which
-        // changes nothing more, and goes on.
-        tracing::warn!(persona = id, %error, "the deletion's progress was not recorded");
+    // An earlier release knows no marker and would serve a definition it finds. The next start
+    // erases it wherever it is, so a failure here only matters to such a release.
+    let definition = definition_file(personas_dir, persona);
+    if is_regular(&definition)
+        && let Err(error) = std::fs::rename(&definition, aside(personas_dir, id))
+    {
+        tracing::warn!(persona = id, %error, "the deleted persona's definition was not moved aside");
     }
     if let Some(service) = core.services.get(persona) {
         service.close_all().await;
@@ -705,26 +769,36 @@ pub(crate) async fn request(
     })
 }
 
-/// The personas created, restored or deleted that the running host does not reflect yet, and the
-/// built-in ones that can be restored.
-pub(crate) fn changes(core: &HostCore) -> Vec<Change> {
+/// The personas created, restored or deleted that the running host does not reflect yet, what
+/// finished deletions left in place, and the built-in personas that can be restored.
+pub(crate) fn changes(core: &HostCore) -> Result<Vec<Change>, String> {
     let personas_dir = &core.dirs.personas_dir;
+    let known = core.engine.persona_deletions().map_err(|e| e.to_string())?;
     let deleted = markers(personas_dir);
     let mut found: Vec<Change> = deleted
         .iter()
         .map(|(id, marker)| {
-            let (state, error) = match marker {
-                Ok(marker) => match (marker.stage, &marker.error) {
-                    (Stage::Erased, _) => ("deleted", None),
-                    (_, None) => ("pending_restart", None),
-                    (_, Some(error)) => ("failed", Some(error.clone())),
+            let builtin = Persona::conversational(id).is_some();
+            let (state, kept, error) = match marker {
+                Ok(marker) if marker.stage == Stage::Erased => match marker.kept.is_empty() {
+                    _ if builtin => ("deleted", marker.kept.clone(), None),
+                    false => ("kept", marker.kept.clone(), None),
+                    true => ("unmatched", Vec::new(), None),
                 },
-                Err(error) => ("failed", Some(error.clone())),
+                Ok(marker) if !matches(&core.engine, &known, id, marker) => {
+                    ("unmatched", Vec::new(), None)
+                }
+                Ok(marker) => match &marker.error {
+                    None => ("pending_restart", Vec::new(), None),
+                    Some(error) => ("failed", Vec::new(), Some(error.clone())),
+                },
+                Err(error) => ("unmatched", Vec::new(), Some(error.clone())),
             };
             Change {
                 persona: id.clone(),
-                builtin: Persona::conversational(id).is_some(),
+                builtin,
                 state,
+                kept,
                 error,
             }
         })
@@ -748,9 +822,58 @@ pub(crate) fn changes(core: &HostCore) -> Vec<Change> {
         builtin: Persona::conversational(&id).is_some(),
         persona: id,
         state: "created",
+        kept: Vec::new(),
         error: None,
     }));
-    found
+    Ok(found)
+}
+
+/// Ends what a marker of `id` holds without erasing anything: a deletion the engine has no record
+/// of is dropped, the persona served whole from the next start; the report of a finished one is
+/// read. A confirmed deletion is not undone: its tasks and rights are gone already.
+///
+/// # Errors
+/// [`DismissError`]; the marker is then still there.
+pub(crate) async fn dismiss(core: &HostCore, id: &str) -> Result<(), DismissError> {
+    let _edits = core.edits.lock().await;
+    let personas_dir = &core.dirs.personas_dir;
+    let path = deletion_marker(personas_dir, id);
+    let Some(persona) = deletable(id).filter(|_| is_there(&path)) else {
+        return Err(DismissError::NotDeleted);
+    };
+    if !is_regular(&path) {
+        return Err(DismissError::ByHand(path));
+    }
+    let builtin = Persona::conversational(id).is_some();
+    let known = core
+        .engine
+        .persona_deletions()
+        .map_err(|e| DismissError::Failed(e.to_string()))?;
+    let marker = read_marker(&path).ok();
+    match &marker {
+        Some(marker) if marker.stage == Stage::Erased && builtin => {
+            return write_marker(personas_dir, id, &Marker::erased(Vec::new()))
+                .map_err(DismissError::Failed);
+        }
+        Some(marker)
+            if marker.stage == Stage::Pending && matches(&core.engine, &known, id, marker) =>
+        {
+            return Err(DismissError::Pending);
+        }
+        _ => {}
+    }
+    // Without its marker the next start reads this file, and refuses to run on anything else.
+    let definition = definition_file(personas_dir, &persona);
+    if is_there(&definition) && !is_regular(&definition) {
+        return Err(DismissError::ByHand(definition));
+    }
+    put_back(personas_dir, id).map_err(DismissError::Failed)?;
+    core.engine
+        .forget_retired_persona(id)
+        .await
+        .map_err(|e| DismissError::Failed(e.to_string()))?;
+    // Last: until then the next start reports the same marker again.
+    erase_file(&path).map(drop).map_err(DismissError::Failed)
 }
 
 /// Brings back the built-in persona `id` with its default definition, from the next start.
@@ -760,61 +883,23 @@ pub(crate) fn changes(core: &HostCore) -> Vec<Change> {
 pub(crate) async fn restore(core: &HostCore, id: &str) -> Result<(), RestoreError> {
     let _edits = core.edits.lock().await;
     let path = deletion_marker(&core.dirs.personas_dir, id);
-    if Persona::conversational(id).is_none()
-        || deletable(id).is_none()
-        || std::fs::symlink_metadata(&path).is_err()
-    {
+    if Persona::conversational(id).is_none() || deletable(id).is_none() || !is_there(&path) {
         return Err(RestoreError::NotDeleted);
     }
     match read_marker(&path).map_err(RestoreError::Failed)?.stage {
-        Stage::Erased => {
-            std::fs::remove_file(&path).map_err(|e| RestoreError::Failed(e.to_string()))
-        }
-        Stage::Requested | Stage::Erasing => Err(RestoreError::Pending),
+        Stage::Erased => erase_file(&path).map(drop).map_err(RestoreError::Failed),
+        Stage::Pending => Err(RestoreError::Pending),
     }
 }
 
-/// Removes `path` if it is there: a file or a link itself, or a folder with what it holds. No
-/// link is followed: `remove_dir_all` opens each folder without following one, and unlinks those
-/// it meets.
-fn erase(path: &Path) -> Result<(), String> {
-    let result = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match result {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{}: {error}", path.display()))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Erases the shipped skills in `<personas_dir>/<id>/.agents/skills`, then the folders above them
-/// when nothing else is there: `personas_dir` may be a place of the owner's, whose other files
-/// under that name are not the assistant's to erase. Nothing is reached through a link.
-fn erase_skills(folder: &Path) -> Result<(), String> {
-    let agents = folder.join(".agents");
-    let plain = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-    if !plain(folder) || !plain(&agents) {
-        return Ok(());
-    }
-    erase(&agents.join("skills"))?;
-    // Each fails, and stays, when it holds anything else.
-    let _ = std::fs::remove_dir(&agents);
-    let _ = std::fs::remove_dir(folder);
-    Ok(())
-}
-
-/// Erases what `persona` holds outside the engine, its definition file last. Returns the folder
-/// the owner agreed to erase when it is left in place after all, and why.
+/// Erases what `persona` holds outside the engine, except its definition. Returns what is left in
+/// place, and why.
 fn erase_data(
     dirs: &AssistantDirs,
     withnav: &[PathBuf],
     persona: &Persona,
     marker: &Marker,
-) -> Result<Option<Kept>, String> {
+) -> Result<Vec<Kept>, String> {
     use withnav_harness::permission::rules::{RuleFilter, RuleScope};
     let id = persona.id();
     // The other personas' folders are read first: without them no folder can be told apart.
@@ -842,14 +927,14 @@ fn erase_data(
     }
     drop(permissions);
     crate::persona_memory::erase_all(&dirs.data_dir, persona).map_err(|e| e.to_string())?;
+    let mut kept = Vec::new();
     // The database first: a journal without its database is never read again, and is erased by the
     // next attempt if this one stops here.
-    for suffix in ["", "-wal", "-shm", "-journal", ".instances"] {
-        let mut path = database.clone().into_os_string();
-        path.push(suffix);
-        erase(Path::new(&path))?;
+    kept.extend(erase_file(&database)?);
+    for suffix in SIDE_FILES {
+        kept.extend(erase_file(&beside(&database, suffix))?);
     }
-    let mut kept = None;
+    kept.extend(erase_locks(&beside(&database, ".instances"))?);
     if let Some(agreed) = &marker.folder {
         let around = Surroundings {
             dirs,
@@ -860,83 +945,130 @@ fn erase_data(
         };
         let named: Vec<PathBuf> = marker.root.iter().cloned().collect();
         match own_folder(&around, persona, &named) {
-            Ok(Some(folder)) if &folder.path == agreed => erase(&folder.path)?,
-            Ok(Some(folder)) => {
-                kept = Some(Kept {
-                    path: folder.path,
-                    code: "moved",
-                    detail: "it is not the folder you agreed to erase".into(),
-                });
-            }
+            Ok(Some(folder)) if folder.path != agreed.path => kept.push(Kept::new(
+                &folder.path,
+                "moved",
+                "it is not the folder you agreed to erase",
+            )),
+            Ok(Some(folder)) if folder.identity != agreed.identity => kept.push(Kept::new(
+                &folder.path,
+                "replaced",
+                "another folder took the place of the one you agreed to erase",
+            )),
+            Ok(Some(folder)) => erase_tree(&folder)?,
             Ok(None) => {}
-            Err(why) => kept = Some(why),
+            Err(why) => kept.push(why),
         }
     }
-    erase_skills(&dirs.personas_dir.join(id))?;
-    erase(&definition_file(&dirs.personas_dir, persona))?;
+    kept.extend(settle_skills(
+        &dirs.personas_dir.join(id),
+        &marker.skills,
+        true,
+    )?);
     Ok(kept)
 }
 
-/// Finishes one deletion and says how it ended.
+/// Takes `persona`'s own model out of the administration's assignments, as the owner's audited
+/// change, so a persona made later under its id does not start with it. What cannot be done is
+/// left and returned: it holds none of the persona's data.
+async fn forget_assignment(
+    dirs: &AssistantDirs,
+    engine: &Engine,
+    persona: &Persona,
+) -> Result<Option<Kept>, String> {
+    let id = persona.id();
+    let file = dirs.config_dir.join("config.json");
+    let in_file = || {
+        withnav_harness::settings::load(&dirs.config_dir)
+            .ok()
+            .and_then(|settings| settings.agent_assignment(id).ok().flatten())
+            .is_some()
+    };
+    let stored = engine
+        .admin_state()
+        .map_err(|e| e.to_string())?
+        .agents
+        .iter()
+        .any(|assignment| assignment.role == id);
+    if !stored && !in_file() {
+        return Ok(None);
+    }
+    // No persona runs yet, so nothing gave the engine its administration: the same one the host
+    // gives it later, over the personas that stay.
+    let roster = Roster::load(&dirs.personas_dir).map_err(|e| e.to_string())?;
+    let databases = roster
+        .personas()
+        .map(|other| (other.id().to_owned(), history(dirs, other.id())))
+        .collect();
+    engine.set_admin_environment(Arc::new(crate::admin::HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        roster,
+        databases,
+    )));
+    let removed = match engine.import_admin_documents().await {
+        Ok(_) => engine.remove_agent_assignment(id).await,
+        Err(error) => Err(error),
+    };
+    Ok(match removed {
+        Ok(_) if !in_file() => None,
+        Ok(_) => Some(Kept::new(
+            &file,
+            "assignment",
+            format!("agents.{id} was written there by hand"),
+        )),
+        Err(error) => Some(Kept::new(
+            &file,
+            "assignment",
+            format!("agents.{id} could not be removed: {error}"),
+        )),
+    })
+}
+
+/// Finishes one deletion the engine holds the record of, and says how it ended.
 async fn finish(
     dirs: &AssistantDirs,
     engine: &Engine,
     persona: &Persona,
-    mut marker: Marker,
+    marker: Marker,
 ) -> Result<String, String> {
     let id = persona.id();
-    let path = deletion_marker(&dirs.personas_dir, id);
-    if marker.stage == Stage::Requested {
-        match engine.retire_persona(id).await.map_err(|e| e.to_string())? {
-            PersonaRetired::Done { .. } => {
-                marker.stage = Stage::Erasing;
-                write_marker(&dirs.personas_dir, id, &marker)?;
-            }
-            PersonaRetired::InUse(found) => {
-                let causes: Vec<_> = engine_blockers(&found).iter().map(|b| b.code).collect();
-                erase(&path)?;
-                return Ok(format!(
-                    "the deletion of {id} was interrupted before anything was erased and is \
-                     withdrawn: something depends on it ({})",
-                    causes.join(", ")
-                ));
-            }
-        }
-    }
-    let kept = {
-        let (dirs, persona, marker) = (dirs.clone(), persona.clone(), marker.clone());
+    let mut kept = {
+        let (dirs, persona) = (dirs.clone(), persona.clone());
         tokio::task::spawn_blocking(move || {
             erase_data(&dirs, &crate::dirs::withnav_dirs(), &persona, &marker)
         })
         .await
         .map_err(|e| e.to_string())??
     };
+    kept.extend(forget_assignment(dirs, engine, persona).await?);
+    for definition in [
+        aside(&dirs.personas_dir, id),
+        definition_file(&dirs.personas_dir, persona),
+    ] {
+        kept.extend(erase_file(&definition)?);
+    }
+    let line = if kept.is_empty() {
+        format!("deleted {id}: its conversations, memory and files are erased")
+    } else {
+        let left: Vec<String> = kept
+            .iter()
+            .map(|kept| format!("{} ({})", kept.path.display(), kept.detail))
+            .collect();
+        format!("deleted {id}; left in place: {}", left.join(", "))
+    };
+    // The marker before the engine's record: stopped in between, the next start drops the record.
+    if Persona::conversational(id).is_some() || !kept.is_empty() {
+        write_marker(&dirs.personas_dir, id, &Marker::erased(kept))?;
+    } else {
+        erase_file(&deletion_marker(&dirs.personas_dir, id))?;
+    }
     engine
         .forget_retired_persona(id)
         .await
         .map_err(|e| e.to_string())?;
-    if Persona::conversational(id).is_some() {
-        write_marker(
-            &dirs.personas_dir,
-            id,
-            &Marker {
-                stage: Stage::Erased,
-                folder: None,
-                root: None,
-                error: None,
-            },
-        )?;
-    } else {
-        erase(&path)?;
-    }
-    Ok(match kept {
-        None => format!("deleted {id}: its conversations, memory and files are erased"),
-        Some(kept) => format!(
-            "deleted {id}: its conversations and memory are erased; {} was left in place ({})",
-            kept.path.display(),
-            kept.detail
-        ),
-    })
+    Ok(line)
 }
 
 /// Erases what the personas deleted before this start left, and returns one line per deletion.
@@ -945,15 +1077,36 @@ async fn finish(
 /// its persona is not served meanwhile.
 pub async fn finish_deletions(dirs: &AssistantDirs, engine: &Engine) -> Vec<String> {
     let mut lines = Vec::new();
-    for (id, marker) in markers(&dirs.personas_dir) {
+    let known = match engine.persona_deletions() {
+        Ok(known) => known,
+        Err(error) => return vec![format!("the deletions cannot be read: {error}")],
+    };
+    let found = markers(&dirs.personas_dir);
+    for id in known.keys() {
+        let ended = match found.iter().find(|(marked, _)| marked == id) {
+            // Finished but for this record, or its marker was taken away by hand: the persona's
+            // definition, if it is still there, is served again.
+            None => put_back(&dirs.personas_dir, id).is_ok(),
+            Some((_, marker)) => matches!(marker, Ok(marker) if marker.stage == Stage::Erased),
+        };
+        if ended && let Err(error) = engine.forget_retired_persona(id).await {
+            lines.push(format!(
+                "the record of deleting {id} was not dropped: {error}"
+            ));
+        }
+    }
+    for (id, marker) in found {
         let Some(persona) = deletable(&id) else {
             continue;
         };
         let marker = match marker {
             Ok(marker) if marker.stage == Stage::Erased => continue,
-            Ok(marker) => marker,
-            Err(error) => {
-                lines.push(format!("the deletion of {id} cannot be read: {error}"));
+            Ok(marker) if matches(engine, &known, &id, &marker) => marker,
+            _ => {
+                lines.push(format!(
+                    "{id} is marked as deleted, but that was not confirmed in this home; nothing \
+                     is erased: see Personas"
+                ));
                 continue;
             }
         };
@@ -963,11 +1116,9 @@ pub async fn finish_deletions(dirs: &AssistantDirs, engine: &Engine) -> Vec<Stri
                 lines.push(format!(
                     "the deletion of {id} is not finished ({error}); the next start tries again"
                 ));
-                // Read again: the attempt may have moved on before it failed.
-                let path = deletion_marker(&dirs.personas_dir, &id);
                 let failed = Marker {
                     error: Some(error),
-                    ..read_marker(&path).unwrap_or(marker)
+                    ..marker
                 };
                 if let Err(error) = write_marker(&dirs.personas_dir, &id, &failed) {
                     tracing::error!(persona = id, %error, "a failed deletion was not recorded");

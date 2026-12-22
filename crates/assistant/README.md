@@ -454,20 +454,34 @@ from an empty template or a copy of another one (never a right only the Coordina
 is served from the next start. The displayed name (`name:` in the definition) can change; the id
 never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
 it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
-Telegram; a running turn ends normally. A workflow run already queued or claimed when the pause
-begins goes on until its next model or tool step, where it fails.
+Telegram; a running turn or workflow step ends normally. A workflow run already queued, or between
+two steps, waits and goes on at the resume without losing its allowance.
 
 Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
 active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
-remembered facts (removed ones included), its « Toujours » rules, `<persona_roots>/<id>` and the
-definition file last. A folder the owner chose is never erased: any other `root`, a
-`persona_roots` moved in `assistant.json`, a symbolic link, a folder shared with another persona,
-in a Git checkout or with another disk mounted in it; links inside the folder are removed without
-being followed. `config/personas/<id>.deleted` records a deletion: one cut short is finished,
-withdrawn or reported at the next start, and for a built-in persona the file stays so it does not
-come back until restored from the page. Earlier backups and technical logs keep what they hold.
+remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills the
+assistant installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
+is never erased: any other `root`, a `persona_roots` moved in `assistant.json`, a symbolic link, a
+folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
+or put in the place of the confirmed one; links inside the folder are removed without being
+followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
+left in place.
+
+`config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
+holds the confirmation of that same deletion: after `assistant restore`, or for a file written by
+hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
+deletion cut short is finished at the next start, and for a built-in persona the file stays so it
+does not come back until restored from the page. Earlier backups and technical logs keep what they
+hold.
+
+Going back to a release that knows no deletion while one is pending: the definition waits as
+`config/personas/<id>.md.deleted`, which such a release ignores, so a persona of the owner's is not
+served. A built-in one is: that release writes its default definition again and finds its old
+conversations. Start this release once after confirming, before going back, to have them erased; a
+finished deletion of a built-in persona comes back there too, without its data.
 See `docs/adr/0036-persona-lifecycle.md`.
 
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each

@@ -64,6 +64,10 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
       state.changes = [{ persona, builtin: true, state: "created" }]
       return json(200, { persona, pending_restart: ["persona"] })
     }
+    if (what === "deletion" && c.method === "DELETE") {
+      state.changes = []
+      return json(200, { persona })
+    }
     if (what === "deletion") {
       if (c.method === "GET") return json(200, deletionOf(persona))
       state.personas = state.personas.filter((p) => p.id !== persona)
@@ -187,6 +191,8 @@ describe("Mettre en pause", () => {
     expect(section.textContent).toMatch(/aucune tâche, mission ni étape de workflow ne démarre/)
     expect(section.textContent).toMatch(/réponse en cours va jusqu’au bout/)
     expect(section.textContent).toMatch(/vos nouveaux messages lui sont refusés/)
+    expect(section.textContent).toMatch(/exécution de workflow déjà en file ou commencée attend.*continue à la reprise/)
+    expect(section.textContent).not.toMatch(/échec/)
     await click(within(section).getByRole("button", { name: "Mettre en pause" }))
     expect(sent("POST", /shopper\/pause$/)).toHaveLength(1)
     expect(within(screen.getByRole("navigation", { name: "Personas" })).getByText("En pause")).toBeTruthy()
@@ -221,6 +227,8 @@ describe("Supprimer un persona", () => {
     expect(section.textContent).toMatch(/1 fait retenu/)
     expect(section.textContent).toMatch(/\/home\/o\/\.assistant\/shopper/)
     expect(section.textContent).toMatch(/12 fichiers, 2,6 Mo/)
+    expect(section.textContent).toMatch(/fichiers qu’il y ajoute d’ici au redémarrage seront effacés aussi/)
+    expect(section.textContent).toMatch(/modèle que l’administration lui attribue/)
     expect(section.textContent).toMatch(/\/home\/o\/projet.*laissé en place/)
     expect(section.textContent).toMatch(/2 tâches ouvertes.*vous reviennent/)
     expect(section.textContent).toMatch(/sauvegardes déjà faites/)
@@ -281,5 +289,54 @@ describe("Restaurer un persona fourni", () => {
     await click(within(waiting).getByRole("button", { name: /Rétablir Shopper/ }))
     expect(sent("POST", /shopper\/restore$/)).toHaveLength(1)
     expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*prochain démarrage/i)
+  })
+})
+
+describe("Ce qu’une suppression a laissé", () => {
+  it("reports a deletion not confirmed here, says nothing is erased, and lets the owner keep the persona", async () => {
+    host({ changes: [{ persona: "ops", builtin: true, state: "unmatched" }] })
+    await open("#personas/coordinator")
+    const waiting = screen.getByRole("region", { name: "Changements en attente" })
+    expect(waiting.textContent).toMatch(/ops.*pas été confirmée dans cette installation.*Rien n’est effacé/)
+    await click(within(waiting).getByRole("button", { name: "Garder Ops" }))
+    expect(sent("DELETE", /personas\/ops\/deletion$/)).toHaveLength(1)
+    expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
+    expect(screen.getByRole("status").textContent).toMatch(/Ops.*prochain démarrage/)
+  })
+  it("lists each path left in place with its reason until it is read, a built-in one restorable still", async () => {
+    const kept = [{ path: "/home/o/.assistant/shopper", code: "replaced", detail: "x" }, { path: "/home/o/.config/personas/shopper", code: "foreign", detail: "y" }]
+    host({ changes: [{ persona: "shopper", builtin: true, state: "deleted", kept }, { persona: "jardin", builtin: false, state: "kept", kept: [{ path: "/c/jardin.db-wal", code: "not_a_file", detail: "z" }] }] })
+    await open("#personas/coordinator")
+    const waiting = screen.getByRole("region", { name: "Changements en attente" })
+    expect(waiting.textContent).toMatch(/\.assistant\/shopper est laissé en place : un autre dossier a pris la place/)
+    expect(waiting.textContent).toMatch(/personas\/shopper est laissé en place : il contient autre chose/)
+    expect(waiting.textContent).toMatch(/jardin\.db-wal est laissé en place : un fichier était attendu/)
+    expect(within(waiting).getByRole("button", { name: "Rétablir Shopper" })).toBeTruthy()
+    await click(within(waiting).getByRole("button", { name: "J’ai lu, pour Jardin" }))
+    expect(sent("DELETE", /personas\/jardin\/deletion$/)).toHaveLength(1)
+  })
+  it("says why a persona could not be kept", async () => {
+    host({ changes: [{ persona: "ops", builtin: true, state: "unmatched" }], override: (c) => c.method === "DELETE" ? { status: 409, body: { code: "not_a_file" } } : undefined })
+    await open("#personas/coordinator")
+    const waiting = screen.getByRole("region", { name: "Changements en attente" })
+    await click(within(waiting).getByRole("button", { name: "Garder Ops" }))
+    expect(within(waiting).getByRole("alert").textContent).toMatch(/déplacez-le à la main/)
+  })
+})
+
+describe("Le nom affiché, ailleurs que dans Personas", () => {
+  const personas = [{ id: "coordinator" }, { id: "shopper", name: "Courses" }]
+  const task = { id: "t1", title: "Comparer", kind: "task", state: "todo", revision: 1, creator: { kind: "owner" }, assignee: { kind: "persona", id: "shopper" }, provenance: "owner", created_at: "2026-12-12T19:00:00Z", updated_at: "2026-12-12T19:00:00Z" }
+  it("is on the task board and in its choices, Personas never opened", async () => {
+    host({ personas, override: (c) => c.path === "/api/v1/tasks" ? { status: 200, body: { items: [task], watermark: 0 } } : undefined })
+    await open("#taches")
+    await waitFor(() => expect(screen.getAllByText(/Courses/).length).toBeGreaterThan(0))
+    expect(screen.queryAllByText(/Shopper/)).toEqual([])
+  })
+  it("is on the workflows of the persona, opened first", async () => {
+    host({ personas, override: (c) => c.path === "/api/v1/workflows" ? { status: 200, body: { items: [{ id: "colis", state: "enabled", mode: "single", active_version: 1, persona: "shopper", subscriptions: [], failure_streak: 0, sentence: "Suit les colis" }], watermark: 0 } } : undefined })
+    await open("#workflows")
+    await waitFor(() => expect(screen.getAllByTitle("Courses").length).toBeGreaterThan(0))
+    expect(screen.queryByTitle("Shopper")).toBeNull()
   })
 })

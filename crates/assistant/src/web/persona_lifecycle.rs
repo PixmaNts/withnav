@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::conversations::{Params, empty_body, host, owner_only, params, served};
 use super::{Caller, HostState, problem};
-use crate::persona_lifecycle::{self as lifecycle, DeleteError, RestoreError};
+use crate::persona_lifecycle::{self as lifecycle, DeleteError, DismissError, RestoreError};
 
 fn diagnostic(code: &str, path: &str, message: String) -> assistant_api::web::Diagnostic {
     assistant_api::web::Diagnostic {
@@ -212,6 +212,41 @@ pub(super) async fn delete(
     .await
 }
 
+/// `DELETE /api/v1/personas/{persona}/deletion`, empty body: keeps a persona whose deletion was
+/// not confirmed in this home, or marks as read what a finished deletion left in place. Erases
+/// nothing.
+pub(super) async fn dismiss(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    raw: Params<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    try_response!(owner_only(caller));
+    let id = try_response!(params(raw));
+    let core = try_response!(host(&state));
+    try_response!(empty_body(body));
+    to_the_end(async move {
+        match lifecycle::dismiss(&core, &id).await {
+            Ok(()) => Json(json!({ "persona": id })).into_response(),
+            Err(DismissError::NotDeleted) => problem::not_found(),
+            Err(error @ DismissError::Pending) => refused(
+                StatusCode::CONFLICT,
+                "deletion_pending",
+                "",
+                error.to_string(),
+            ),
+            Err(error @ DismissError::ByHand(_)) => {
+                refused(StatusCode::CONFLICT, "not_a_file", "", error.to_string())
+            }
+            Err(DismissError::Failed(error)) => {
+                tracing::error!(%error, "dismissing a deletion failed");
+                problem::internal()
+            }
+        }
+    })
+    .await
+}
+
 /// `POST /api/v1/personas/{persona}/restore`, empty body: a deleted built-in persona is served
 /// again, with its default definition and none of its former data, from the next start.
 pub(super) async fn restore(
@@ -250,7 +285,11 @@ pub(super) async fn changes(
     try_response!(owner_only(caller));
     let core = try_response!(host(&state));
     match tokio::task::spawn_blocking(move || lifecycle::changes(&core)).await {
-        Ok(changes) => Json(json!({ "changes": changes })).into_response(),
+        Ok(Ok(changes)) => Json(json!({ "changes": changes })).into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the personas' changes failed");
+            problem::internal()
+        }
         Err(error) => {
             tracing::error!(%error, "reading the personas' changes stopped");
             problem::internal()

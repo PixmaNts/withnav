@@ -16,6 +16,7 @@ import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EF
 import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts, agentLimits, loopLimits } from "./cards"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { usePersonaIds } from "./persona-names"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
 import { WorkflowVersions } from "./workflow-versions"
@@ -65,6 +66,7 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
 export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
   const id = useHashArg()
   const [load, retry] = useRead(listWorkflows, onSignedOut)
+  usePersonaIds(onSignedOut) // the personas' displayed names
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const [sources, readSources] = useRead(listSources, onSignedOut)
   const all = load.status === "ready" ? load.data : []

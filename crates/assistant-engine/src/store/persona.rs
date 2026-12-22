@@ -3,7 +3,7 @@
 //! never seen retired with a task or a right left behind.
 #![allow(clippy::disallowed_macros)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -17,6 +17,11 @@ use crate::engine::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 /// by a resume.
 const PAUSE: &str = "persona.pause";
 const SINCE: &str = "since";
+
+/// The `kv_entry` owner kind and key keeping the host's record of a persona's deletion, written
+/// with the retirement itself: what tells a confirmed deletion from a file that claims one.
+const DELETION: &str = "persona.deletion";
+const RECORD: &str = "record";
 
 /// How long a due one-shot mission of a paused persona is put off, again and again, until the
 /// persona is resumed.
@@ -117,11 +122,11 @@ fn persona_use(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<PersonaUse> {
 }
 
 /// Queues, on its workflow's active version, each run held for an event received since `since`
-/// by an enabled workflow of `id`; returns the sources of those events.
+/// by an enabled workflow of `id`.
 fn release(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<PersonaResumed> {
-    let held: Vec<(String, String, String)> = tx
+    let held: Vec<(String, String)> = tx
         .prepare(
-            "SELECT r.id, r.workflow_id, e.source_id FROM run r
+            "SELECT r.id, r.workflow_id FROM run r
              JOIN workflow w ON w.id=r.workflow_id
              JOIN event e ON e.admission_id=r.event_admission_id
              JOIN subscription s ON s.workflow_id=w.id AND s.kind=e.kind
@@ -130,13 +135,10 @@ fn release(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<Perso
                AND w.active_version IS NOT NULL AND e.received>=?2
              ORDER BY r.admission_sequence, r.id",
         )?
-        .query_map(params![id, since], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
+        .query_map(params![id, since], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut sources = BTreeSet::new();
     let mut released_runs = 0;
-    for (run, workflow, source) in held {
+    for (run, workflow) in held {
         let allowance = pinned_allowance_ms(tx, &workflow)?;
         released_runs += tx.execute(
             "UPDATE run SET state='queued', remaining_allowance_ms=?2,
@@ -144,11 +146,10 @@ fn release(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<Perso
              WHERE id=?1 AND state='held'",
             params![run, allowance],
         )?;
-        sources.insert(source);
     }
     Ok(PersonaResumed {
         released_runs,
-        sources: sources.into_iter().collect(),
+        sources: Vec::new(),
     })
 }
 
@@ -186,9 +187,19 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            since.map_or(Ok(PersonaResumed::default()), |since| {
+            let mut resumed = since.map_or(Ok(PersonaResumed::default()), |since| {
                 release(tx, &id, since)
-            })
+            })?;
+            // Runs that waited in the queue may start too: their sources are to be driven.
+            resumed.sources = tx
+                .prepare(
+                    "SELECT DISTINCT e.source_id FROM run r JOIN workflow w ON w.id=r.workflow_id
+                     JOIN event e ON e.admission_id=r.event_admission_id
+                     WHERE r.state='queued' AND w.persona_id=?1 ORDER BY e.source_id",
+                )?
+                .query_map([&id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(resumed)
         })
         .await
     }
@@ -208,6 +219,7 @@ impl Store {
     pub(crate) async fn retire_persona(
         &self,
         id: String,
+        record: String,
         now: i64,
     ) -> Result<PersonaRetired, StoreError> {
         self.write(move |tx| {
@@ -228,6 +240,13 @@ impl Store {
                 params![id, now],
             )?;
             set_state(tx, &id, "paused")?;
+            tx.execute(
+                "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+                 VALUES (?1,?2,?3,length(?4),?4)
+                 ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+                 SET size=excluded.size, value=excluded.value",
+                params![DELETION, id, RECORD, record],
+            )?;
             Ok(PersonaRetired::Done {
                 tasks: tasks as u64,
                 grants: grants as u64,
@@ -236,8 +255,25 @@ impl Store {
         .await
     }
 
+    /// The records of the retired personas, by id.
+    pub(crate) fn persona_deletions(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.read(|tx| {
+            tx.prepare("SELECT owner_id,value FROM kv_entry WHERE owner_kind=?1 AND key=?2")?
+                .query_map([DELETION, RECORD], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
     pub(crate) async fn forget_retired_persona(&self, id: String) -> Result<(), StoreError> {
         self.write(move |tx| {
+            // Without a record the persona was not retired: a pause of the owner's stays.
+            if tx.execute(
+                "DELETE FROM kv_entry WHERE owner_kind=?1 AND owner_id=?2",
+                params![DELETION, id],
+            )? == 0
+            {
+                return Ok(());
+            }
             tx.execute("UPDATE persona SET state='enabled' WHERE id=?1", [&id])?;
             tx.execute(
                 "DELETE FROM kv_entry WHERE owner_kind=?1 AND owner_id=?2",

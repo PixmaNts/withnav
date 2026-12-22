@@ -567,6 +567,7 @@ impl Roster {
             }
             if path.extension().is_some_and(|e| e == "md")
                 && Persona::conversational(stem).is_none()
+                && std::fs::symlink_metadata(deletion_marker(personas_dir, stem)).is_err()
             {
                 // Only a regular file is a definition: a link or a folder named `x.md` is not
                 // read as the owner's persona.
@@ -581,9 +582,7 @@ impl Roster {
                 .map_err(|why| {
                     DefinitionError::new(&path, None, format!("not a persona definition: {why}"))
                 })?;
-                if !is_deleted(personas_dir, &persona) {
-                    added.push(persona);
-                }
+                added.push(persona);
             }
         }
         if CONVERSATIONAL.len() + added.len() > MAX_PERSONAS {

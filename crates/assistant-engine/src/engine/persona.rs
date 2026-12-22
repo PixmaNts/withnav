@@ -3,12 +3,12 @@
 //! host decides which ids exist ([`Engine::set_personas`]).
 //!
 //! A paused persona starts nothing new: no automatic or hand-started task, no delegation, no
-//! mission, no event, clock or call of a workflow linked to it, and a run already going is
-//! refused at its next step that reaches outside. A turn already running is not cut. Work owed
+//! mission, no event, clock or call of a workflow linked to it, and a run already queued or
+//! going waits before its next step. A turn or a step already running is not cut. Work owed
 //! to it waits: tasks stay to do, events received meanwhile are held and released on resume,
 //! a one-shot mission is put off until the resume, a recurring one skips what it missed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineError};
 
@@ -44,7 +44,7 @@ impl PersonaUse {
 pub struct PersonaResumed {
     /// Runs of events received during the pause, now queued.
     pub released_runs: usize,
-    /// The sources of those events, whose runs a host drives.
+    /// The sources of the runs that may start again, which a host drives.
     pub sources: Vec<String>,
 }
 
@@ -93,16 +93,29 @@ impl Engine {
     /// Takes `id` out of the engine before its data is erased, in one transaction: refused while
     /// a task of it runs, an approved workflow or an active mission names it; otherwise its open
     /// tasks become the owner's, its rights on workflows are revoked and it is paused, so nothing
-    /// starts as it. Finished tasks, runs and attempts keep its id. Doing it again changes
-    /// nothing more.
-    pub async fn retire_persona(&self, id: &str) -> Result<PersonaRetired, EngineError> {
-        let retired = self.store.retire_persona(id.into(), self.now_ms()).await?;
+    /// starts as it. `record`, the host's own words for this deletion, is kept in the same
+    /// transaction ([`Engine::persona_deletions`]). Finished tasks, runs and attempts keep its id.
+    pub async fn retire_persona(
+        &self,
+        id: &str,
+        record: &str,
+    ) -> Result<PersonaRetired, EngineError> {
+        let retired = self
+            .store
+            .retire_persona(id.into(), record.into(), self.now_ms())
+            .await?;
         self.notify_board_changed();
         Ok(retired)
     }
 
-    /// Forgets the pause left by [`Engine::retire_persona`] once the persona's data is erased, so
-    /// a persona created later under the same id starts enabled.
+    /// The record each retired persona was retired with, by id, until it is forgotten.
+    pub fn persona_deletions(&self) -> Result<BTreeMap<String, String>, EngineError> {
+        Ok(self.store.persona_deletions()?)
+    }
+
+    /// Forgets the record and the pause left by [`Engine::retire_persona`], once the persona's data
+    /// is erased or its deletion dropped, so a persona under the same id starts enabled. Changes
+    /// nothing for one that was not retired.
     pub async fn forget_retired_persona(&self, id: &str) -> Result<(), EngineError> {
         Ok(self.store.forget_retired_persona(id.into()).await?)
     }

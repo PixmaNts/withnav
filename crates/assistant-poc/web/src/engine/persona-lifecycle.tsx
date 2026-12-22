@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
-  EngineError, deletePersona, pausePersona, personaDeletion, restorePersona, resumePersona,
+  EngineError, deletePersona, dismissDeletion, pausePersona, personaDeletion, restorePersona, resumePersona,
   type DeletionBlocker, type KeptFolder, type PersonaChange, type PersonaDeletion,
 } from "./api"
 import { FoldSummary } from "./admin/parts"
@@ -38,10 +38,10 @@ export function PauseSection({ persona, paused, onPaused, onUnauthorized }: { pe
       <h2 id={id} className="m-0 text-lead font-semibold">Pause</h2>
       <p className="m-0 text-muted-foreground">
         {paused ? <strong className="font-medium text-warn">{name} est en pause. </strong> : null}
-        En pause, aucune tâche, mission ni étape de workflow ne démarre pour {name} (l’exception est dite plus bas), même après un redémarrage, et vos nouveaux messages lui sont refusés, ici comme sur Telegram. Une réponse en cours va jusqu’au bout, et ses conversations restent lisibles.
+        En pause, aucune tâche, mission ni étape de workflow ne démarre pour {name}, même après un redémarrage, et vos nouveaux messages lui sont refusés, ici comme sur Telegram. Une réponse en cours va jusqu’au bout, une étape de workflow aussi, et ses conversations restent lisibles.
       </p>
       <p className="m-0 text-meta text-muted-foreground">
-        À la reprise, ses tâches et les évènements reçus entre-temps repartent, une mission unique échue part dans la minute, et une mission répétée attend sa prochaine échéance. Une exécution de workflow déjà en file ou commencée au moment de la pause peut encore avancer, mais s’arrête en échec à sa prochaine étape qui appelle un modèle ou un outil.
+        À la reprise, ses tâches et les évènements reçus entre-temps repartent, une mission unique échue part dans la minute, et une mission répétée attend sa prochaine échéance. Une exécution de workflow déjà en file ou commencée attend entre deux étapes et continue à la reprise, sans perdre de son temps alloué.
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" className="pointer-coarse:min-h-11" disabled={busy} data-action="persona-pause" onClick={() => void toggle()}>
@@ -68,6 +68,10 @@ const KEPT_FR: Record<string, string> = {
   overlap: "un autre persona, l’assistant ou un dépôt Git l’utilise aussi",
   mount: "un autre disque y est monté",
   unreadable: "son contenu n’a pas pu être lu en entier",
+  replaced: "un autre dossier a pris la place de celui que vous aviez accepté d’effacer",
+  foreign: "il contient autre chose que ce que l’assistant y a mis",
+  not_a_file: "un fichier était attendu à cet endroit",
+  assignment: "le modèle attribué à ce persona n’a pas pu en être retiré",
 }
 
 function KeptLine({ kept }: { kept: KeptFolder }) {
@@ -188,9 +192,9 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
           <li>{plural(view.conversations, "conversation")}</li>
           <li>{view.facts > 1 ? `${view.facts} faits retenus` : `${view.facts} fait retenu`}, y compris ceux que vous aviez déjà retirés</li>
           <li className="[overflow-wrap:anywhere]">{view.folder
-            ? <>son dossier <code className="font-mono text-meta">{view.folder.path}</code> : {plural(view.folder.files, "fichier")}, {sizeOf(view.folder.bytes)}{view.folder.links > 0 && ` ; ${plural(view.folder.links, "lien")}, sans toucher à ce ${view.folder.links > 1 ? "qu’ils désignent" : "qu’il désigne"}`}</>
+            ? <>son dossier <code className="font-mono text-meta">{view.folder.path}</code> : {plural(view.folder.files, "fichier")}, {sizeOf(view.folder.bytes)}{view.folder.links > 0 && ` ; ${plural(view.folder.links, "lien")}, sans toucher à ce ${view.folder.links > 1 ? "qu’ils désignent" : "qu’il désigne"}`}. Les fichiers qu’il y ajoute d’ici au redémarrage seront effacés aussi</>
             : "aucun dossier"}</li>
-          <li>sa définition, ses règles « toujours » et ses droits d’appeler des workflows</li>
+          <li>sa définition, le modèle que l’administration lui attribue, ses règles « toujours » et ses droits d’appeler des workflows</li>
         </ul>
       </div>
       <div>
@@ -217,6 +221,8 @@ function changeText(c: PersonaChange) {
   if (c.state === "created") return c.builtin ? "est rétabli avec sa définition d’origine : il sera servi au prochain démarrage de l’assistant." : "est créé : il sera servi au prochain démarrage de l’assistant."
   if (c.state === "pending_restart") return "est supprimé : ses conversations, sa mémoire et ses fichiers seront effacés au prochain démarrage de l’assistant."
   if (c.state === "failed") return `est supprimé, mais sa suppression n’est pas terminée (${c.error ?? "raison inconnue"}). Le prochain démarrage réessaie.`
+  if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau après le redémarrage.`
+  if (c.state === "kept") return "est supprimé."
   return "est un persona fourni que vous avez supprimé."
 }
 
@@ -224,8 +230,25 @@ function changeText(c: PersonaChange) {
 export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes: PersonaChange[]; onChanged: () => void; onUnauthorized: () => void }) {
   const id = useId()
   const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
   const busy = useRef(false)
-  if (changes.length === 0) return null
+  const said = note && <p role="status" className="m-0 text-accent-text">{note}</p>
+  if (changes.length === 0) return note ? <div className="border-b bg-muted/40 px-4 py-3">{said}</div> : null
+  const dismiss = async (c: PersonaChange) => {
+    if (busy.current) return
+    busy.current = true
+    setError(null)
+    setNote(null)
+    try {
+      await dismissDeletion(c.persona)
+      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé : il sera servi au prochain démarrage de l’assistant. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
+      onChanged()
+    } catch (e) {
+      if (signedOut(e)) { onUnauthorized(); return }
+      setError(e instanceof EngineError && e.code === "not_a_file" ? `${nameOf(c.persona)} : un dossier ou un lien occupe la place d’un fichier de l’assistant ; déplacez-le à la main d’abord.`
+        : `${nameOf(c.persona)} : rien n’a changé (${reasonOf(e)}).`)
+    } finally { busy.current = false }
+  }
   const restore = async (persona: string) => {
     if (busy.current) return
     busy.current = true
@@ -244,12 +267,17 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {changes.map((c) => (
           <li key={c.persona} data-change={c.state} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : undefined}>{changeText(c)}</span></span>
+            <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : c.state === "unmatched" ? "text-warn" : undefined}>{changeText(c)}</span>
+              {c.kept.length > 0 && <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-5">{c.kept.map((k) => <KeptLine key={k.path} kept={k} />)}</ul>}
+            </span>
+            {c.state === "unmatched" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>Garder {nameOf(c.persona)}</Button>}
+            {c.kept.length > 0 && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>J’ai lu, pour {nameOf(c.persona)}</Button>}
             {c.state === "deleted" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void restore(c.persona)}><ArrowCounterClockwiseIcon aria-hidden />Rétablir {nameOf(c.persona)}</Button>}
           </li>
         ))}
       </ul>
       {error && <p role="alert" className="m-0 text-destructive">{error}</p>}
+      {said}
     </section>
   )
 }

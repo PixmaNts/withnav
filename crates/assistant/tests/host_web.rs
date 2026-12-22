@@ -258,6 +258,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/personas/{persona}/resume", Class::Owner),
         ("GET", "/api/v1/personas/{persona}/deletion", Class::Owner),
         ("POST", "/api/v1/personas/{persona}/deletion", Class::Owner),
+        (
+            "DELETE",
+            "/api/v1/personas/{persona}/deletion",
+            Class::Owner,
+        ),
         ("POST", "/api/v1/personas/{persona}/restore", Class::Owner),
         ("GET", "/api/v1/persona-changes", Class::Owner),
         ("GET", "/api/v1/personas/{persona}/memory", Class::Owner),

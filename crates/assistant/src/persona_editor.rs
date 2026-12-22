@@ -736,8 +736,8 @@ impl PersonaEditor {
             return Err(EditError::invalid(
                 "persona",
                 format!(
-                    "the persona {id} was deleted and its data is erased at the assistant's next \
-                     start: restart it before you use this id again"
+                    "a deletion of {id} is not settled yet: restart the assistant, or see the \
+                     pending changes in Personas, before you use this id again"
                 ),
             ));
         }
@@ -1454,7 +1454,7 @@ fn quoted(value: &str) -> String {
 }
 
 /// The revision of a file's bytes.
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }

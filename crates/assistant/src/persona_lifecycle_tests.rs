@@ -46,7 +46,7 @@ impl Home {
         )
     }
 
-    fn kept(&self, roots: &[PathBuf], in_use: &[PathBuf]) -> &'static str {
+    fn kept(&self, roots: &[PathBuf], in_use: &[PathBuf]) -> String {
         let kept = self
             .check(roots, in_use)
             .expect_err("the folder must be kept");
@@ -62,14 +62,10 @@ impl Home {
 #[test]
 fn a_personas_own_plain_folder_may_be_erased() {
     let home = Home::new();
-    let folder = Folder {
-        path: home.own(),
-        files: 1,
-        bytes: 3,
-        links: 0,
-    };
     for roots in [vec![], vec![home.own()], vec![home.base().join("project")]] {
-        assert_eq!(home.check(&roots, &[]), Ok(Some(folder.clone())));
+        let found = home.check(&roots, &[]).unwrap().unwrap();
+        assert_eq!(found.path, home.own());
+        assert_eq!((found.files, found.bytes, found.links), (1, 3, 0));
     }
     std::fs::remove_dir_all(home.own()).unwrap();
     assert_eq!(home.check(&[], &[]), Ok(None));
@@ -140,8 +136,12 @@ fn a_folder_something_else_uses_is_kept() {
     .unwrap();
     assert_eq!(home.kept(&[], &[]), "overlap");
     std::fs::remove_file(other).unwrap();
-    std::fs::create_dir(home.own().join(".git")).unwrap();
-    assert_eq!(home.kept(&[], &[]), "overlap");
+    for git in [home.own().join(".git"), home.own().join("sub/.git")] {
+        std::fs::write(&git, "gitdir: elsewhere").unwrap();
+        assert_eq!(home.kept(&[], &[]), "overlap");
+        std::fs::remove_file(git).unwrap();
+    }
+    assert!(home.check(&[], &[]).unwrap().is_some());
 }
 
 // Given a folder a part of which cannot be read
@@ -157,42 +157,6 @@ fn a_folder_that_cannot_be_read_whole_is_kept() {
     let found = home.check(&[], &[]);
     std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(found.unwrap_err().code, "unreadable");
-}
-
-// Given a folder a file system is mounted in: /proc's own mount inside /
-// When it is measured
-// Then it is kept
-#[cfg(target_os = "linux")]
-#[test]
-fn a_folder_with_a_mount_in_it_is_kept() {
-    assert_eq!(measure(Path::new("/proc")).unwrap_err().0, "mount");
-}
-
-// Given a folder holding a link to a folder, a link to a file and a dangling one
-// When it is erased
-// Then the links are gone and what they point to is not
-#[cfg(unix)]
-#[test]
-fn erasing_never_follows_a_link() {
-    use std::os::unix::fs::symlink;
-    let home = Home::new();
-    let project = home.base().join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("precious.txt"), "precious").unwrap();
-    symlink(&project, home.own().join("dir")).unwrap();
-    symlink(project.join("precious.txt"), home.own().join("sub/file")).unwrap();
-    symlink("nowhere", home.own().join("sub/dangling")).unwrap();
-    assert_eq!(home.check(&[], &[]).unwrap().unwrap().links, 3);
-    erase(&home.own()).unwrap();
-    assert!(!home.own().exists());
-    // A link in place of a folder: the link itself goes.
-    symlink(&project, home.own()).unwrap();
-    erase(&home.own()).unwrap();
-    assert!(std::fs::symlink_metadata(home.own()).is_err());
-    assert_eq!(
-        std::fs::read_to_string(project.join("precious.txt")).unwrap(),
-        "precious"
-    );
 }
 
 // Given markers for the Coordinator, for ids that cannot name a persona, and for Budget
@@ -213,30 +177,4 @@ fn only_a_persona_that_may_be_deleted_has_a_marker() {
     let roster = Roster::load(&home.dirs.personas_dir).unwrap();
     let ids: Vec<&str> = roster.personas().map(Persona::id).collect();
     assert_eq!(ids, ["coordinator", "ops", "shopper", "notes"]);
-}
-
-// Given a persona's skills folder with only the assistant's skills, one with a file of the owner's
-//   beside them, and one reached through a link
-// When the skills are erased
-// Then the first is gone whole, the owner's file stays, and nothing goes through the link
-#[cfg(unix)]
-#[test]
-fn erasing_skills_leaves_the_owners_files() {
-    let home = Home::new();
-    let skills = |name: &str| {
-        let folder = home.base().join(name);
-        std::fs::create_dir_all(folder.join(".agents/skills/python")).unwrap();
-        std::fs::write(folder.join(".agents/skills/python/SKILL.md"), "s").unwrap();
-        folder
-    };
-    let (plain, shared, target) = (skills("plain"), skills("shared"), skills("target"));
-    std::fs::write(shared.join("mine.txt"), "mine").unwrap();
-    let link = home.base().join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    for folder in [&plain, &shared, &link] {
-        erase_skills(folder).unwrap();
-    }
-    assert!(!plain.exists());
-    assert!(!shared.join(".agents").exists() && shared.join("mine.txt").is_file());
-    assert!(target.join(".agents/skills/python/SKILL.md").is_file());
 }

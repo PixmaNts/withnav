@@ -905,6 +905,10 @@ the later 0.6 scope, not this contract.
   holds what the persona would start; a deletion is agreed to on an exact list, then finished at
   the next start, once its conversation database is closed (`docs/adr/0036-persona-lifecycle.md`).
 
+- Retiring a workflow and bringing it back: `store/retire.rs`. The confirmation's sentences and the
+  action are built from the same facts. A retired workflow (`disabled`) starts nothing, but its
+  admitted runs finish: an execution check excludes `invalid`, never requires `enabled`.
+
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept
   (`docs/adr/0035-run-retention.md`).

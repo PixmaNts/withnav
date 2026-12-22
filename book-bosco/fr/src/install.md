@@ -1,4 +1,4 @@
-# Installer Bosco
+# Installer Bosco <a id="installer-lassistant"></a>
 
 À la fin de cette page, Bosco tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.12.0 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
 

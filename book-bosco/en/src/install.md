@@ -1,4 +1,4 @@
-# Install Bosco
+# Install Bosco <a id="install-the-assistant"></a>
 
 At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.12.0 on `x86_64`. On `aarch64`, replace this word in the file names.
 

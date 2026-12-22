@@ -1,4 +1,4 @@
-# Open Bosco in a browser
+# Open Bosco in a browser <a id="open-the-assistant-in-a-browser"></a>
 
 A browser must be **paired**, that is, recognised by Bosco, before it can open it. For this, Bosco gives a link that works only once. Later you can [turn on a password](sign-in.md), if you want one.
 
@@ -17,7 +17,7 @@ The first-start screen appears. The browser stays signed in for 30 days.
 
 If you read **« Appairage refusé »** (pairing refused), the link has expired or was already used. Do step 1 again. The **« Appairer ce navigateur »** (pair this browser) screen shows a command without `--home`: keep the one in this guide.
 
-## Bosco is on a server
+## Bosco is on a server <a id="the-assistant-is-on-a-server"></a>
 
 The address `127.0.0.1` works only on the machine itself. From your computer, the simplest way is an SSH tunnel:
 

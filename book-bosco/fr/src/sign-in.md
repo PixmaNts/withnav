@@ -63,7 +63,7 @@ C’est facultatif aussi, avec ou sans mot de passe. Vous entrez avec le compte 
 
 Il faut que Bosco soit ouvert à une adresse où un mot de passe serait accepté, et que le fournisseur soit en `https`.
 
-### Déclarer Bosco dans Authelia
+### Déclarer Bosco dans Authelia <a id="déclarer-lassistant-dans-authelia"></a>
 
 1. Dans Bosco, ouvrez « Administration », puis « Connexion ». Copiez l’« Adresse de retour à déclarer chez le fournisseur ».
 2. Fabriquez un secret. Gardez le « Random Password » pour Bosco, et le « Digest » pour Authelia :
@@ -97,7 +97,7 @@ Mettez `authorization_policy: 'two_factor'` si vos comptes Authelia ont un secon
 
 Si Authelia n’a encore aucun client, il lui faut d’abord une clé et un `hmac_secret` : voyez [sa documentation](https://www.authelia.com/configuration/identity-providers/openid-connect/provider/).
 
-### Le régler dans Bosco
+### Le régler dans Bosco <a id="le-régler-dans-lassistant"></a>
 
 1. Dans « Connexion », saisissez l’adresse d’Authelia, par exemple `https://auth.exemple.fr`, sans barre à la fin. Cliquez sur « Vérifier ».
 2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](first-start.md) et n’est plus jamais affiché.

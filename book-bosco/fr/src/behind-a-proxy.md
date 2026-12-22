@@ -1,4 +1,4 @@
-# Mettre Bosco derrière un proxy HTTPS
+# Mettre Bosco derrière un proxy HTTPS <a id="mettre-lassistant-derrière-un-proxy-https"></a>
 
 Un proxy HTTPS reçoit les navigateurs sur une adresse comme `https://bosco.example.com` et transmet à Bosco. Bosco reste sur `127.0.0.1` : personne ne le joint sans passer par le proxy.
 
@@ -84,7 +84,7 @@ Le proxy ne doit pas non plus garder les réponses en mémoire, ni couper une r�
 
 Dans un conteneur ou sur une autre machine, le proxy ne joint pas `127.0.0.1`. Faites écouter Bosco sur une adresse privée que le proxy atteint, avec `--listen`, et mettez cette adresse dans la configuration du proxy. Le proxy de confiance est alors l’adresse d’où il se connecte : celle de l’autre machine, ou la plage du réseau de conteneurs, par exemple `172.18.0.0/16`.
 
-## Donner l’adresse à Bosco
+## Donner l’adresse à Bosco <a id="donner-ladresse-à-lassistant"></a>
 
 1. Sur la machine de Bosco, écrivez l’adresse publique et le proxy dans le service :
 

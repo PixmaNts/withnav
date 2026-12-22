@@ -2,7 +2,12 @@
 
 La 0.11 s’appelait « Assistant ». Elle ne voit pas la 0.12 dans « Mises à jour » : il faut l’installer une fois à la main. Vos conversations, vos tâches, vos workflows et vos secrets restent les mêmes.
 
-Les commandes sont pour `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers. Si `mv` répond que le dossier n’est pas vide, arrêtez-vous : rien ne doit être mélangé.
+Avant la première commande :
+
+- Si vous avez défini `XDG_CONFIG_HOME` ou `XDG_DATA_HOME`, remplacez `~/.config` ou `~/.local/share` par sa valeur dans toute cette page.
+- Sur `aarch64`, remplacez `x86_64` dans les noms de fichiers.
+- Si `mv` répond que le dossier n’est pas vide, arrêtez-vous.
+- Le dossier de la sauvegarde, `~/assistant-before-bosco`, ne doit pas exister. Sinon, choisissez un autre nom et reprenez-le partout.
 
 ## Vous avez suivi ce guide
 
@@ -14,10 +19,15 @@ Votre dossier est `~/assistant-home`. Il garde ce nom.
    systemctl --user stop withnav-assistant
    ```
 
-2. Sauvegardez. La dernière commande affiche votre version : notez-la.
+2. Sauvegardez. **Si cette commande échoue, arrêtez-vous ici** : rien n’est encore déplacé.
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home backup ~/assistant-before-bosco
+   ```
+
+   Copiez le service et notez votre version, qu’affiche la seconde commande :
+
+   ```sh
    cp ~/.config/systemd/user/withnav-assistant.service ~/assistant-before-bosco.service
    readlink ~/assistant-home/bin/current
    ```
@@ -39,14 +49,16 @@ Votre dossier est `~/assistant-home`. Il garde ce nom.
    ln -sfn 0.12.0 ~/assistant-home/bin/current
    ```
 
-5. Déplacez la clé du coffre, les variables et les identifiants du service, puis renommez les variables. Si vous avez défini `XDG_CONFIG_HOME`, remplacez `~/.config` par sa valeur.
+5. Déplacez le dossier du service (clé du coffre, variables, identifiants) et renommez les variables :
 
    ```sh
    mv -T ~/.config/withnav-assistant ~/.config/bosco
    sed -i -E 's/^(# *)?ASSISTANT_(HOME|TOKEN|TELEGRAM_BOT_TOKEN|VAULT_KEY_FILE|LOG|TELEGRAM_API)=/\1BOSCO_\2=/' ~/.config/bosco/env
    ```
 
-6. Installez le nouveau service. Il reprend l’adresse d’écoute, l’adresse publique et les proxys de l’ancien. Ne vous servez pas encore de la liste d’étapes qu’il affiche : les suivantes la remplacent.
+   Dans `~/.config/bosco/env`, corrigez les chemins qui menaient dans `~/.config/withnav-assistant/`, par exemple `BOSCO_VAULT_KEY_FILE`, et laissez les autres. Le nouveau service ne reprend de l’ancien que l’adresse d’écoute, l’adresse publique et les proxys : recopiez dans ce fichier, sous la forme `NOM=valeur`, les lignes `Environment=` que vous avez ajoutées à la main, avec les nouveaux noms et chemins.
+
+6. Installez le nouveau service. La liste d’étapes qu’il affiche est remplacée par les suivantes.
 
    ```sh
    ~/assistant-home/bin/current/bosco --home ~/assistant-home install-service
@@ -60,20 +72,22 @@ Votre dossier est `~/assistant-home`. Il garde ce nom.
    systemctl --user daemon-reload
    ```
 
-8. Démarrez, puis vérifiez. Vous devez lire `Bosco listening on`. Ouvrez la page : vos navigateurs sont toujours connectés.
+8. Démarrez, puis vérifiez. Vous devez lire `Bosco listening on`, et vos navigateurs sont toujours connectés.
 
    ```sh
    systemctl --user enable --now bosco
    journalctl --user -u bosco -n 20
    ```
 
+   Si vous lisez `secrets vault: locked:key_missing`, un chemin mène encore à l’ancien dossier.
+
 Au premier démarrage, `config/assistant.json` prend le nom `bosco.json`. Gardez `~/assistant-before-bosco` jusqu’à ce que tout marche.
 
 ## Sans `--home`
 
-Si vous lancez le programme sans `--home`, ses dossiers changent de nom. `bosco` refuse de démarrer tant que les anciens ne sont pas déplacés.
+Si vous lancez le programme sans `--home`, ses dossiers changent de nom.
 
-1. Arrêtez l’ancien programme, puis sauvegardez. Remplacez `CHEMIN_DU_PROGRAMME` par le dossier où il se trouve :
+1. Arrêtez l’ancien programme, puis sauvegardez. Remplacez `CHEMIN_DU_PROGRAMME` par le dossier où il se trouve. **Si la commande échoue, arrêtez-vous ici.**
 
    ```sh
    CHEMIN_DU_PROGRAMME/assistant backup ~/assistant-before-bosco
@@ -89,14 +103,14 @@ Si vous lancez le programme sans `--home`, ses dossiers changent de nom. `bosco`
 3. Déplacez les dossiers, dans cet ordre. Sautez une ligne si `mv` répond que le fichier n’existe pas. Si c’est la première, créez le dossier avec `mkdir -p -m 700 ~/.config/bosco`.
 
    ```sh
-   mv -T ~/.config/withnav-assistant ~/.config/bosco   # la clé du coffre
+   mv -T ~/.config/withnav-assistant ~/.config/bosco
    mv -T ~/.config/assistant ~/.config/bosco/config
    mv -T ~/.local/share/assistant ~/.local/share/bosco
    mv -T ~/.local/share/assistant-backups ~/.local/share/bosco-backups
    mv -T ~/.assistant ~/.bosco
    ```
 
-4. Renommez vos variables `ASSISTANT_` en `BOSCO_`, là où vous les définissez. S’il y a un fichier `~/.config/bosco/env` :
+4. Renommez vos variables `ASSISTANT_` en `BOSCO_`, là où vous les définissez, et corrigez les chemins qui menaient dans un dossier déplacé. S’il y a un fichier `~/.config/bosco/env` :
 
    ```sh
    sed -i -E 's/^(# *)?ASSISTANT_(HOME|TOKEN|TELEGRAM_BOT_TOKEN|VAULT_KEY_FILE|LOG|TELEGRAM_API)=/\1BOSCO_\2=/' ~/.config/bosco/env
@@ -108,9 +122,13 @@ Si vous lancez le programme sans `--home`, ses dossiers changent de nom. `bosco`
    ~/bosco-0.12.0/bosco health
    ```
 
+   Si le démarrage affiche `secrets vault: locked:key_missing`, un chemin mène encore à l’ancien dossier.
+
 ## Revenir à la 0.11
 
-On revient avec la sauvegarde faite avant : **ce qui s’est passé depuis est perdu**. La restauration a les mêmes effets que [d’habitude](backup-update.md#restaurer-sur-la-même-machine) : les appareils sont déconnectés et les départs manqués sautés.
+On revient avec la sauvegarde faite avant : **ce qui s’est passé depuis est perdu**, et les départs manqués sont [sautés](backup-update.md#restaurer-sur-la-même-machine). La 0.11 rend leur accès aux navigateurs de la sauvegarde, même à ceux que vous avez déconnectés depuis : la commande `pair --revoke-all` les déconnecte tous avant le démarrage.
+
+### Avec ce guide
 
 1. Retirez le service de Bosco et remettez le dossier du service à son ancien nom :
 
@@ -121,13 +139,16 @@ On revient avec la sauvegarde faite avant : **ce qui s’est passé depuis est 
    sed -i -E 's/^(# *)?BOSCO_(HOME|TOKEN|TELEGRAM_BOT_TOKEN|VAULT_KEY_FILE|LOG|TELEGRAM_API)=/\1ASSISTANT_\2=/' ~/.config/withnav-assistant/env
    ```
 
-2. Mettez le dossier de Bosco de côté et restaurez avec l’ancien programme. Remplacez `0.11.1` par la version que vous avez notée :
+   Dans ce fichier `env`, remettez `~/.config/withnav-assistant/` dans les chemins que vous aviez corrigés.
+
+2. Mettez le dossier de Bosco de côté, restaurez avec l’ancien programme et déconnectez tous les navigateurs. Remplacez `0.11.1` par la version que vous avez notée :
 
    ```sh
    mv -T ~/assistant-home ~/bosco-aside
    ~/bosco-aside/bin/0.11.1/assistant restore ~/assistant-before-bosco --home ~/assistant-home
    mv ~/bosco-aside/bin ~/assistant-home/bin
    ln -sfn 0.11.1 ~/assistant-home/bin/current
+   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
 
 3. Remettez l’ancien service, démarrez et appairez votre navigateur :
@@ -139,6 +160,39 @@ On revient avec la sauvegarde faite avant : **ce qui s’est passé depuis est 
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-Sans `--home`, restaurez de la même façon dans `~/assistant-home` avec `CHEMIN_DU_PROGRAMME/assistant`, puis lancez toujours l’ancien programme avec `--home ~/assistant-home`.
+### Sans `--home`
+
+Vous continuerez avec un dossier nommé, `~/assistant-home`. S’il existe déjà, choisissez un autre nom.
+
+1. Arrêtez `bosco`, puis remettez le dossier du service à son ancien nom :
+
+   ```sh
+   mv -T ~/.config/bosco ~/.config/withnav-assistant
+   ```
+
+2. Remettez les anciens noms et chemins de vos variables. S’il y a un fichier `~/.config/withnav-assistant/env` :
+
+   ```sh
+   sed -i -E 's/^(# *)?BOSCO_(HOME|TOKEN|TELEGRAM_BOT_TOKEN|VAULT_KEY_FILE|LOG|TELEGRAM_API)=/\1ASSISTANT_\2=/' ~/.config/withnav-assistant/env
+   ```
+
+3. Restaurez avec l’ancien programme, puis déconnectez tous les navigateurs :
+
+   ```sh
+   CHEMIN_DU_PROGRAMME/assistant restore ~/assistant-before-bosco --home ~/assistant-home
+   CHEMIN_DU_PROGRAMME/assistant --home ~/assistant-home pair --revoke-all
+   ```
+
+4. Démarrez comme avant, en ajoutant `--home` :
+
+   ```sh
+   CHEMIN_DU_PROGRAMME/assistant --home ~/assistant-home serve
+   ```
+
+5. Dans un autre terminal, appairez votre navigateur :
+
+   ```sh
+   CHEMIN_DU_PROGRAMME/assistant --home ~/assistant-home pair
+   ```
 
 Suite : [ouvrir Bosco dans un navigateur](devices.md).

@@ -1196,7 +1196,7 @@ export async function disconnectOtherDevices(): Promise<number> {
 }
 
 /** The password as the owner's page may know it: never the e-mail. */
-export type AdminPassword = { on: boolean; allowed_here: boolean; current_password_needed: boolean }
+export type AdminPassword = { on: boolean; allowed_here: boolean; current_password_needed: boolean; replace_seconds_left: number | null }
 export type AdminSignIn = { password: AdminPassword }
 
 const SIGN_IN = "/api/v1/admin/sign-in"

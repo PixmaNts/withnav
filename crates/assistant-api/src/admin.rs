@@ -683,11 +683,14 @@ pub struct AdminSignIn {
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminPassword {
     pub on: bool,
-    /// `false` where the page is reached over plain HTTP at a public address: the password can
-    /// then be neither set nor used.
+    /// `false` where this request came to another address than the host's own, or to one where a
+    /// password would travel in clear: it can then be neither set nor used from there.
     pub allowed_here: bool,
     /// Changing it or turning it off asks this browser for the current one.
     pub current_password_needed: bool,
+    /// Seconds during which this browser, opened by a link of the command line, may still replace
+    /// the password once without the current one; `null` without that right or that password.
+    pub replace_seconds_left: Option<i64>,
 }
 
 /// `PUT /api/v1/admin/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.

@@ -2,14 +2,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
+import type { AdminPassword } from "../admin-api"
+import { SignInScreen } from "./sign-in"
 
 type Call = { method: string; path: string; headers: Record<string, string>; body: unknown }
 type Reply = { status: number; body?: unknown; code?: string; errors?: unknown[] }
 let calls: Call[] = []
 
 const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "assistant", files_in_sync: true, gone_models: [] }
-const OFF = { on: false, allowed_here: true, current_password_needed: false }
-const ON = { on: true, allowed_here: true, current_password_needed: true }
+const OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
+const ON = { on: true, allowed_here: true, current_password_needed: true, replace_seconds_left: null }
+const RIGHT = { ...ON, current_password_needed: false, replace_seconds_left: 480 }
 const NEW = "four words in here"
 
 function serve(password: () => unknown, route: (call: Call) => Reply | undefined = () => undefined) {
@@ -36,14 +39,14 @@ const type = (label: string, value: string) => fireEvent.change(screen.getByLabe
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
 
 beforeEach(() => { Element.prototype.getAnimations ??= () => []; Element.prototype.scrollIntoView ??= () => {} })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); signedOut.mockReset(); location.hash = "" })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); signedOut.mockReset(); location.hash = ""; vi.useRealTimers() })
 
 describe("Administration › Connexion", () => {
   it("turns the password on, forgets what was typed and says it is on", async () => {
     let password = OFF
     serve(() => password, (call) => {
       if (call.method !== "PUT") return undefined
-      password = { ...ON, current_password_needed: false }
+      password = RIGHT
       return { status: 200, body: { disconnected: 0, links_cancelled: 0 } }
     })
     await open()
@@ -75,10 +78,18 @@ describe("Administration › Connexion", () => {
     await waitFor(() => expect(screen.getAllByRole("alert").map((p) => p.textContent)).toEqual(["Cette adresse e-mail n’est pas valable.", "Ce mot de passe est trop long : 1 024 octets au plus."]))
   })
 
-  it("refuses plain http at a public address, and says what to do", async () => {
+  it("refuses plain http from its own address, even when the server allows it, and says what to do", async () => {
+    serve(() => OFF)
+    render(<SignInScreen onSignedOut={signedOut} address={new URL("http://assistant.example/")} />)
+    await screen.findByText("Désactivé")
+    expect(document.body.textContent).toMatch(/http simple.*en clair.*https.*--public-origin.*Tailscale/)
+    expect(document.querySelector("input")).toBeNull()
+  })
+
+  it("says which address to use, and what a proxy forwards, when the server refuses this one", async () => {
     serve(() => ({ ...OFF, allowed_here: false }))
     await open()
-    expect(document.body.textContent).toMatch(/en clair.*https.*--public-origin.*Tailscale/)
+    expect(document.body.textContent).toMatch(/adresse déclarée.*--public-origin.*Host/)
     expect(screen.queryByLabelText("Mot de passe")).toBeNull()
   })
 
@@ -95,11 +106,54 @@ describe("Administration › Connexion", () => {
     expect(writes()[0].body).toEqual({ password: NEW, current_password: "the current one" })
   })
 
-  it("does not ask for the current password after a link of the terminal", async () => {
-    serve(() => ({ ...ON, current_password_needed: false }))
+  it("says how long a link of the terminal lets it do without the current password", async () => {
+    serve(() => RIGHT)
     await open()
     expect(screen.queryByLabelText("Mot de passe actuel")).toBeNull()
-    expect(document.body.textContent).toMatch(/lien du terminal.*ancien mot de passe n’est pas demandé/)
+    expect(document.body.textContent).toMatch(/lien du terminal.*une seule fois.*Il vous reste 8 minutes/)
+  })
+
+  it("asks for the current password once the time is over, keeps what was typed and says what to do", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    serve(() => ({ ...RIGHT, replace_seconds_left: 50 }))
+    await open()
+    expect(document.body.textContent).toMatch(/Il vous reste moins d’une minute/)
+    type("Nouveau mot de passe", NEW)
+    await act(() => vi.advanceTimersByTimeAsync(51_000))
+    expect(screen.getByLabelText("Mot de passe actuel")).toBeTruthy()
+    expect((screen.getByLabelText("Nouveau mot de passe") as HTMLInputElement).value).toBe(NEW)
+    expect(document.body.textContent).toMatch(/oublié.*assistant pair.*dix minutes/)
+  })
+
+  it("asks for the current password when the server says the right is over first", async () => {
+    let password: unknown = RIGHT
+    serve(() => password, (call) => {
+      if (call.method !== "PUT") return undefined
+      password = ON
+      return { status: 422, code: "invalid", errors: [{ path: "/current_password", code: "required", message: "x" }] }
+    })
+    await open()
+    type("Nouveau mot de passe", NEW)
+    click("Changer le mot de passe")
+    expect(await screen.findByLabelText("Mot de passe actuel")).toBeTruthy()
+    expect(screen.getByText("Saisissez le mot de passe actuel.")).toBeTruthy()
+    expect((screen.getByLabelText("Nouveau mot de passe") as HTMLInputElement).value).toBe(NEW)
+  })
+
+  it("sends once however fast the form is submitted twice", async () => {
+    serve(() => ON, (call) => (call.method === "GET" ? undefined : { status: 200, body: { disconnected: 0, links_cancelled: 0 } }))
+    await open()
+    type("Mot de passe actuel", "the current one")
+    type("Nouveau mot de passe", NEW)
+    const form = screen.getByRole("form", { name: "Changer le mot de passe" })
+    // In one batch: no render comes between the two.
+    await act(async () => { fireEvent.submit(form); fireEvent.submit(form) })
+    expect(writes()).toHaveLength(1)
+    click("Désactiver")
+    type("Mot de passe actuel, pour désactiver", "the current one")
+    const off = screen.getByRole("form", { name: "Désactiver le mot de passe" })
+    await act(async () => { fireEvent.submit(off); fireEvent.submit(off) })
+    expect(writes()).toHaveLength(2)
   })
 
   it.each([

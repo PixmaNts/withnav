@@ -3,23 +3,27 @@ import { ArrowClockwiseIcon, LinkSimpleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Page } from "../app"
 import { Callout, H1, Loading, More } from "../ui"
-import { EngineError, signInWays, signInWithPassword } from "./api"
+import { EngineError, sessionUnanswered, signInWays, signInWithPassword } from "./api"
 import { EmailField, PasswordField } from "./password-field"
+import { passwordMayTravel, type Address } from "./transport"
 
-/** `failed`: the ways could not be read. The link is always open, so it is offered all the same. */
+/** `failed`: the session or the ways could not be read. The link is always open, so it is offered all the same. */
 type Ways = { status: "reading" } | { status: "read"; password: boolean } | { status: "failed" }
 
 /**
  * The page of a browser that is not signed in. The link is always a way in; the password is one once the owner turned
- * it on. Nothing but the loading state shows before the page knows, so that one screen never flashes before the other.
+ * it on, and only at an address where it may travel. Nothing but the loading state shows before the page knows, so that
+ * one screen never flashes before the other. `reopen` starts the page over, to find out who this browser is.
  */
-export function PairingPrompt({ problem, onSignedIn = () => location.reload() }: { problem: string | null; onSignedIn?: () => void }) {
-  const [ways, setWays] = useState<Ways>({ status: "reading" })
+export function PairingPrompt({ problem, reopen = () => location.reload(), address = location }: { problem: string | null; reopen?: () => void; address?: Address }) {
+  const [silent] = useState(sessionUnanswered)
+  const [ways, setWays] = useState<Ways>({ status: silent ? "failed" : "reading" })
+  const safe = passwordMayTravel(address)
   const read = useCallback(() => {
     signInWays().then((open) => setWays({ status: "read", password: open.includes("password") }), () => setWays({ status: "failed" }))
   }, [])
-  useEffect(read, [read])
-  const password = ways.status === "read" && ways.password
+  useEffect(() => { if (!silent) read() }, [silent, read])
+  const password = safe && ways.status === "read" && ways.password
   useEffect(() => { document.title = password ? "Se connecter — Assistant" : "Appairer — Assistant WithNav" }, [password])
   // The same markup as while the page looks for its server, just before this.
   if (ways.status === "reading") return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
@@ -30,13 +34,13 @@ export function PairingPrompt({ problem, onSignedIn = () => location.reload() }:
         <Page className="max-w-md">
           <H1 sub="Avec l’e-mail et le mot de passe choisis dans l’Administration.">Se connecter</H1>
           {refused}
-          <PasswordForm onSignedIn={onSignedIn} onClosed={read} />
+          <PasswordForm onSignedIn={reopen} onClosed={read} />
           <div className="flex flex-col gap-1 border-t pt-3">
             <More label="Se connecter avec un lien"><LinkSteps /></More>
             <More label="Mot de passe oublié ?">
               <p>Sur la machine de l’assistant, lancez :</p>
               <Command />
-              <p>Ouvrez le lien affiché dans ce navigateur, puis Administration › Connexion : vous y choisissez un nouveau mot de passe, sans demander l’ancien.</p>
+              <p>Ouvrez le lien affiché dans ce navigateur, puis, dans les dix minutes, Administration › Connexion : vous y choisissez un nouveau mot de passe sans donner l’ancien.</p>
               <p>Il faut un lien du terminal : après un lien créé depuis un autre appareil, l’ancien est demandé.</p>
             </More>
           </div>
@@ -47,10 +51,16 @@ export function PairingPrompt({ problem, onSignedIn = () => location.reload() }:
           {refused}
           <LinkSteps />
           <p className="m-0 text-meta text-muted-foreground">Le lien ne sert qu’une fois.</p>
+          {!safe && (
+            <p role="note" className="m-0 border-t pt-3 text-muted-foreground">
+              Cette page est ouverte en http simple, à une adresse publique ou sous un nom de domaine : un mot de passe y circulerait en clair,
+              elle n’en demande donc pas. Si vous en avez activé un, ouvrez l’assistant à son adresse https.
+            </p>
+          )}
           {ways.status === "failed" && (
             <div className="flex flex-wrap items-center gap-2">
-              <p role="status" className="m-0 min-w-0 flex-[1_1_14rem]">Impossible de savoir si une autre façon de se connecter est activée.</p>
-              <Button size="sm" variant="outline" onClick={read}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+              <p role="status" className="m-0 min-w-0 flex-[1_1_14rem]">{silent ? "Le serveur tarde à répondre : ce navigateur est peut-être déjà connecté." : "Impossible de savoir si une autre façon de se connecter est activée."}</p>
+              <Button size="sm" variant="outline" onClick={silent ? reopen : read}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
             </div>
           )}
         </Page>
@@ -80,6 +90,7 @@ function refusal(error: unknown): string {
   const again = error.retryAfter ? `Réessayez dans ${error.retryAfter} s.` : "Réessayez dans un instant."
   if (error.status === null) return "Le serveur ne répond pas. Réessayez."
   if (error.status === 401) return "E-mail ou mot de passe incorrect."
+  if (error.status === 404) return "Le mot de passe vient d’être désactivé ou changé. Réessayez."
   if (error.code === "rate_limited") return `Trop d’essais à la suite. ${again}`
   if (error.code === "busy") return `Le serveur est occupé. ${again}`
   return `La connexion a échoué (${error.message}).`
@@ -108,11 +119,11 @@ function PasswordForm({ onSignedIn, onClosed }: { onSignedIn: () => void; onClos
       await signInWithPassword(email, password)
       onSignedIn()
     } catch (error) {
-      // The password was turned off since the page asked: it may not be offered any more.
-      if (error instanceof EngineError && error.status === 404) return onClosed()
       sending.current = false
       setBusy(false)
       setRefused(refusal(error))
+      // The password was off just now: this form goes if it still is, and is ready again if it is not.
+      if (error instanceof EngineError && error.status === 404) onClosed()
       passwordField.current?.focus()
     }
   }

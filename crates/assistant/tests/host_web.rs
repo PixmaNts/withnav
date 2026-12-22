@@ -1670,13 +1670,21 @@ async fn public_routes_are_rate_limited() {
         StatusCode::OK
     );
     assert_eq!(host.get("/", &[]).await.status(), StatusCode::OK);
-    let limited = host.exchange("guess", Some(ORIGIN)).await;
-    let retry = limited.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(retry.parse::<u64>().unwrap() > 0);
-    assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    let page = host.get("/api/v1/health", &[]).await;
+    // Links have a budget of their own.
+    for _ in 0..2 {
+        let guess = host.exchange("guess", Some(ORIGIN)).await;
+        assert_problem(guess, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    }
+    let link = host.exchange("guess", Some(ORIGIN)).await;
+    for limited in [page, link] {
+        let retry = limited.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(retry.parse::<u64>().unwrap() > 0);
+        assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    }
     // Authenticated reads have no public budget.
     let bearer = format!("Bearer {TOKEN}");
     let tasks = host

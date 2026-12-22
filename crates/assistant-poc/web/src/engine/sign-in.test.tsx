@@ -11,14 +11,16 @@ const LINK = { kind: "link" }
 const PASSWORD = { kind: "password" }
 const PAIRING = "Appairer ce navigateur"
 
-function serve(ways: () => Reply | Promise<Reply>, signIn: () => Reply | Promise<Reply> = () => ({ status: 401, code: "unauthenticated" })) {
+/** A reply of status 0 is a lost connection, and of -1 no answer at all until the page gives up. */
+function serve(ways: () => Reply | Promise<Reply>, signIn: () => Reply | Promise<Reply> = () => ({ status: 401, code: "unauthenticated" }), others: (path: string) => Reply = () => ({ status: 401, code: "unauthenticated" })) {
   calls = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = { method: init?.method ?? "GET", path: new URL(String(input), "http://127.0.0.1:8711").pathname, body: typeof init?.body === "string" ? init.body : null, headers: Object.fromEntries(new Headers(init?.headers).entries()) }
     calls.push(call)
-    const reply = call.path === "/api/v1/sign-in" ? await ways() : call.path === "/api/v1/sign-in/password" ? await signIn() : { status: 401, code: "unauthenticated" }
+    const reply = call.path === "/api/v1/sign-in" ? await ways() : call.path === "/api/v1/sign-in/password" ? await signIn() : others(call.path)
     if (reply.status === 0) throw new TypeError("connection lost")
     if (reply.status === 204) return new Response(null, { status: 204 })
+    if (reply.status === -1) return new Promise<Response>((_, refuse) => init?.signal?.addEventListener("abort", () => refuse(new DOMException("aborted", "AbortError"))))
     const headers = new Headers({ "content-type": reply.code ? "application/problem+json" : "application/json" })
     if (reply.retryAfter) headers.set("retry-after", String(reply.retryAfter))
     return new Response(JSON.stringify(reply.code ? { status: reply.status, title: "x", code: reply.code } : reply.body), { status: reply.status, headers })
@@ -42,7 +44,7 @@ const fill = (mail = "owner@example.org", secret = "four words in here") => {
 }
 
 beforeEach(() => { location.hash = "" })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe("signing in", () => {
   it("shows the pairing screen alone while only the link is open", async () => {
@@ -102,7 +104,7 @@ describe("signing in", () => {
     serve(both, () => new Promise<Reply>((resolve) => { finish = resolve }))
     const done = vi.fn()
     const { PairingPrompt } = await import("./app")
-    render(<PairingPrompt problem={null} onSignedIn={done} />)
+    render(<PairingPrompt problem={null} reopen={done} />)
     await settle()
     fill("owner@example.org", " spaces kept ")
     submit()
@@ -156,6 +158,61 @@ describe("signing in", () => {
     expect(await screen.findByRole("heading", { name: PAIRING })).toBeTruthy()
   })
 
+  it("is not left waiting when the password is on again by the time it asks", async () => {
+    serve(both, () => ({ status: 404, code: "not_found" }))
+    await open()
+    fill()
+    submit()
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Réessayez/)
+    await settle()
+    const button = screen.getByRole("button", { name: "Se connecter" }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+    submit()
+    await settle()
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(2)
+  })
+
+  it.each(["http://assistant.example/", "http://203.0.113.5:8711/"])("at %s, never shows the form even when the server offers it, and says why", async (address) => {
+    serve(both)
+    const { PairingPrompt } = await import("./sign-in")
+    render(<PairingPrompt problem={null} address={new URL(address)} />)
+    await settle()
+    expect(screen.getByRole("heading", { name: PAIRING })).toBeTruthy()
+    expect(document.querySelector("input")).toBeNull()
+    expect(screen.getByRole("note").textContent).toMatch(/http simple.*en clair.*https/)
+  })
+
+  it.each([["the session", "/api/v1/session"], ["the ways", "/api/v1/sign-in"], ["the link's exchange", "/api/v1/pair/exchange"]])("does not wait for ever for %s", async (_, silent) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let hung = true
+    const quiet = (path: string): Reply => (hung && path === silent ? { status: -1 } : { status: 401, code: "unauthenticated" })
+    serve(() => (quiet("/api/v1/sign-in").status === -1 ? { status: -1 } : both()), undefined, quiet)
+    await open(silent.endsWith("exchange") ? "pair=slow" : "")
+    expect(screen.queryByRole("heading")).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(9000))
+    if (silent.endsWith("exchange")) {
+      expect(screen.getByText(/L’appairage a échoué/)).toBeTruthy()
+      return
+    }
+    expect(screen.getByRole("heading", { name: PAIRING })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Réessayer" })).toBeTruthy()
+    hung = false
+  })
+
+  it("starts over from the session when that is what did not answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    serve(both, undefined, () => ({ status: -1 }))
+    const { probe } = await import("./api")
+    const { PairingPrompt } = await import("./sign-in")
+    const found = probe()
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(await found).toEqual({ kind: "engine", paired: false })
+    const reopen = vi.fn()
+    render(<PairingPrompt problem={null} reopen={reopen} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Réessayer" }))
+    expect(reopen).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps the link at hand, and says how to replace a forgotten password", async () => {
     serve(both)
     await open()
@@ -164,7 +221,7 @@ describe("signing in", () => {
     expect(link.textContent).toMatch(/assistant pair --url http:\/\/localhost/)
     const forgotten = screen.getByText("Mot de passe oublié ?").closest("details")!
     expect(forgotten.textContent).toMatch(/assistant pair --url http:\/\/localhost/)
-    expect(forgotten.textContent).toMatch(/Administration › Connexion.*sans demander l’ancien/)
+    expect(forgotten.textContent).toMatch(/dix minutes.*Administration › Connexion.*sans donner l’ancien/)
   })
 
   it("says that a link was refused above the form", async () => {

@@ -10,7 +10,10 @@ This is optional. Without a password, each new browser needs [a link](devices.md
 
 Other browsers now show the **« Se connecter »** (sign in) screen. The e-mail is only an identifier: the assistant sends nothing to it.
 
-If you read **« Impossible à cette adresse »** (not possible at this address), the assistant is served over plain `http` at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](devices.md#behind-an-https-proxy), or a private or Tailscale address.
+If you read **« Impossible à cette adresse »** (not possible at this address), the page says why:
+
+- It is open over plain `http`, at a public address or under a domain name: the password would travel in clear. Use an [HTTPS proxy](devices.md#behind-an-https-proxy), or a private or Tailscale address.
+- It is not open at the assistant’s declared address. Open it at that address. A proxy must forward the `Host` header.
 
 ## Sign in
 
@@ -42,9 +45,9 @@ The assistant sends no recovery message. You need access to its machine.
    If the assistant listens on another address, add it with `--url`, as for [a phone](devices.md#a-phone).
 
 2. Open this link in your browser.
-3. Open **« Administration »**, then **« Connexion »**, and choose a new password. The old one is not asked for.
+3. Within ten minutes, open **« Administration »**, then **« Connexion »**, and choose a new password. The old one is not asked for, once only.
 
-It must be a link from the terminal. After a link made in **« Appareils »**, the old password is asked for.
+Are the ten minutes over? Ask for another link. It must be a link from the terminal. After a link made in **« Appareils »**, the old password is asked for.
 
 ## Turn it off
 

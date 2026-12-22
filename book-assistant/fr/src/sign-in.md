@@ -10,7 +10,10 @@ C’est facultatif. Sans mot de passe, chaque nouveau navigateur demande [un lie
 
 Les autres navigateurs verront l’écran « Se connecter ». L’e-mail sert seulement d’identifiant : l’assistant n’y envoie rien.
 
-Si vous lisez « Impossible à cette adresse », l’assistant est servi en `http` simple à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](devices.md#derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
+Si vous lisez « Impossible à cette adresse », la page dit pourquoi :
+
+- Elle est ouverte en `http` simple, à une adresse publique ou sous un nom de domaine : le mot de passe y circulerait en clair. Passez par un [proxy HTTPS](devices.md#derrière-un-proxy-https), ou par une adresse privée ou Tailscale.
+- Elle n’est pas ouverte à l’adresse déclarée de l’assistant. Ouvrez-la à cette adresse. Derrière un proxy, il doit transmettre l’en-tête `Host`.
 
 ## Se connecter
 
@@ -42,9 +45,9 @@ L’assistant n’envoie pas de message de secours. Il faut un accès à sa mach
    Si l’assistant écoute à une autre adresse, ajoutez-la avec `--url`, comme pour [un téléphone](devices.md#un-téléphone).
 
 2. Ouvrez ce lien dans votre navigateur.
-3. Ouvrez « Administration », puis « Connexion », et choisissez un nouveau mot de passe. L’ancien n’est pas demandé.
+3. Dans les dix minutes, ouvrez « Administration », puis « Connexion », et choisissez un nouveau mot de passe. L’ancien n’est pas demandé, une seule fois.
 
-Il faut un lien du terminal. Après un lien créé dans « Appareils », l’ancien mot de passe est demandé.
+Les dix minutes sont passées ? Demandez un autre lien. Il faut un lien du terminal. Après un lien créé dans « Appareils », l’ancien mot de passe est demandé.
 
 ## Le désactiver
 

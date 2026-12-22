@@ -21,7 +21,7 @@ The shortest interval is one minute. Say what to do with the starts missed while
 
 ## A precise date
 
-The date must be less than 366 days away. The card must be approved before the planned time. If the assistant is stopped at that moment, the workflow starts once when it is back.
+The date must be at most 366 days away. The card must be approved before the planned time. If the assistant is stopped at that moment, the workflow starts once when it is back.
 
 ## A finished task
 

@@ -27,7 +27,7 @@ Le coffre des secrets doit exister : c’est l’[étape 6 de l’installation]
 2. Cochez « Notifications activées ».
 3. Cliquez sur « Enregistrer les réglages », puis redémarrez l’assistant.
 
-Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche automatique finit, ou quand les sauvegardes ratent. Six messages au plus partent par heure.
+Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche automatique finit, ou quand les sauvegardes ratent. Six alertes au plus partent par heure ; « Notifications par heure (1 à 60) » change ce nombre.
 
 - **Heures calmes** : de 22 h à 8 h, les messages automatiques arrivent sans son.
 - **Résumé du matin** : à 8 h, un message liste ce qui est fait, bloqué ou à décider. Le tout premier ne sert que de point de départ. « Pas de résumé du matin » le supprime.

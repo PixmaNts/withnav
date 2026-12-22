@@ -1,9 +1,0 @@
-{
-  "id": "receipt",
-  "name": "Receipt closes task",
-  "kind": "receipt",
-  "schema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}},
-  "steps": [
-    {"id":"complete","when":null,"tool":"complete_task","args":{"task_id":{"n0":"fields.task_id"}}}
-  ]
-}

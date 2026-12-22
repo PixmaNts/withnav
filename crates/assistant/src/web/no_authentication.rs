@@ -190,5 +190,5 @@ fn may_be_public(config: &HostConfig) -> bool {
             .and_then(|uri| uri.host().map(sign_in::private_host))
             != Some(true)
     });
-    public_name || !sign_in::private_host(&config.listen.ip().to_string())
+    public_name || !sign_in::private_host(&config.listen.to_string())
 }

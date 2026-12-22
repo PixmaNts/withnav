@@ -68,8 +68,16 @@ pub(super) fn rg_command(pattern: &str, root: &Path) -> tokio::process::Command 
     rg_command_with_hidden(pattern, root, false)
 }
 
+/// A search program needs nothing of the host's environment but its path, home, temporary folder
+/// and locale: the rest can hold the host's keys.
+fn searcher(program: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.env_clear().envs(crate::mcp::config::base_env());
+    command
+}
+
 fn rg_command_with_hidden(pattern: &str, root: &Path, hidden: bool) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new("rg");
+    let mut command = searcher("rg");
     command
         .kill_on_drop(true)
         .arg("--no-config")
@@ -516,6 +524,18 @@ pub(super) fn builtin_sync(pattern: &str, root: &Path) -> Result<ToolResult, Too
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Given the test process's environment, which holds CARGO_MANIFEST_DIR
+    // When a search program is started
+    // Then it gets the path and not that variable
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_search_program_is_not_given_the_hosts_environment() {
+        let output = searcher("env").output().await.unwrap();
+        let env = String::from_utf8_lossy(&output.stdout);
+        assert!(env.lines().any(|line| line.starts_with("PATH=")), "{env}");
+        assert!(!env.contains("CARGO_MANIFEST_DIR="), "handed over");
+    }
 
     #[tokio::test]
     async fn invalid_regex_is_denied_by_both_engines() {

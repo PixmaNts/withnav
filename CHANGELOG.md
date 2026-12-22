@@ -21,6 +21,15 @@ requests land in `develop`.
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.
   A catalogue write now refuses a header name stated twice in two cases.
+- Assistant: the detail of finished runs is erased for good after 30 days: event contents, step
+  data and results, tool and model answers. The run stays listed as erased, with its declared
+  outputs; conversations, tasks and workflows are kept, and an old event is still recognised as a
+  duplicate. **On by default, also on an existing home: the first start after the upgrade erases
+  what is older than 30 days.** Administration › Réglages changes the duration (1 to 3650 days) or
+  turns it off, shows the last purge, and asks before a shorter duration erases runs at once.
+  A machine whose date jumps erases nothing until the date is stable for a day or confirmed on the
+  page. An older release refuses the upgraded database: going back means restoring the copy the
+  upgrade makes of it.
 - Assistant, Administration › Rôles: a model can be declared as a decision model and assigned
   without leaving the page; « Tester » asks a saved decision model a fixed question and shows the
   response time or why it failed (`POST /api/v1/admin/models/{alias}/decision-test`); the page says

@@ -1298,6 +1298,10 @@ pub struct RunItem {
     /// all: no worker is advancing it. Absent unless true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stalled: bool,
+    /// When the retention purge erased this run's detail. Its step results and outputs no longer
+    /// exist, which never means it had none. Absent for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_erased_at: Option<String>,
 }
 
 /// One workflow whose daily run cap stopped something on a Paris day, as the notification loop

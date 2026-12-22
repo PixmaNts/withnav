@@ -10,6 +10,33 @@ pub enum Error {
     UnsupportedKey,
 }
 
+/// How long the detail of a finished run is kept, and whether it is erased after that.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Retention {
+    pub enabled: bool,
+    pub days: u64,
+}
+
+impl Retention {
+    /// The durations the owner may choose, in days: one day to ten years.
+    pub const DAYS: std::ops::RangeInclusive<u64> = 1..=3650;
+
+    pub fn is_valid(self) -> bool {
+        Self::DAYS.contains(&self.days)
+    }
+}
+
+/// On at 30 days unless the owner chose otherwise (owner's decision of 2026-12-21), so a home
+/// upgraded from a version without the purge follows it too.
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: 30,
+        }
+    }
+}
+
 /// Typed initial settings. Provider credentials are references, never secrets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seed {
@@ -48,7 +75,7 @@ impl Default for Seed {
             timezone: "Europe/Paris".into(),
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
-            retention_days: 30,
+            retention_days: Retention::default().days,
             backup_nights: 7,
             listen_address: "127.0.0.1".into(),
             port: 8711,

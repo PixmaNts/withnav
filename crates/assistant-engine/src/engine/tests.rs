@@ -420,6 +420,7 @@ fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
         finished_at: Some("2026-12-09T09:00:00Z".into()),
         failure_cause: None,
         stalled: false,
+        detail_erased_at: None,
     };
     assert_eq!(all.items[1], item);
     let detail = engine.run(&matin_run).unwrap().unwrap();

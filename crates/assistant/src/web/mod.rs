@@ -105,6 +105,8 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
+const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
 const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
 const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
@@ -179,6 +181,9 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_RETENTION, Class::Owner),
+    route("PUT", ADMIN_RETENTION, Class::Owner),
+    route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
     route("GET", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP, Class::Owner),
     route("PUT", ADMIN_MCP_SERVER, Class::Owner),
@@ -445,6 +450,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
         ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_RETENTION) => get(settings::get_retention),
+        ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
+        ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
         ("GET", ADMIN_TELEGRAM) => get(telegram::get),
         ("PUT", ADMIN_TELEGRAM) => put(telegram::put),
         ("PUT", ADMIN_TELEGRAM_TOKEN) => put(telegram::put_token),

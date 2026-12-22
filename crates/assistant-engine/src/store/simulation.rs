@@ -364,6 +364,12 @@ fn subscription_filter(subscriptions: &[(String, i64)]) -> rusqlite::Result<Opti
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
 
+/// Event `e` lost its payload to the retention purge. It is passed over rather than refused: a
+/// workflow that runs weekly would otherwise never be previewed again once its first runs are a
+/// month old. A payload missing for any other reason still refuses the preview.
+const ERASED: &str = "e.payload IS NULL AND EXISTS (SELECT 1 FROM run_erasure x
+    JOIN run o ON o.id=x.run_id WHERE o.event_admission_id=e.admission_id)";
+
 /// The most recent `limit` retained events routed to the candidate's workflow and matching one
 /// of the candidate's subscriptions, in ascending admission order, and whether more matched.
 fn recent_inputs(
@@ -386,7 +392,7 @@ fn recent_inputs(
                 .unwrap_or_default()
         });
     let rows = tx
-        .prepare(
+        .prepare(&format!(
             "SELECT e.admission_id, e.admission_sequence, e.source_id, e.event_id,
                     e.kind, e.kind_version, e.occurred, e.payload, e.evidence, e.content_hash
              FROM event e
@@ -400,9 +406,10 @@ fn recent_inputs(
                    AND json_extract(candidate.value,'$.version')=e.kind_version
                )
                AND (?4 IS NULL OR (e.source_id=?5 AND e.event_id=?4))
+               AND NOT ({ERASED})
              ORDER BY e.admission_sequence DESC, e.admission_id DESC
-             LIMIT ?3",
-        )?
+             LIMIT ?3"
+        ))?
         .query_map(
             params![
                 candidate.workflow_id,
@@ -427,7 +434,25 @@ fn recent_inputs(
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let truncated = rows.len() > limit as usize;
+    // Erased events are older than the ones kept, so they count as history left out.
+    let truncated = rows.len() > limit as usize
+        || tx.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM run r JOIN event e ON e.admission_id=r.event_admission_id
+                   JOIN json_each(?2) AS candidate
+                     ON json_extract(candidate.value,'$.kind')=e.kind
+                    AND json_extract(candidate.value,'$.version')=e.kind_version
+                 WHERE r.workflow_id=?1 AND (?3 IS NULL OR (e.source_id=?4 AND e.event_id=?3))
+                   AND {ERASED})"
+            ),
+            params![
+                candidate.workflow_id,
+                filter,
+                owner_done_event,
+                crate::owner_done::SOURCE
+            ],
+            |row| row.get(0),
+        )?;
     let mut inputs = Vec::with_capacity(rows.len().min(limit as usize));
     for row in rows.into_iter().take(limit as usize).rev() {
         let admission_id = row.admission_id;

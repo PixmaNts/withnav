@@ -17,8 +17,7 @@
 //! called without a session: the persona's definition and grants must hold it now, its host gate
 //! judges the call, a file outside the persona's folder is refused since the owner is not there to
 //! allow it, and the permission rules decide as they do in a session, except that whatever would
-//! ask the owner is refused. Its answer is text; the harness hands over an MCP tool's answer as
-//! structured content only, so no text is promised for an MCP server.
+//! ask the owner is refused. Its answer is always text.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -33,7 +32,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
 use withnav_harness::error::ToolError;
-use withnav_harness::mcp::DirectOutcome;
+use withnav_harness::mcp::{DirectOutcome, DirectText};
 use withnav_harness::permission::decide::{
     self, ApprovedBy, Control, FlowAnswer, FlowQuery, Input, PermissionFlows, ProtectedCheck,
     Verdict,
@@ -418,73 +417,96 @@ impl Actuator for HostTools {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
-            let unavailable =
-                |reason: &str| EffectOutcome::Failed(ToolFailure::Unavailable(reason.into()));
-            let Some(core) = self.core.upgrade() else {
-                return unavailable("the assistant's personas are stopped");
-            };
-            let mut found = lookup(&core, &request.persona, &request.server, &request.name);
-            // A server still starting (just after the host started) is waited for, within the
-            // call's own time, before the tool is taken as unreachable.
-            if let Lookup::NotAdmitted(persona) = &found
-                && let Some(service) = core.services.get(persona)
-            {
-                let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
-                found = lookup(&core, &request.persona, &request.server, &request.name);
-            }
-            let (persona, admitted) = match found {
-                Lookup::Granted(persona, admitted) => (persona, admitted),
-                Lookup::NotGranted => {
-                    return EffectOutcome::Failed(ToolFailure::Refused(
-                        "the persona is not granted this exact tool now".into(),
-                    ));
-                }
-                Lookup::NotAdmitted(_) => {
-                    return unavailable("the persona's MCP server does not offer this tool now");
-                }
-            };
-            let host = PersonaHost::from_core(core);
-            let cancel = CancellationToken::new();
-            let call = host.call_mcp_tool(
-                &persona,
-                &request.requester,
-                GrantedMcpTool {
-                    server: &request.server,
-                    tool: &request.name,
-                    wire: &admitted.wire,
-                },
-                request.arguments,
-                &cancel,
-            );
-            tokio::pin!(call);
-            let outcome = tokio::select! {
-                outcome = &mut call => outcome,
-                () = tokio::time::sleep(request.timeout) => {
-                    // Interrupting lets the harness tell the server to drop the request; the
-                    // outcome stays unknown.
-                    cancel.cancel();
-                    call.await
-                }
-            };
-            // The permit was this call's: spent once it is over.
-            drop(permit);
-            match outcome {
-                Ok(DirectOutcome::Answered {
-                    structured,
-                    is_error,
-                    ..
-                }) => EffectOutcome::Succeeded(ToolAnswer {
-                    structured,
-                    is_error,
-                }),
-                Ok(DirectOutcome::Rejected(code)) => {
-                    EffectOutcome::Failed(ToolFailure::Rejected(code))
-                }
-                Ok(DirectOutcome::NotSent) => unavailable("the MCP server is not connected"),
-                Ok(DirectOutcome::Unknown(_)) => EffectOutcome::InDoubt,
-                Err(refusal) => EffectOutcome::Failed(failure(&refusal)),
-            }
+            self.call_mcp(permit, request, |answer| ToolAnswer {
+                structured: answer.structured,
+                is_error: answer.is_error,
+            })
+            .await
         })
+    }
+}
+
+/// What an MCP server answered: its structured content and its text, each when it holds one.
+struct McpAnswer {
+    structured: Option<Value>,
+    text: Option<DirectText>,
+    is_error: bool,
+}
+
+impl HostTools {
+    /// One call of an MCP tool as the persona, its answer read by `read`.
+    async fn call_mcp<T>(
+        &self,
+        permit: Permit,
+        request: ToolRequest,
+        read: impl FnOnce(McpAnswer) -> T,
+    ) -> EffectOutcome<T, ToolFailure> {
+        let unavailable =
+            |reason: &str| EffectOutcome::Failed(ToolFailure::Unavailable(reason.into()));
+        let Some(core) = self.core.upgrade() else {
+            return unavailable("the assistant's personas are stopped");
+        };
+        let mut found = lookup(&core, &request.persona, &request.server, &request.name);
+        // A server still starting (just after the host started) is waited for, within the
+        // call's own time, before the tool is taken as unreachable.
+        if let Lookup::NotAdmitted(persona) = &found
+            && let Some(service) = core.services.get(persona)
+        {
+            let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
+            found = lookup(&core, &request.persona, &request.server, &request.name);
+        }
+        let (persona, admitted) = match found {
+            Lookup::Granted(persona, admitted) => (persona, admitted),
+            Lookup::NotGranted => {
+                return EffectOutcome::Failed(ToolFailure::Refused(
+                    "the persona is not granted this exact tool now".into(),
+                ));
+            }
+            Lookup::NotAdmitted(_) => {
+                return unavailable("the persona's MCP server does not offer this tool now");
+            }
+        };
+        let host = PersonaHost::from_core(core);
+        let cancel = CancellationToken::new();
+        let call = host.call_mcp_tool(
+            &persona,
+            &request.requester,
+            GrantedMcpTool {
+                server: &request.server,
+                tool: &request.name,
+                wire: &admitted.wire,
+            },
+            request.arguments,
+            &cancel,
+        );
+        tokio::pin!(call);
+        let outcome = tokio::select! {
+            outcome = &mut call => outcome,
+            () = tokio::time::sleep(request.timeout) => {
+                // Interrupting lets the harness tell the server to drop the request; the
+                // outcome stays unknown.
+                cancel.cancel();
+                call.await
+            }
+        };
+        // The permit was this call's: spent once it is over.
+        drop(permit);
+        match outcome {
+            Ok(DirectOutcome::Answered {
+                structured,
+                text,
+                is_error,
+                ..
+            }) => EffectOutcome::Succeeded(read(McpAnswer {
+                structured,
+                text,
+                is_error,
+            })),
+            Ok(DirectOutcome::Rejected(code)) => EffectOutcome::Failed(ToolFailure::Rejected(code)),
+            Ok(DirectOutcome::NotSent) => unavailable("the MCP server is not connected"),
+            Ok(DirectOutcome::Unknown(_)) => EffectOutcome::InDoubt,
+            Err(refusal) => EffectOutcome::Failed(failure(&refusal)),
+        }
     }
 }
 
@@ -508,10 +530,6 @@ impl PersonaTools for HostTools {
         }
     }
 
-    fn answers_text(&self, server: &str) -> bool {
-        server == NATIVE_SERVER
-    }
-
     fn perform_text(
         &self,
         permit: Permit,
@@ -521,7 +539,18 @@ impl PersonaTools for HostTools {
             let unavailable =
                 |reason: &str| EffectOutcome::Failed(ToolFailure::Unavailable(reason.into()));
             if request.server != NATIVE_SERVER {
-                return unavailable("the text of an MCP answer is not available to a step");
+                return self
+                    .call_mcp(permit, request, |answer| {
+                        let (text, cut) = answer
+                            .text
+                            .map_or((None, false), |text| (Some(text.text), text.cut));
+                        TextAnswer {
+                            text,
+                            cut,
+                            is_error: answer.is_error,
+                        }
+                    })
+                    .await;
             }
             let Some(core) = self.core.upgrade() else {
                 return unavailable("the assistant's personas are stopped");

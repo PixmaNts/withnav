@@ -79,12 +79,6 @@ pub trait PersonaTools:
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
 
-    /// Whether [`PersonaTools::perform_text`] can hand over the text the tools of `server` answer
-    /// with. A step asking for a text the host cannot give is refused when it is proposed.
-    fn answers_text(&self, _server: &str) -> bool {
-        false
-    }
-
     /// The same call as [`Actuator::perform`], under the same checks, read as text.
     fn perform_text(
         &self,

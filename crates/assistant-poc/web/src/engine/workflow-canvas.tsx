@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
-import type { GraphNode, RunDetail } from "./api"
+import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
-import { callsNative, failureWords } from "./workflow-tool-text"
+import { callsNative } from "./workflow-tool-text"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
@@ -54,7 +54,6 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
     const program = transform?.program
     return typeof program === "string" && program.split("\n")[0].length <= 80 ? program.split("\n")[0] : "Transformation N1"
   }
-  if (node.kind === "tool" && callsNative(step)) return `outil natif ${String(objectValue(step?.tool)?.native)}`
   if (node.kind === "seen") {
     const seen = objectValue(step?.seen)
     const set = typeof seen?.set === "string" ? seen.set : "?"
@@ -94,11 +93,11 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   // Said first: the run's cause and the refused call read the same for any other refusal.
   if (run.right_withdrawn === node.id) return "Refusé : vous avez retiré le droit de cet appel"
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
-  if (checkpoint?.failure) return `Échec : ${failureWords(checkpoint.failure)}`
+  if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)
   if (effect) {
     if (effect.state === "sent") {
-      if (trace.reached.has(node.id)) return "Appel envoyé, résultat enregistré"
+      if (trace.reached.has(node.id)) return effect.text_truncated ? "Appel envoyé, texte coupé à la taille déclarée" : "Appel envoyé, résultat enregistré"
       if (["failed", "timed_out", "stopped"].includes(run.state)) return "Appel envoyé, réponse inutilisable : l’étape a échoué"
     }
     const words = TOOL_EFFECT[effect.state] ?? `appel : ${effect.state}`

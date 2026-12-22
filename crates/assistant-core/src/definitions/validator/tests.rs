@@ -1272,7 +1272,6 @@ fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
         server: "shop",
         name: "stock",
         input_schema: Some(&input),
-        text: false,
     }];
     let mut ctx = task_context(&schemas);
     ctx.supported_kinds = &["output", "tool"];
@@ -2704,7 +2703,6 @@ static LOOP_TOOLS: [Tool<'static>; 1] = [Tool {
     server: "shop",
     name: "stock",
     input_schema: None,
-    text: false,
 }];
 
 fn loop_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
@@ -3876,13 +3874,11 @@ fn tool_text_errors(tool: serde_json::Value, read: &str) -> Vec<shape::Diagnosti
             server: "shop",
             name: "stock",
             input_schema: None,
-            text: true,
         },
         Tool {
             server: NATIVE_SERVER,
             name: "read",
             input_schema: Some(&input),
-            text: true,
         },
     ];
     let mut ctx = task_context(&schemas);
@@ -3995,28 +3991,4 @@ fn a_tool_step_names_only_a_read_only_native_tool() {
         let errors = tool_text_errors(step.clone(), "True");
         assert!(errors.iter().any(|e| e.code == code), "{step}: {errors:?}");
     }
-}
-
-// Given a host that cannot hand over the text of an MCP tool's answer
-// When a step declares that text as its result
-// Then the version is refused when it is proposed, not once the tool has been called
-#[test]
-fn a_text_the_host_cannot_read_is_refused_before_any_call() {
-    let mut ctx = context();
-    let tools = [Tool {
-        server: "shop",
-        name: "stock",
-        input_schema: None,
-        text: false,
-    }];
-    ctx.supported_kinds = &["tool"];
-    ctx.tools = &tools;
-    let steps = r#"[{"id":"page","tool":{"server":"shop","name":"stock","arguments":{},"text":{"max_bytes":10,"too_long":"refuse"}}}]"#;
-    let errors = validate(&document(steps, "{}", "[]"), &ctx);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "tool_text_unavailable" && e.path == "/steps/0/tool/text"),
-        "{errors:?}"
-    );
 }

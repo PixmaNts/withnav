@@ -10,7 +10,7 @@ pub use prompt::{
     BLOCK_CLOSE as PROMPT_BLOCK_CLOSE, BLOCK_OPEN as PROMPT_BLOCK_OPEN, Fetched, PromptCommand,
     PromptRun, captain_prose, carries_prompt,
 };
-pub use tool::{DirectOutcome, McpTool, UnknownOutcome};
+pub use tool::{DirectOutcome, DirectText, McpTool, UnknownOutcome};
 pub use ui_error::{McpUiError, UI_ERROR_DETAIL_CHARS};
 
 use crate::tools::Tool;

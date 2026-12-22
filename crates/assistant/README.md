@@ -308,7 +308,8 @@ A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob
 workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
 ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
-the definition says. See the
+the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as plain
+text after a note, since this program holds no HTML converter. See the
 [native tool contract](assets/skills/workflow-steps/SKILL.md#read-a-file-or-a-page-with-a-native-tool).
 
 A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
@@ -1038,7 +1039,7 @@ assistant serve                 # adopts the files on the first start, then serv
 
 Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
 « Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
-use), the MCP tools an approved workflow's steps may call, and the personas allowed to execute a
+use), the MCP and native tools an approved workflow's steps may call, and the personas allowed to execute a
 workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
 next call, without a restart. A call already sent is not undone.
 

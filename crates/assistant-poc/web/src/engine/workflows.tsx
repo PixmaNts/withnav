@@ -9,12 +9,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords,
   type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { failureWords, textCall } from "./workflow-tool-text"
-import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, NATIVE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits, loopLimits } from "./cards"
+import { textCall } from "./workflow-tool-text"
+import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, NATIVE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits, loopLimits } from "./cards"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { ErasedNotice, ErasedPill } from "./runs"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
@@ -529,7 +529,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               : detail.status === "loading" ? "Lecture de l’exécution…"
                 : !run ? "Le moteur n’a plus cette exécution."
                   : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
-                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${failureWords(s.failure)}` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${stepFailureWords(s.failure)}` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
           </div>}
         </div>
       </article>
@@ -595,7 +595,7 @@ const EFFECT_STATE: Record<string, string> = {
 }
 /** An effect in words; an MCP call's says what its state does and does not prove. */
 const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) =>
-  kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
+  kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}${effect.text_truncated ? " ; texte coupé à la taille déclarée" : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
 
 function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun, onShowRun }: {
   workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
@@ -673,6 +673,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
                 <TextCallFacts call={text} />
                 <p className="m-0 text-muted-foreground">{text.server === undefined ? NATIVE_LIMITS : TOOL_LIMITS}</p>
+                {text.server === undefined && text.name === "fetch" && <p className="m-0 text-muted-foreground">{FETCH_LIMITS}</p>}
               </div>
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
@@ -855,7 +856,7 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
              return <li key={`${s.node_id}-${s.iteration}-${index}`} data-path-node={s.node_id} data-iteration={s.iteration}><code className="font-mono">{s.node_id}</code>{(repeated || s.iteration > 0) && <> (itération {s.iteration + 1})</>}
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
                {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
-               {s.failure && <span className="text-destructive"> · Échec : {failureWords(s.failure)}</span>}
+               {s.failure && <span className="text-destructive"> · Échec : {stepFailureWords(s.failure)}</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}

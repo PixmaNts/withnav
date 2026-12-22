@@ -27,13 +27,18 @@ tools answer with plain text, which failed the step after the call had been made
   conversation; `fetch` does.
 - **A read may be repeated.** It is recorded as an effect of class `read`: a crash repeats it, and a
   missing answer is a failure without an incident. MCP calls keep their rule: never sent twice.
-- **A host says whether it can give a tool's text.** Otherwise the proposal is refused, instead of
-  failing after a call that may have acted.
+- **One public name per right.** `native:<name>` beside `<server>/<tool>`: a server id holds no
+  `:`. The rights screen lists, withdraws and names both the same way, and a withdrawn native right
+  comes back only by a card that named it.
 
 ## Consequences
 
 Definitions approved before keep their bytes and hash: both forms are additions, and no default is
 filled in. No table changed.
 
-The harness gives a direct MCP caller the structured content of an answer only, so the text form is
-refused for MCP tools until it returns the text too. The engine side is ready for it.
+The harness gives a direct MCP caller the text blocks of an answer beside its structured content,
+redacted, then cut at the size of a session's output. A conversation's answers are unchanged.
+
+`fetch` converts HTML in a child process started from the running program, which must answer the
+harness's converter command. The assistant's program does not, so a page arrives as flattened text
+after the harness's own note. The card and the Coordinator's skill say so.

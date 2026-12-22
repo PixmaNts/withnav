@@ -327,7 +327,7 @@ pub struct CardChange {
     pub proposed_hash: String,
     /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
     /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
-    /// `/`), and `execute:<persona>` for each persona a callable contract allows to execute it.
+    /// `/`), `native:<tool>` for each native one, and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
     /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
     /// they stand when the card is read: approving gives them back to this version.
@@ -1162,7 +1162,8 @@ pub struct WorkflowRightItem {
     /// The active version.
     pub version: u64,
     pub kind: WorkflowRightKind,
-    /// `<server>/<tool>` for a tool, the allowed persona's id for execute.
+    /// `<server>/<tool>` for an MCP tool, `native:<tool>` for a native one, the allowed persona's
+    /// id for execute.
     pub target: String,
     /// When the owner first approved a version asking for it (Unix milliseconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1214,7 +1215,7 @@ pub struct AgentStepTools {
 #[serde(deny_unknown_fields)]
 pub struct WithdrawnRight {
     pub kind: WorkflowRightKind,
-    /// `<server>/<tool>` for a tool, the persona's id for execute.
+    /// The right's name, as [`WorkflowRightItem::target`] gives it.
     pub target: String,
     /// When the owner withdrew it (Unix milliseconds).
     pub withdrawn_at: i64,
@@ -1451,6 +1452,10 @@ pub struct RunEffect {
     /// Read the task by this id to inspect the recovery incident.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incident_task_id: Option<String>,
+    /// The step kept only the beginning of the tool's text, as its definition says; omitted when
+    /// it did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_truncated: bool,
 }
 
 /// One run with its path, outputs and effects.
@@ -1654,6 +1659,7 @@ mod tests {
             class: "non_idempotent".into(),
             state: "sent".into(),
             incident_task_id: None,
+            text_truncated: false,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

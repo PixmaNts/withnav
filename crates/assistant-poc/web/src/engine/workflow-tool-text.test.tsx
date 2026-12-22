@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import { activatable, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
 import { CardView } from "./cards"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -42,13 +42,59 @@ describe("a tool step that keeps a text", () => {
     expect(section.textContent).toContain("reste dans le dossier de travail du persona")
   })
 
-  it("is never approvable with rights the card does not name", () => {
-    expect(activatable(cardOf([]))).toBe(false)
-    expect(activatable(cardOf(["native:read"]))).toBe(false)
+  it("is approvable only with exactly the rights of its text calls", () => {
+    const card = cardOf(["mcp:docs/get", "native:read"])
+    expect(rightsCheck(card).kind).toBe("tools")
+    expect(activatable(card)).toBe(true)
+    for (const added of [[], ["native:read"], ["mcp:docs/get"], ["mcp:docs/get", "native:glob"], ["native:read", "mcp:docs/get"], ["mcp:docs/get", "native:bash"]])
+      expect(activatable(cardOf(added))).toBe(false)
+    const wrong = cardOf(["mcp:docs/get", "native:read"])
+    wrong.change!.definition = wrong.change!.definition.replace('"truncate"', '"ask"')
+    expect(activatable(wrong)).toBe(false)
+  })
+
+  it("offers Activer and names the persona, without an empty MCP list", () => {
+    render(<CardView card={cardOf(["mcp:docs/get", "native:read"])} onAnswer={async () => {}} />)
+    expect(screen.getByRole("button", { name: "Activer lire version 1" })).toBeTruthy()
+    expect(screen.queryByRole("region", { name: "Appels d’outils MCP demandés" })).toBeNull()
+    expect(within(screen.getByRole("region", { name: "Textes lus par des outils" })).getByTitle("Budget")).toBeTruthy()
+  })
+
+  it("lists a native right a modification drops", () => {
+    const card = cardOf([])
+    const change = card.change!
+    change.base_version = 1
+    change.base_definition = change.definition
+    change.definition = JSON.stringify({ lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [] })
+    change.rights_delta = { added: [], removed: ["mcp:docs/get", "native:read"] }
+    card.request = { rights_delta: change.rights_delta }
+    expect(activatable(card)).toBe(true)
+    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : mcp:docs/get, native:read")
+  })
+
+  it("says what fetch makes of an HTML page", () => {
+    const card = cardOf(["native:fetch"])
+    card.change!.definition = JSON.stringify({ persona: "budget", steps: [{ ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }] })
+    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en texte simple, sans titres ni liens, après une note qui le signale")
+  })
+
+  it("shows in a run that the text was cut", () => {
+    const node = { id: "page", kind: "tool", label: "outil natif read" }
+    const graph: WorkflowGraph = { nodes: [node], edges: [] }
+    const workflow: WorkflowDetail = { id: "lire", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [], failure_streak: 0, outputs: [], graph }
+    const status = (text_truncated?: boolean) => {
+      const run: RunDetail = { id: "r", workflow_id: "lire", definition_version: 1, state: "succeeded", event_kind: "owner.note@1", path: [{ node_id: "page", iteration: 0 }],
+        truncated: false, outputs: [], effects: [{ node_id: "page", iteration: 0, attempt: 0, class: "read", state: "sent", text_truncated }] }
+      return nodeRunStatus(node, runTrace(graph, workflow, run), run)
+    }
+    expect(status(true)).toBe("Appel envoyé, texte coupé à la taille déclarée")
+    expect(status()).toBe("Appel envoyé, résultat enregistré")
   })
 
   it("names a native tool and its text failures on the canvas and in a run", () => {
-    const node = { id: "page", kind: "tool", label: "outil ?/?" }
+    const node = { id: "page", kind: "tool", label: "outil natif read" }
     expect([kindOf("tool", read).label, nodeDescription(node, read)]).toEqual(["Outil natif", "outil natif read"])
     expect([kindOf("tool", mcp).label, nodeDescription({ ...node, label: "outil docs/get" }, mcp)]).toEqual(["Outil MCP", "outil docs/get"])
     const graph: WorkflowGraph = { nodes: [node], edges: [] }

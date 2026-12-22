@@ -1,4 +1,3 @@
-import { stepFailureWords } from "./api"
 import { definitionSteps, objectValue, type ObjectValue } from "./workflow-graph"
 
 /**
@@ -38,9 +37,16 @@ export function textCalls(definition: string): TextCall[] {
 /** Whether `step` calls one of the host's native tools rather than an MCP server's. */
 export const callsNative = (step: ObjectValue | undefined) => typeof objectValue(step?.tool)?.native === "string"
 
-/** Why a step failed, in words, the text steps' own codes included. */
-export function failureWords(code: string | undefined) {
-  if (code === "tool_text_too_long") return "Texte de l’outil plus long que la limite de l’étape"
-  if (code === "tool_text_missing") return "L’outil a répondu sans texte"
-  return stepFailureWords(code)
+const NATIVE_RIGHT = /^native:(.+)$/
+
+/** The right a text call asks for, as the card's `rights_delta` writes it. */
+export const textRight = (call: Pick<TextCall, "server" | "name">) => call.server === undefined ? `native:${call.name}` : `mcp:${call.server}/${call.name}`
+
+/** Whether `right` is the right to call a native tool a step may name. */
+export const isNativeRight = (right: string) => NATIVE_TOOLS.has(NATIVE_RIGHT.exec(right)?.[1] ?? "")
+
+/** A withdrawable tool right in words: `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
+export const toolWords = (target: string) => {
+  const native = NATIVE_RIGHT.exec(target)
+  return native ? `l’outil natif ${native[1]}` : target
 }

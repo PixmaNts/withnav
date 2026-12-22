@@ -26,7 +26,7 @@ export type WorkflowRight = {
   state: string
   version: number
   kind: "tool" | "execute"
-  /** `<server>/<tool>` for a tool, the allowed persona for execute. */
+  /** `<server>/<tool>` or `native:<tool>` for a tool, the allowed persona for execute. */
   target: string
   approved_at?: number
   steps?: string[]

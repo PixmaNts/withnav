@@ -6688,6 +6688,10 @@ async fn an_unattended_mcp_call_runs_only_on_a_written_allow_rule() {
         answered,
         Ok(DirectOutcome::Answered {
             structured: Some(json!({"tool": support::SEARCH, "text": "lamp", "found": true})),
+            text: Some(withnav_harness::mcp::DirectText {
+                text: format!("{} lamp", support::RESULT),
+                cut: false,
+            }),
             is_error: false,
             omitted: None,
         })
@@ -7170,6 +7174,13 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
         .respond_with(ResponseTemplate::new(200).set_body_raw("12 euros", "text/plain"))
         .mount(&pages)
         .await;
+    Mock::given(wiremock::matchers::path("/page"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "<html><body><h1>Tarif</h1><p>12 euros</p></body></html>",
+            "text/html",
+        ))
+        .mount(&pages)
+        .await;
     Mock::given(wiremock::matchers::path("/parti"))
         .respond_with(
             ResponseTemplate::new(302).insert_header("location", "http://elsewhere.invalid/"),
@@ -7218,32 +7229,61 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     );
     assert_eq!(pages.received_requests().await.unwrap().len(), 1);
     assert_eq!(
+        host.rights().await["rules"][0]["affects"],
+        json!(["prix"]),
+        "withdrawing the rule stops this workflow: the screen says so"
+    );
+    assert_eq!(
+        host.note("prix", &page("/page")).await,
+        Ok(
+            "[note: the page could not be converted safely; plain text shown]\n\nTarif 12 euros"
+                .into()
+        )
+    );
+    assert_eq!(
         host.note("prix", &page("/parti")).await.unwrap_err().1,
         "sent/read"
     );
     host.personas.close().await;
 }
 
-// Given the Shopper's granted MCP search tool, whose answers the harness hands over as structured
-//   content only
-// When a workflow declares its text
-// Then the proposal says so before any card and nothing is sent
+// Given the Shopper's granted MCP search tool, allowed by a written rule, whose server answers a
+//   text beside its structured content
+// When a workflow declares that text, whole, then cut at 5 bytes
+// Then the real call's text reaches the output, and the run says when it was cut
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_mcp_text_this_host_cannot_read_is_refused_before_any_card() {
+async fn a_workflow_keeps_the_text_of_an_mcp_answer() {
+    use withnav_harness::permission::rules::Effect;
     let mcp = support::mcp_server().await;
     let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
-    let mut workflow = search_workflow();
-    let tool = workflow["steps"][0]["tool"].as_object_mut().unwrap();
-    tool.remove("result");
-    tool.insert(
-        "text".into(),
-        json!({"max_bytes": 100, "too_long": "refuse"}),
-    );
-    workflow["outputs"] = json!({"by": {"type": "string"}});
-    workflow["steps"] = json!([workflow["steps"][0],
-        {"id": "say", "output": {"by": "search.text"}}]);
-    assert_eq!(host.activate(&workflow).await, ["tool_text_unavailable"]);
-    assert!(support::calls(&mcp).await.is_empty());
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    let whole = format!("{} lamp", support::RESULT);
+    for (id, max, choice, expected) in [
+        ("entier", 100, "refuse", whole.as_str()),
+        ("coupe", 5, "truncate", &whole[..5]),
+    ] {
+        let mut workflow = search_workflow();
+        workflow["id"] = json!(id);
+        let tool = workflow["steps"][0]["tool"].as_object_mut().unwrap();
+        tool.remove("result");
+        tool.insert("text".into(), json!({"max_bytes": max, "too_long": choice}));
+        workflow["outputs"] = json!({"by": {"type": "string"}});
+        workflow["steps"] = json!([workflow["steps"][0],
+            {"id": "say", "output": {"by": "search.text"}}]);
+        assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+        assert_eq!(host.note(id, "lamp").await, Ok(expected.to_owned()), "{id}");
+        let runs = host
+            .engine
+            .runs(&assistant_api::web::RunQuery {
+                workflow: Some(id.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        let detail = host.engine.run(&runs[0].id).unwrap().unwrap();
+        assert_eq!(detail.effects[0].text_truncated, choice == "truncate");
+    }
+    assert_eq!(support::calls(&mcp).await.len(), 2);
     host.personas.close().await;
 }
 
@@ -8443,6 +8483,79 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
         "{card}"
     );
     assert_eq!(run("N-5").await.state.as_deref(), Some("failed"));
+    host.personas.close().await;
+}
+
+// Given an approved workflow whose step reads with Budget's native `read`
+// When the owner withdraws that right under the name the screen gives it, runs the workflow, then
+//   approves a version that does not need it and is asked for one that does
+// Then the right was listed with its step; the next call is refused and the run says why; the card
+//   names the right, is refused when approved without it, and once approved gives it back to that
+//   version alone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let personas = [Persona::Coordinator, Persona::Budget];
+    let host = Host::serving(model, &base, &personas, None, None, false).await;
+    std::fs::write(
+        host.personas.workspace(Persona::Budget).join("notes.md"),
+        "loyer",
+    )
+    .unwrap();
+    let workflow = native_workflow("lire", "read", "path");
+    let card = host.proposed_card(&workflow).await;
+    assert!(
+        card["change"]["sentence"]
+            .as_str()
+            .unwrap()
+            .contains("appelle l’outil natif read"),
+        "{card}"
+    );
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    assert_eq!(host.note("lire", "notes.md").await, Ok("loyer".into()));
+
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "lire")[0].clone();
+    assert_eq!(
+        (&right["kind"], &right["target"], &right["steps"]),
+        (&json!("tool"), &json!("native:read"), &json!(["page"]))
+    );
+    for wrong in ["read", "native:glob", "native/read"] {
+        let response = host.withdraw_right("lire", "tool", wrong).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{wrong}");
+    }
+    let withdrawn = host.withdraw_right("lire", "tool", "native:read").await;
+    assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.withdrawals()[0]["target"], "native:read");
+    assert_eq!(
+        host.note("lire", "./notes.md").await,
+        Err(("revoked".into(), String::new())),
+        "no call is recorded"
+    );
+    let runs = host.engine.runs(&assistant_api::web::RunQuery::default());
+    let last = runs.unwrap().items[0].id.clone();
+    let detail = host.engine.run(&last).unwrap().unwrap();
+    assert_eq!(detail.right_withdrawn.as_deref(), Some("page"));
+
+    let mut without = workflow.clone();
+    without["steps"] = json!([{"id": "say", "output": {"body": "event.payload.text"}}]);
+    assert_eq!(host.activate(&without).await, Vec::<String>::new());
+    let listed = host.rights().await;
+    let right = right_where(&listed["workflows"], "workflow", "lire")[0].clone();
+    assert!(right["withdrawn_at"].is_i64(), "still in sight: {right}");
+
+    let card = host.proposed_card(&workflow).await;
+    let named = card["change"]["withdrawn_rights"].clone();
+    assert_eq!(named.as_array().map(Vec::len), Some(1), "{card}");
+    assert_eq!(named[0]["target"], "native:read");
+    let refused = host.approve_card(&card, &Value::Null).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(host.revocations("read"), [(1, true)]);
+    let approved = host.approve_card(&card, &named).await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.revocations("read"), [(1, true), (3, false)]);
+    assert_eq!(host.note("lire", ".//notes.md").await, Ok("loyer".into()));
     host.personas.close().await;
 }
 

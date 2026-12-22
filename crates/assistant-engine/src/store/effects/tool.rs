@@ -28,12 +28,14 @@ use crate::{
 /// The right a workflow version holds on an MCP tool it calls (`grant_right`).
 pub(crate) const TOOL_TARGET: &str = "mcp_tool";
 /// The right a workflow version holds on a native tool it calls.
-const NATIVE_TARGET: &str = "native_tool";
+pub(crate) const NATIVE_TARGET: &str = "native_tool";
 pub(crate) const CALL: &str = "call";
+/// What is recorded of an answered call whose step kept only the beginning of the text.
+pub(crate) const TEXT_TRUNCATED: &str = "answered, text truncated";
 
 /// The tool a step calls, as its right names it: an MCP tool as `<server>/<tool>`, or a read-only
 /// native tool by its name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ToolTarget {
     Mcp(String),
     Native(String),
@@ -45,6 +47,46 @@ impl ToolTarget {
         match self {
             Self::Mcp(tool) => (TOOL_TARGET, tool),
             Self::Native(name) => (NATIVE_TARGET, name),
+        }
+    }
+
+    /// The one name of this right outside the store, on a card and on the rights screen:
+    /// `<server>/<tool>`, or `native:<tool>`. A server id holds no `:`, so neither form can be
+    /// read as the other.
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Self::Mcp(tool) => tool.clone(),
+            Self::Native(name) => format!("{}{name}", rights::NATIVE_RIGHT),
+        }
+    }
+
+    /// The tool [`Self::name`] gives this name.
+    pub(crate) fn named(name: &str) -> Self {
+        match name.strip_prefix(rights::NATIVE_RIGHT) {
+            Some(native) => Self::Native(native.to_owned()),
+            None => Self::Mcp(name.to_owned()),
+        }
+    }
+
+    /// The tool a stored right names.
+    pub(crate) fn stored(target_kind: &str, target_id: String) -> Self {
+        if target_kind == NATIVE_TARGET {
+            Self::Native(target_id)
+        } else {
+            Self::Mcp(target_id)
+        }
+    }
+
+    /// The tool `step` calls, if it is a `tool` step.
+    pub(crate) fn of(step: &serde_json::Value) -> Option<Self> {
+        let tool = step.get("tool")?;
+        match tool.get("native") {
+            Some(native) => Some(Self::Native(native.as_str()?.to_owned())),
+            None => Some(Self::Mcp(format!(
+                "{}/{}",
+                tool["server"].as_str()?,
+                tool["name"].as_str()?
+            ))),
         }
     }
 

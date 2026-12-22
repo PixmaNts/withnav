@@ -50,10 +50,6 @@ impl PersonaTools for Pages {
             .then(ToolDescription::default)
     }
 
-    fn answers_text(&self, _: &str) -> bool {
-        true
-    }
-
     fn perform_text(
         &self,
         _permit: Permit,
@@ -226,6 +222,18 @@ async fn a_truncated_text_says_so() {
         text(&engine, EFFECTS),
         "sent/non_idempotent:answered, text truncated,sent/non_idempotent:answered, text truncated"
     );
+    assert_eq!(
+        engine
+            .runs(&RunQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .flat_map(|item| engine.run(&item.id).unwrap().unwrap().effects)
+            .map(|effect| effect.text_truncated)
+            .collect::<Vec<_>>(),
+        [true, true],
+        "the run says it to its reader"
+    );
     let wide = page_workflow("w", page_step(32_000, "truncate"));
     propose(&engine, &wide, true).await;
     assert_eq!(
@@ -320,6 +328,8 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
         ("succeeded".into(), outputs("bonjour", false), None)
     );
     assert_eq!(text(&engine, EFFECTS), "sent/read:answered");
+    let [item] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert!(!engine.run(&item.id).unwrap().unwrap().effects[0].text_truncated);
     let request = tools.requests.lock().unwrap()[0].clone();
     assert_eq!(
         (request.server.as_str(), request.name.as_str()),

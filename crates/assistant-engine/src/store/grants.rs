@@ -1,5 +1,5 @@
 //! The rights approved workflow versions hold beyond their persona's definition (`grant_right`):
-//! the MCP tools their steps call and the personas allowed to execute them. The owner reads them
+//! the MCP and native tools their steps call and the personas allowed to execute them. The owner reads them
 //! and takes one back here.
 //!
 //! A right is identified by (holder, target, right name), not by version, and its current state is
@@ -20,19 +20,24 @@ use assistant_api::web::{
 };
 use assistant_core::definitions::{blocks, validator::AGENT_WORKFLOW_TOOL_PREFIX};
 
-use super::effects::tool::{CALL, TOOL_TARGET};
+use super::effects::tool::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
 use super::{Store, StoreError};
 
 /// When the owner withdrew this right, if it is still withdrawn: the revocation of its grant on
-/// the latest version that holds it.
+/// the latest version that holds it. `target` is the right's public name ([`ToolTarget::name`]
+/// for a tool, the persona for execute).
 pub(super) fn withdrawn_at(
     tx: &Transaction<'_>,
     workflow: &str,
     kind: WorkflowRightKind,
     target: &str,
 ) -> rusqlite::Result<Option<i64>> {
+    let tool = ToolTarget::named(target);
     let (holder_kind, holder_id, target_kind, target_id, right) = match kind {
-        WorkflowRightKind::Tool => ("workflow", workflow, TOOL_TARGET, target, CALL),
+        WorkflowRightKind::Tool => {
+            let (target_kind, target_id) = tool.right();
+            ("workflow", workflow, target_kind, target_id, CALL)
+        }
         WorkflowRightKind::Execute => ("persona", target, "workflow", workflow, "execute"),
     };
     Ok(tx
@@ -62,9 +67,9 @@ pub(super) fn withdrawn_rights(
     workflow: &str,
     definition: &Value,
 ) -> rusqlite::Result<Vec<WithdrawnRight>> {
-    let tools = assistant_core::definitions::rights::tools(definition)
+    let tools = ToolTarget::all(definition)
         .into_iter()
-        .map(|(server, name)| (WorkflowRightKind::Tool, format!("{server}/{name}")));
+        .map(|tool| (WorkflowRightKind::Tool, tool.name()));
     let executes = super::definitions::callable::contract(definition)
         .map(|contract| contract.allow)
         .unwrap_or_default()
@@ -125,7 +130,7 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
                    AND d.proposed_version=g.definition_version AND c.state='approved'))
          FROM grant_right g
          WHERE g.provenance='definition' AND g.definition_kind='workflow' AND g.definition_id=?1
-           AND ((g.target_kind=?2 AND g.right_name=?3 AND g.holder_kind='workflow')
+           AND ((g.target_kind IN (?2,?4) AND g.right_name=?3 AND g.holder_kind='workflow')
              OR (g.target_kind='workflow' AND g.right_name='execute' AND g.holder_kind='persona'))
          GROUP BY g.holder_kind, g.holder_id, g.target_kind, g.target_id
          HAVING withdrawn_at IS NOT NULL
@@ -134,7 +139,7 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
                     WHERE workflow_id=?1 AND state NOT IN ({FINISHED}))) > 0
          ORDER BY g.holder_kind DESC, g.holder_id, g.target_id"
     ))?
-    .query_map(params![workflow, TOOL_TARGET, CALL], |row| {
+    .query_map(params![workflow, TOOL_TARGET, CALL, NATIVE_TARGET], |row| {
         Ok(Held {
             holder_kind: row.get(0)?,
             holder_id: row.get(1)?,
@@ -147,16 +152,11 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
     .collect()
 }
 
-/// The ids of the steps of `definition`, at any depth, that call the tool `<server>/<name>`.
-fn steps_calling(definition: &Value, target: &str) -> Vec<String> {
-    assistant_core::definitions::blocks::all(&definition["steps"])
+/// The ids of the steps of `definition`, at any depth, that call `tool`.
+fn steps_calling(definition: &Value, tool: &ToolTarget) -> Vec<String> {
+    blocks::all(&definition["steps"])
         .into_iter()
-        .filter(|step| {
-            step.pointer("/tool/server")
-                .and_then(Value::as_str)
-                .zip(step.pointer("/tool/name").and_then(Value::as_str))
-                .is_some_and(|(server, name)| format!("{server}/{name}") == target)
-        })
+        .filter(|step| ToolTarget::of(step).as_ref() == Some(tool))
         .filter_map(|step| step["id"].as_str().map(str::to_owned))
         .collect()
 }
@@ -283,11 +283,7 @@ fn refused_right(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<Option<Str
     let Some(step) = steps.iter().find(|step| step["id"] == node.as_str()) else {
         return Ok(None);
     };
-    let tool = step
-        .pointer("/tool/server")
-        .and_then(Value::as_str)
-        .zip(step.pointer("/tool/name").and_then(Value::as_str))
-        .map(|(server, name)| format!("{server}/{name}"));
+    let tool = ToolTarget::of(step);
     let callee = step.pointer("/call/workflow").and_then(Value::as_str);
     let withdrawn: bool = match (tool, callee, persona) {
         (Some(tool), ..) if cause == "revoked" => tx.query_row(
@@ -295,7 +291,7 @@ fn refused_right(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<Option<Str
              WHERE g.holder_kind='workflow' AND g.holder_id=?2 AND g.target_kind=?3
                AND g.target_id=?4 AND g.definition_version=r.definition_version
                AND g.revoked_at<=r.finished_at)",
-            params![run, workflow, TOOL_TARGET, tool],
+            params![run, workflow, tool.right().0, tool.right().1],
             |row| row.get(0),
         )?,
         (None, Some(callee), Some(persona)) if cause == "unauthorized" => tx.query_row(
@@ -386,12 +382,10 @@ impl Store {
                     .cloned()
                     .unwrap_or_default();
                 for right in held(tx, &workflow)? {
-                    let tool = right.holder_kind == "workflow";
-                    let target = if tool {
-                        right.target_id
-                    } else {
-                        right.holder_id
-                    };
+                    let called = (right.holder_kind == "workflow")
+                        .then(|| ToolTarget::stored(&right.target_kind, right.target_id));
+                    let tool = called.is_some();
+                    let target = called.as_ref().map_or(right.holder_id, ToolTarget::name);
                     let callers = if tool {
                         Vec::new()
                     } else {
@@ -407,11 +401,9 @@ impl Store {
                         } else {
                             WorkflowRightKind::Execute
                         },
-                        steps: if tool {
-                            steps_calling(&definition, &target)
-                        } else {
-                            Vec::new()
-                        },
+                        steps: called
+                            .map(|tool| steps_calling(&definition, &tool))
+                            .unwrap_or_default(),
                         pinned: !tool && pinned.iter().any(|p| p.as_str() == Some(&target)),
                         target,
                         approved_at: right.approved_at,
@@ -444,9 +436,13 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool, StoreError> {
         self.write(move |tx| {
+            let tool = ToolTarget::named(&target);
             // (holder_kind, holder_id, target_kind, target_id, right_name)
             let right = match kind {
-                WorkflowRightKind::Tool => ["workflow", &workflow, TOOL_TARGET, &target, CALL],
+                WorkflowRightKind::Tool => {
+                    let (target_kind, target_id) = tool.right();
+                    ["workflow", &workflow, target_kind, target_id, CALL]
+                }
                 WorkflowRightKind::Execute => {
                     ["persona", &target, "workflow", &workflow, "execute"]
                 }

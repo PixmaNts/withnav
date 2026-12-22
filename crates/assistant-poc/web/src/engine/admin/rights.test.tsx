@@ -110,6 +110,20 @@ describe("Droits", () => {
     expect(write.headers["x-assistant-request"]).toBe("1")
   })
 
+  it("names a native tool, and withdraws it under its own name", async () => {
+    const NATIVE = { ...TOOL, workflow: "lire", target: "native:read", steps: ["page"] }
+    const calls = serve((call) => (call.method === "GET" ? { status: 200, body: { ...VIEW, workflows: [NATIVE, { ...NATIVE, workflow: "vieux", withdrawn_at: 1_796_900_000_000 }] } } : { status: 204 }))
+    show()
+    await screen.findByText("/srv/budget/note.md")
+    expect(item("tool-lire-native:read").textContent).toMatch(/lire : appeler l’outil natif read/)
+    expect(item("tool-vieux-native:read").textContent).toMatch(/vieux : appeler l’outil natif read\. Retiré le/)
+    withdraw("tool-lire-native:read")
+    expect(item("tool-lire-native:read").textContent).toMatch(/ne pourra plus appeler l’outil natif read.*page.*échoueront/s)
+    confirm()
+    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true))
+    expect(calls.find((call) => call.method === "POST")).toMatchObject({ path: "/api/v1/admin/rights/workflows/lire/withdraw", body: { kind: "tool", target: "native:read" } })
+  })
+
   it("removes a saved rule, naming the workflows it may stop", async () => {
     const calls = serve((call) => (call.method === "GET" ? { status: 200, body: VIEW } : { status: 204 }))
     show()

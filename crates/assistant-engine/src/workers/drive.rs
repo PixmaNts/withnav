@@ -48,7 +48,9 @@ use crate::ports::transform::{TransformReply, TransformRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
-use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement, ToolTarget};
+use crate::store::effects::tool::{
+    DispatchRefusal, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
+};
 use crate::store::{
     Store,
     checkpoint::{NodeOutput, NodeTask},
@@ -2570,7 +2572,7 @@ async fn call_tool(
         EffectOutcome::Succeeded(Ok(result)) => {
             let settlement = ToolSettlement::Sent {
                 outcome: if call.tool.get("text").is_some() && result["truncated"] == true {
-                    "answered, text truncated"
+                    TEXT_TRUNCATED
                 } else {
                     "answered"
                 },

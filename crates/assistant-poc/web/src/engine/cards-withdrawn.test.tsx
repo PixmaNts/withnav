@@ -43,6 +43,11 @@ describe("a card that asks again for a withdrawn right", () => {
     expect(warning.textContent).toMatch(/Vous aviez retiré ce droit le .*2026.* ; approuver cette version le redonne/)
   })
 
+  it("names a withdrawn native tool", () => {
+    render(<CardView card={card([{ ...WITHDRAWN[0], target: "native:read" }] as typeof WITHDRAWN)} onAnswer={async () => {}} />)
+    expect(screen.getByRole("region", { name: "Droits retirés redemandés" }).textContent).toMatch(/recherche : appeler l’outil natif read/)
+  })
+
   it("says nothing on a card that asks for none", () => {
     render(<CardView card={card()} onAnswer={async () => {}} />)
     expect(screen.queryByRole("region", { name: "Droits retirés redemandés" })).toBeNull()

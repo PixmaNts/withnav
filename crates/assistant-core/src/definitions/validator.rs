@@ -34,8 +34,6 @@ pub struct Tool<'a> {
     pub server: &'a str,
     pub name: &'a str,
     pub input_schema: Option<&'a Value>,
-    /// Whether the host can hand the text of its answer to a step.
-    pub text: bool,
 }
 
 /// Step kinds refused anywhere inside a loop body: an output is written once per run, a
@@ -1736,16 +1734,7 @@ fn tool_call(
         }
     }
     if let Some(text) = tool.get("text") {
-        let text_path = ptr(path, "text");
-        tool_text(text, &text_path, id, errors);
-        if known.is_some_and(|tool| !tool.text) {
-            errors.push(diag(
-                "tool_text_unavailable",
-                &text_path,
-                Some(id),
-                "this host cannot hand the text of this tool's answer to a step: declare the structured fields it answers with",
-            ));
-        }
+        tool_text(text, &ptr(path, "text"), id, errors);
         return;
     }
     let result_path = ptr(path, "result");

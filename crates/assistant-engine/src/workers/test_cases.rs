@@ -107,10 +107,6 @@ impl PersonaTools for Canned {
         Some(ToolDescription::default())
     }
 
-    fn answers_text(&self, _: &str) -> bool {
-        true
-    }
-
     fn perform_text(
         &self,
         _permit: Permit,

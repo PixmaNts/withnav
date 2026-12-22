@@ -11,8 +11,11 @@ requests land in `develop`.
 - Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
   the workflow's persona. The right is granted to the approved version, files stay in the persona's
   folder, and what would ask the owner is refused. Tools that write or run commands are refused.
+  The right is listed and withdrawn in Administration › Droits like an MCP tool's. `fetch` gives an
+  HTML page as plain text, without its structure.
 - Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
-  cutting a longer one, for later steps to read. Only native tools give their text for now.
+  cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
+  run page says when a text was cut.
 - Assistant, Personas: a persona can be created from the page (empty or copied from another one),
   given a displayed name, paused, resumed and deleted. The name is also shown in Work and
   Workflows. A paused persona starts nothing new and refuses messages; its workflow runs wait

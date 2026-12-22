@@ -8,7 +8,10 @@ import { EngineError } from "../api"
 import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettingsState, type AdminTelegramSettings } from "../admin-api"
 import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
 import { describe, explain } from "./shared"
+import { BackupList } from "./backups"
+import { ConversationSettings, TimeZoneNote } from "./conversations"
 import { TelegramSetup } from "./telegram"
+import { WebhookSetup } from "./webhook"
 
 type LimitsDraft = {
   quiet_start: string
@@ -86,7 +89,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const dirty = settings !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings))
   const [channelDirty, setChannelDirty] = useState(false)
   const [saves, setSaves] = useState(0)
-  useEffect(() => { onDirty(dirty || channelDirty) }, [dirty, channelDirty, onDirty])
+  const [conversationsDirty, setConversationsDirty] = useState(false)
+  useEffect(() => { onDirty(dirty || channelDirty || conversationsDirty) }, [dirty, channelDirty, conversationsDirty, onDirty])
 
   // Saving the channel writes the file these settings share: take its new revision, keep the fields being edited.
   const channelSaved = async () => {
@@ -256,6 +260,10 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           </p>
         </div>
       </Group>
+      <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
+      <WebhookSetup onSignedOut={onSignedOut} />
+      <BackupList onSignedOut={onSignedOut} />
+      <TimeZoneNote />
       {applies === "restart" && (
         <p className="m-0" data-applies="restart">Le changement sera appliqué au prochain démarrage de l’assistant.</p>
       )}

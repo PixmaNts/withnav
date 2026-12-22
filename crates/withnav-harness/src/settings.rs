@@ -427,6 +427,42 @@ pub fn save(config_dir: &Path, settings: &Settings) -> Result<(), SettingsError>
     Ok(())
 }
 
+/// The exclusive advisory lock of `config.json`, held until dropped.
+#[derive(Debug)]
+pub struct SettingsLock {
+    #[cfg(unix)]
+    _lock: nix::fcntl::Flock<std::fs::File>,
+    #[cfg(windows)]
+    _lock: std::fs::File,
+}
+
+/// Waits for `config.json.lock`. For a writer that builds the file's bytes itself; every other
+/// writer goes through [`update`]. Not reentrant: never call [`update`] while holding it.
+pub fn lock(config_dir: &Path) -> Result<SettingsLock, SettingsError> {
+    let lock_path = config_dir.join("config.json.lock");
+    let error = |source| SettingsError::Write {
+        path: lock_path.clone(),
+        source,
+    };
+    std::fs::create_dir_all(config_dir).map_err(error)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(error)?;
+    #[cfg(unix)]
+    let _lock = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusive)
+        .map_err(|(_, e)| error(std::io::Error::from(e)))?;
+    #[cfg(windows)]
+    let _lock = {
+        file.lock().map_err(error)?;
+        file
+    };
+    Ok(SettingsLock { _lock })
+}
+
 /// Reads, edits and writes the settings while holding an exclusive advisory lock on
 /// `config.json.lock`, so two WithNav processes (a TUI saving its theme, a WebUI saving a
 /// setting) cannot lose each other's changes. `edit` gets the settings and the revision of the
@@ -436,31 +472,7 @@ pub fn update<T, E: From<SettingsError>>(
     config_dir: &Path,
     edit: impl FnOnce(&mut Settings, &str) -> Result<T, E>,
 ) -> Result<T, E> {
-    let lock_path = config_dir.join("config.json.lock");
-    let error = |source| SettingsError::Write {
-        path: lock_path.clone(),
-        source,
-    };
-    std::fs::create_dir_all(config_dir)
-        .map_err(error)
-        .map_err(E::from)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(error)
-        .map_err(E::from)?;
-    #[cfg(unix)]
-    let _lock = nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusive)
-        .map_err(|(_, e)| error(std::io::Error::from(e)))
-        .map_err(E::from)?;
-    #[cfg(windows)]
-    let _lock = {
-        file.lock().map_err(error).map_err(E::from)?;
-        file
-    };
+    let _lock = lock(config_dir).map_err(E::from)?;
     let (mut settings, revision) = load_with_revision(config_dir).map_err(E::from)?;
     let result = edit(&mut settings, &revision)?;
     save(config_dir, &settings).map_err(E::from)?;

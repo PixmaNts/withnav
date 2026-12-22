@@ -917,3 +917,89 @@ export async function detectTelegram(code: string): Promise<{ ok: boolean; reaso
   }
   throw new EngineError(200, "réponse illisible")
 }
+
+/** The `config.json` settings each conversation reads when it starts. */
+export type ConversationValues = { review: string; compaction_writer: string; chunk_tokens: number }
+export type ConversationSettingsState = ConversationValues & {
+  revision: string
+  defaults: ConversationValues
+  set: string[]
+  problems: { path: string; message: string }[]
+  metacognition_assigned: boolean
+  applies: string
+}
+/** `null` removes the key: the setting returns to its default. */
+export type ConversationSettingsWrite = {
+  revision: string
+  review: string | null
+  compaction_writer: string | null
+  chunk_tokens: number | null
+  confirm_review: boolean
+}
+
+function conversationState(v: unknown): ConversationSettingsState {
+  const o = objectValue(v)
+  if (o && typeof o.revision === "string" && typeof o.review === "string" && typeof o.compaction_writer === "string"
+    && typeof o.chunk_tokens === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
+    return o as unknown as ConversationSettingsState
+  }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** One call of an administration route: the parsed body, or the problem as an `EngineError`. */
+async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string, payload?: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, credentials: "same-origin",
+      headers: method === "GET" ? { accept: "application/json" } : { "content-type": "application/json", "x-assistant-request": "1" },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return body
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) : undefined
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+export async function getConversationSettings(): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("GET", "/api/v1/admin/conversations"))
+}
+
+export async function writeConversationSettings(write: ConversationSettingsWrite): Promise<ConversationSettingsState> {
+  return conversationState(await callAdmin("PUT", "/api/v1/admin/conversations", write))
+}
+
+/** The one answer that holds the webhook source's token. */
+export type WebhookCreated = { token: string; generation: number; workflow: string; path: string }
+
+/** Create the webhook source, or (with `generation`) replace its token for another new workflow. */
+export async function createWebhookSource(workflow: string, generation: number | null): Promise<WebhookCreated> {
+  const request = generation === null ? { workflow, replace: false } : { workflow, replace: true, generation }
+  const o = objectValue(await callAdmin("POST", "/api/v1/sources/webhook", request))
+  if (o && typeof o.token === "string" && typeof o.generation === "number" && typeof o.workflow === "string" && typeof o.path === "string") {
+    return o as unknown as WebhookCreated
+  }
+  throw new EngineError(201, "réponse illisible")
+}
+
+export type AdminBackup = { name: string; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackups = { directory: string; vault_key_file: string | null; backups: AdminBackup[] }
+
+export async function listBackups(): Promise<AdminBackups> {
+  const o = objectValue(await callAdmin("GET", "/api/v1/admin/backups"))
+  if (o && typeof o.directory === "string" && Array.isArray(o.backups)) return o as unknown as AdminBackups
+  throw new EngineError(200, "réponse illisible")
+}
+
+export async function createBackup(): Promise<void> {
+  await callAdmin("POST", "/api/v1/admin/backups")
+}
+
+export async function deleteBackup(name: string): Promise<void> {
+  await callAdmin("DELETE", `/api/v1/admin/backups/${encodeURIComponent(name)}`)
+}

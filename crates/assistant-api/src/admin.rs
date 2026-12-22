@@ -479,6 +479,69 @@ pub struct AdminSettingsWrite {
     pub applies: Option<String>,
 }
 
+/// The conversation settings of `config.json` the assistant's sessions read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminConversationValues {
+    /// `permissions.review`: `off`, `shadow` or `on`.
+    pub review: String,
+    /// `compaction.writer`: `metacognition` or `session`.
+    pub compaction_writer: String,
+    /// `compaction.chunk_tokens`, at least 1.
+    pub chunk_tokens: u64,
+}
+
+/// `GET /api/v1/admin/conversations`: the values in effect, their defaults and which of them the
+/// file sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminConversationSettings {
+    pub revision: String,
+    #[serde(flatten)]
+    pub values: AdminConversationValues,
+    pub defaults: AdminConversationValues,
+    /// The names of the values the file sets; the others are at their default.
+    pub set: Vec<String>,
+    /// A value of the file the harness refuses, at its field.
+    pub problems: Vec<crate::web::Diagnostic>,
+    /// Whether a model is assigned to the metacognition layer, which the review and the
+    /// `metacognition` summary writer call.
+    pub metacognition_assigned: bool,
+    pub applies: String,
+}
+
+/// `PUT /api/v1/admin/conversations`: all three settings at the revision read; `null` removes the
+/// key, which returns it to its default.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConversationWrite {
+    pub revision: String,
+    pub review: Option<String>,
+    pub compaction_writer: Option<String>,
+    pub chunk_tokens: Option<u64>,
+    /// Required when the review changes to `off` or to `on`.
+    #[serde(default)]
+    pub confirm_review: bool,
+}
+
+/// `GET /api/v1/admin/backups`: where the page's backups are, and each of them.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminBackups {
+    pub directory: String,
+    /// Where the vault key is looked for; no backup carries it.
+    pub vault_key_file: Option<String>,
+    pub backups: Vec<AdminBackup>,
+}
+
+/// One backup written from the page.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminBackup {
+    pub name: String,
+    pub created_at: Option<String>,
+    pub size_bytes: u64,
+    /// False for a backup cut off before its manifest: it cannot be restored.
+    pub complete: bool,
+    pub restore_command: String,
+}
+
 /// The outcome of a key write: the new state, never the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {

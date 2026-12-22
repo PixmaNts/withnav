@@ -8,6 +8,14 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration › Réglages: the conversation settings of `config.json` (permission
+  review, who writes summaries, chunk size) with their defaults (`/api/v1/admin/conversations`);
+  the webhook source can be created, its token replaced and the source stopped from the page, the
+  token shown once (`POST /api/v1/sources/webhook`); backups can be written beside the data,
+  listed and deleted (`/api/v1/admin/backups`); the page says which time zone is used and where.
+  No persona file tool may touch the page's backup folder. The administration now writes
+  `config.json` under the same lock as its other writers, and a rolled-back save keeps the
+  settings written meanwhile.
 - Assistant, Administration: model variants, extra provider headers, the proxy flag and the
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.

@@ -92,6 +92,174 @@ pub fn backup(dirs: AssistantDirs, target: &Path) -> anyhow::Result<BackupReport
     result
 }
 
+/// The prefix of every backup the owner's page writes; it lists and deletes nothing else.
+const PAGE_PREFIX: &str = "backup-";
+/// Kept free beyond the size of what is copied: the manifest and the databases' growth meanwhile.
+const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
+
+/// Where the backups asked from the owner's page go: `<home>/backups` in a `--home` layout,
+/// else `<data directory>-backups` beside the data. Never inside a folder a backup copies.
+pub fn page_backups_dir(dirs: &AssistantDirs) -> PathBuf {
+    match home_of(dirs) {
+        Some(home) => home.join("backups"),
+        None => {
+            let mut name = dirs.data_dir.file_name().unwrap_or_default().to_os_string();
+            name.push("-backups");
+            dirs.data_dir.with_file_name(name)
+        }
+    }
+}
+
+/// One backup the page wrote.
+#[derive(Clone, Debug)]
+pub struct PageBackup {
+    pub name: String,
+    pub directory: PathBuf,
+    /// Absent for a backup cut off before its manifest was written.
+    pub created_at: Option<String>,
+    pub size_bytes: u64,
+    pub complete: bool,
+}
+
+/// Why the page's backup was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum PageBackupError {
+    #[error("the backup folder {0} is inside a folder the backup copies, or is a link")]
+    Location(PathBuf),
+    #[error("not enough free space: {needed} bytes needed, {available} available")]
+    Space { needed: u64, available: u64 },
+    #[error("{0:#}")]
+    Failed(#[from] anyhow::Error),
+}
+
+/// The bytes of the regular files under `path`; links are not followed, as a backup copies none.
+fn tree_size(path: &Path) -> io::Result<u64> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        // A database's journal files come and go while the host runs.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_file() {
+        return Ok(metadata.len());
+    }
+    let mut total = 0_u64;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            total = total.saturating_add(tree_size(&entry?.path())?);
+        }
+    }
+    Ok(total)
+}
+
+fn check_space(copied: u64, available: u64) -> Result<(), PageBackupError> {
+    let needed = copied.saturating_add(SPACE_MARGIN);
+    if available < needed {
+        return Err(PageBackupError::Space { needed, available });
+    }
+    Ok(())
+}
+
+fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
+    let manifest = fs::read(directory.join(MANIFEST_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
+    Ok(PageBackup {
+        size_bytes: tree_size(&directory)?,
+        complete: manifest.is_some(),
+        created_at: manifest.map(|manifest| manifest.created_at),
+        directory,
+        name,
+    })
+}
+
+/// The name of a backup of the page: its prefix, then letters, digits and dashes, so it can
+/// never name a path outside the backup folder.
+fn page_name(name: &str) -> bool {
+    name.len() <= 80
+        && name.starts_with(PAGE_PREFIX)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The page's backups, newest first.
+pub fn list_page_backups(dirs: &AssistantDirs) -> anyhow::Result<Vec<PageBackup>> {
+    let folder = page_backups_dir(dirs);
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("read {}", folder.display())),
+    };
+    let mut backups = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if page_name(&name) && entry.file_type()?.is_dir() {
+            backups.push(page_entry(entry.path(), name)?);
+        }
+    }
+    backups.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(backups)
+}
+
+/// Writes one backup into the page's folder, private like the folder itself, after checking
+/// that the disk can hold it. Safe while the host serves.
+pub fn create_page_backup(dirs: &AssistantDirs) -> Result<PageBackup, PageBackupError> {
+    let folder = page_backups_dir(dirs);
+    let sources = [
+        &dirs.config_dir,
+        &dirs.data_dir,
+        &dirs.persona_roots,
+        &dirs.personas_dir,
+    ];
+    let linked = fs::symlink_metadata(&folder).is_ok_and(|metadata| metadata.is_symlink());
+    if linked || sources.iter().any(|source| folder.starts_with(source)) {
+        return Err(PageBackupError::Location(folder));
+    }
+    create_private(&folder).map_err(anyhow::Error::from)?;
+    set_dir_mode(&folder, 0o700)?;
+    let mut copied = tree_size(&dirs.config_dir)
+        .and_then(|a| Ok(a.saturating_add(tree_size(&dirs.data_dir)?)))
+        .and_then(|a| Ok(a.saturating_add(tree_size(&dirs.persona_roots)?)))
+        .context("measuring what a backup copies")?;
+    if !dirs.personas_dir.starts_with(&dirs.config_dir) {
+        copied =
+            copied.saturating_add(tree_size(&dirs.personas_dir).context("measuring the personas")?);
+    }
+    let available = assistant_engine::available_bytes(&folder).context("reading the free space")?;
+    check_space(copied, available)?;
+    let now = OffsetDateTime::now_utc();
+    let name = format!(
+        "{PAGE_PREFIX}{:04}{:02}{:02}-{:02}{:02}{:02}-{}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        // The random end of a ULID: two backups of one second keep two names.
+        &ulid::Ulid::generate().to_string()[20..]
+    );
+    let directory = folder.join(&name);
+    backup(dirs.clone(), &directory)?;
+    Ok(page_entry(directory, name).context("reading the backup back")?)
+}
+
+/// Deletes the page's backup `name`; `false` when there is none of that name.
+pub fn delete_page_backup(dirs: &AssistantDirs, name: &str) -> anyhow::Result<bool> {
+    if !page_name(name) {
+        return Ok(false);
+    }
+    let directory = page_backups_dir(dirs).join(name);
+    // A link or a file under that name is not a backup of the page.
+    if !fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(false);
+    }
+    fs::remove_dir_all(&directory).with_context(|| format!("delete {}", directory.display()))?;
+    Ok(true)
+}
+
 fn refuse_existing(target: &Path) -> anyhow::Result<()> {
     match fs::symlink_metadata(target) {
         Ok(_) => bail!(
@@ -104,13 +272,18 @@ fn refuse_existing(target: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// The source home of a `--home` layout, absent for the spread per-user directories.
-fn recorded_source_home(dirs: &AssistantDirs) -> Option<String> {
+/// The home of a `--home` layout, absent for the spread per-user directories.
+fn home_of(dirs: &AssistantDirs) -> Option<&Path> {
     let parent = dirs.config_dir.parent()?;
     let home_layout = dirs.config_dir.file_name()? == "config"
         && dirs.data_dir.file_name()? == "data"
         && dirs.data_dir.parent()? == parent;
-    home_layout.then(|| recorded_path(parent))
+    home_layout.then_some(parent)
+}
+
+/// The source home of a `--home` layout, absent for the spread per-user directories.
+fn recorded_source_home(dirs: &AssistantDirs) -> Option<String> {
+    home_of(dirs).map(recorded_path)
 }
 
 fn recorded_path(path: &Path) -> String {
@@ -397,4 +570,37 @@ pub(crate) fn set_file_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn set_file_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given less free space than what is copied and its margin
+    // When the space is checked
+    // Then the backup is refused with both figures
+    #[test]
+    fn a_backup_needs_room_for_what_it_copies_and_a_margin() {
+        assert!(check_space(10, 10 + SPACE_MARGIN).is_ok());
+        assert!(matches!(
+            check_space(10, 9 + SPACE_MARGIN),
+            Err(PageBackupError::Space { needed, available })
+                if needed == 10 + SPACE_MARGIN && available == 9 + SPACE_MARGIN
+        ));
+    }
+
+    // Given a home layout, then spread per-user directories
+    // When the page's backup folder is chosen
+    // Then it is beside the data and inside no folder a backup copies
+    #[test]
+    fn page_backups_go_beside_the_data() {
+        let root = tempfile::tempdir().unwrap();
+        let mut dirs = AssistantDirs::under(root.path()).unwrap();
+        assert_eq!(page_backups_dir(&dirs), root.path().join("backups"));
+        dirs.data_dir = root.path().join("share/assistant");
+        assert_eq!(
+            page_backups_dir(&dirs),
+            root.path().join("share/assistant-backups")
+        );
+    }
 }

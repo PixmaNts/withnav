@@ -153,7 +153,7 @@
           </li>
           <li class="step">
             <h3>You approve</h3>
-            <p>A card shows what will start, when, and with which permissions. Nothing is active until you click.</p>
+            <p>A card shows what will start, when, and with which permissions. The workflow is not active until you click.</p>
             <div class="step__shot"><div class="approval__keys" lang="fr"><span class="key key--go">Activer</span><span class="key">Refuser</span></div></div>
           </li>
           <li class="step">
@@ -171,14 +171,14 @@
       <div class="intro">
         <p class="kicker">What starts it, who does the work</p>
         <h2 id="starts-title" class="h2">An hour, a finished task, a new version somewhere.</h2>
-        <p class="lead">Each workflow waits for its own start. Here is what it can be, with an example of each.</p>
+        <p class="lead">A workflow waits for its start. Here is what it can be, with an example of each. A persona you allow, or another workflow, can also call it.</p>
       </div>
       <dl class="starts">
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-repeat"/></svg>A repeated schedule</dt><dd><b>Every day at 8:00</b>, a task: water the plants.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-date"/></svg>A precise date</dt><dd><b>On January 12 at 9:00</b>, a task: call the insurance company.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-check"/></svg>A finished task</dt><dd><b>When you finish “Pay the plumber’s invoice”</b>, a new task: file the receipt.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-feed"/></svg>A public feed</dt><dd><b>When a service you host publishes a new version</b>, a task with its number. The feed must be public, in JSON and over HTTPS.</dd></div>
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>A note from you</dt><dd><b>When you send it “plumber’s invoice, to pay by Friday”</b>, a task with that text. You first tick the permission to pass notes.</dd></div>
+          <div><dt><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>A note from you</dt><dd><b>When you ask the Coordinator to pass it “plumber’s invoice, to pay by Friday”</b>, a task with that text. You first tick the permission to pass notes.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>A program on the same machine</dt><dd><b>When your copy script has finished</b>, a task: check the copy.</dd></div>
       </dl>
       <div class="intro">
@@ -199,15 +199,15 @@
           <li class="crew-card">
             <div class="crew-card__name"><span class="persona">Ops</span><span class="crew-card__role">Technical work</span></div>
             <p>Prepares an update or a repair on what you host. It writes the plan.</p>
-            <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>Plans, runs nothing</div>
+            <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>Told to plan, not to run</div>
           </li>
           <li class="crew-card">
             <div class="crew-card__name"><span class="persona">Shopper</span><span class="crew-card__role">Purchases</span></div>
             <p>Compares what you could buy and says why.</p>
-            <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>Never buys</div>
+            <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>Told to compare, not to buy</div>
           </li>
       </ul>
-      <p class="muted">At the start, no persona reads the web or runs a command. You tick the tools you want to give. An MCP server, a program that brings tools, can add more: a web search, or a mailbox, for example.</p>
+      <p class="muted">A role is an instruction, not a lock. What a persona can do depends on the tools you tick: at the start, none can read the web or run a command. An MCP server, a program that brings tools, can add more: a web search, or a mailbox, for example.</p>
     </section>
 
     <!-- Control -->
@@ -215,13 +215,13 @@
       <div class="wrap section">
         <div class="intro">
           <p class="kicker">Under control</p>
-          <h2 id="control-title" class="h2">No workflow starts without your approval.</h2>
+          <h2 id="control-title" class="h2">No workflow becomes active without your approval.</h2>
         </div>
         <div class="points">
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#b-check"/></svg>
           <h3>Only the button counts</h3>
-          <p>Saying yes in a conversation activates nothing. A card left without an answer expires after an hour and counts as a refusal. At night, the hour starts when your quiet hours end.</p>
+          <p>Saying yes in a conversation activates nothing. A card left without an answer expires after an hour and counts as a refusal. At night, the hour starts when your quiet hours end, unless the question is urgent.</p>
         </article>
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
@@ -236,17 +236,17 @@
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#b-lock"/></svg>
           <h3>Secrets in a vault</h3>
-          <p>The passwords and tokens you save as secrets are encrypted, and the page never shows them again. The keys of your model providers are kept apart, in a file that only your account can read.</p>
+          <p>The passwords and tokens you save as secrets are encrypted, and the page never shows them again. The keys you enter for your model providers are kept apart, unencrypted, in a file that only your account can read.</p>
         </article>
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#b-copy"/></svg>
           <h3>A backup every night</h3>
-          <p>At 3:00, and the last 7 are kept. They are on the same disk and hold your provider keys: copy them somewhere else, and protect them.</p>
+          <p>By default at 3:00, and the last 7 are kept. They are on the same disk and hold your provider keys: copy them somewhere else, and protect them. The key of the vault is not in them: keep it apart.</p>
         </article>
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
           <h3>Updates when you say so</h3>
-          <p>The page tells you about a new version. You click, it checks the signature. If the new version does not answer, the old one comes back.</p>
+          <p>When Bosco runs as a service, the page tells you about a new version. You click, it checks the signature. If the new version does not answer, the old one comes back.</p>
         </article>
         </div>
         <p class="notice"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg><span>A persona that you allow to use <code>bash</code> runs commands with your user account, and its folder does not confine it. Give that tool with care.</span></p>
@@ -268,17 +268,17 @@
         </li>
         <li class="place place--home">
           <div class="place__brand"><svg aria-hidden="true"><use href="#bosco-mark"/></svg><h3>Bosco, on your Linux machine</h3></div>
-          <p>It listens only on the machine itself, unless you decide otherwise. This stays there:</p>
+          <p>It listens only on the machine itself, unless you decide otherwise. It stores here:</p>
           <ul class="parts"><li>tasks</li><li>workflows</li><li>conversations</li><li>persona folders</li><li>vault</li><li>backups</li></ul>
           <p><code>x86_64</code> or <code>aarch64</code>, with <code>systemd</code> to keep it running.</p>
         </li>
         <li class="place">
           <h3>Your model provider</h3>
           <p>With your own API key: OpenAI, Anthropic, Mistral and others. Or a model server of yours, such as Ollama.</p>
-          <p>What a persona needs to answer is sent there, and the provider may bill you.</p>
+          <p>It receives what it needs to answer: your messages, the details of a task, the data of a workflow step. It may bill you.</p>
         </li>
       </ul>
-      <p class="muted">With a Telegram bot of your own, you can also talk to the Coordinator from your phone, and be told when a workflow fails.</p>
+      <p class="muted">With a Telegram bot of your own, you can also talk to the Coordinator from your phone, and be told when a workflow fails. What you write there goes through Telegram, and each MCP server receives what its tools are asked.</p>
     </section>
 
     <!-- What it is not yet -->

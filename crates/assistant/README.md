@@ -271,7 +271,7 @@ token keep their rules.
 
 **The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
 listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
-although a browser is served only on the machine itself. Listen on the one address to use instead.
+although a browser is served only on the machine itself, or at the public address when one is set. Listen on the one address to use instead.
 
 `assistant pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
 every browser out as usual. `serve` refuses to start when it cannot make `data/authentication-off.lock`,

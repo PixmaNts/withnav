@@ -123,6 +123,9 @@ pub struct TaskStepUpdate {
     pub expected_revision: Option<u64>,
     /// A short result to record on the task, or nothing to leave the stored one alone.
     pub result: Option<String>,
+    /// Whether that result was computed from outside the workflow: the task is then marked as
+    /// holding outside text, so nobody reads it as the owner's or the workflow's own words.
+    pub external_text: bool,
     /// The persona the running workflow acts for. The store compares it with the task's recorded
     /// creator, so a workflow may close only the task it created for that same persona.
     pub acting_persona: String,

@@ -292,10 +292,10 @@ function DecisionRequest({ card }: { card: EngineCard }) {
 }
 
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
-export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
+export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une pause du persona ou du workflow reporte le départ. Retirer le workflow annule cette échéance si elle passe pendant le retrait. L’échéance doit être fixée dans les 366 prochains jours."
 
 /** What a recurring start does and does not do, by catch-up policy; shown before activation and on the workflow. */
-export const CRON_LIMITS = "Une exécution à chaque occurrence de la planification, au plus une par minute, dans le fuseau indiqué, à l’heure du passage à l’heure d’été ou d’hiver comprise. Une occurrence est identifiée par son instant UTC : un redémarrage ne la rejoue pas. Une pause du persona ou une désactivation du workflow retient les occurrences sans les annuler. Une fois activée, cette planification ne s’annule pas."
+export const CRON_LIMITS = "Une exécution à chaque occurrence de la planification, au plus une par minute, dans le fuseau indiqué, à l’heure du passage à l’heure d’été ou d’hiver comprise. Une occurrence est identifiée par son instant UTC : un redémarrage ne la rejoue pas. Une pause du persona ou du workflow retient les occurrences. Retirer le workflow arrête la planification : les occurrences manquées ne sont pas rattrapées au retour."
 export const CRON_CATCH_UP: Record<string, string> = {
   once: "Si l’assistant était arrêté, une seule exécution part à son retour, pour l’occurrence la plus récente manquée.",
   all: "Si l’assistant était arrêté, chaque occurrence manquée est rattrapée, jusqu’à 24 ; au-delà, une seule exécution part pour la plus récente.",

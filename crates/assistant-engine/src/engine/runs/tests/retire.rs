@@ -470,6 +470,8 @@ async fn a_third_failure_does_not_bring_a_retired_workflow_back_into_the_list() 
         engine.workflow("casse").unwrap().unwrap().item.state,
         "disabled"
     );
+    // What it calls comes back first: it is refused without it.
+    act(&engine, "child", Action::Restore).await;
     assert_eq!(
         act(&engine, "casse", Action::Restore).await,
         Outcome::Applied("invalid".into())
@@ -659,6 +661,58 @@ async fn bringing_back_is_refused_when_the_version_needs_a_model_that_is_gone() 
         act(&engine, "tri", Action::Restore).await,
         Outcome::Refused("capability_missing")
     );
+}
+
+/// A host serving every persona, whose turns no test here runs.
+struct Serving;
+
+impl crate::ports::agents::PersonaAgents for Serving {
+    fn serves(&self, _persona: &str) -> bool {
+        true
+    }
+
+    fn run(
+        &self,
+        _request: crate::ports::agents::AgentRequest,
+    ) -> crate::ports::agents::AgentFuture<'_> {
+        Box::pin(async { Err(crate::ports::agents::AgentFailure::Unavailable) })
+    }
+}
+
+// Given a workflow that calls another one, as a step or as an agent's tool, both retired
+// When the caller is brought back before the callee, then after it
+// Then the first is refused with the callee's name and the second is accepted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bringing_back_is_refused_while_a_workflow_it_calls_is_not_in_service() {
+    for step in [
+        json!({"id": "invoke", "call": {"workflow": "child",
+            "arguments": {"reference": "event.payload.reference"}}}),
+        json!({"id": "ask", "agent": {"goal": "Classer", "arguments": {}, "tools": ["workflow:child"],
+            "max_turns": 2, "max_output_tokens": 100, "timeout_s": 30}}),
+    ] {
+        let (_dir, _clock, engine) = fresh();
+        engine.set_agents(Arc::new(Serving));
+        propose(
+            &engine,
+            &callable_definition("child", &["budget", "coordinator"], &["coordinator"]),
+            true,
+        )
+        .await;
+        let mut parent = callable_definition("parent", &["coordinator"], &[]);
+        parent["outputs"] = json!({});
+        parent["steps"] = json!([step]);
+        propose(&engine, &parent, true).await;
+        retire(&engine, "parent").await;
+        retire(&engine, "child").await;
+        let now = reading(&engine, "parent");
+        assert_eq!(now.refusal.as_deref(), Some("capability_missing"), "{step}");
+        assert!(
+            now.reason.as_deref().unwrap().contains("le workflow child"),
+            "{now:?}"
+        );
+        act(&engine, "child", Action::Restore).await;
+        assert_eq!(reading(&engine, "parent").refusal, None, "{step}");
+    }
 }
 
 fn cron(id: &str) -> Value {

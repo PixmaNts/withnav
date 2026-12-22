@@ -120,6 +120,11 @@ requests land in `develop`.
 
 ### Fixed
 
+- Assistant, workflows: a task an update gives a result read outside the workflow is marked as
+  outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
+  service. Removing a `fetch` rule names the workflows whose agent step needs it.
+- Assistant: the page said that tasks over the automatic limits stop and ask you, and that an
+  activated schedule cannot be stopped. They wait for a free place, and retiring stops it.
 - Assistant, workflows: a task whose title or data comes from a tool's answer, a called workflow or
   a step computed from one is marked as outside text, as one made from the event already was.
 - Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with

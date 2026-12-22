@@ -19,6 +19,10 @@ impl HandClock {
     pub fn advance(&self, by: Duration) {
         *self.0.lock().unwrap() += by;
     }
+
+    pub fn set(&self, now: SystemTime) {
+        *self.0.lock().unwrap() = now;
+    }
 }
 
 impl Clock for HandClock {

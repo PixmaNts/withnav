@@ -14,6 +14,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+pub mod files;
 pub mod svg;
 use ulid::Ulid;
 use withnav_client_api::attachment::ImageRef;

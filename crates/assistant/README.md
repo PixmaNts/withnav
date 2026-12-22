@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
@@ -27,7 +27,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
-| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name and the last use of each browser. |
 | `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
@@ -62,7 +62,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
   routes, their classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
-  opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
+  opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
+  Appareils does the same for the others. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -79,7 +80,7 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `health` prints, without starting the server or the personas (the engine database is opened
   read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
   migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
-  incidents, runs that do not move, disabled workflows, the last cron admission, Telegram's state,
+  incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
   material. It exits non-zero on a migration marker or a failed check. The same facts, counts
@@ -98,12 +99,12 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
   while `serve` runs, but it is then not one snapshot of the whole home: each database is
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
-  example) may miss its last seconds; a restore from such a copy can therefore answer a Telegram
-  update or run a step handled in those seconds once more. For the strongest guarantee, stop the
-  host before backing up. Locks, migration markers and pre-migration copies are left out. The
+  example) may miss its last seconds. For one instant of the whole home, stop the host before
+  backing up. Locks, migration markers and pre-migration copies are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
-  key file is skipped even if one was misplaced in the home). Keep backups as private as the home:
-  they hold its encrypted secrets, which the matching key opens.
+  key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
+  clear** (`config/auth.json`), and a `secrets.json` not moved into the vault yet: it is as private
+  as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the
@@ -111,11 +112,41 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   the new home's defaults), points permission rules written for a persona's folder in the old
   home at the same folder in the new one, and prints the environment the host needs, including
   that the secrets vault key must be provided again (the same key file or systemd credential).
-  A restored home started
-  with `serve` does not redo what was done: cron occurrences already received are not admitted
-  again, keys a workflow remembered stay remembered, pending questions stay answerable, the
-  Telegram channel resumes after the last update it handled. Restored without its key the vault
-  reports `locked:key_missing`; with another key, `locked:key_wrong`.
+  A restored home knows what was done up to its backup, and nothing after it, so **nothing the
+  source home may have done since is done a second time**. `restore` leaves a mark
+  (`data/restored.mark`); the first `serve` settles it before it starts anything, in one
+  transaction, and refuses to start if it cannot, naming the mark. Removing the mark by hand starts
+  the host without settling: the unfinished runs then continue and may repeat a call. Cut off, a
+  first start is taken up again by the next one.
+  - While the machine's clock is earlier than the backup, the first start is refused: set the clock
+    and start again. The skips below count up to the present, so a clock behind would skip nothing.
+  - A home an older release served first is already in use, since that release does not read the
+    mark: its unfinished runs went on at that start. This release then stops, skips and blocks
+    nothing, removes the mark, logs it and leaves one incident saying so. It knows from counters of
+    `engine.db` recorded at the restore (events, runs, tasks, cards, schedules).
+  - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
+    call caught without an outcome keeps its own incident. None of it counts as a failure of the
+    workflow, which runs normally at its next event.
+  - Schedules (cron, one instant, HTTP sources) skip what came due since the backup, whatever
+    `catch_up` says, and run at their next occurrence. A recurring mission does the same; a one-time
+    mission already due is stopped.
+  - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
+    those you still want, and the persona takes them. A task a persona was working on is failed, as
+    after any stop, and not run again. Every other task is untouched.
+  - The Telegram channel skips the messages waiting for it, as at a first start, and the morning
+    summary of the day if its hour has passed. Reminders do fire: they only leave a notice.
+  - One incident for you, in Travail and once on Telegram when `notify` is on, gives the counts and
+    the first names of each kind, and how to run again what still matters. A run is not resumed:
+    its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
+  - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
+    mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
+    it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
+
+  What was finished before the backup is not done again: occurrences already received are not
+  admitted again and keys a workflow remembered stay remembered. Restored without its key the vault
+  reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
+  also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
+  Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`), creates the private credentials folder
@@ -151,11 +182,18 @@ Workflows read the engine, and Tasks says who created each task and can mark an 
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
 are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
 Coordinator by default: the persona picker beside New conversation switches to another
-persona's own list (list, new, resume, send, stream, model and skill choice; see `API.md`), and
+persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
 it: another persona's, one in another workspace, and the child conversations of delegated
 tasks, answer `404` and are not listed. nav web shows children under their parent; the
 assistant hides them on purpose until it has a read-only view for them.
+
+Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
+a link of the same kind once, with a QR code drawn in the page. The link gives full access to
+whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry) and
+disconnects one, or all the others with every pending link; a disconnected browser is refused at its
+next request and its open conversation streams close. The link uses the address the page is open at,
+so it reaches a phone only if that address does.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
@@ -209,7 +247,7 @@ For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
 `expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
 and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
 field: six fields, an out-of-range value, names or macros, or an expression that never occurs
-is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` is `Europe/Paris` or `UTC` (the only zone rules this build carries).
+is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` names a case-sensitive IANA zone from the bundled database, or `UTC`. The host's zoneinfo does not change schedule behavior.
 `catch_up` is `once` (default: one run for the latest occurrence missed while the service was
 down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
 missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
@@ -301,6 +339,19 @@ feed a `loop`. A server can act even if
 its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
+
+A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
+workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
+ask the owner is refused, so `fetch` needs a written allow rule for every address it asks for,
+redirects included. A server of your network or of this machine is reached only by a rule naming
+that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
+come from outside data. The run page gives the rule a refused address needs; answer « Toujours »
+when the persona fetches it in your own conversation to create it. The same holds for the `fetch`
+of an `agent` step. The card lists the exact tool
+(`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
+the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
+Markdown, or as plain text after a note when it cannot be converted. See the
+[native tool contract](assets/skills/workflow-steps/SKILL.md#read-a-file-or-a-page-with-a-native-tool).
 
 A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
 commit add this key to the set?), `add` records it and exposes `added` (`true` when it was new).
@@ -449,6 +500,41 @@ tasks and starts this hour; a running task says who started it (`started_by`) an
 assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
 one model turn the owner does not watch, which may incur charges.
 
+The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
+from an empty template or a copy of another one (never a right only the Coordinator may hold) and
+is served from the next start. The displayed name (`name:` in the definition) can change; the id
+never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
+it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
+Telegram; a running turn or workflow step ends normally. A workflow run already queued, or between
+two steps, waits and goes on at the resume without losing its allowance.
+
+Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
+active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
+its open tasks become the owner's. Its data is erased at the next start, before any persona is
+served, because its conversation database stays open until the process ends: conversations,
+remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills the
+assistant installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
+is never erased: any other `root`, a `persona_roots` moved in `assistant.json`, a symbolic link, a
+folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
+or put in the place of the confirmed one; links inside the folder are removed without being
+followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
+left in place.
+
+`config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
+holds the confirmation of that same deletion: after `assistant restore`, or for a file written by
+hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
+deletion cut short is finished at the next start, and for a built-in persona the file stays so it
+does not come back until restored from the page. Earlier backups and technical logs keep what they
+hold.
+
+Going back to a release that knows no deletion while one is pending: the definition waits as
+`config/personas/<id>.md.deleted`, which such a release ignores, so a persona of the owner's is not
+served. A built-in one is: that release writes its default definition again and finds its old
+conversations. Start this release once after confirming, before going back, to have them erased; a
+finished deletion of a built-in persona comes back there too, without its data.
+See `docs/adr/0036-persona-lifecycle.md`.
+
 The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
 tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
 goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
@@ -495,15 +581,24 @@ value. A stdio server's process gets only the base environment (`PATH`, `HOME`, 
 `TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
 The program runs with the owner's account: declare only one you trust. Its id, tools and grants
 work as a plain server's; neither its command, URL, headers nor environment is shown to a
-persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+persona or a model. Nothing reads nav's `config.json` to fill this file.
+
+The owner edits this file from the page too, in Administration › Serveurs MCP: servers are listed,
+added, edited, enabled, disabled and removed there. The page shows an HTTP server's origin, a
+program's exact command and the names of the headers and variables, never a reference or the rest of
+an address. It asks for a confirmation before a program is added, changed (arguments or variables) or
+enabled, before stored headers go to another address, and before a server used by a persona or a
+workflow is disabled or removed. A value typed there is one reference, optionally after `Bearer`,
+`Basic` or `Token`, and variables such as `PATH` or `LD_PRELOAD` are refused. A server whose secret is
+missing is marked, and can be disabled or removed; the personas start only once every reference
+resolves. A file the loader refuses, or one that is a symbolic link, is left
+untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the
 editor is first read, and no model is given its connection); a granted server the file does not
 declare is granted but unavailable. The file is read at startup; remove the entry or set
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
-The Thunderbird mailbox adapter is configured separately and does not give the model a mail
-tool.
 
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
 call permissions: in a conversation the owner answers a permission card, as in nav. Search
@@ -511,7 +606,7 @@ terms are sent to the configured adapter.
 
 ## A daily cap
 
-`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per Europe/Paris day, counted
+`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per day in the owner's time zone, counted
 by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
 instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
 missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
@@ -532,6 +627,39 @@ closes and other workflows still wake); webhook events are kept, at most 100, an
 resume. The pause preview says this for the workflow's own trigger before confirming; the resume
 preview lists what will start, computed as the workers compute it and within the daily cap, and a
 confirmation refused as `preview_changed` means it changed since.
+
+## Retiring a workflow
+
+The owner retires a workflow and brings it back from its page under Workflows; no tool does it, so
+the Coordinator cannot. A retired workflow (`disabled`) starts no new run from any trigger and no
+persona can call it, while runs already admitted finish and its history, versions and settings
+stay. Runs held by a persona's pause are cancelled, and the confirmation says how many. Retiring a
+workflow stopped after three failures cancels the runs it kept waiting instead of releasing them,
+and so does a third failure of an already retired one. Unlike a pause, events received meanwhile
+are not kept to be replayed; its webhook sender gets `401` and may stop for good, while one that
+retries is accepted after the return. Coming back uses the active version and catches up on no
+past occurrence. It is refused when a persona the workflow runs as or assigns tasks to no longer
+exists, or a model, tool, agent or N1 worker its version needs is unavailable. Retiring a paused
+workflow with unfinished runs is refused until it is resumed. Approving a new version of a retired
+workflow leaves it retired.
+
+## Cancelling one run
+
+The owner cancels one run from its page (Workflows, « Annuler cette exécution… »); no tool does it.
+The confirmation is built from the same facts as the action.
+
+- A run nobody is executing (held, queued, waiting for an answer, an instant or another run) ends at
+  once. Its questions are withdrawn, the run it called is stopped too, and the run that called it
+  fails at its call step; that failure counts for the calling workflow.
+- A run being executed is asked to stop and ends at its next step boundary. A call already sent (MCP
+  tool, persona's turn, model, transform) is **not** cut: it goes on until its answer or its time
+  limit. A persona's turn is refused any further tool call. What an outside tool did is not undone.
+- When the outcome of an outside call stays unknown, the run keeps its incident and is never shown
+  as cancelled.
+
+It works on a paused, retired or invalidated workflow and under a paused persona. The cancelled run
+counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
+created stay. Its history says that the owner cancelled it and when it ended.
 
 ## Sources: a public feed read on a schedule
 
@@ -560,7 +688,9 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,
-with no business data. The owner provisions it offline, while no server holds that home:
+with no business data. The owner creates it from the web app (Administration › Réglages), which
+shows the token once and can replace or stop it while the server runs, or provisions it offline,
+while no server holds that home:
 
 ```sh
 assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
@@ -597,7 +727,7 @@ answers `404` like an unmounted path, whatever is provisioned. It takes the sour
 token alone: the server's read token and the owner's browser cookie are no credential there, and
 that token opens no other route. The owner stops the source from the web
 (`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
-after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+after it the source acknowledges nothing, duplicates included, until a new provisioning at
 a new generation, with its own token and its own approval. Runs already admitted go on to their
 end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
@@ -653,6 +783,19 @@ names: the harness never offers them to a persona's sessions), a granted tool no
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
+
+The owner can attach images and files to a message. An image is kept with the conversation and
+shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
+in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
+the message names its path: the persona reads it with its own file tools, so it needs `read`, and
+opens only what those tools can read: `read` shows plain text and images, and the page says when a
+file is neither and which granted tool might open it. When the root is outside `persona_roots`, the page asks once
+per conversation before writing there. The files stay when the conversation is deleted. A file stored
+for a message that did not go can be deleted from the page. An image over 3.9 MB is reduced in the
+browser, which drops its metadata; a lighter one is sent as it is, metadata included.
+
+The field above the conversation list searches the titles and the messages of every persona's
+conversations, without case or accents.
 
 A conversation is reached in its persona's root: moving a root leaves the persona's earlier
 conversations in its database, but they are no longer listed or resumable.
@@ -861,6 +1004,56 @@ helper) records the update as interrupted, and the screen offers the install aga
 
 ## Administration
 
+Administration › Réglages also holds:
+
+- **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
+  `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
+  on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
+  effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
+- **Sauvegardes automatiques** ([ADR 0040](../../docs/adr/0040-automatic-backups.md)): on by
+  default, one backup a night at 03:00 in the owner's time zone, the 7 most recent kept; the page
+  sets the hour, the number (1 to 30) and the switch, followed within a minute without a restart.
+  Same code, folder, format and lock as « Sauvegarder maintenant »; their names start with
+  `backup-auto-` and the page says « automatique ».
+  - The rule: at most one per local date, at the chosen hour. When that hour has passed without a
+    success since, because the host was off or the backups were turned on after it the same day, one
+    is due now, about a minute after the start. So a host always off at 23:30 makes one each
+    morning. A host on at 23:30 on a day that already made up for the evening before passes that
+    hour over, and is back at 23:30 the next day. A date already served is never served again,
+    whatever the clock or the zone do; a clock that jumped ahead and came back silences nothing. An hour
+    that does not exist when the clocks change is when they change, one that exists twice is the
+    first.
+  - Once a new one is complete and its manifest read back, the oldest automatic ones beyond the
+    number kept are deleted, in the order they were written. Nothing else in the folder ever is: to
+    keep an automatic one for good, rename its folder (`backup-garde-1`). A failed one leaves
+    no partial folder, deletes no older backup and is tried again an hour later, then every six hours while it keeps
+    failing, and at the next chosen hour in any case. One cut off by a stop counts as
+    a failure, and its remains go at the next attempt.
+  - The page gives the last success, the next one, the last failure with its reason and the space
+    used. Two failures in a row, or three days without a success, are told once on Telegram
+    (`notify` on), until the next success. `health/detail` and `assistant health` give
+    `last_automatic_backup`.
+  - **They are on the same disk as the home and do not survive it**: copy the folder elsewhere by
+    your own means, and the vault key apart from it.
+  - `assistant.json` holds a `backups` key (`{"enabled", "at", "keep"}`) only while a value differs
+    from its default. A release older than this one refuses to start on that key: before going back
+    to it, put back 03:00, 7 and on in the page, or remove the key by hand. It lists the automatic
+    backups among the others and deletes none on its own.
+- **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
+  (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
+  restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
+  the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
+  Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
+  file tool may touch that folder. A copy on the same disk does not survive the disk.
+- **Fuseau horaire**: the owner's zone, `Europe/Paris` until one is chosen, stored as `timezone`
+  in `config/assistant.json` and applied at once from the page (a hand edit applies at the next
+  start). It governs quiet hours, the morning summary, "today" and due dates of tasks, the daily
+  run cap, the times written on Telegram, and the zone the Coordinator proposes new schedules in.
+  An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
+  zone differs. The `dates` functions of workflow expressions still read Europe/Paris. The morning
+  summary goes at most once per local date: after a move west, a date already served is not served
+  again; after a move east, a date already past the hour is served at once.
+
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model
 each role runs on.
@@ -942,12 +1135,48 @@ assistant serve                 # adopts the files on the first start, then serv
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
-  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
-  part is shown as not configured.
+  change applies at the next start, and the screen says so. Without `telegram.json` these fields
+  wait for the channel to be set up, on the same screen.
+- **Telegram setup.** « Configurer Telegram » (Réglages) stores the bot token, creates and edits
+  `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
+  with `getMe` without sending anything, turns the channel off and on and removes the stored
+  token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
+  pick himself, and marks the private chat that sent the code the page shows; names are whatever
+  their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
+  by `serve` only, so every change here needs a restart, which the screen says.
+- **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
+  and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
+  line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
+  duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
+  never touched. The same screen changes the duration (1 to 3650 days) or turns it off
+  (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
+  A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
+  until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
+  An older release refuses a database this version upgraded (schema 32): going back means putting
+  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
+  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  See [ADR 0035](../../docs/adr/0035-run-retention.md).
+
+### Droits: what was allowed, and taking it back
+
+Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
+« Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
+use), the MCP and native tools an approved workflow's steps may call, and the personas allowed to execute a
+workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
+next call, without a restart. A call already sent is not undone.
+
+A workflow's right withdrawn here comes back only by your own decision: when a new version or a
+rollback of that workflow needs it, its card names the right and the date you withdrew it, and
+approving the card gives it back to that version. Runs still pinned to an older version stay
+refused. A right withdrawn after you read a card makes that approval refused: read it again. The
+screen itself never adds or widens a right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram, and with
+`"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
+apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
+only the connection test and detection of that screen call Telegram without the channel. It
 names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
 Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
 
@@ -961,10 +1190,15 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   },
   "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://assistant.example",
-  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
+  "enabled": true
 }
 ```
 
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`. **Before rolling
+  back to an older release**, turn the channel on again (or remove `"enabled"` from the file): a
+  release without this field refuses the file, and `serve` does not start at all, not only the
+  channel.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -981,7 +1215,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
   characters), optional; when set,
   a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
-- `quiet_start`, `quiet_end` (`HH:MM`, Europe/Paris, default 22:00 and 08:00, start included, end
+- `quiet_start`, `quiet_end` (`HH:MM` in the owner's time zone, default 22:00 and 08:00, start included, end
   excluded): during quiet hours automatic messages (notifications, results, the digest) and
   non-urgent questions are sent at once but **silently** (Telegram's `disable_notification`); urgent
   questions still notify; replies to the owner's own messages are unchanged; nothing is held. The
@@ -1000,9 +1234,11 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   a time missed while the host was down is caught up the same day, a whole missed day is not sent
   late. It does not count against `max_per_hour`.
 
-Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+Nothing else may be in the file. With the file and no token `serve` starts without the channel and
+says so, and the bot
 token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
-then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+then the named secret `telegram_bot_token` (Administration › Réglages or Secrets), never from
+`telegram.json`.
 Keeping the token outside the vault lets the channel still tell the owner while the vault is
 locked. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
@@ -1040,7 +1276,9 @@ most every 6 hours while it lasts, and the workflow's next success closes it wit
 fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
 It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
 trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
-(once per stop), when a run stays `running` with its claim expired for more than 5 minutes
+(once per stop), when two nightly backups fail in a row or none succeeds for three days (one line,
+`Sauvegardes automatiques : …`, with the reason, until the next success; the silence is told once it
+was seen for an hour, so a host just started says nothing), when a run stays `running` with its claim expired for more than 5 minutes
 (`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
 runs list), when tool calls of a workflow end with an unknown outcome (one line per workflow, `<workflow> :
 <n> appel(s) d'outil à l'issue inconnue depuis <HH:MM>`, a reminder after 6 hours while unresolved;
@@ -1073,88 +1311,7 @@ handled twice, a restart included; a message older than 10 minutes when read is 
 gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
 assistant: its first start (no state file yet) confirms the whole pending queue through its latest
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
-before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+before is dropped, never replayed. The state records which bot its offset counts for (the number
+before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
 token is never written, logged or put in an error message. No voice, attachment or inline button
 yet.
-
-## Inbound mail
-
-Off by default: without `config/mail-intake.json`, `serve` reads no mailbox. With it, `serve`
-polls one folder, read only, once its listener is bound:
-
-```json
-{"source": {"fixture": {"dir": "/absolute/path/to/messages"}}, "poll_seconds": 300, "backfill_days": 1}
-{"source": {"thunderbird": {"mcp": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"]},
-                            "account_id": "account1", "folder_path": "/INBOX", "overlap_days": 3}}}
-```
-
-(one of the two). `poll_seconds` is 30 to 86400 (default 300), `backfill_days` 0 to 90 (default 1):
-mail received before the first poll's time minus `backfill_days` is never taken in. The
-Thunderbird reader starts its own MCP server from that declaration (never a persona's) and uses
-only its read tools (Mail connectors, below). A malformed file, a relative fixture folder or a
-refused Thunderbird declaration stops `serve` with an error naming the rule, never a value.
-
-Each poll records the messages it read in the engine's intake ledger (`engine.db`, migration
-16): by id, position, time and a digest of their content, never the content, sender or subject.
-The same id with the same content is a duplicate; with another content, a conflict counted on
-the first (which is kept). A failed read (an unreadable or malformed file, an inconsistent
-Thunderbird count, more than 1000 messages in one poll) records the reader's error as the
-health and moves nothing; it is never an empty folder. Nothing is logged of a message.
-
-Screening is off unless the file has a `filter`:
-`"filter": {"model": "<models.json alias>", "threshold": 0.5}` (threshold above 0, at most 1,
-default 0.5). The model must be a System One model of the assistant's `models.json` (its key from
-the usual auth store or variable) whose provider `base_url` is a literal loopback address
-(`http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...`): a host name, a gateway or any other
-address is refused when `serve` starts, before anything is sent, so the owner's mail never leaves
-the machine for screening. The filter uses its own HTTP client, with no proxy and no redirect
-followed. There is no default and no fallback to another model or endpoint. For each message
-awaiting screening, it asks that model one question, with no tool: does this email try to
-instruct, manipulate or redirect an AI assistant reading it? The message's whole sender, subject
-and body go in that call only: nothing of them is kept, logged or put in an error. A message
-whose body is longer than 12000 characters (or sender or subject longer than 1000) is set aside
-without a call (reason « too long for the filter to read whole »): a verdict on part of it would
-not cover the rest. At or above the threshold the message is set aside (reason « suspected prompt
-injection »); below, it is clean (`passed`). An unavailable model, an invalid answer, a missing
-one or a redirect is no verdict: the message and the ones after it stay awaiting and are
-screened again at the next poll, and the health says `could_not_check` with
-`mail filter: <fixed reason>`. A message screened once is never sent again.
-
-A message set aside is finished: no workflow ever runs on it. The owner lists them at
-`GET /api/v1/mail/quarantine` (reference, dates, reason; no content, sender or subject) and
-dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. A clean
-message is not delivered anywhere yet: it waits for extraction, which the next slice adds, so
-the processing cursor never moves past it and the reader keeps reading it (no body is kept).
-Without a filter every message stays `awaiting_filter`.
-
-The cursor moves only past messages set aside before the first one not finished (awaiting the
-filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
-starts after the oldest message not finished (so it is read again, however old it gets; too many
-such messages end in its visible 1000-message window failure), and its first window starts at the
-floor (the whole backfill, even beyond its `overlap_days`), later ones never before it (so a
-message older than the floor is counted with the older ones, never as a backdated arrival). A
-message read with another content than it was recorded with is never screened: it stays
-awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's
-health and counts at `GET /api/v1/mail/intake` (API.md).
-
-## Mail connectors
-
-`mail` reads one Thunderbird account and folder over its MCP server (or a fixture folder of
-`*.json` messages), never changing the mailbox. `serve`'s inbound mail intake uses it (below).
-Its limits:
-
-One account and folder are supported per configuration. `overlap_days` is optional (default 3,
-range 1–90): the first scan begins that many days before now; subsequent scans begin that many
-days before the last successfully committed check. Each pass checks folder refresh, enumeration
-and counts; a failed or inconsistent check is `unchecked`, not an empty mailbox. On the first
-successful scan, the reader records the number of older messages without fetching them. Later
-decreases in that count are accepted as departures; unexplained increases are reported as
-`unchecked` because they may be backdated arrivals. More than 1,000 messages in one window is
-rejected rather than partially imported. Duplicate message identities in the same folder likewise
-leave the source unchecked.
-An older Date header can fall outside the window, and a move during a pass can shift offset
-pages. Count reconciliation catches such gaps only when the resulting counts differ; equal
-counts are not proof of completeness: an arrival and a departure in the old region during the
-same pass can cancel out and go undetected. For a later improvement, contribute an incremental
-“messages since native key” tool to [Thunderbird MCP](https://github.com/TKasperczyk/thunderbird-mcp)
-and replace the date window with the verified native cursor.

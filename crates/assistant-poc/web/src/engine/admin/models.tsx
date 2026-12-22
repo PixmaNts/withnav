@@ -13,7 +13,8 @@ import {
   type ModelDraft, type ProviderDraft,
 } from "../admin-api"
 import { Discover } from "./discover"
-import { Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
+import { VariantsEditor } from "./variants"
+import { FoldSummary, Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
 import { API_LABEL, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
 
 export type ModelsProps = {
@@ -215,6 +216,15 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   const inUse = users.length > 0
   const problem = problems[index]
   const variants = Object.keys(model.variants ?? {})
+  // With none declared, such a catalogue generates one variant per effort tier at run time.
+  const generated = variants.length === 0 && providers.find((provider) => provider.id.trim() === model.provider.trim())?.catalog_format === "omniroute"
+  // Only the saved roles and layers are known here: the engine refuses a catalogue save that removes a
+  // variant one of them names, and a later Roles save that names a removed one.
+  const variantUsers = (name: string) => [
+    ...(model.default_variant === name ? ["la variante par défaut du modèle"] : []),
+    ...([["agents", state.agents], ["layers", state.layers]] as const).flatMap(([kind, list]) =>
+      list.filter((entry) => entry.model === alias && entry.variant === name).map((entry) => roleLabel(`${kind}.${entry.role}`))),
+  ]
   const update = (patch: Partial<ModelDraft>) => replace(models.map((entry, at) => (at === index ? { ...entry, ...patch } : entry)))
   const setCapability = <K extends CapabilityKey>(key: K, value: ModelDraft[K]) => replace(models.map((entry, at) => (at === index ? withCapability(entry, key, value) : entry)))
 
@@ -304,6 +314,11 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
       </div>
       <p className="m-0 font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]" data-model-alias>{alias}</p>
       <Field>
+        <FieldLabel htmlFor={`model-label-${index}`}>Nom affiché</FieldLabel>
+        <Input id={`model-label-${index}`} value={model.label ?? ""}
+          onChange={(event: { target: { value: string } }) => update({ label: event.target.value || undefined })} />
+      </Field>
+      <Field>
         <FieldLabel htmlFor={`model-provider-${index}`}>Connexion</FieldLabel>
         <select id={`model-provider-${index}`} className={SELECT} value={model.provider}
           onChange={(event) => update({ provider: event.target.value })}>
@@ -334,7 +349,9 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           {model.default_variant && !variants.includes(model.default_variant) && <option value={model.default_variant}>{model.default_variant}</option>}
           {variants.map((variant) => <option key={variant} value={variant}>{variant}</option>)}
         </select>
+        {variants.length === 0 && !generated && <p className="m-0 text-meta text-muted-foreground">Aucune variante : ajoutez-en une ci-dessous.</p>}
       </Field>
+      <VariantsEditor variants={model.variants} generated={generated} usersOf={variantUsers} onChange={(next) => update({ variants: next })} />
       <div className="flex flex-col gap-2" data-section="model-capabilities">
         <span className="font-medium">Capacités</span>
         <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2.5">
@@ -395,6 +412,43 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
           </section>
         )}
       </div>
+      <details className="border-t pt-3" data-section="model-advanced">
+        <FoldSummary>Avancé</FoldSummary>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5 pt-3">
+          <Field>
+            <FieldLabel htmlFor={`model-thinking-${index}`}>Raisonnement (ancien réglage)</FieldLabel>
+            <Input id={`model-thinking-${index}`} value={model.thinking ?? ""} aria-describedby={`model-thinking-help-${index}`}
+              onChange={(event: { target: { value: string } }) => setCapability("thinking", event.target.value || undefined)} />
+            <p id={`model-thinking-help-${index}`} className="m-0 text-meta text-muted-foreground">
+              L’assistant ignore ce réglage. Pour l’effort, utilisez une variante par défaut.
+            </p>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`model-history-${index}`}>Historique du raisonnement</FieldLabel>
+            <select id={`model-history-${index}`} className={SELECT} value={model.reasoning_history ?? "preserve"}
+              onChange={(event) => update({ reasoning_history: event.target.value === "omit" ? "omit" : undefined })}>
+              <option value="preserve">Renvoyé au modèle</option>
+              <option value="omit">Retiré</option>
+            </select>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`model-parallel-${index}`}>Appels d’outils en parallèle</FieldLabel>
+            <select id={`model-parallel-${index}`} className={SELECT} value={String(model.supports_parallel_tool_calls ?? "")}
+              onChange={(event) => update({ supports_parallel_tool_calls: event.target.value ? event.target.value === "true" : undefined })}>
+              <option value="">Non précisé</option>
+              <option value="true">Acceptés</option>
+              <option value="false">Refusés</option>
+            </select>
+          </Field>
+          {([["max_input_tokens", "Entrée max (jetons)"], ["max_message_tokens", "Message max (jetons)"]] as const).map(([key, label]) => (
+            <Field key={key}>
+              <FieldLabel htmlFor={`model-${key}-${index}`}>{label}</FieldLabel>
+              <Input id={`model-${key}-${index}`} type="number" min={1} value={String(model[key] ?? "")}
+                onChange={(event: { target: { value: string } }) => update({ [key]: event.target.value ? Number(event.target.value) : undefined })} />
+            </Field>
+          ))}
+        </div>
+      </details>
       <div className="flex flex-col gap-1.5" data-section="model-used-by">
         <span className="font-medium">Utilisé par</span>
         {users.length === 0 ? <p className="m-0 text-muted-foreground">Aucun rôle, persona ni workflow ne le nomme.</p> : (

@@ -5,6 +5,7 @@
 // `/skill <name> [request]` is a message carrying a skill selection.
 
 import type { ContentBlock } from "../api/types";
+import { NAV_WORDS, type ChatWords } from "../session/words";
 
 /** Client commands: opened locally rather than sent to the server. */
 export const CLIENT_COMMANDS = ["new", "model", "skills", "theme"] as const;
@@ -24,7 +25,7 @@ export type Routed =
  */
 export const DELEGATION_LINE = "Delegation: do this work yourself.";
 
-export function route(line: string, delegate = false): Routed {
+export function route(line: string, delegate = false, words: ChatWords["composer"] = NAV_WORDS.composer): Routed {
   const message = (text: string, skill?: string): Routed => {
     const body = delegate ? `${DELEGATION_LINE}\n\n${text}` : text;
     const content: ContentBlock[] = [{ type: "text", text: body }];
@@ -44,17 +45,17 @@ export function route(line: string, delegate = false): Routed {
   const args = split ? rest.slice(split.index).trim() : "";
   if (!name) return message(line);
   if (name === "skill") {
-    if (!args) return { type: "refused", reason: "usage: /skill <name> [request]" };
+    if (!args) return { type: "refused", reason: words.skillUsage };
     const at = /\s/.exec(args);
     const skill = at ? args.slice(0, at.index) : args;
     const request = at ? args.slice(at.index).trim() : "";
-    return message(request || `Apply the ${skill} skill.`, skill);
+    return message(request || words.applySkill(skill), skill);
   }
   if ((CLIENT_COMMANDS as readonly string[]).includes(name)) {
     // With an argument `/model <id>` switches straight away on the server.
     if (name === "model" && args) return { type: "server", name, arguments: args };
     if (name === "new" && args) return { type: "client", name: "new", arguments: args };
-    if (args) return { type: "refused", reason: `/${name} takes no arguments` };
+    if (args) return { type: "refused", reason: words.takesNoArguments(name) };
     return { type: "client", name: name as ClientCommand, arguments: "" };
   }
   return { type: "server", name, arguments: args };

@@ -136,7 +136,7 @@ pub(crate) enum AskResolved {
     Answered(String),
     /// The card was refused or expired: the run takes `on_refused`.
     Refused,
-    /// The card was withdrawn: the run it asked for was cancelled.
+    /// The run is asked to stop, or its card was withdrawn with it: it ends cancelled.
     Withdrawn,
 }
 
@@ -184,6 +184,21 @@ impl Store {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(error)),
             };
+            // Read in the transaction that parks the run: one asked to stop since the driver last
+            // looked would otherwise wait for an answer nobody owes it.
+            let stopping: Option<bool> = tx
+                .query_row(
+                    "SELECT cancel_requested<>0 FROM run WHERE id=?1 AND state='running'
+                     AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
+                    params![run_id, owner, generation, now],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match stopping {
+                None => return Ok(Err(RunError::StaleClaim)),
+                Some(true) => return Ok(Ok(AskResolved::Withdrawn)),
+                Some(false) => {}
+            }
             let (created_ms, expires_ms) = match cards::deadline_ms(
                 clock.as_ref().now(),
                 card.urgent,

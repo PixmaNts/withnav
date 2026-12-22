@@ -271,7 +271,7 @@ impl PersonaHost {
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
-        let protected = dirs.protected(&withnav);
+        let protected = protected_from_personas(dirs, &withnav);
         let mut files = BTreeMap::new();
         for (persona, root) in &roots {
             let confinement = Confinement::new(root, &protected, presence).map_err(|source| {
@@ -657,7 +657,7 @@ impl PersonaHost {
         let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
         let run = async {
-            let tools = crate::workflow_tools::bounded_tools(
+            let mut tools = crate::workflow_tools::bounded_tools(
                 &self.core.engine,
                 persona,
                 format!("{}:{}", request.run_id, request.step_id),
@@ -666,6 +666,14 @@ impl PersonaHost {
             )
             .await
             .map_err(|_| OneShotError::Unprepared)?;
+            if request.tools.iter().any(|tool| tool == "fetch") {
+                // Takes the place of the harness's own, which trusts a decision nobody made here.
+                tools.push(crate::persona_tools::agent_step_fetch(
+                    &self.core,
+                    persona,
+                    &request.run_id,
+                ));
+            }
             let observer = WorkflowObserver(request.observer.as_ref());
             service
                 .bounded_turn(
@@ -720,7 +728,32 @@ impl PersonaHost {
     }
 }
 
+/// A persona's working folder, resolved.
+pub(crate) struct OwnFolder {
+    pub(crate) path: PathBuf,
+    /// The owner pointed it, by the definition's `root` or a link, at a folder outside the one
+    /// the assistant keeps its personas' folders in.
+    pub(crate) outside: bool,
+}
+
 impl HostCore {
+    /// Whether `persona` may read files now, by the grants its gate reads; not when they cannot
+    /// be read.
+    pub(crate) fn reads_files(&self, persona: &Persona) -> bool {
+        self.grants
+            .granted(persona)
+            .is_ok_and(|granted| granted.contains("read"))
+    }
+
+    /// The folder `persona`'s sessions work in.
+    pub(crate) fn own_folder(&self, persona: &Persona) -> Option<OwnFolder> {
+        let path = self.files.get(persona)?.canonical_root().to_path_buf();
+        // Compared resolved, so a link in place of a default folder counts as outside.
+        let outside = std::fs::canonicalize(&self.dirs.persona_roots)
+            .map_or(true, |ours| path == ours || !path.starts_with(ours));
+        Some(OwnFolder { path, outside })
+    }
+
     /// Whether `persona` is served in `roster`: its definition is in effect there and its
     /// service runs.
     pub(crate) fn serves_in(&self, roster: &Roster, persona: &str) -> bool {
@@ -911,6 +944,14 @@ impl SessionHooks for PersonaHooks {
     }
 }
 
+/// The folders no persona's file tool may touch: [`AssistantDirs::protected`], and the backups
+/// written from the owner's page, which hold the provider keys and every conversation.
+fn protected_from_personas(dirs: &AssistantDirs, withnav: &[PathBuf]) -> Vec<PathBuf> {
+    let mut protected = dirs.protected(withnav);
+    protected.push(crate::backup::page_backups_dir(dirs));
+    protected
+}
+
 /// The session configuration of `persona`'s service: the assistant's, with
 /// `<personas_dir>/<id>` as the home its skill discovery reads `.agents/skills` from.
 fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
@@ -952,7 +993,7 @@ pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills
 
 /// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
 /// granted `bash`.
-fn shipped_skills(
+pub(crate) fn shipped_skills(
     persona: &Persona,
     definition: Option<&crate::personas::Definition>,
 ) -> Vec<(&'static str, &'static str)> {
@@ -1174,6 +1215,16 @@ mod files_tests;
 
 #[cfg(test)]
 mod tests {
+    // Given the owner's home
+    // When the folders closed to personas are listed
+    // Then the page's backups are among them
+    #[test]
+    fn personas_cannot_touch_the_page_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::AssistantDirs::under(root.path()).unwrap();
+        assert!(super::protected_from_personas(&dirs, &[]).contains(&root.path().join("backups")));
+    }
+
     use super::*;
     use crate::personas::CONVERSATIONAL;
     use serde_json::json;

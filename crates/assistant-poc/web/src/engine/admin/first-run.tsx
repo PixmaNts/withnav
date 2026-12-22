@@ -456,7 +456,7 @@ function CoordinatorStep({ state, onBack, onDone }: { state: AdminState; onBack:
         </dl>
         <div className="flex items-start gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-meta">
           <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <span>La couche Décision (SystemOne) est facultative. Sans elle, les workflows décident avec le modèle de conversation, plus lentement. Le Coordinateur vous la proposera plus tard.</span>
+          <span>La couche Décision (SystemOne) est facultative. Vous pourrez la choisir plus tard dans Rôles. Les workflows qui prennent une décision ont besoin d’un modèle de ce type.</span>
         </div>
       </section>
       <Footer back={onBack} next="Parler au Coordinateur" nextOff={false} hint="" onNext={open} />

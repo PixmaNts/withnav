@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useChatWords } from "../session/labels";
 
 /** The focused element, looking into open shadow roots: document.activeElement stops at their host. */
 function focused(): Element | null {
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   error,
   busy,
   confirmLabel,
+  cancelLabel,
   onConfirm,
   onDismiss,
 }: {
@@ -29,9 +31,11 @@ export function ConfirmDialog({
   error: string | null;
   busy: boolean;
   confirmLabel: string;
+  cancelLabel?: string;
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
+  const words = useChatWords();
   const cancel = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   const before = useRef<Element | null>(typeof document === "undefined" ? null : focused());
@@ -88,7 +92,7 @@ export function ConfirmDialog({
         )}
         <div className="confirm-actions">
           <button ref={cancel} type="button" className="btn ghost" onClick={dismiss} disabled={busy}>
-            Cancel
+            {cancelLabel ?? words.cancel}
           </button>
           <button ref={confirm} type="button" className={`btn${danger ? " danger solid" : ""}`} onClick={onConfirm} disabled={busy}>
             {confirmLabel}

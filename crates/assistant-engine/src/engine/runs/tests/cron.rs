@@ -410,14 +410,14 @@ async fn a_longer_absence_than_the_bound_runs_once() {
 // Then nothing is admitted meanwhile and the view says the two wait; once released, the
 //   workflow's policy admits what waited
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_paused_or_disabled_workflow_keeps_its_occurrences_until_it_takes_them() {
+async fn a_paused_or_invalid_workflow_keeps_its_occurrences_until_it_takes_them() {
     for (hold, release) in [
         (
             "UPDATE persona SET state='paused' WHERE id='budget';",
             "UPDATE persona SET state='enabled' WHERE id='budget';",
         ),
         (
-            "UPDATE workflow SET state='disabled' WHERE id='cinq';",
+            "UPDATE workflow SET state='invalid' WHERE id='cinq';",
             "UPDATE workflow SET state='enabled' WHERE id='cinq';",
         ),
     ] {

@@ -653,7 +653,9 @@ async fn a_delegated_task_is_inserted_and_started_in_one_store_transaction() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
-            include_str!("../migrations/task_dependency.sql")
+            include_str!("../migrations/task_dependency.sql"),
+            // The start reads whether the task's persona is paused.
+            include_str!("../migrations/definition_grant_settings.sql")
         ))
         .unwrap();
     let store = Store::start_writer(path, writer, 4).unwrap();
@@ -705,7 +707,9 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
     writer
         .execute_batch(concat!(
             include_str!("../migrations/task.sql"),
-            include_str!("../migrations/task_dependency.sql")
+            include_str!("../migrations/task_dependency.sql"),
+            // The start reads whether the task's persona is paused.
+            include_str!("../migrations/definition_grant_settings.sql")
         ))
         .unwrap();
     let store = Store::start_writer(path, writer, 4).unwrap();

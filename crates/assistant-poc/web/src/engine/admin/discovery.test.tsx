@@ -183,6 +183,30 @@ describe("Modèles › Découvrir", () => {
     expect(catalogueModels().some((model) => model.model === "combo/beta")).toBe(false)
   })
 
+  it("lets the owner say what a ticked model is for, so a decision model can be assigned", async () => {
+    await openDiscover()
+    const jev = "openrouter/typesafe/jev-1.14"
+    // The provider announces no API type: it is asked only for a selected model, and never guessed.
+    expect(within(row(jev)).queryByRole("combobox")).toBeNull()
+    fireEvent.click(tickOf(jev))
+    const type = within(row(jev)).getByRole("combobox", { name: `Type d’API de ${jev}` }) as HTMLSelectElement
+    expect(type.value).toBe("chat")
+    fireEvent.change(type, { target: { value: "systemone" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer les fournisseurs et les modèles" }))
+    await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
+    expect(catalogueModels().find((model) => model.model === jev)).toMatchObject({ provider: "omniroute", api: "systemone", enabled: true })
+  })
+
+  it("refuses to change the type of a model a role still names, and says who", async () => {
+    await openDiscover()
+    const id = "combo/deepseek-v4-flash"
+    const type = within(row(id)).getByRole("combobox", { name: `Type d’API de ${id}` }) as HTMLSelectElement
+    fireEvent.change(type, { target: { value: "systemone" } })
+    expect(toast().textContent).toMatch(/Utilisé comme Chat par .+ : changez d’abord ces rôles\./)
+    expect(type.value).toBe("chat")
+    expect(screen.queryByRole("button", { name: "Enregistrer les fournisseurs et les modèles" })).toBeNull()
+  })
+
   it("never invents a capability the provider did not announce", async () => {
     await openDiscover()
     fireEvent.click(tickOf("combo/beta"))

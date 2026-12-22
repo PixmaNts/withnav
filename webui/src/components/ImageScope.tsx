@@ -6,6 +6,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ImageRef } from "../api/types";
 import { SessionClientContext } from "../session/client";
+import { humanSize, useAttachmentLabels } from "../session/labels";
+
+export { humanSize };
 
 export interface ShownImage {
   sessionId: string;
@@ -100,16 +103,10 @@ function useAttachmentUrl(sessionId: string | null, attachmentId: string): strin
   return shown && shown.key === key ? shown.url : null;
 }
 
-export function imageLabel(image: ImageRef): string {
-  const size = image.size ? ` · ${humanSize(image.size)}` : "";
+export function imageLabel(image: ImageRef, format = humanSize): string {
+  const size = image.size ? ` · ${format(image.size)}` : "";
   const sides = image.width && image.height ? ` · ${image.width}×${image.height}` : "";
   return `${image.name || "image"}${sides}${size}`;
-}
-
-export function humanSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 }
 
 /** Thumbnails of stored images; a click opens one large in the session panel. */
@@ -159,17 +156,18 @@ function Thumbnail({ image, scope }: { image: ImageRef; scope: Scope }) {
   const ref = useRef<HTMLButtonElement>(null);
   const near = useNearView(ref);
   const url = useAttachmentUrl(near ? scope.sessionId : null, image.attachment_id);
-  const label = imageLabel(image);
+  const labels = useAttachmentLabels();
+  const label = imageLabel(image, labels.size);
   return (
     <button
       ref={ref}
       type="button"
       className="thumb"
-      title={`${label}: open in the panel`}
+      title={labels.openImage(label)}
       disabled={!scope.sessionId}
       onClick={() => scope.sessionId && scope.open({ sessionId: scope.sessionId, image })}
     >
-      {url && url !== "error" ? <img src={url} alt={label} /> : <span className="thumb-missing">{url === "error" ? "unavailable" : "…"}</span>}
+      {url && url !== "error" ? <img src={url} alt={label} /> : <span className="thumb-missing">{url === "error" ? labels.unavailable : "…"}</span>}
     </button>
   );
 }
@@ -177,15 +175,16 @@ function Thumbnail({ image, scope }: { image: ImageRef; scope: Scope }) {
 /** One image at full size, for the session panel. */
 export function ImageView({ shown }: { shown: ShownImage | null }) {
   const url = useAttachmentUrl(shown?.sessionId ?? null, shown?.image.attachment_id ?? "");
+  const labels = useAttachmentLabels();
   if (!shown) return <div className="panel-empty">Click an image in the conversation to see it here.</div>;
-  const label = imageLabel(shown.image);
+  const label = imageLabel(shown.image, labels.size);
   return (
     <>
-      <div className="label">IMAGE · {label}</div>
+      <div className="label">{labels.fullSize(label)}</div>
       {url === "error" ? (
-        <div className="panel-empty">This image is no longer available from the server.</div>
+        <div className="panel-empty">{labels.gone}</div>
       ) : url ? (
-        <a className="image-view" href={url} target="_blank" rel="noreferrer" title="Open in a new tab">
+        <a className="image-view" href={url} target="_blank" rel="noreferrer" title={labels.newTab}>
           <img src={url} alt={label} />
         </a>
       ) : null}

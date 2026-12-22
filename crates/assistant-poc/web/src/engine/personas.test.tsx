@@ -215,7 +215,8 @@ describe("Personas", () => {
     expect(screen.getByText(/Absent de persona-mcp.json/)).toBeTruthy()
     expect(screen.getByText(/un outil retiré est refusé dès sa prochaine utilisation/)).toBeTruthy()
     expect(screen.getByRole("switch", { name: "Mémoire activée" }).getAttribute("aria-checked")).toBe("true")
-    expect(screen.queryByText(/Telegram/)).toBeNull()
+    // Telegram is only named among what uses the id or a pause: this screen sets nothing of it.
+    expect(screen.queryByRole("heading", { name: /Telegram/ })).toBeNull()
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
     const get = calls.find((c) => c.path === "/api/v1/personas/shopper/definition")!

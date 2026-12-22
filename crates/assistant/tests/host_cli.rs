@@ -12,6 +12,42 @@ mod vault_support;
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+#[test]
+fn serve_ignores_legacy_mail_configuration_and_warns() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    let file = home.join("config/mail-intake.json");
+    std::fs::write(&file, b"invalid legacy configuration").unwrap();
+    let mut child = assistant(&home)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut warnings = Vec::new();
+    loop {
+        let line = lines.next().expect("server must start").unwrap();
+        if line.contains("mail-intake.json") {
+            warnings.push(line.clone());
+        }
+        if line.starts_with("assistant listening on http://") {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        warnings,
+        ["config/mail-intake.json is ignored; mail now goes through workflows"]
+    );
+    assert_eq!(
+        std::fs::read(file).unwrap(),
+        b"invalid legacy configuration"
+    );
+}
+
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
@@ -64,6 +100,8 @@ fn serve(home: &Path) -> (Child, String) {
             break address.to_owned();
         }
     };
+    // Keep reading: the server's next message on a closed pipe would panic and stop it.
+    std::thread::spawn(move || lines.for_each(drop));
     (child, address)
 }
 
@@ -433,5 +471,237 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
     assert!(
         lines.iter().all(|line| !line.contains(STORED)),
         "the token never appears in the server's output"
+    );
+}
+
+// `fetch` converts a page in a child started from the running program: without this command a page
+// reaches a persona or a workflow flattened, without its headings and links.
+#[test]
+fn the_program_answers_the_page_converter_command() {
+    use std::io::Write as _;
+    let mut child = Command::new(BIN)
+        .args(["internal-html-convert", "--format", "markdown"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"<h1>Tarif</h1><p><a href=\"https://example.test/a\">12 euros</a></p>")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("# Tarif"), "{text}");
+    assert!(
+        text.contains("[12 euros](https://example.test/a)"),
+        "{text}"
+    );
+}
+
+// Given the converter command started by hand on more than a page the parent would ever send
+// When it reads its input
+// Then it refuses instead of holding all of it
+#[test]
+fn the_converter_command_refuses_an_endless_page() {
+    use std::io::Write as _;
+    let mut child = Command::new(BIN)
+        .args(["internal-html-convert", "--format", "text"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    // The command may stop reading first: a broken pipe is what is expected of it.
+    let sent = (0..64).take_while(|_| input.write_all(&[b'a'; 1024 * 1024]).is_ok());
+    let sent = sent.count();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(sent < 64, "it read {sent} MiB");
+}
+
+/// A web server on this machine answering every request with one HTML page.
+fn html_page() -> String {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let page = "<html><body><h1>Tarif</h1><p>Voir \
+                <a href=\"https://example.test/a\">12 euros</a></p></body></html>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    format!("http://{address}")
+}
+
+/// What the test's engine knows of the host that will run the workflow: Budget holds `fetch`.
+struct FetchHeld;
+
+impl assistant_engine::ports::actuator::Actuator for FetchHeld {
+    type Request = assistant_engine::ports::tools::ToolRequest;
+    type Response = assistant_engine::ports::tools::ToolAnswer;
+    type Error = assistant_engine::ports::tools::ToolFailure;
+
+    fn effect_class(&self, _: &Self::Request) -> assistant_engine::ports::actuator::EffectClass {
+        assistant_engine::ports::actuator::EffectClass::Read
+    }
+
+    fn perform(
+        &self,
+        _: assistant_engine::Permit,
+        _: Self::Request,
+    ) -> assistant_engine::ports::actuator::ActuatorFuture<'_, Self::Response, Self::Error> {
+        unreachable!("this engine only approves the workflow")
+    }
+}
+
+impl assistant_engine::ports::tools::PersonaTools for FetchHeld {
+    fn describe(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Option<assistant_engine::ports::tools::ToolDescription> {
+        Some(Default::default())
+    }
+}
+
+// Given a home whose Budget holds `fetch`, a written rule naming a server of this machine, and an
+//   approved workflow that fetches its page a few seconds from now and keeps the text
+// When the real program serves that home until then
+// Then the run succeeds and its output keeps the page's heading and link: the program converted
+//   the page in a child of itself
+#[test]
+fn the_served_program_fetches_a_page_as_markdown_for_a_workflow() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let dirs = assistant::dirs::AssistantDirs::under(&home).unwrap();
+    dirs.create().unwrap();
+    std::fs::write(
+        dirs.models_path(),
+        json!({
+            "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
+                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {}}},
+            "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
+                "context_window": 128000, "supports_tools": true}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let agent = assistant::profile::AGENT;
+    std::fs::write(
+        dirs.config_dir.join("config.json"),
+        json!({"default_agent": agent, "agents": {agent: {"model": "mock/mock-model"}}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&dirs.personas_dir).unwrap();
+    std::fs::write(
+        dirs.personas_dir.join("budget.md"),
+        "---\ndescription: d\ntools:\n  fetch: true\n---\nYou count.\n",
+    )
+    .unwrap();
+    let page = html_page();
+    withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
+        .unwrap()
+        .add(
+            "fetch",
+            &format!("{page}/*"),
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let at = (time::OffsetDateTime::now_utc() + time::Duration::seconds(6))
+        .replace_nanosecond(0)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let workflow = json!({
+        "lang": 1, "kind": "workflow", "id": "tarif", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.once@1", "at": at}], "limits": {"allowance_s": 60},
+        "outputs": {"body": {"type": "string"}},
+        "steps": [
+            {"id": "page", "tool": {"native": "fetch", "arguments": {"url": format!("'{page}/'")},
+                "text": {"max_bytes": 1000, "too_long": "refuse"}}},
+            {"id": "say", "output": {"body": "page.text"}}
+        ]
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let engine = assistant_engine::Engine::open(dirs.data_dir.join("engine.db")).unwrap();
+        engine.set_personas(["coordinator", "budget"]);
+        engine.set_tools(std::sync::Arc::new(FetchHeld));
+        let proposed = engine
+            .propose_workflow(serde_json::to_vec(&workflow).unwrap())
+            .await
+            .unwrap();
+        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+            panic!("refused: {proposed:?}");
+        };
+        let surface = assistant_engine::cards::Surface::Web;
+        engine
+            .answer_card(&card.id, &card.binding, "approve", surface)
+            .await
+            .unwrap();
+        engine.close();
+    });
+    let (mut child, _) = serve(&home);
+    let started = std::time::Instant::now();
+    let read = || {
+        let db = rusqlite::Connection::open_with_flags(
+            home.join("data/engine.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()?;
+        db.query_row(
+            "SELECT r.state, COALESCE((SELECT value FROM output WHERE run_id=r.id), ''),
+                COALESCE((SELECT outcome FROM effect WHERE run_id=r.id), '')
+             FROM run r WHERE r.finished_at IS NOT NULL",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .ok()
+    };
+    let ended = loop {
+        if let Some(ended) = read() {
+            break Some(ended);
+        }
+        if started.elapsed() > std::time::Duration::from_secs(40) {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (state, body, outcome) = ended.expect("the run ended");
+    assert_eq!(state, "succeeded", "{outcome}");
+    let body: String = serde_json::from_str(&body).unwrap();
+    assert!(body.contains("# Tarif"), "{body}");
+    assert!(
+        body.contains("[12 euros](https://example.test/a)"),
+        "{body}"
     );
 }

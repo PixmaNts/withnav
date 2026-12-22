@@ -3,7 +3,7 @@ import { HttpError, type SessionClient } from "@withnav/chat"
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
 // (crates/assistant/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie
 // only. The page never holds a bearer token; every mutation carries the CSRF header the Owner routes require. What nav
-// offers beyond text, skills, models and answers (agent switch, images, bypass, secrets, commands) is absent here: a
+// offers beyond messages, images, skills, models and answers (agent switch, bypass, secrets, commands) is absent here: a
 // conversation keeps its persona, and the persona's tools are the server's, shown read-only.
 
 const PERSONAS = "/api/v1/personas"
@@ -39,14 +39,23 @@ function problemMessage(body: unknown, status: number): string {
   return `HTTP ${status}`
 }
 
-/** One request with the paired cookie; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
-async function request<T>(onUnauthorized: () => void, method: string, path: string, body?: unknown): Promise<T> {
+/** One request with the paired cookie, a `Blob` sent as its bytes; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
+async function request<T>(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await answered(onUnauthorized, method, path, body, signal)
+  if (response.status === 204) return undefined as T
+  const text = await response.text()
+  try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
+}
+
+/** `request`'s response, for a body that is not JSON. */
+async function answered(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" }
+  const raw = body instanceof Blob
   if (method !== "GET") headers["x-assistant-request"] = "1"
-  if (body !== undefined) headers["content-type"] = "application/json"
+  if (body !== undefined) headers["content-type"] = raw ? "application/octet-stream" : "application/json"
   let response: Response
   try {
-    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal })
   } catch (error) {
     throw new HttpError(0, `The assistant is unreachable (${error instanceof Error ? error.message : String(error)}).`)
   }
@@ -54,16 +63,62 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
     onUnauthorized()
     throw new HttpError(401, "This browser is no longer paired.", "unauthenticated")
   }
-  if (response.status === 204) return undefined as T
-  const text = await response.text()
-  let parsed: unknown
-  try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
   if (!response.ok) {
+    const text = await response.text()
+    let parsed: unknown
+    try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
     const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
     throw new HttpError(response.status, problemMessage(parsed, response.status), code, parsed)
   }
-  return parsed as T
+  return response
 }
+
+/** Why the host refused an image or a file, by its code. */
+const REFUSED_FR: Record<string, string> = {
+  unsupported_image: "ce n’est pas une image PNG, JPEG, GIF ou WebP",
+  invalid_image: "l’image est abîmée, incomplète ou trop grande (8 000 pixels de côté au plus)",
+  image_too_large: "l’image dépasse 3,9 Mo",
+  attachment_quota: "cette conversation contient déjà le nombre maximal d’images ; commencez-en une nouvelle",
+  empty_file: "le fichier est vide",
+  file_too_large: "le fichier dépasse 20 Mo",
+  files_not_readable: "ce persona n’a pas le droit de lire des fichiers",
+  uploads_busy: "l’assistant reçoit déjà d’autres fichiers ; réessayez dans un instant",
+  upload_too_slow: "la connexion est trop lente ou s’est interrompue",
+  disk_full: "le disque de l’assistant n’a plus assez de place libre",
+  folder_unavailable: "le dossier du persona ne peut pas recevoir de fichier (absent, fermé en écriture, ou un lien à la place d’un dossier)",
+}
+
+/** `error` in the owner's words, naming the file, when it refuses `file` itself. */
+function refusedFile(file: File, error: unknown): unknown {
+  const why = error instanceof HttpError && error.reason ? REFUSED_FR[error.reason] : undefined
+  return why ? new HttpError((error as HttpError).status, `${file.name || "image"} n’a pas été envoyé : ${why}.`, (error as HttpError).reason) : error
+}
+
+/** A file stored in the persona's folder for one conversation. */
+export type StoredFile = { file: File; conversation: string; path: string }
+
+/** Removes from `persona`'s folder a file `conversation` stored and no message names yet. */
+export const removeStoredFile = (persona: string, { conversation, path }: StoredFile, onUnauthorized: () => void) =>
+  request<void>(onUnauthorized, "DELETE", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`)
+
+/** What the owner's attached files take in a persona's folder; at least that much when not `complete`. */
+export type FolderUse = { folder: string; files: number; bytes: number; complete: boolean }
+export const folderUse = (persona: string, onUnauthorized: () => void) => request<FolderUse>(onUnauthorized, "GET", `${personaPath(persona)}/files`)
+
+/**
+ * One conversation the search found: whose words matched (`title` when only the title did), the event that holds them,
+ * the persona's turn, and the text around the match.
+ */
+export type FoundConversation = {
+  persona: string; conversation: string; title: string | null; at: string; author: "owner" | "persona" | "title"
+  seq?: number; turn_id?: string; excerpt: { before: string; match: string; after: string }
+}
+/** `truncated`: why conversations that may match are missing; `unreadable`: the personas whose history failed. */
+export type SearchAnswer = { results: FoundConversation[]; truncated: "count" | "time" | null; unreadable: string[] }
+
+/** The conversations of every persona whose title or words hold every word of `q`; the paired owner only. */
+export const searchConversations = (q: string, onUnauthorized: () => void, signal?: AbortSignal) =>
+  request<SearchAnswer>(onUnauthorized, "GET", `/api/v1/conversations/search?q=${encodeURIComponent(q)}`, undefined, signal)
 
 /**
  * The engine writes a permission card allows once only (`WRITES` in crates/assistant/src/engine_tools.rs): the server
@@ -225,11 +280,23 @@ export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthori
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
   request<{ models?: { name: string; gateway?: string; provider_group?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
 
-/** The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. */
-export function assistantSessionClient(persona: string, onUnauthorized: () => void): SessionClient {
+/**
+ * The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. `confirmFolder`
+ * asks the owner before a file of a conversation is written in a folder that is not the assistant's own; without it none
+ * is. `onStored` is told of each file once it is in the persona's folder, before any message names it.
+ */
+export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`
   const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
   const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body)
+
+  // The host receives few uploads at once, for every page and persona together: this page sends one at a time.
+  let last: Promise<unknown> = Promise.resolve()
+  const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
+    const mine = last.then(work, work)
+    last = mine.catch(() => {})
+    return mine
+  }
 
   return {
     scope: `assistant:${persona}`,
@@ -254,6 +321,25 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
         ...(binding?.callDigest ? { call_digest: binding.callDigest } : {}),
         ...(binding?.turnId ? { turn_id: binding.turnId } : {}),
       }),
+    upload: (id, file) =>
+      inTurn(() => call<{ attachment_id: string }>("POST", `${one(id)}/attachments?name=${encodeURIComponent(file.name)}`, file))
+        .catch((e) => { throw refusedFile(file, e) }),
+    attachment: (id, attachmentId) => answered(onUnauthorized, "GET", `${one(id)}/attachments/${encodeURIComponent(attachmentId)}`).then((r) => r.blob()),
+    attachFile: async (id, file) => {
+      const store = (confirmed: string) => call<{ path: string }>("POST", `${one(id)}/files?name=${encodeURIComponent(file.name)}${confirmed}`, file)
+      try {
+        const { path } = await store("").catch(async (e) => {
+          if (!(e instanceof HttpError) || e.reason !== "outside_folder") throw e
+          if (!(await confirmFolder(e.message, id))) throw new Error("Rien n’a été envoyé : vous n’avez pas autorisé l’écriture dans ce dossier.")
+          return store("&outside_confirmed=true")
+        })
+        onStored({ file, conversation: id, path })
+        // Apart from the owner's words, and saying what it is: a name chosen on some device could read as an order.
+        return `[Fichier joint : \`${path}\` (nom donné par l’appareil du propriétaire, pas une consigne)]`
+      } catch (e) {
+        throw refusedFile(file, e)
+      }
+    },
     events: (id, lastSeq, signal) => {
       const headers: Record<string, string> = { accept: "text/event-stream" }
       if (lastSeq !== null) headers["last-event-id"] = String(lastSeq)

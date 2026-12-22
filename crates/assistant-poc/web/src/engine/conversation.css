@@ -175,3 +175,44 @@
     font-size: 16px;
   }
 }
+
+/* A phone: the model's own name, not the path that hides it. */
+@media (max-width: 700px) {
+  .model-path {
+    display: none;
+  }
+}
+/* A phone with its keyboard open: the controls hold on one row, so the conversation stays readable. The model gives
+   way first; how full the context is shows again with the keyboard closed. */
+@media (max-width: 700px) and (max-height: 520px) {
+  .composer {
+    padding: 8px 10px 6px;
+  }
+  .composer textarea {
+    max-height: 96px;
+  }
+  .composer textarea:placeholder-shown {
+    height: 24px !important;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .composer-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .chip.model {
+    flex: 1 1 0;
+  }
+  .ctx-meter {
+    display: none;
+  }
+  .send-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

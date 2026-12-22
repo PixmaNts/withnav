@@ -392,6 +392,45 @@ describe("Travail", () => {
     expect(screen.queryByRole("button", { name: /Terminer|Modifier/ })).toBeNull()
   })
 
+  it("closes an incident assigned to the owner, and leaves a persona's as it is", async () => {
+    const tasks = host()
+    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident", creator: { kind: "effect_recovery" }, revision: 4 }),
+      t("i-coord", { title: "Effect outcome unknown", kind: "incident", assignee: { kind: "persona", id: "coordinator" }, creator: { kind: "effect_recovery" } }))
+    await open("taches/i-mine")
+    const finish = await screen.findByRole("button", { name: "Terminer" })
+    expect(screen.queryByRole("button", { name: /Modifier|Annuler la tâche|Mettre en attente|Lancer/ })).toBeNull()
+    fireEvent.click(finish)
+    await settle()
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/i-mine/done", body: null })
+    expect(writes()[0].headers["if-match"]).toBe('"4"')
+    expect(screen.getByRole("status").textContent).toBe("« Assistant restauré » : terminée.")
+    expect(screen.queryByRole("button", { name: /Terminer|Rouvrir/ })).toBeNull()
+    await go("taches/i-coord")
+    expect(await screen.findByText(/Incident ne se modifie pas d’ici/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Terminer/ })).toBeNull()
+  })
+
+  it("says so when an incident changed before it was closed", async () => {
+    const tasks = host()
+    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident", revision: 4 }))
+    await open("taches/i-mine")
+    const finish = await screen.findByRole("button", { name: "Terminer" })
+    tasks.at(-1)!.revision = 5
+    fireEvent.click(finish)
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("La tâche a changé depuis sa lecture")
+  })
+
+  it("says the outcome is unknown when the answer to closing an incident is lost", async () => {
+    const tasks = host((c) => { if (c.path.endsWith("/done")) throw new TypeError("connection lost"); return undefined })
+    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident" }))
+    await open("taches/i-mine")
+    fireEvent.click(await screen.findByRole("button", { name: "Terminer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("Résultat inconnu")
+  })
+
   it("shows outside text as an observation and goes back where the owner came from", async () => {
     host()
     await open("taches/t-ext")

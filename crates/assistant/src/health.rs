@@ -41,9 +41,15 @@ pub struct HealthDetail {
     pub pending_cards: u64,
     pub unresolved_incidents: u64,
     pub stalled_runs: u64,
+    /// Workflows stopped after three failures (`invalid`), which need the owner.
     pub disabled_workflows: u64,
+    /// Workflows the owner retired: a choice, not a problem.
+    pub retired_workflows: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cron_admission: Option<String>,
+    /// When the last nightly backup succeeded, absent before the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_automatic_backup: Option<String>,
     pub telegram: TelegramHealth,
     pub vault: VaultHealth,
 }
@@ -59,8 +65,29 @@ pub struct VaultHealth {
 pub struct TelegramHealth {
     pub configured: bool,
     pub chat_id_set: bool,
+    /// The file exists, is accepted and does not say `"enabled": false`.
+    pub enabled: bool,
+    /// A host of this home runs the channel now.
+    pub running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_digest_day: Option<String>,
+}
+
+/// The file a host keeps locked while its Telegram channel runs. A lock ends with its process,
+/// so a killed host never reads as running; backups skip `*.lock`.
+const RUNNING_MARK: &str = "telegram-running.lock";
+
+/// Marks the channel of this home as running until the returned file is dropped.
+pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<fs::File> {
+    let mark = fs::File::create(data_dir.join(RUNNING_MARK))?;
+    mark.lock()?;
+    Ok(mark)
+}
+
+fn telegram_running(data_dir: &Path) -> bool {
+    // A shared try: two health reads at once never read each other as a running channel.
+    fs::File::open(data_dir.join(RUNNING_MARK))
+        .is_ok_and(|mark| matches!(mark.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// The facts shown by `GET /api/v1/health/detail` and `assistant health`.
@@ -70,6 +97,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .try_exists()
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
+    let last_automatic_backup = crate::auto_backup::last_success(data_dir);
     match open_engine_read_only(engine_db) {
         Ok(connection) => {
             let _ = connection.busy_timeout(Duration::from_secs(5));
@@ -106,7 +134,12 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             );
             let disabled_workflows = count(
                 &connection,
-                "SELECT count(*) FROM workflow WHERE state <> 'enabled'",
+                "SELECT count(*) FROM workflow WHERE state = 'invalid'",
+                [],
+            );
+            let retired_workflows = count(
+                &connection,
+                "SELECT count(*) FROM workflow WHERE state = 'disabled'",
                 [],
             );
             let last_cron_admission = connection
@@ -128,7 +161,9 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 unresolved_incidents,
                 stalled_runs,
                 disabled_workflows,
+                retired_workflows,
                 last_cron_admission,
+                last_automatic_backup,
                 telegram,
                 vault: vault_health(config_dir),
             }
@@ -144,7 +179,9 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             unresolved_incidents: 0,
             stalled_runs: 0,
             disabled_workflows: 0,
+            retired_workflows: 0,
             last_cron_admission: None,
+            last_automatic_backup,
             telegram,
             vault: vault_health(config_dir),
         },
@@ -343,9 +380,9 @@ fn valid_digest_day(value: &str) -> Option<String> {
 }
 
 fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
-    let (configured, chat_id_set) = match telegram::config(config_dir) {
-        Ok(Some(config)) => (true, config.private_chat.is_some()),
-        _ => (false, false),
+    let (configured, chat_id_set, enabled) = match telegram::config(config_dir) {
+        Ok(Some(config)) => (true, config.private_chat.is_some(), config.enabled),
+        _ => (false, false, false),
     };
     let last_digest_day = fs::read(data_dir.join("telegram-state.json"))
         .ok()
@@ -359,6 +396,8 @@ fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
     TelegramHealth {
         configured,
         chat_id_set,
+        enabled,
+        running: telegram_running(data_dir),
         last_digest_day,
     }
 }

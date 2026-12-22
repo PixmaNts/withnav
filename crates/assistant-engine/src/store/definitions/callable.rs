@@ -7,18 +7,20 @@
 //! rights delta the approval card binds includes one `execute:<persona>` right per allowed
 //! persona, merged with the definition's own inputs and MCP calls. A new version derives its own
 //! rows (runs and checks are scoped to the version they read), and an owner revocation of an
-//! execute right is carried into later rows so approving a version or rolling back never
-//! restores a right the owner took away.
+//! execute right is carried into later rows: only approving a card that names the withdrawn
+//! right gives it back.
 #![allow(clippy::disallowed_macros)]
 
 use std::collections::BTreeSet;
 
-use assistant_api::web::{CallableWorkflowItem, OutputDeclaration, WorkflowCallable};
+use assistant_api::web::{
+    CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowCallable, WorkflowRightKind,
+};
 use assistant_core::definitions::rights::{self, RightsDelta};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::super::{Store, StoreError};
+use super::super::{Store, StoreError, grants};
 
 /// The right each allowed persona holds on the workflow version: `execute:<persona>`.
 pub(crate) const EXECUTE_RIGHT_PREFIX: &str = "execute:";
@@ -92,26 +94,29 @@ pub(crate) fn rights_delta(base: Option<&Value>, proposed: &Value) -> RightsDelt
 }
 
 /// Derive the approved version's execute grants for its allowed personas. A persona whose
-/// execute right on this workflow was revoked earlier gets a row carrying that revocation, so
-/// the new version or a rollback never restores it.
+/// execute right on this workflow the owner withdrew gets a revoked row, so a new version or a
+/// rollback never restores it, unless it is in `restored`: the withdrawn rights the approved
+/// card named.
 pub(crate) fn activate(
     tx: &Transaction<'_>,
     workflow_id: &str,
     version: i64,
     definition: &Value,
+    restored: &[WithdrawnRight],
 ) -> rusqlite::Result<()> {
     let Some(contract) = contract(definition) else {
         return Ok(());
     };
     for persona in contract.allow {
-        let revoked_at: Option<i64> = tx.query_row(
-            "SELECT MIN(revoked_at) FROM grant_right
-             WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
-               AND target_id=?2 AND right_name='execute' AND provenance='definition'
-               AND definition_kind='workflow' AND definition_id=?2 AND revoked_at IS NOT NULL",
-            params![persona, workflow_id],
-            |row| row.get(0),
-        )?;
+        let kind = WorkflowRightKind::Execute;
+        let revoked_at = if restored
+            .iter()
+            .any(|right| right.kind == kind && right.target == persona)
+        {
+            None
+        } else {
+            grants::withdrawn_at(tx, workflow_id, kind, &persona)?
+        };
         tx.execute(
             "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,
                 provenance,definition_kind,definition_id,definition_version,revoked_at)

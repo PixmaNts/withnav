@@ -77,6 +77,7 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
     let (tmp, workspace) = temp_workspace();
     let state = TestServerConfig::mock(tmp.path(), &provider.url).state();
     let parent = state.create_session(&workspace, None, false).await.unwrap();
+    let woken = state.subscribe(parent, None).await.unwrap();
     state
         .create_child_session(parent, "vigie", "inspect")
         .await
@@ -85,7 +86,10 @@ async fn the_scope_tools_are_not_offered_to_a_child_or_read_only_session() {
         .create_session_as(&workspace, None, false, Some("lux"))
         .await
         .unwrap();
-    common::server::wait_for("child model request", || !provider.requests().is_empty()).await;
+    // Let the turn the child's result starts in the parent end first: its `turn.end` was taken
+    // for the end of the turn below, whose request had not been sent yet (CI, 2026-12-08 to
+    // 2026-12-22).
+    collect_until(woken, |event| event.kind == "turn.end").await;
     for (session, marker) in [
         (parent, "Check root tools"),
         (read_only, "Check plan tools"),

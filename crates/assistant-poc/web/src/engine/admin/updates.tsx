@@ -8,6 +8,7 @@ import { EngineError } from "../api"
 import { getUpdate, getUpdateStatus, installUpdate, type UpdateStatus, type UpdateView } from "../admin-api"
 import { Banner, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { dateLabel, describe } from "./shared"
+import { setHostChannel } from "../restart"
 
 /**
  * Administration › Mises à jour: the release offered with its changelog, « Installer » or « Plus tard », and the
@@ -42,7 +43,7 @@ export function useUpdateOffer(onSignedOut: () => void): { version: string | nul
   useEffect(() => {
     let live = true
     getUpdate().then(
-      (view) => { if (live) setVersion(view.available && view.latest ? view.latest.version : null) },
+      (view) => { if (live) { setHostChannel(view.channel); setVersion(view.available && view.latest ? view.latest.version : null) } },
       (e: unknown) => { if (live && e instanceof EngineError && e.status === 401) onSignedOut() },
     )
     return () => { live = false }
@@ -185,6 +186,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
     setReadError(null)
     try {
       const [next, current] = await Promise.all([getUpdate(refresh), getUpdateStatus()])
+      setHostChannel(next.channel)
       setView(next)
       setStatus(current)
     } catch (e) {

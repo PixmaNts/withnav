@@ -75,18 +75,27 @@ const toast = () => document.querySelector("[data-section=admin-toast]") as HTML
 const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>>; models: Array<Record<string, unknown>> }; confirm_redirect: boolean; confirm_import: boolean }
 
 describe("the administration shell", () => {
-  it("switches between the six screens from the sub-navigation, and offers no other", async () => {
+  it("switches between the screens from the sub-navigation, and offers no other", async () => {
     serve(readState)
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Appareils", "Réglages", "Mises à jour"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
-    for (const title of ["Modèles", "Rôles", "Secrets", "Réglages", "Mises à jour", "Fournisseurs"]) {
+    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Mises à jour", "Fournisseurs"]) {
       nav(title)
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(menu.getByRole("button", { name: new RegExp(`^${title}`) }).getAttribute("aria-current")).toBe("page")
     }
+  })
+
+  it("opens the devices from their own address", async () => {
+    location.hash = "#administration/appareils"
+    try {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      expect(await screen.findByRole("heading", { level: 1, name: "Appareils" })).toBeTruthy()
+    } finally { location.hash = "" }
   })
 
   it("shows a skeleton while the first read is pending", () => {
@@ -143,7 +152,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(6)
+    expect(within(menu).getAllByRole("button")).toHaveLength(9)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).
@@ -380,11 +389,14 @@ describe("Fournisseurs", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     rename()
-    expect(screen.getByText(/En-têtes supplémentaires de cette connexion : X-Title/)).toBeTruthy()
+    const headers = within(document.querySelector("[data-section=provider-headers]") as HTMLElement)
+    expect(headers.getByText("X-Title")).toBeTruthy()
+    expect(headers.getByText("valeur conservée")).toBeTruthy()
     saveCatalogue()
     await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
     // Omitted, not emptied: the engine keeps the stored values, which the page never saw.
     expect(catalogueBody().catalogue.providers.omniroute.headers).toBeUndefined()
+    expect(catalogueBody().catalogue.providers.omniroute.keep_headers).toEqual(["X-Title"])
   })
 
   it("disables a connection with a warning that its models stay selected, and sends it disabled", async () => {
@@ -727,6 +739,14 @@ describe("Rôles", () => {
     expect([...layer.options].map((option) => option.value)).toEqual([JEV_ALIAS])
   })
 
+  it("says why a model is missing from the decision choices and leads to where its type is set", async () => {
+    await open()
+    const help = document.querySelector("[data-section=admin-decision-help]") as HTMLElement
+    expect(help.textContent).toContain("Seuls les modèles activés dont le type d’API est « Décision » sont proposés ici.")
+    fireEvent.click(within(help).getByRole("button", { name: "Choisir le type d’un modèle" }))
+    expect(screen.getByRole("heading", { level: 1, name: "Modèles" })).toBeTruthy()
+  })
+
   it("saves the roles with the revision read and says the next conversations use them", async () => {
     await open()
     expect(screen.queryByRole("button", { name: "Enregistrer les rôles" })).toBeNull()
@@ -779,13 +799,18 @@ describe("Rôles", () => {
     await open({ ...STATE, workflow_decision: null, workflow_decision_default: "systemone/built-in" })
     const field = screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement
     expect([...field.options].map((option) => option.value)).toEqual(["", JEV_ALIAS])
-    expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in)")
-    expect(document.querySelector("[data-workflow-decision-default]")!.textContent).toBe("Défaut intégré : systemone/built-in")
+    expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in, indisponible)")
     expect(screen.getByText(/versions approuvées gardent le leur/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect("workflow_decision" in documentOf()).toBe(false)
+  })
+
+  it("names an available built-in decision model plainly", async () => {
+    await open({ ...STATE, workflow_decision: null, workflow_decision_default: JEV_ALIAS })
+    expect((screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement).options[0].textContent).toBe(`Par défaut (${JEV_ALIAS})`)
+    expect(document.querySelector("[data-workflow-decision-default]")!.textContent).toBe(`Défaut intégré : ${JEV_ALIAS}`)
   })
 
   it("sends the workflow decision model the owner chose, and shows the stored one", async () => {
@@ -937,12 +962,12 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
-  it("says the bot token of Telegram is not stored here", async () => {
+  it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
-    expect(await screen.findByText(/Le jeton du bot Telegram n’est pas enregistré par cet écran/)).toBeTruthy()
+    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans l’écran Réglages/)).toBeTruthy()
   })
 
   it("shows an empty state when no secret is stored", async () => {
@@ -1030,7 +1055,7 @@ describe("Réglages", () => {
       telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://assistant.example/", digest_at: null },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
-    expect(await screen.findByText(/appliqué au prochain démarrage/)).toBeTruthy()
+    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez l’assistant pour appliquer ce changement\./))
     await waitFor(() => expect(toast().textContent).toMatch(/Réglages enregistrés/))
   })
 
@@ -1095,8 +1120,8 @@ describe("Réglages", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
-    expect(await screen.findByText("Impossible de lire les réglages")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
+    const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement
+    fireEvent.click(within(failed).getByRole("button", { name: /Réessayer/ }))
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   })
 })

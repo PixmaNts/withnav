@@ -389,7 +389,16 @@ fn admit_webhook_within(
         Identity::Duplicate(id) => Outcome::Duplicate(id),
         Identity::Conflict(_) => Outcome::Conflict,
         Identity::NewIdentity => {
-            if super::webhook::pause::cap_reached(tx, &policy.workflow, now)? {
+            // A retired workflow refuses a new event as a stopped source does; the retry of one
+            // admitted before is still answered as a duplicate above.
+            let retired: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='disabled')",
+                [&policy.workflow],
+                |r| r.get(0),
+            )?;
+            if retired {
+                Outcome::Unauthorized
+            } else if super::webhook::pause::cap_reached(tx, &policy.workflow, now)? {
                 super::webhook::pause::record_cap_hit(tx, &policy.workflow, now)?;
                 Outcome::Unavailable
             } else {

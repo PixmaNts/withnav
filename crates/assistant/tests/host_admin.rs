@@ -16,7 +16,7 @@ use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
-use assistant_engine::{Engine, Proposal};
+use assistant_engine::{Engine, Proposal, WorkflowCall};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -1946,4 +1946,783 @@ async fn a_locked_vault_refuses_secret_writes_with_409_and_reports_its_state() {
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(body(refused).await["code"], json!("vault_locked"));
     assert!(assistant::secrets::get(&config, "gateway_token").is_err());
+}
+
+fn decision_test_path(alias: &str) -> String {
+    format!(
+        "/api/v1/admin/models/{}/decision-test",
+        alias.replace('/', "%2F")
+    )
+}
+
+/// A home with a stored key and a scripted System One endpoint answering `choice`.
+async fn decision_home(provider: &MockServer, key: bool) -> (Home, String) {
+    let home = Home::new(&provider.uri()).await;
+    let cookie = home.cookie().await;
+    if key {
+        let stored = home
+            .owner(
+                &cookie,
+                "POST",
+                "/api/v1/admin/providers/local/key",
+                Some(json!({"api_key": "sk-decision-test-secret"})),
+            )
+            .await;
+        assert_eq!(stored.status(), StatusCode::OK);
+    }
+    (home, cookie)
+}
+
+fn decision_answer(choice: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"answers": {"decision": {
+        "type": "choice", "choice": choice,
+        "probabilities": {"yes": 0.9, "no": 0.05, "unsure": 0.05}, "confidence": 0.9
+    }}}))
+}
+
+async fn decision_test(home: &Home, cookie: &str, alias: &str) -> Value {
+    let response = home
+        .owner(cookie, "POST", &decision_test_path(alias), None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = body(response).await;
+    let text = answer.to_string();
+    assert!(!text.contains("sk-decision-test-secret"), "{text}");
+    assert!(!text.contains("PROVIDER-RAW-TEXT"), "{text}");
+    assert_eq!(answer["alias"], alias);
+    assert!(answer["elapsed_ms"].is_u64(), "{text}");
+    answer
+}
+
+#[tokio::test]
+async fn a_saved_decision_model_is_tested_with_one_fixed_question() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/systemone"))
+        .respond_with(decision_answer("yes"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let (home, cookie) = decision_home(&provider, true).await;
+    let answer = decision_test(&home, &cookie, DECISION).await;
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer.get("reason"), None);
+    let sent: Value =
+        serde_json::from_slice(&provider.received_requests().await.unwrap()[0].body).unwrap();
+    assert_eq!(sent["model"], "openrouter/typesafe/jev-1.14");
+    assert_eq!(sent["state"], "{}");
+}
+
+#[tokio::test]
+async fn a_decision_test_names_why_it_failed_without_the_providers_words() {
+    for (template, reason) in [
+        (decision_answer("no"), "wrong_answer"),
+        (decision_answer("unsure"), "wrong_answer"),
+        (
+            ResponseTemplate::new(200).set_body_string("PROVIDER-RAW-TEXT"),
+            "invalid_answer",
+        ),
+        (
+            ResponseTemplate::new(500).set_body_string("PROVIDER-RAW-TEXT"),
+            "provider_unavailable",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_string("PROVIDER-RAW-TEXT"),
+            "provider_unavailable",
+        ),
+    ] {
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/systemone"))
+            .respond_with(template)
+            .mount(&provider)
+            .await;
+        let (home, cookie) = decision_home(&provider, true).await;
+        let answer = decision_test(&home, &cookie, DECISION).await;
+        assert_eq!(answer["ok"], false, "{reason}");
+        assert_eq!(answer["reason"], reason);
+    }
+}
+
+#[tokio::test]
+async fn a_decision_test_that_cannot_be_sent_calls_nothing() {
+    let provider = MockServer::start().await;
+    let (home, cookie) = decision_home(&provider, false).await;
+    for (alias, reason) in [
+        ("local/absent", "unknown_alias"),
+        ("local/probe", "not_decision_model"),
+        (DECISION, "no_key"),
+    ] {
+        let answer = decision_test(&home, &cookie, alias).await;
+        assert_eq!(answer["ok"], false, "{alias}");
+        assert_eq!(answer["reason"], reason, "{alias}");
+    }
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let off = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": state["revision"], "catalogue": {"version": 1,
+                "providers": {"local": {"base_url": provider.uri(), "api_key_env": "ADMIN_TEST_KEY"}},
+                "models": [
+                    {"provider": "local", "model": "probe", "api": "chat"},
+                    {"provider": "local", "model": "openrouter/typesafe/jev-1.14",
+                     "api": "systemone", "enabled": false}
+                ]}})),
+        )
+        .await;
+    assert_eq!(off.status(), StatusCode::OK);
+    let answer = decision_test(&home, &cookie, DECISION).await;
+    assert_eq!(answer["reason"], "disabled");
+    assert!(provider.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_one_decision_test_runs_at_a_time_and_only_the_owner_may_ask() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/systemone"))
+        .respond_with(decision_answer("yes").set_delay(std::time::Duration::from_millis(600)))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let (home, cookie) = decision_home(&provider, true).await;
+    let target = decision_test_path(DECISION);
+    let (first, second) = tokio::join!(home.owner(&cookie, "POST", &target, None), async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        home.owner(&cookie, "POST", &target, None).await
+    });
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    assert_eq!(body(second).await["code"], "test_running");
+    // The slot is free again once the first one has answered.
+    assert_eq!(
+        decision_test(&home, &cookie, DECISION).await["ok"],
+        json!(true)
+    );
+
+    let bearer = home
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&target)
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
+}
+
+// The sentence the page shows when the built-in model is missing from the catalogue rests on this.
+#[tokio::test]
+async fn an_unavailable_default_decision_model_refuses_proposals_until_one_is_chosen() {
+    let home = Home::deciding("http://127.0.0.1:9").await;
+    let mut definition = decision_workflow("unnamed", DECISION, None);
+    definition["steps"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    let bytes = serde_json::to_vec(&definition).unwrap();
+    let refused = home.engine.propose_workflow(bytes.clone()).await;
+    let text = format!("{refused:?}");
+    assert!(text.contains("unavailable_model"), "{text}");
+
+    let cookie = home.cookie().await;
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let chosen = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({"revision": state["revision"], "assignments": {
+                "version": 1, "agents": {}, "workflow_decision": DECISION}})),
+        )
+        .await;
+    assert_eq!(chosen.status(), StatusCode::OK);
+    let accepted = home.engine.propose_workflow(bytes).await;
+    let text = format!("{accepted:?}");
+    assert!(!text.contains("unavailable_model"), "{text}");
+}
+
+const CONVERSATIONS: &str = "/api/v1/admin/conversations";
+
+fn config_json(home: &Home) -> Value {
+    serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("config.json")).unwrap())
+        .unwrap()
+}
+
+async fn put_conversations(
+    home: &Home,
+    cookie: &str,
+    review: Value,
+    writer: Value,
+    chunk_tokens: Value,
+    confirm: bool,
+) -> Response {
+    let revision = body(home.read(cookie, CONVERSATIONS).await).await["revision"].clone();
+    home.owner(
+        cookie,
+        "PUT",
+        CONVERSATIONS,
+        Some(
+            json!({"revision": revision, "review": review, "compaction_writer": writer,
+                    "chunk_tokens": chunk_tokens, "confirm_review": confirm}),
+        ),
+    )
+    .await
+}
+
+// Given a config.json that sets no conversation setting
+// When the owner reads them
+// Then each is the harness's default, marked unset, and only the owner may read
+#[tokio::test]
+async fn conversation_settings_default_to_the_harness_values() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let response = home.read(&home.cookie().await, CONVERSATIONS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = body(response).await;
+    assert_eq!(state["review"], "on");
+    assert_eq!(state["compaction_writer"], "metacognition");
+    assert_eq!(state["chunk_tokens"], 64_000);
+    assert_eq!(state["set"], json!([]));
+    assert_eq!(
+        state["defaults"],
+        json!({"review": "on", "compaction_writer": "metacognition", "chunk_tokens": 64000})
+    );
+    assert_eq!(state["metacognition_assigned"], false);
+    assert_eq!(state["applies"], "new_conversations");
+    assert_eq!(
+        home.bearer("GET", CONVERSATIONS, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+// Given a config.json holding keys of other clients and of the administration
+// When the owner saves conversation settings, then returns them to their defaults
+// Then only those keys change, and a null removes the key
+#[tokio::test]
+async fn a_saved_conversation_setting_keeps_every_other_key_and_null_restores_the_default() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let before = config_json(&home);
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        json!("session"),
+        json!(32000),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = body(response).await;
+    assert_eq!(
+        state["set"],
+        json!(["review", "compaction_writer", "chunk_tokens"])
+    );
+    let file = config_json(&home);
+    assert_eq!(file["permissions"]["review"], "shadow");
+    assert_eq!(file["compaction"]["writer"], "session");
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
+    assert_eq!(file["agents"], before["agents"]);
+    assert_eq!(file["tui"], before["tui"]);
+    let response =
+        put_conversations(&home, &cookie, Value::Null, Value::Null, Value::Null, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["set"], json!([]));
+    assert!(config_json(&home)["permissions"].get("review").is_none());
+}
+
+// Given values the harness refuses, a stale revision, or a caller that is not the owner's page
+// When a save is sent
+// Then it is refused and config.json keeps its bytes
+#[tokio::test]
+async fn a_refused_conversation_save_leaves_the_file_untouched() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let path = home.dirs().config_dir.join("config.json");
+    let bytes = std::fs::read(&path).unwrap();
+    for (review, writer, chunk, at) in [
+        (json!("never"), Value::Null, Value::Null, "/review"),
+        (Value::Null, json!("me"), Value::Null, "/compaction_writer"),
+        (Value::Null, Value::Null, json!(0), "/chunk_tokens"),
+    ] {
+        let response = put_conversations(&home, &cookie, review, writer, chunk, true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{at}");
+        let problem = body(response).await;
+        assert_eq!(problem["code"], "invalid");
+        assert_eq!(problem["errors"][0]["path"], at);
+    }
+    let stale = json!({"revision": "absent", "review": "shadow", "compaction_writer": null,
+                       "chunk_tokens": null, "confirm_review": false});
+    let response = home
+        .owner(&cookie, "PUT", CONVERSATIONS, Some(stale.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "settings_changed");
+    assert_eq!(
+        home.bearer("PUT", CONVERSATIONS, Some(stale))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+// Given the permission review left at its default
+// When a save turns it off, or later back on
+// Then each needs the owner's confirmation; shadow, which never answers a question, does not
+#[tokio::test]
+async fn switching_the_review_off_or_on_needs_a_confirmation() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for (review, needs) in [(json!("off"), true), (json!("shadow"), false)] {
+        let response = put_conversations(
+            &home,
+            &cookie,
+            review.clone(),
+            Value::Null,
+            Value::Null,
+            false,
+        )
+        .await;
+        if needs {
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{review}");
+            assert_eq!(body(response).await["code"], "confirmation_required");
+            assert!(config_json(&home).get("permissions").is_none());
+        } else {
+            assert_eq!(response.status(), StatusCode::OK, "{review}");
+        }
+    }
+    // Back to the default `on`: a model may allow a call again.
+    let response =
+        put_conversations(&home, &cookie, Value::Null, Value::Null, Value::Null, false).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(config_json(&home)["permissions"]["review"], "shadow");
+}
+
+// Given conversation settings saved in the shared config.json
+// When the administration reads its state and then saves assignments
+// Then its files are still in sync and the conversation settings survive
+#[tokio::test]
+async fn conversation_settings_and_assignments_share_config_json_without_conflict() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(32000),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let admin = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(admin["files_in_sync"], true);
+    let response = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/assignments",
+            Some(json!({"revision": admin["revision"], "assignments": {
+                "version": 1, "default_agent": "assistant",
+                "agents": {"assistant": {"model": "local/replacement"}}, "layers": {}
+            }})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = config_json(&home);
+    assert_eq!(file["permissions"]["review"], "shadow");
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
+}
+
+// Given another writer holding the settings lock
+// When the administration materialises its documents
+// Then it waits for the lock
+#[test]
+fn the_administration_writes_config_json_under_the_settings_lock() {
+    use assistant_engine::ports::admin::AdminEnvironment;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(root.path()).unwrap();
+    dirs.create().unwrap();
+    let admin = HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        Roster::builtin(),
+        BTreeMap::new(),
+    );
+    let lock = withnav_harness::settings::lock(&dirs.config_dir).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let catalogue = json!({"providers": {}, "models": {}});
+        let _ = admin.install_documents(&catalogue, &json!({}));
+        done.send(()).unwrap();
+    });
+    assert!(
+        finished
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err()
+    );
+    drop(lock);
+    finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    thread.join().unwrap();
+}
+
+// Given an administration save followed by a conversation setting
+// When the save is rolled back
+// Then the assignments return and the later setting is kept
+#[test]
+fn rolling_back_a_save_keeps_a_setting_written_after_it() {
+    use assistant_engine::ports::admin::AdminEnvironment;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(root.path()).unwrap();
+    dirs.create().unwrap();
+    let path = dirs.config_dir.join("config.json");
+    std::fs::write(&path, r#"{"default_agent":"assistant","tui":{}}"#).unwrap();
+    let admin = HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        Roster::builtin(),
+        BTreeMap::new(),
+    );
+    let previous = admin
+        .install_documents(
+            &json!({"providers": {}, "models": {}}),
+            &json!({"default_agent": "coordinator"}),
+        )
+        .unwrap();
+    withnav_harness::settings::update::<_, withnav_harness::settings::SettingsError>(
+        &dirs.config_dir,
+        |settings, _| {
+            settings.set_dotted("permissions.review", json!("shadow"));
+            Ok(())
+        },
+    )
+    .unwrap();
+    admin.restore_documents(&previous).unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["default_agent"], "assistant");
+    assert_eq!(file["permissions"]["review"], "shadow");
+}
+
+// Given a home that never saved the retention setting, with one run finished 31 days ago and one
+//   10 days ago
+// When the bearer asks, the owner reads it, saves out of bounds, malformed, shorter without and
+//   with his agreement, and at a revision already used
+// Then only the owner is served; the default is 30 days, on; the bad saves are refused naming the
+//   reason; a shorter duration is refused with the number of runs until it is confirmed; and the
+//   last purge and the erased runs are shown, the runs still served and marked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_shorter() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let path = "/api/v1/admin/retention";
+    assert_eq!(
+        home.bearer("GET", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let read = async || body(home.read(&cookie, path).await).await;
+    assert_eq!(
+        read().await,
+        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,
+               "suspended": null})
+    );
+    let Proposal::Proposed { card, .. } = home
+        .engine
+        .propose_workflow(
+            json!({
+                "lang": 1, "kind": "workflow", "id": "classe", "persona": "budget",
+                "mode": "parallel", "sensitivity": "private", "inputs": [], "subscribe": [],
+                "limits": {"allowance_s": 60},
+                "callable": {"description": "Renvoie sa référence.", "allow": ["coordinator"],
+                    "input": {"type": "object", "required": ["reference"],
+                              "properties": {"reference": {"type": "string"}}}},
+                "outputs": {"echo": {"type": "string"}},
+                "steps": [{"id": "reply", "output": {"echo": "event.payload.reference"}}]
+            })
+            .to_string()
+            .into_bytes(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the workflow is refused");
+    };
+    home.engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let mut runs = Vec::new();
+    let mut erased = 0;
+    for (request, then) in [("old", 21), ("recent", 10)] {
+        let WorkflowCall::Admitted { run_id } = home
+            .engine
+            .call_workflow("coordinator", request, "classe", json!({"reference": "R"}))
+            .await
+            .unwrap()
+        else {
+            panic!("the call is refused");
+        };
+        home.engine.drain_runs().await.unwrap();
+        runs.push(run_id);
+        // Days as an engine that keeps running lives them, with its daily purge.
+        for _ in 0..then {
+            home.clock.advance(day);
+            erased += home.engine.purge_finished_runs().await.unwrap();
+        }
+    }
+    assert_eq!(erased, 1);
+    let state = read().await;
+    assert_eq!(state["last_purge"]["runs"], 1);
+    assert!(state["last_purge"]["at"].is_string());
+    let old = body(
+        home.read(&cookie, &format!("/api/v1/runs/{}", runs[0]))
+            .await,
+    )
+    .await;
+    assert!(old["detail_erased_at"].is_string(), "{old}");
+    assert_eq!(old["state"], "succeeded");
+    let recent = body(
+        home.read(&cookie, &format!("/api/v1/runs/{}", runs[1]))
+            .await,
+    )
+    .await;
+    assert!(recent.get("detail_erased_at").is_none(), "{recent}");
+
+    let save = async |document: Value| {
+        let response = home.owner(&cookie, "PUT", path, Some(document)).await;
+        (response.status(), body(response).await)
+    };
+    let (status, refused) = save(json!({"revision": 0, "enabled": true, "days": 0})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["errors"][0]["path"], "/days");
+    let (status, refused) = save(json!({"revision": 0, "enabled": true})).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("malformed"))
+    );
+    let (status, refused) = save(json!({"revision": 0, "enabled": true, "days": 5})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "retention_unconfirmed");
+    assert_eq!(refused["errors"][0]["message"], "1");
+    assert_eq!(read().await["revision"], 0);
+    let confirmed = json!({"revision": 0, "enabled": true, "days": 5, "confirmed_runs": 1});
+    let (status, saved) = save(confirmed.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (saved["revision"].as_u64(), saved["days"].as_u64()),
+        (Some(1), Some(5))
+    );
+    let (status, stale) = save(confirmed).await;
+    assert_eq!(
+        (status, stale["code"].as_str()),
+        (StatusCode::CONFLICT, Some("settings_changed"))
+    );
+
+    // The machine's date jumps a year ahead: suspended until the owner confirms the date shown.
+    let resume = async |document: Value| {
+        let response = home
+            .owner(&cookie, "POST", &format!("{path}/resume"), Some(document))
+            .await;
+        (response.status(), body(response).await)
+    };
+    home.clock.advance(365 * day);
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 0);
+    let state = read().await;
+    let shown = state["suspended"].clone();
+    for date in ["since", "trusted_at", "clock_at"] {
+        assert!(shown[date].is_string(), "{state}");
+    }
+    let (status, refused) = resume(json!({"clock_at": shown["trusted_at"]})).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("clock_moved"))
+    );
+    for bad in [json!({"clock_at": "demain"}), json!({})] {
+        assert_eq!(resume(bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(read().await["erased_runs"], 1);
+    let (status, resumed) = resume(json!({"clock_at": shown["clock_at"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resumed["suspended"], json!(null));
+    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
+}
+
+// Given a chunk size too small to hold one full tool result
+// When the page saves it, then when a hand-written file already holds one
+// Then a new low value is refused, and the existing one is shown and kept by other saves
+#[tokio::test]
+async fn a_chunk_size_below_the_floor_is_refused_unless_the_file_already_holds_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let save = |chunk: u64| {
+        put_conversations(
+            &home,
+            &cookie,
+            Value::Null,
+            Value::Null,
+            json!(chunk),
+            false,
+        )
+    };
+    let response = save(19_999).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["errors"][0]["path"], "/chunk_tokens");
+    assert!(config_json(&home).get("compaction").is_none());
+    assert_eq!(save(20_000).await.status(), StatusCode::OK);
+    let path = home.dirs().config_dir.join("config.json");
+    std::fs::write(&path, r#"{"compaction":{"chunk_tokens":1}}"#).unwrap();
+    let state = body(home.read(&cookie, CONVERSATIONS).await).await;
+    assert_eq!(
+        (&state["chunk_tokens"], &state["chunk_tokens_min"]),
+        (&json!(1), &json!(20_000))
+    );
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(1),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(2),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A workflow of Budget's woken every day at 14:00 in `timezone`.
+fn daily_workflow(id: &str, timezone: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.cron@1", "expression": "0 14 * * *", "timezone": timezone}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+// Given a home whose owner chose no zone, with active schedules in Europe/Paris and Asia/Tokyo
+// When the owner reads the setting, chooses Asia/Tokyo, then writes at a moved revision, an
+//   unknown name, and the other settings
+// Then Europe/Paris shows first; the choice applies at once, is written in assistant.json and
+//   names the workflows that keep another zone; refused writes change nothing; saving the other
+//   settings keeps the zone
+#[tokio::test]
+async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
+    const PATH: &str = "/api/v1/admin/timezone";
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for (id, zone) in [("paris", "Europe/Paris"), ("tokyo", "Asia/Tokyo")] {
+        let bytes = serde_json::to_vec(&daily_workflow(id, zone)).unwrap();
+        let Proposal::Proposed { card, .. } = home.engine.propose_workflow(bytes).await.unwrap()
+        else {
+            panic!("{id} is refused");
+        };
+        home.engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+    }
+
+    let first = home.read(&cookie, PATH).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body(first).await;
+    assert_eq!(first["timezone"], "Europe/Paris");
+    assert_eq!(
+        first["differing"],
+        json!([{"id": "tokyo", "timezone": "Asia/Tokyo"}])
+    );
+    let zones = first["zones"].as_array().unwrap();
+    assert!(zones.contains(&json!({"name": "Asia/Tokyo", "offset_minutes": 540})));
+    assert!(!zones.iter().any(|zone| zone["name"] == "US/Eastern"));
+    let settings = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            PATH,
+            Some(json!({"revision": first["revision"], "timezone": "Asia/Tokyo"})),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(saved["timezone"], "Asia/Tokyo");
+    assert_eq!(
+        saved["differing"],
+        json!([{"id": "paris", "timezone": "Europe/Paris"}])
+    );
+    assert_ne!(saved["revision"], first["revision"]);
+    assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
+    let file = home.dirs().config_dir.join("assistant.json");
+    let written = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&written).unwrap()["timezone"],
+        "Asia/Tokyo"
+    );
+    home.dirs().configured().expect("the next start reads it");
+
+    for (payload, status, code) in [
+        (
+            json!({"revision": first["revision"], "timezone": "UTC"}),
+            StatusCode::CONFLICT,
+            "settings_changed",
+        ),
+        (
+            json!({"revision": saved["revision"], "timezone": "US/Eastern"}),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+    ] {
+        let refused = home.owner(&cookie, "PUT", PATH, Some(payload)).await;
+        assert_eq!(refused.status(), status);
+        assert_eq!(body(refused).await["code"], code);
+        assert_eq!(std::fs::read(&file).unwrap(), written);
+        assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
+    }
+    let bearer = home.bearer("GET", PATH, None).await;
+    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(bearer).await["code"], "owner_only");
+
+    // The other settings share the file: their earlier revision is stale now.
+    let current = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_ne!(current["revision"], settings["revision"]);
+    let kept = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": current["revision"],
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(kept.status(), StatusCode::OK);
+    assert_eq!(
+        body(home.read(&cookie, PATH).await).await["timezone"],
+        "Asia/Tokyo"
+    );
 }

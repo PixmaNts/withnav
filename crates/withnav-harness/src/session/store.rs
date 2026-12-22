@@ -81,6 +81,7 @@
 //! resolution and variant of the switch, in the same transaction.
 
 mod read;
+pub mod search;
 
 pub use read::Resumed;
 #[cfg(test)]

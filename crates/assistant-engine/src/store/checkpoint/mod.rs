@@ -38,7 +38,7 @@ pub(crate) struct Checkpoint {
     pub(crate) task_budget: Option<(Instant, i64)>,
 }
 
-/// A task a node creates. `external_text` marks a title or description taken from the event;
+/// A task a node creates. `external_text` marks a title or data computed from outside the workflow;
 /// `auto_start` records that the task's workflow asked for an automatic start.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeTask {
@@ -378,6 +378,14 @@ fn apply_task_update(
                         i64::try_from(revision).unwrap_or(i64::MAX)
                     ],
                 )?;
+                // Kept for good, as at a creation: the title beside it is then shown as outside
+                // text too, which costs the owner nothing and never the reverse.
+                if update.external_text {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO task_external_text(task_id) VALUES (?1)",
+                        [&update.task_id],
+                    )?;
+                }
             }
             Ok(Ok(revision))
         }

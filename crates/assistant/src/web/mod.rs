@@ -12,30 +12,42 @@
 //!   request budget per client address; served only on a loopback listener without a public
 //!   origin ([`events`]).
 //!
-//! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
+//! Pairing codes are minted by the local `assistant pair` command and, for a browser already
+//! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one.
 
 mod admin;
 mod auto_tasks;
+mod backups;
 mod browser;
+mod cancel;
+mod conversation_attachments;
+mod conversation_search;
 mod conversations;
+mod devices;
 mod events;
 mod handlers;
 mod limit;
-mod mail_intake;
+mod mcp;
 mod missions;
 mod page;
 mod pause;
 mod persona_definition;
+mod persona_lifecycle;
 mod persona_memory;
 mod problem;
+mod retire;
+mod rights;
 mod rollback;
 mod serve;
 mod settings;
 mod simulation;
+mod telegram;
 mod timers;
 mod update;
+mod webhook;
 
-pub use conversations::Conversations;
+use conversation_attachments::ConfirmedFolders;
+pub use conversations::{ConversationLimits, Conversations};
 pub use serve::serve;
 
 use std::net::{IpAddr, SocketAddr};
@@ -44,14 +56,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use assistant_engine::Engine;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Router, middleware::from_fn_with_state};
+use withnav_harness::session::attachments::MAX_IMAGE_BYTES;
 
 use crate::auth;
+use crate::persona_files::MAX_FILE_BYTES;
 
 /// The credential a route accepts and the checks it adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +95,11 @@ const fn route(method: &'static str, path: &'static str, class: Class) -> Route 
 const CONVERSATIONS: &str = "/api/v1/personas/{persona}/conversations";
 const CONVERSATION: &str = "/api/v1/personas/{persona}/conversations/{id}";
 const MESSAGES: &str = "/api/v1/personas/{persona}/conversations/{id}/messages";
+const ATTACHMENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments";
+const ATTACHMENT: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}";
+const FILES: &str = "/api/v1/personas/{persona}/conversations/{id}/files";
+const PERSONA_FILES: &str = "/api/v1/personas/{persona}/files";
+const SEARCH: &str = "/api/v1/conversations/search";
 const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
 const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
 const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
@@ -89,10 +108,20 @@ const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
 const WORKFLOW_TOOLS: &str = "/api/v1/personas/{persona}/workflow-tools";
 const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
+const PERSONA_PAUSE: &str = "/api/v1/personas/{persona}/pause";
+const PERSONA_RESUME: &str = "/api/v1/personas/{persona}/resume";
+const PERSONA_DELETION: &str = "/api/v1/personas/{persona}/deletion";
+const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
+const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
+const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
+const WORKFLOW_RETIRE: &str = "/api/v1/workflows/{id}/retire";
+const WORKFLOW_RESTORE: &str = "/api/v1/workflows/{id}/restore";
+const RUN_CANCELLATION: &str = "/api/v1/runs/{id}/cancellation";
+const RUN_CANCEL: &str = "/api/v1/runs/{id}/cancel";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
 const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
 const ADMIN: &str = "/api/v1/admin";
@@ -103,17 +132,38 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
+const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
+const ADMIN_DEVICES: &str = "/api/v1/admin/devices";
+const ADMIN_DEVICE: &str = "/api/v1/admin/devices/{id}";
+const ADMIN_DEVICE_LINKS: &str = "/api/v1/admin/devices/links";
+const ADMIN_DEVICE_LINK: &str = "/api/v1/admin/devices/links/{id}";
+const ADMIN_DEVICES_OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
+const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_TIMEZONE: &str = "/api/v1/admin/timezone";
+const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
+const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
+const ADMIN_MCP: &str = "/api/v1/admin/mcp";
+const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
+const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
+const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
+const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
+const ADMIN_TELEGRAM_DETECT: &str = "/api/v1/admin/telegram/detect";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
 const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
 const ADMIN_REPLACE_PREVIEW: &str = "/api/v1/admin/models/{alias}/replace-preview";
 const ADMIN_REPLACE: &str = "/api/v1/admin/models/{alias}/replace";
 const ADMIN_REPLACE_UNDO: &str = "/api/v1/admin/models/replace/{token}/undo";
+const ADMIN_DECISION_TEST: &str = "/api/v1/admin/models/{alias}/decision-test";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const ADMIN_UPDATE: &str = "/api/v1/admin/update";
 const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
+const RIGHTS: &str = "/api/v1/admin/rights";
+const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
+const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
@@ -147,13 +197,6 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/notices", Class::Read),
     route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
-    route("GET", "/api/v1/mail/intake", Class::Owner),
-    route("GET", "/api/v1/mail/quarantine", Class::Owner),
-    route(
-        "POST",
-        "/api/v1/mail/quarantine/{ref}/dismiss",
-        Class::Owner,
-    ),
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
@@ -163,6 +206,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_RESUME, Class::Owner),
+    route("GET", WORKFLOW_RETIREMENT, Class::Owner),
+    route("POST", WORKFLOW_RETIRE, Class::Owner),
+    route("POST", WORKFLOW_RESTORE, Class::Owner),
     route("GET", WORKFLOW_VERSIONS, Class::Read),
     route("GET", ADMIN, Class::Read),
     route("POST", ADMIN_CATALOGUE, Class::Owner),
@@ -174,11 +220,39 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_BACKUPS, Class::Owner),
+    route("POST", ADMIN_BACKUPS, Class::Owner),
+    route("PUT", ADMIN_BACKUPS, Class::Owner),
+    route("DELETE", ADMIN_BACKUP, Class::Owner),
+    route("GET", ADMIN_DEVICES, Class::Owner),
+    route("DELETE", ADMIN_DEVICE, Class::Owner),
+    route("POST", ADMIN_DEVICE_LINKS, Class::Owner),
+    route("DELETE", ADMIN_DEVICE_LINK, Class::Owner),
+    route("POST", ADMIN_DEVICES_OTHERS, Class::Owner),
+    route("GET", ADMIN_CONVERSATIONS, Class::Owner),
+    route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_TIMEZONE, Class::Owner),
+    route("PUT", ADMIN_TIMEZONE, Class::Owner),
+    route("GET", ADMIN_RETENTION, Class::Owner),
+    route("PUT", ADMIN_RETENTION, Class::Owner),
+    route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
+    route("GET", ADMIN_MCP, Class::Owner),
+    route("POST", ADMIN_MCP, Class::Owner),
+    route("PUT", ADMIN_MCP_SERVER, Class::Owner),
+    route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
+    route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
+    route("GET", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("DELETE", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_TEST, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_DETECT, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
     route("POST", ADMIN_REPLACE, Class::Owner),
+    route("POST", ADMIN_DECISION_TEST, Class::Owner),
     route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
@@ -186,12 +260,18 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
     route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
+    route("GET", RIGHTS, Class::Owner),
+    route("DELETE", RIGHTS_RULE, Class::Owner),
+    route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("GET", RUN_CANCELLATION, Class::Owner),
+    route("POST", RUN_CANCEL, Class::Owner),
     route("POST", "/api/v1/events", Class::Source),
     route("GET", "/api/v1/sources", Class::Read),
     route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
     route("GET", "/api/v1/sources/webhook", Class::Read),
+    route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
@@ -199,14 +279,27 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
     route("GET", DEFINITION, Class::Owner),
     route("PUT", DEFINITION, Class::Owner),
+    route("POST", PERSONA_PAUSE, Class::Owner),
+    route("POST", PERSONA_RESUME, Class::Owner),
+    route("GET", PERSONA_DELETION, Class::Owner),
+    route("POST", PERSONA_DELETION, Class::Owner),
+    route("DELETE", PERSONA_DELETION, Class::Owner),
+    route("POST", PERSONA_RESTORE, Class::Owner),
+    route("GET", PERSONA_CHANGES, Class::Owner),
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
+    route("GET", PERSONA_FILES, Class::Owner),
+    route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
     route("POST", CONVERSATIONS, Class::Owner),
     route("GET", CONVERSATION, Class::Read),
     route("DELETE", CONVERSATION, Class::Owner),
     route("POST", MESSAGES, Class::Owner),
+    route("POST", ATTACHMENTS, Class::Owner),
+    route("GET", ATTACHMENT, Class::Owner),
+    route("POST", FILES, Class::Owner),
+    route("DELETE", FILES, Class::Owner),
     route("POST", STOP, Class::Owner),
     route("POST", MODEL, Class::Owner),
     route("POST", PERMISSION, Class::Owner),
@@ -255,10 +348,19 @@ impl HostConfig {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
+    /// Told each time this host revokes a browser session, so open event streams check theirs.
+    /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
+    revocations: Arc<tokio::sync::watch::Sender<()>>,
     /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
     /// live there.
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The home's directories, which a backup from the owner's page copies.
+    dirs: Option<Arc<crate::AssistantDirs>>,
+    /// The nightly backups of `dirs`, under the same permit as those of the page.
+    auto_backups: Option<Arc<crate::auto_backup::AutoBackups>>,
+    /// One backup is written or deleted at a time.
+    backups_busy: Arc<tokio::sync::Semaphore>,
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
@@ -271,18 +373,21 @@ pub struct HostState {
     /// The automatic-task loop's running turns, so a stopping host stops them before its
     /// personas close and leaves their tasks for the next start's recovery.
     auto_turns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
-    /// The inbound mail intake `serve` runs, when configured.
-    mail_intake: Option<crate::mail_intake::IntakeInfo>,
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
+    /// At most one decision-model test runs at a time per host.
+    decision_tests: Arc<tokio::sync::Semaphore>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
     events_limit: Arc<limit::RateLimit>,
     /// Administration › Mises à jour: the channel, the release offered and the install.
     updates: Arc<crate::update::check::Updater>,
+    /// What Administration needs to set the Telegram channel up; `None` answers those routes
+    /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
+    telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
 }
 
 impl HostState {
@@ -302,8 +407,12 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
+            revocations: Default::default(),
             config_dir: None,
             data_dir: None,
+            dirs: None,
+            auto_backups: None,
+            backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
@@ -311,12 +420,13 @@ impl HostState {
             conversations: None,
             owner_turns: Default::default(),
             auto_turns: Default::default(),
-            mail_intake: None,
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             previews: Arc::new(tokio::sync::Semaphore::new(1)),
+            decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
+            telegram: None,
         })
     }
 
@@ -326,15 +436,15 @@ impl HostState {
         self
     }
 
-    /// Serve the owner's persona conversations from `conversations`.
-    pub fn with_conversations(mut self, conversations: Conversations) -> Self {
-        self.conversations = Some(conversations);
+    /// Serve the Telegram channel's setup from what `runtime` knows.
+    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
+        self.telegram = Some(Arc::new(runtime));
         self
     }
 
-    /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
-    pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
-        self.mail_intake = Some(info);
+    /// Serve the owner's persona conversations from `conversations`.
+    pub fn with_conversations(mut self, conversations: Conversations) -> Self {
+        self.conversations = Some(conversations);
         self
     }
 
@@ -343,7 +453,26 @@ impl HostState {
     pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
         self.config_dir = Some(dirs.config_dir.clone());
         self.data_dir = Some(dirs.data_dir.clone());
+        let dirs = Arc::new(dirs.clone());
+        self.auto_backups = Some(Arc::new(crate::auto_backup::AutoBackups::new(
+            dirs.clone(),
+            self.engine.clone(),
+            self.backups_busy.clone(),
+        )));
+        self.dirs = Some(dirs);
         self
+    }
+
+    /// The nightly backups, for the channel that tells the owner when they fail.
+    pub fn automatic_backups(&self) -> Option<Arc<crate::auto_backup::AutoBackups>> {
+        self.auto_backups.clone()
+    }
+
+    /// Writes the nightly backup if one is due now, off the runtime; does nothing otherwise.
+    pub async fn look_at_automatic_backups(&self) {
+        if let Some(backups) = self.automatic_backups() {
+            backups.look().await;
+        }
     }
 
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
@@ -396,9 +525,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
         ("GET", "/api/v1/notices") => get(timers::notices),
         ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
-        ("GET", "/api/v1/mail/intake") => get(mail_intake::status),
-        ("GET", "/api/v1/mail/quarantine") => get(mail_intake::quarantine),
-        ("POST", "/api/v1/mail/quarantine/{ref}/dismiss") => post(mail_intake::dismiss),
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
@@ -408,6 +534,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", WORKFLOW_PAUSE) => get(pause::preview),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
+        ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
+        ("POST", WORKFLOW_RETIRE) => post(retire::retire),
+        ("POST", WORKFLOW_RESTORE) => post(retire::restore),
         ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
         ("GET", ADMIN) => get(admin::state),
         ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),
@@ -418,25 +547,59 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("GET", ADMIN_MCP) => get(mcp::get),
+        ("POST", ADMIN_MCP) => post(mcp::create),
+        ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
+        ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
+        ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_BACKUPS) => get(backups::list),
+        ("POST", ADMIN_BACKUPS) => post(backups::create),
+        ("PUT", ADMIN_BACKUPS) => put(settings::put_backups),
+        ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
+        ("GET", ADMIN_DEVICES) => get(devices::list),
+        ("DELETE", ADMIN_DEVICE) => delete(devices::disconnect),
+        ("POST", ADMIN_DEVICE_LINKS) => post(devices::mint),
+        ("DELETE", ADMIN_DEVICE_LINK) => delete(devices::cancel),
+        ("POST", ADMIN_DEVICES_OTHERS) => post(devices::disconnect_others),
+        ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
+        ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
+        ("GET", ADMIN_TIMEZONE) => get(settings::get_time_zone),
+        ("PUT", ADMIN_TIMEZONE) => put(settings::put_time_zone),
+        ("GET", ADMIN_RETENTION) => get(settings::get_retention),
+        ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
+        ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
+        ("GET", ADMIN_TELEGRAM) => get(telegram::get),
+        ("PUT", ADMIN_TELEGRAM) => put(telegram::put),
+        ("PUT", ADMIN_TELEGRAM_TOKEN) => put(telegram::put_token),
+        ("DELETE", ADMIN_TELEGRAM_TOKEN) => delete(telegram::delete_token),
+        ("POST", ADMIN_TELEGRAM_TEST) => post(telegram::test),
+        ("POST", ADMIN_TELEGRAM_DETECT) => post(telegram::detect),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("GET", ADMIN_PRESETS) => get(admin::presets),
         ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),
         ("POST", ADMIN_REPLACE_PREVIEW) => post(admin::replace_preview),
         ("POST", ADMIN_REPLACE) => post(admin::replace),
         ("POST", ADMIN_REPLACE_UNDO) => post(admin::replace_undo),
+        ("POST", ADMIN_DECISION_TEST) => post(admin::decision_test),
         ("POST", ADMIN_TEST) => post(admin::test),
         ("GET", ADMIN_USAGE) => get(admin::usage),
         ("GET", ADMIN_UPDATE) => get(update::view),
         ("POST", ADMIN_UPDATE_INSTALL) => post(update::install),
         ("GET", ADMIN_UPDATE_STATUS) => get(update::status),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
+        ("GET", RIGHTS) => get(rights::view),
+        ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
+        ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("GET", RUN_CANCELLATION) => get(cancel::read),
+        ("POST", RUN_CANCEL) => post(cancel::cancel),
         ("POST", "/api/v1/events") => post(events::submit),
         ("GET", "/api/v1/sources") => get(events::sources),
         ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),
         ("GET", "/api/v1/sources/webhook") => get(events::status),
+        ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
@@ -444,6 +607,13 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
         ("GET", DEFINITION) => get(persona_definition::get),
         ("PUT", DEFINITION) => put(persona_definition::put),
+        ("POST", PERSONA_PAUSE) => post(persona_lifecycle::pause),
+        ("POST", PERSONA_RESUME) => post(persona_lifecycle::resume),
+        ("GET", PERSONA_DELETION) => get(persona_lifecycle::view),
+        ("POST", PERSONA_DELETION) => post(persona_lifecycle::delete),
+        ("DELETE", PERSONA_DELETION) => delete(persona_lifecycle::dismiss),
+        ("POST", PERSONA_RESTORE) => post(persona_lifecycle::restore),
+        ("GET", PERSONA_CHANGES) => get(persona_lifecycle::changes),
         ("GET", MEMORY) => get(persona_memory::list),
         ("POST", MEMORY) => post(persona_memory::add),
         ("DELETE", FACT) => delete(persona_memory::remove),
@@ -452,6 +622,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", CONVERSATION) => get(conversations::get),
         ("DELETE", CONVERSATION) => delete(conversations::delete),
         ("POST", MESSAGES) => post(conversations::send),
+        // Their own limits: every other route keeps axum's 2 MiB.
+        ("POST", ATTACHMENTS) => post(conversation_attachments::upload_image)
+            .layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
+        ("GET", ATTACHMENT) => get(conversation_attachments::read_image),
+        ("POST", FILES) => {
+            post(conversation_attachments::attach_file).layer(DefaultBodyLimit::max(MAX_FILE_BYTES))
+        }
+        ("DELETE", FILES) => delete(conversation_attachments::remove_file),
+        ("GET", PERSONA_FILES) => get(conversation_attachments::used),
+        ("GET", SEARCH) => get(conversation_search::search),
         ("POST", STOP) => post(conversations::stop),
         ("POST", MODEL) => post(conversations::select_model),
         ("POST", PERMISSION) => post(conversations::answer_permission),
@@ -579,7 +759,13 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
     };
     let secret = secret.to_owned();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.session_expiry(&secret, handlers::now_ms())
+        let now = handlers::now_ms();
+        let expiry = store.session_expiry(&secret, now)?;
+        // A date that could not be written is no reason to refuse a paired browser.
+        if expiry.is_some() && store.touch(&secret, now).is_err() {
+            tracing::debug!("the browser's last use was not recorded");
+        }
+        Ok(expiry)
     })
     .await
     {

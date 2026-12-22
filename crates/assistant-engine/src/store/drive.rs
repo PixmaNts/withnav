@@ -30,7 +30,7 @@ pub(crate) enum Scheduled {
 const SCHEDULE_DUE: &str = "SELECT s.due_ms FROM run_schedule s
     WHERE s.run_id=r.id AND s.node_id=r.next_node AND s.iteration=r.iteration";
 const SCHEDULE_ENABLED: &str = "EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id
-    AND w.state='enabled' AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
+    AND w.state<>'invalid' AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
     WHERE c.workflow_id=w.id AND c.paused=1) AND NOT EXISTS(SELECT 1 FROM persona p
      WHERE p.id=w.persona_id AND p.state='paused') AND NOT EXISTS(
        SELECT 1 FROM workflow_pause_control c WHERE c.workflow_id=w.id AND w.persona_id IS NOT NULL
@@ -105,13 +105,15 @@ impl Store {
              AND {SCHEDULE_ENABLED}"), [], |r| r.get(0)))
     }
 
-    /// Rediscover queued continuations even if the host stopped after the wake committed.
+    /// The sources of the runs no worker of theirs may come back to: queued continuations of a
+    /// schedule, even if the host stopped after the wake committed, and runs asked to stop that
+    /// are queued or whose claim expired.
     pub(crate) fn scheduled_sources(&self, now: i64) -> Result<Vec<String>, StoreError> {
         self.read(move |tx| {
             let mut query = tx.prepare(&format!(
                 "SELECT DISTINCT e.source_id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
-                 WHERE r.state='queued' AND ({SCHEDULE_DUE}) IS NOT NULL AND
-                 (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})) ORDER BY e.source_id"
+                 WHERE (r.state='queued' AND (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})))
+                 OR (r.state='running' AND r.cancel_requested<>0 AND r.claim_expiry<=?1) ORDER BY e.source_id"
             ))?;
             query.query_map([now], |row| row.get(0))?.collect()
         })
@@ -220,7 +222,7 @@ impl Store {
             let row: Option<(bool, bool, bool)> = tx
                 .query_row(
                     "SELECT r.cancel_requested=1,
-                       EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state='enabled'
+                       EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state<>'invalid'
                          AND EXISTS(SELECT 1 FROM definition_version v WHERE v.target_kind='workflow'
                            AND v.target_id=w.id AND v.version=r.definition_version)),
                        EXISTS(SELECT 1 FROM workflow w JOIN persona p ON p.id=w.persona_id

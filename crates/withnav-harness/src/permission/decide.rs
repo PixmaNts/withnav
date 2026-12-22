@@ -230,6 +230,11 @@ pub struct Lookup {
 }
 
 impl Lookup {
+    /// The written rule that settles the call, when one matches it.
+    pub fn rule(&self) -> Option<&Rule> {
+        self.rules.deny.as_ref().or(self.rules.rule.as_ref())
+    }
+
     /// Whether a call the parallel review allowed may still run as the question left it: no
     /// floor, no written `deny` (a loop's included) and the same matching rule as when the
     /// question was raised. Anything else sends the call back through the whole decision, so a
@@ -761,13 +766,13 @@ fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
             // the fetch tool would request. A URL the tool refuses gets no
             // proposal: "Always" must not save a rule for a call that cannot run.
             let (resource, proposal) = match fetch_url(raw) {
-                Some(url) => {
-                    let origin = literal(&url.origin().ascii_serialization());
-                    (
-                        canonical_url(&url),
-                        Some(project("fetch", format!("{origin}/*"))),
-                    )
-                }
+                Some(url) => (
+                    canonical_url(&url),
+                    Some(project(
+                        "fetch",
+                        crate::permission::rules::site_pattern(&url),
+                    )),
+                ),
                 None => (raw.trim().to_owned(), None),
             };
             Ok(vec![classify(

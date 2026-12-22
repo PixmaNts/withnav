@@ -67,6 +67,9 @@ pub(crate) fn seed(path: &Path) {
         // Finishing a run also reads the agent step call journal to tell an outside effect in
         // doubt from a clean stop, so every stage needs that table too.
         include_str!("migrations/agent_call.sql"),
+        // Finishing a run as cancelled withdraws the questions it left.
+        include_str!("migrations/card.sql"),
+        include_str!("migrations/card_withdrawal.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }

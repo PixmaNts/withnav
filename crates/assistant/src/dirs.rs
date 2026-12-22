@@ -173,7 +173,7 @@ impl AssistantDirs {
 
     /// These directories with the persona folders `<config>/assistant.json` sets, when it
     /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
-    /// optional, no other field. An unreadable or invalid file refuses the start.
+    /// optional, beside `auto_tasks`, `timezone` and `backups`, no other field. An unreadable or invalid file refuses the start.
     pub fn configured(mut self) -> Result<Self, DirsError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -181,6 +181,8 @@ impl AssistantDirs {
             personas_dir: Option<PathBuf>,
             persona_roots: Option<PathBuf>,
             auto_tasks: Option<serde_json::Value>,
+            timezone: Option<serde_json::Value>,
+            backups: Option<serde_json::Value>,
         }
         let path = self.config_dir.join(SETTINGS_FILE);
         let invalid = |reason: String| DirsError::Settings {
@@ -194,6 +196,9 @@ impl AssistantDirs {
         };
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
         self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
+        // Checked here so a hand edit is refused at start; the server reads the value itself.
+        crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(&invalid)?;
+        crate::settings::backups_of(settings.backups.as_ref()).map_err(&invalid)?;
         for (field, value, slot) in [
             (
                 "personas_dir",
@@ -709,6 +714,27 @@ mod tests {
                     "{key} {bad}: {error}"
                 );
             }
+        }
+    }
+
+    // Given an assistant.json naming a time zone
+    // When the directories are configured
+    // Then a zone a schedule would accept starts, and any other value refuses naming the key
+    #[test]
+    fn assistant_json_timezone_is_checked_at_start() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        let file = dirs.config_dir.join(SETTINGS_FILE);
+        std::fs::write(&file, r#"{"timezone":"Asia/Kolkata"}"#).unwrap();
+        dirs.clone().configured().unwrap();
+        for bad in ["\"US/Eastern\"", "\"\"", "7"] {
+            std::fs::write(&file, format!(r#"{{"timezone":{bad}}}"#)).unwrap();
+            let error = dirs.clone().configured().unwrap_err().to_string();
+            assert!(
+                error.contains(SETTINGS_FILE) && error.contains("timezone"),
+                "{bad}: {error}"
+            );
         }
     }
 

@@ -132,7 +132,7 @@ pub(crate) fn due_cron(
 
 /// Advances the skipped-window cursor of `workflow`'s `version` through `through_ms`, never
 /// backwards.
-fn record_cron_skip(
+pub(super) fn record_cron_skip(
     tx: &Transaction<'_>,
     workflow: &str,
     version: i64,
@@ -200,6 +200,17 @@ impl Policy for CronPolicy {
                 "{} does not take its occurrence now: not enabled at version {}, or its persona is paused",
                 self.workflow, self.version
             )]);
+        }
+        // The owner brought the workflow back after this scan computed the occurrence: it
+        // belongs to the time the workflow was retired and never runs.
+        let skipped: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kv_entry WHERE owner_kind='cron.skip' AND owner_id=?1
+               AND key=?2 AND CAST(value AS INTEGER)>=?3)",
+            params![self.workflow, self.version.to_string(), self.due_ms],
+            |r| r.get(0),
+        )?;
+        if skipped {
+            return Ok(vec![format!("{} skips that occurrence", self.workflow)]);
         }
         if super::webhook::pause::cap_reached(tx, &self.workflow, now)? {
             super::webhook::pause::record_cap_hit(tx, &self.workflow, now)?;

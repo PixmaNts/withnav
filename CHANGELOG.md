@@ -9,6 +9,7 @@ requests land in `develop`.
 ### Removed
 
 - Assistant: `assistant health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.
+
 ## [0.11.1] - 2026-12-22
 
 ### Fixed

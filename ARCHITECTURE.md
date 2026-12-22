@@ -912,6 +912,11 @@ the later 0.6 scope, not this contract.
   action are built from the same facts. A retired workflow (`disabled`) starts nothing, but its
   admitted runs finish: an execution check excludes `invalid`, never requires `enabled`.
 
+- Backups: `backup.rs` writes one (command, page and night alike), `auto_backup.rs` decides when and
+  rotates its own (`docs/adr/0040-automatic-backups.md`). A restored home is settled by
+  `store/restored.rs` before any worker starts: anything new that acts by itself must be stopped
+  there too, or a restore repeats what the source home already did.
+
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept
   (`docs/adr/0035-run-retention.md`).

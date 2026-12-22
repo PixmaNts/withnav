@@ -891,3 +891,99 @@ export async function getUpdateStatus(): Promise<UpdateStatus> {
   if (status) return status
   throw new EngineError(200, "réponse illisible")
 }
+
+// The Telegram channel's setup (`/api/v1/admin/telegram`). The bot token is sent once and never read back.
+
+export type TelegramTokenSource = "credential" | "environment" | "secret" | "none"
+export type AdminTelegramTopic = { topic: number; persona: string }
+export type AdminTelegramForum = { chat_id: number; topics: AdminTelegramTopic[] }
+export type AdminTelegramState = {
+  revision: string
+  configured: boolean
+  /** Why the file on disk is refused; the page then does not rewrite it. */
+  problem: string | null
+  enabled: boolean
+  owner_user_id: number | null
+  chat_id: number | null
+  forum: AdminTelegramForum | null
+  token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
+  channel_running: boolean
+  restart_needed: boolean
+  /** Why the channel did not start, when it should have. */
+  start_problem?: string | null
+  personas: string[]
+}
+export type AdminTelegramChannel = {
+  enabled: boolean
+  owner_user_id: number
+  chat_id: number | null
+  forum: AdminTelegramForum | null
+}
+export type TelegramProbeFailure = "no_token" | "token_unreadable" | "unauthorized" | "conflict" | "rate_limited" | "unreachable" | "refused"
+export type AdminTelegramCandidate = {
+  user_id: number
+  name: string
+  username: string | null
+  chat_id: number
+  chat_type: string
+  chat_title: string | null
+  topic: number | null
+  sent_code: boolean
+}
+
+function telegramState(v: unknown): AdminTelegramState {
+  const o = objectValue(v)
+  if (o && typeof o.revision === "string" && objectValue(o.token) && Array.isArray(o.personas)) return o as AdminTelegramState
+  throw new EngineError(200, "réponse illisible")
+}
+
+async function sendTelegram(method: "PUT" | "DELETE" | "POST", path: string, payload?: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin/telegram${path}`, {
+      method, credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) return body
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) : undefined
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
+export async function getAdminTelegram(): Promise<AdminTelegramState> {
+  return telegramState(await readAdmin("/api/v1/admin/telegram"))
+}
+
+export async function writeAdminTelegram(revision: string, channel: AdminTelegramChannel): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("PUT", "", { revision, ...channel }))
+}
+
+export async function storeTelegramToken(token: string): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("PUT", "/token", { token }))
+}
+
+export async function removeTelegramToken(): Promise<AdminTelegramState> {
+  return telegramState(await sendTelegram("DELETE", "/token"))
+}
+
+/** `getMe`: nothing is sent to anyone. */
+export async function testTelegram(): Promise<{ ok: boolean; bot?: string; reason?: TelegramProbeFailure }> {
+  const o = objectValue(await sendTelegram("POST", "/test"))
+  if (o && typeof o.ok === "boolean") return o as { ok: boolean; bot?: string; reason?: TelegramProbeFailure }
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Who wrote to the bot; only while the channel is stopped. */
+export async function detectTelegram(code: string): Promise<{ ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }> {
+  const o = objectValue(await sendTelegram("POST", "/detect", { code }))
+  if (o && typeof o.ok === "boolean" && Array.isArray(o.candidates)) {
+    return o as { ok: boolean; reason?: TelegramProbeFailure; candidates: AdminTelegramCandidate[] }
+  }
+  throw new EngineError(200, "réponse illisible")
+}

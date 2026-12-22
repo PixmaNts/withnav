@@ -308,6 +308,145 @@ pub struct AdminTelegramSettings {
     pub digest_at: Option<String>,
 }
 
+/// Where the bot token the next start would use comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramTokenSource {
+    /// The systemd credential `telegram-bot-token`.
+    Credential,
+    /// The variable `ASSISTANT_TELEGRAM_BOT_TOKEN`.
+    Environment,
+    /// The named secret `telegram_bot_token`.
+    Secret,
+    None,
+}
+
+/// The bot token's place, never the token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminTelegramToken {
+    pub source: TelegramTokenSource,
+    /// Whether a token typed on the page would be the one used.
+    pub editable: bool,
+    /// Whether the vault holds a token, used or not.
+    pub stored: bool,
+    /// The vault's state, as `AdminSecrets::state`.
+    pub vault: String,
+    /// Why the credential cannot be read.
+    pub problem: Option<String>,
+}
+
+/// One forum topic and the persona it talks to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramTopic {
+    pub topic: i64,
+    pub persona: String,
+}
+
+/// The owner's forum supergroup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramForum {
+    pub chat_id: i64,
+    pub topics: Vec<AdminTelegramTopic>,
+}
+
+/// The Telegram channel's setup: `config/telegram.json`'s places and the token's source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminTelegramState {
+    pub revision: String,
+    /// Whether `config/telegram.json` exists.
+    pub configured: bool,
+    /// Why the file on disk is refused; it is then not rewritten from the page.
+    pub problem: Option<String>,
+    pub enabled: bool,
+    pub owner_user_id: Option<i64>,
+    pub chat_id: Option<i64>,
+    pub forum: Option<AdminTelegramForum>,
+    pub token: AdminTelegramToken,
+    /// Whether this process started the channel.
+    pub channel_running: bool,
+    /// Whether the file or the token changed since this process started.
+    pub restart_needed: bool,
+    /// Why the channel did not start, when it should have; never holding a secret.
+    pub start_problem: Option<String>,
+    /// The personas a forum topic can talk to.
+    pub personas: Vec<String>,
+}
+
+/// A write of the channel's places at the revision read.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramChannelWrite {
+    pub revision: String,
+    pub enabled: bool,
+    pub owner_user_id: i64,
+    pub chat_id: Option<i64>,
+    pub forum: Option<AdminTelegramForum>,
+}
+
+/// Storing the bot token once; it is never echoed back or returned.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramTokenRequest {
+    pub token: String,
+}
+
+/// Why a probe of the Bot API gave nothing. Telegram's own words are never carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramProbeFailure {
+    NoToken,
+    TokenUnreadable,
+    Unauthorized,
+    /// Another reader or a webhook already takes the bot's updates.
+    Conflict,
+    RateLimited,
+    Unreachable,
+    Refused,
+}
+
+/// The connection test: the bot the token belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminTelegramBot {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TelegramProbeFailure>,
+}
+
+/// Someone who wrote to the bot, where. Never the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminTelegramCandidate {
+    pub user_id: i64,
+    pub name: String,
+    pub username: Option<String>,
+    pub chat_id: i64,
+    /// `private` or `supergroup`.
+    pub chat_type: String,
+    pub chat_title: Option<String>,
+    pub topic: Option<i64>,
+    /// Whether this private chat sent exactly the code the page asked for.
+    pub sent_code: bool,
+}
+
+/// A detection, with the code the page asked the owner to send, if any.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTelegramDetectRequest {
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminTelegramCandidates {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TelegramProbeFailure>,
+    pub candidates: Vec<AdminTelegramCandidate>,
+}
+
 /// The automatic-task bounds as the screen reads and writes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
+  managed from the page: HTTP servers and programs run on the host, their headers, variables and
+  timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm
+  its exact command, and withdrawing a server names the personas and workflows that use it.
 - Assistant, Administration: model variants, extra provider headers, the proxy flag and the
   advanced model fields can be edited from the page. One header can be changed without entering the
   others again (`keep_headers` on the catalogue write); a stored value is never shown.
@@ -26,6 +30,12 @@ requests land in `develop`.
   response time or why it failed (`POST /api/v1/admin/models/{alias}/decision-test`); the page says
   when the built-in workflow decision model is not available, and lists the approved workflows on
   each decision model with the replacement dialog.
+- Assistant, Administration › Réglages: the whole Telegram setup from the page: bot token (kept in
+  the secrets vault), owner, private chat and forum topics, a connection test that sends no
+  message, detection of who wrote to the bot while the channel is stopped, and turning the channel
+  off (`"enabled": false` in `config/telegram.json`; an older release does not start with it)
+  (`/api/v1/admin/telegram`). A restart applies the changes. `assistant health` also says whether
+  the channel is enabled and running.
 
 ### Removed
 

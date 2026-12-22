@@ -21,6 +21,7 @@ mod conversations;
 mod events;
 mod handlers;
 mod limit;
+mod mcp;
 mod missions;
 mod page;
 mod pause;
@@ -31,6 +32,7 @@ mod rollback;
 mod serve;
 mod settings;
 mod simulation;
+mod telegram;
 mod timers;
 mod update;
 
@@ -104,6 +106,12 @@ const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
 const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
 const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
+const ADMIN_MCP: &str = "/api/v1/admin/mcp";
+const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
+const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
+const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
+const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
+const ADMIN_TELEGRAM_DETECT: &str = "/api/v1/admin/telegram/detect";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
 const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
@@ -172,6 +180,17 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_RETENTION, Class::Owner),
     route("PUT", ADMIN_RETENTION, Class::Owner),
     route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
+    route("GET", ADMIN_MCP, Class::Owner),
+    route("POST", ADMIN_MCP, Class::Owner),
+    route("PUT", ADMIN_MCP_SERVER, Class::Owner),
+    route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
+    route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
+    route("GET", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("DELETE", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_TEST, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_DETECT, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
@@ -282,6 +301,9 @@ pub struct HostState {
     events_limit: Arc<limit::RateLimit>,
     /// Administration › Mises à jour: the channel, the release offered and the install.
     updates: Arc<crate::update::check::Updater>,
+    /// What Administration needs to set the Telegram channel up; `None` answers those routes
+    /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
+    telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
 }
 
 impl HostState {
@@ -316,12 +338,19 @@ impl HostState {
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
+            telegram: None,
         })
     }
 
     /// Serve Administration › Mises à jour from `updates`.
     pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
         self.updates = updates;
+        self
+    }
+
+    /// Serve the Telegram channel's setup from what `runtime` knows.
+    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
+        self.telegram = Some(Arc::new(runtime));
         self
     }
 
@@ -408,10 +437,21 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("GET", ADMIN_MCP) => get(mcp::get),
+        ("POST", ADMIN_MCP) => post(mcp::create),
+        ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
+        ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
+        ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
         ("GET", ADMIN_RETENTION) => get(settings::get_retention),
         ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
         ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
+        ("GET", ADMIN_TELEGRAM) => get(telegram::get),
+        ("PUT", ADMIN_TELEGRAM) => put(telegram::put),
+        ("PUT", ADMIN_TELEGRAM_TOKEN) => put(telegram::put_token),
+        ("DELETE", ADMIN_TELEGRAM_TOKEN) => delete(telegram::delete_token),
+        ("POST", ADMIN_TELEGRAM_TEST) => post(telegram::test),
+        ("POST", ADMIN_TELEGRAM_DETECT) => post(telegram::detect),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("GET", ADMIN_PRESETS) => get(admin::presets),
         ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),

@@ -495,7 +495,18 @@ value. A stdio server's process gets only the base environment (`PATH`, `HOME`, 
 `TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
 The program runs with the owner's account: declare only one you trust. Its id, tools and grants
 work as a plain server's; neither its command, URL, headers nor environment is shown to a
-persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+persona or a model. Nothing reads nav's `config.json` to fill this file.
+
+The owner edits this file from the page too, in Administration › Serveurs MCP: servers are listed,
+added, edited, enabled, disabled and removed there. The page shows an HTTP server's origin, a
+program's exact command and the names of the headers and variables, never a reference or the rest of
+an address. It asks for a confirmation before a program is added, changed (arguments or variables) or
+enabled, before stored headers go to another address, and before a server used by a persona or a
+workflow is disabled or removed. A value typed there is one reference, optionally after `Bearer`,
+`Basic` or `Token`, and variables such as `PATH` or `LD_PRELOAD` are refused. A server whose secret is
+missing is marked, and can be disabled or removed; the personas start only once every reference
+resolves. A file the loader refuses, or one that is a symbolic link, is left
+untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the
@@ -940,8 +951,15 @@ assistant serve                 # adopts the files on the first start, then serv
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
-  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
-  part is shown as not configured.
+  change applies at the next start, and the screen says so. Without `telegram.json` these fields
+  wait for the channel to be set up, on the same screen.
+- **Telegram setup.** « Configurer Telegram » (Réglages) stores the bot token, creates and edits
+  `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
+  with `getMe` without sending anything, turns the channel off and on and removes the stored
+  token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
+  pick himself, and marks the private chat that sent the code the page shows; names are whatever
+  their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
+  by `serve` only, so every change here needs a restart, which the screen says.
 - **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
   and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
   line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
@@ -957,7 +975,10 @@ assistant serve                 # adopts the files on the first start, then serv
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram, and with
+`"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
+apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
+only the connection test and detection of that screen call Telegram without the channel. It
 names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
 Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
 
@@ -971,10 +992,15 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   },
   "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://assistant.example",
-  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
+  "enabled": true
 }
 ```
 
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`. **Before rolling
+  back to an older release**, turn the channel on again (or remove `"enabled"` from the file): a
+  release without this field refuses the file, and `serve` does not start at all, not only the
+  channel.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -1010,9 +1036,11 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   a time missed while the host was down is caught up the same day, a whole missed day is not sent
   late. It does not count against `max_per_hour`.
 
-Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+Nothing else may be in the file. With the file and no token `serve` starts without the channel and
+says so, and the bot
 token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
-then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+then the named secret `telegram_bot_token` (Administration › Réglages or Secrets), never from
+`telegram.json`.
 Keeping the token outside the vault lets the channel still tell the owner while the vault is
 locked. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
@@ -1083,6 +1111,7 @@ handled twice, a restart included; a message older than 10 minutes when read is 
 gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
 assistant: its first start (no state file yet) confirms the whole pending queue through its latest
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
-before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+before is dropped, never replayed. The state records which bot its offset counts for (the number
+before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
 token is never written, logged or put in an error message. No voice, attachment or inline button
 yet.

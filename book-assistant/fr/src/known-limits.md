@@ -1,6 +1,6 @@
 # Limites connues
 
-Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
+Ce qui peut surprendre dans la version 0.11.1, et quoi faire à la place.
 
 ## Workflows
 
@@ -45,8 +45,8 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 
 ## Sauvegardes et accès
 
-**Après une restauration, d’anciens navigateurs sont acceptés à nouveau.** C’est le cas de tous ceux que vous avez déconnectés depuis la sauvegarde.\
-→ Lancez `pair --revoke-all` avant de redémarrer, comme dans [la procédure](backup-update.md#restaurer-sur-la-même-machine). Vérifiez aussi « Droits ».
+**Après une restauration, les droits que vous aviez retirés depuis la sauvegarde sont revenus.**\
+→ Vérifiez « Droits », comme dans [la procédure](backup-update.md#restaurer-sur-la-même-machine).
 
 **Les sauvegardes sont sur le même disque que l’assistant.**\
 → Copiez-les ailleurs, et la clé du coffre à part.

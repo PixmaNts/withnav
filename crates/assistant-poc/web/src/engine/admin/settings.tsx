@@ -11,6 +11,7 @@ import { RetentionSection } from "./retention"
 import { describe, explain } from "./shared"
 import { BackupList } from "./backups"
 import { ConversationSettings } from "./conversations"
+import { PublicAccessSection } from "./public-access"
 import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
 import { WebhookSetup } from "./webhook"
@@ -98,7 +99,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [conversationsDirty, setConversationsDirty] = useState(false)
   const [zoneDirty, setZoneDirty] = useState(false)
   const [backupsDirty, setBackupsDirty] = useState(false)
-  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty
+  const [accessDirty, setAccessDirty] = useState(false)
+  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty || accessDirty
   useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
   // Saving the channel or the time zone writes a file these settings share: take its new revision, keep the fields being edited.
@@ -296,6 +298,9 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       </Part>
       <Part id="sauvegardes">
         <BackupList onSignedOut={onSignedOut} onDirty={setBackupsDirty} onSaved={() => void channelSaved()} />
+      </Part>
+      <Part id="adresse">
+        <PublicAccessSection onSignedOut={onSignedOut} notify={notify} onDirty={setAccessDirty} onSaved={() => void channelSaved()} />
       </Part>
       <Part id="telegram">{channel}</Part>
       <Part id="webhook">

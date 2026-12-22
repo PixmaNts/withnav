@@ -6,6 +6,8 @@
 
 - [Installer l’assistant](install.md)
 - [Ouvrir l’assistant dans un navigateur](devices.md)
+- [Se connecter avec un mot de passe](sign-in.md)
+- [Mettre l’assistant derrière un proxy HTTPS](behind-a-proxy.md)
 - [Connecter un modèle](first-start.md)
 - [Se repérer dans la page](screens.md)
 

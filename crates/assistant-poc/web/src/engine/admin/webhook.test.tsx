@@ -96,6 +96,7 @@ describe("webhook source", () => {
     const text = document.body.textContent!
     expect(text).toContain("n’est pas servie")
     expect(text).toContain("--public-origin")
+    expect(text).toContain("Adresse publique")
   })
 
   it("after a lost reply says the token may exist, reads the state again and offers a replacement", async () => {

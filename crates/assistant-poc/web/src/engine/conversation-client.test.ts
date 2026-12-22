@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
-import { assistantSessionClient, listPersonas, personaTools } from "./conversation-client"
+import { getUpdate, discoverModels } from "./admin-api"
+import { assistantSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
 
 /**
  * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
@@ -26,13 +27,26 @@ const signedOut = vi.fn()
 const client = assistantSessionClient("coordinator", signedOut)
 const last = () => calls[calls.length - 1]!
 
-/** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on mutations. */
+/** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on what makes the host act. */
 function expectCookieOnly(c: Call, mutation: boolean) {
   expect(c.credentials).toBe("same-origin")
   expect(c.headers.authorization).toBeUndefined()
   expect(c.headers["x-assistant-request"]).toBe(mutation ? "1" : undefined)
   expect(c.path.startsWith("/api/v1/")).toBe(true)
 }
+
+it("sends the header with the reads that make the host act, which it refuses without", async () => {
+  serve(json({}))
+  await getDefinition("coordinator", signedOut)
+  await discoverModels("mock").catch(() => {})
+  await getUpdate().catch(() => {})
+  await getUpdate(true).catch(() => {})
+  expect(calls.map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/definition", "/api/v1/admin/providers/mock/models", "/api/v1/admin/update", "/api/v1/admin/update?refresh=1"])
+  for (const call of calls) {
+    expect(call.method).toBe("GET")
+    expectCookieOnly(call, true)
+  }
+})
 
 describe("the cookie client's routes", () => {
   it("lists the conversations", async () => {

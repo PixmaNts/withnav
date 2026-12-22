@@ -92,6 +92,19 @@
     grid-template-areas: "dock main nav";
   }
 }
+/* While authentication is off, its notice stays above the frame, or above the page that takes the frame's place. */
+.wn-open {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+.wn-open > :not(.wn-open-notice) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.wn-open > :not(.wn-open-notice, .wn-shell) { overflow: auto; }
+.wn-open .wn-narrow { padding-top: 0; }
 /* A phone with its keyboard open leaves less than half a screen: while the owner types, the page's name and the tabs
    give their height to what he is reading. They return with the keyboard closed. */
 @media (max-width: 760px) and (max-height: 520px) {

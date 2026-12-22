@@ -13,12 +13,16 @@ const SETTINGS = {
   auto_tasks: { per_persona: 1, total: 4, per_hour: 6 }, applies: "restart",
 }
 const ZONES = { revision: "sha256:one", timezone: "Europe/Paris", zones: [{ name: "Europe/Paris", offset_minutes: 60 }, { name: "Asia/Tokyo", offset_minutes: 540 }], differing: [] }
+const ACCESS = {
+  revision: "sha256:one", public_origin: null, trusted_proxies: [], problem: null, running: { public_origin: null, trusted_proxies: [] }, from_command: [],
+  listen: "127.0.0.1:8711", direct_origins: ["http://127.0.0.1:8711"], restart_needed: false, applies: "restart",
+}
 const TELEGRAM = {
   revision: "sha256:one", configured: true, problem: null, enabled: true, owner_user_id: 4242, chat_id: 4242, forum: null,
   token: { source: "secret", editable: true, stored: true, vault: "unlocked", problem: null },
   channel_running: true, restart_needed: false, start_problem: null, personas: ["coordinator"],
 }
-const BODIES: Record<string, unknown> = { "/api/v1/admin": STATE, "/api/v1/admin/settings": SETTINGS, "/api/v1/admin/timezone": ZONES, "/api/v1/admin/telegram": TELEGRAM }
+const BODIES: Record<string, unknown> = { "/api/v1/admin": STATE, "/api/v1/admin/settings": SETTINGS, "/api/v1/admin/timezone": ZONES, "/api/v1/admin/telegram": TELEGRAM, "/api/v1/admin/public-access": ACCESS }
 
 function serve(configured = true) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -29,7 +33,7 @@ function serve(configured = true) {
 }
 
 const PARTS = [["fuseau", "Fuseau horaire"], ["notifications", "Notifications Telegram"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
-  ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
+  ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["adresse", "Adresse publique et proxy"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
 const follow = async (hash: string) => act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) })
 const focused = () => document.activeElement?.textContent ?? ""
 

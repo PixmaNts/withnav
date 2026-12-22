@@ -17,7 +17,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks` and `backups` there. |
+| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -27,7 +27,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
-| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name and the last use of each browser. |
+| `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
 | `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
@@ -42,6 +42,7 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 
 ```sh
 assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+      [--trusted-proxy <address or CIDR>]... [--dangerously-disable-authentication]
 assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
 assistant --home <fresh-dir> seed-demo
 assistant --home <dir> health
@@ -49,7 +50,8 @@ assistant --home <dir> backup <new-dir>
 assistant restore <backup-dir> --home <new-empty-home>
 assistant --home <dir> vault init
 assistant --home <dir> vault status
-assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--force]
+assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+      [--trusted-proxy <address or CIDR>]... [--from-settings] [--force]
 assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
@@ -59,11 +61,15 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
-  startup and wakes approved clock workflows while it serves. See [`API.md`](API.md) for the
-  routes, their classes and the wire contract.
+  startup and wakes approved clock workflows while it serves. `--public-origin` and
+  `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). See [`API.md`](API.md) for the
+  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives the
+  assistant to whoever reaches it, for that run (see Turn authentication off).
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
-  Appareils does the same for the others. It needs a home `serve` already created.
+  Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
+  browser opened by this link may replace a forgotten password once without the current one;
+  `--revoke-all` keeps the password and the linked identity.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
@@ -83,7 +89,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
-  material. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  material. `authentication` is `off` when the file turns it off or a running host has it off; the
+  warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
@@ -141,6 +148,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
     mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
     it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
+  - No browser stays signed in and no pairing link works: pair yours again with `pair`. The backup
+    still held the browsers you had disconnected since.
 
   What was finished before the backup is not done again: occurrences already received are not
   admitted again and keys a workflow remembered stay remembered. Restored without its key the vault
@@ -164,6 +173,10 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
   withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
+  The unit passes `--listen`, `--public-origin` and `--trusted-proxy` to `serve`; those left out are
+  kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
+  the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
+  option stands, an option unknown here) leaves the unit as it is and says which options to give.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 
@@ -189,15 +202,93 @@ assistant hides them on purpose until it has a read-only view for them.
 
 Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
 a link of the same kind once, with a QR code drawn in the page. The link gives full access to
-whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry) and
+whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry, the address each was opened from
+and the one last seen) and
 disconnects one, or all the others with every pending link; a disconnected browser is refused at its
 next request and its open conversation streams close. The link uses the address the page is open at,
 so it reaches a phone only if that address does.
 
+Administration › Connexion turns on an optional second way in, off by default: one e-mail and one
+password (12 characters at least). The link keeps working. Changing the password asks for the current
+one, except once in the ten minutes after a link of `assistant pair` opened the browser, disconnects the other browsers and
+cancels the pending links; turning it off erases it and disconnects nobody. Failed tries slow down the
+next ones of the same address, up to four seconds, and nothing locks the account. The password can be
+neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, link-local, unique-local)
+or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. This is judged on the address the browser
+uses: opened directly at another address than the service's own, the page offers the link only. See
+[ADR 0042](../../docs/adr/0042-optional-password-login.md).
+
+The same screen turns on a third way in, off by default too: an OpenID Connect provider such as Authelia.
+The owner registers the callback address the page shows (`<address>/api/v1/sign-in/oidc/callback`), saves
+the provider's address, the client identifier and its secret, then links one identity by signing in there
+once. Only that identity opens a session. The secret is in the vault as `oidc_client_secret`; with the
+vault locked, this way is closed and `health` says so (`oidc_problem`). The provider must use HTTPS, except
+on the loopback, with a certificate the system knows (or `SSL_CERT_FILE`). It is asked only when someone
+presses the button, so the link, the password and the start never wait for it. The guide has the Authelia client to copy. See
+[ADR 0045](../../docs/adr/0045-oidc-login.md).
+
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
-`assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass
-`--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
+`assistant pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
+
+### Behind a proxy
+
+Two settings, in Administration › Réglages › Adresse publique, read at the next start
+([ADR 0043](../../docs/adr/0043-behind-a-trusted-proxy.md); configurations for Caddy, Nginx and
+Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
+
+```json
+{"public_access": {"public_origin": "https://assistant.example", "trusted_proxies": ["127.0.0.1", "172.18.0.0/16"]}}
+```
+
+- `public_origin` is the address browsers open, `https://` or `http://` and a host, without a path.
+  Changes are then accepted from that address alone, and the session cookie is `Secure` over HTTPS.
+  The webhook route is closed while it is set.
+- `trusted_proxies` are the addresses, or CIDR ranges, the proxies connect from. Only from them are
+  `X-Forwarded-For` and `X-Forwarded-Proto` read: the request limit then counts each browser at its
+  own address, which Administration › Appareils shows. A range that covers every address is refused.
+  `Forwarded` is ignored whoever sends it: Caddy, Nginx and Traefik do not write it and pass on the
+  one their client sent, who would then choose what is believed.
+- The proxy must forward the `Host` header the browser sent and, once declared as trusted, say
+  `X-Forwarded-Proto: https`: without either the password is not offered. Caddy and Traefik do both;
+  Nginx needs `proxy_set_header Host $http_host;` and `proxy_set_header X-Forwarded-Proto $scheme;`.
+  The same name served in clear on port 80 then gets the link only.
+- `serve --public-origin` and `serve --trusted-proxy` win over the file, each on its own, so a wrong
+  value is always repaired from the terminal. A wrong value in the file stops `serve`, which names it.
+- `serve` prints both at start with where they come from, and warns about a public address without a
+  trusted proxy.
+- No header signs anyone in: a proxy that authenticates comes in addition to pairing.
+- An older release refuses both the `public_access` key and `--trusted-proxy`: empty the settings and
+  run `install-service --force --from-settings` before going back to one.
+
+### Turn authentication off (dangerous)
+
+**Whoever can reach the address then controls the assistant, its tools, its files and its secrets.** No
+link and no password is asked for. The only sensible case is when something in front already asks for a
+login, such as a proxy with its own, or on a private network of one person.
+
+- For every run: `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, then a
+  restart. Any other value refuses to start. The page keeps the key when it saves and cannot change it.
+- For one run: `serve --dangerously-disable-authentication`.
+
+Every start prints a warning of several lines that names the address, and `health` and `restore` print
+it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
+only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
+otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
+pass on the public name, or the address it connects to, as `Host`. The read-only bearer and the webhook
+token keep their rules.
+
+**The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
+listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
+although a browser is served only on the machine itself, or at the public address when one is set. Listen on the one address to use instead.
+
+`assistant pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
+every browser out as usual. `serve` refuses to start when it cannot make `data/authentication-off.lock`,
+by which `health` and `pair` know of a run opened with the flag.
+
+The page can neither use nor change sessions, links and the password meanwhile. To undo it, remove the
+key, drop the flag and restart. Remove the key before going back to a release without this option, which refuses the file.
+See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 ## Persona tools
 

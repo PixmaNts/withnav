@@ -25,6 +25,14 @@ pub fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+/// Why `name` is not one of the owner's named secrets, though it is in the vault: it is written and
+/// used by one screen, which asks for a proof the general one does not.
+pub fn reserved(name: &str) -> Option<&'static str> {
+    (name == crate::oidc::CLIENT_SECRET).then_some(
+        "oidc_client_secret is the identity provider's, managed in Administration › Connexion only",
+    )
+}
+
 /// Whether `value` is a secret value: 1 to 4096 bytes.
 pub fn valid_value(value: &str) -> bool {
     (1..=MAX_VALUE_BYTES).contains(&value.len())

@@ -1,6 +1,6 @@
 # Ouvrir l’assistant dans un navigateur
 
-Un navigateur doit être **appairé**, c’est-à-dire reconnu par l’assistant, avant de l’ouvrir. L’assistant n’a pas de mot de passe : il donne un lien qui ne sert qu’une fois.
+Un navigateur doit être **appairé**, c’est-à-dire reconnu par l’assistant, avant de l’ouvrir. L’assistant donne pour cela un lien qui ne sert qu’une fois. Vous pourrez ensuite [activer un mot de passe](sign-in.md), si vous le voulez.
 
 ## Le premier navigateur
 
@@ -55,12 +55,7 @@ Le téléphone doit joindre la machine par un réseau privé, par exemple Tailsc
 
 ### Derrière un proxy HTTPS
 
-Si vous avez déjà un proxy HTTPS de confiance, laissez l’assistant sur `127.0.0.1`.
-
-1. Ouvrez le service avec `systemctl --user edit --full withnav-assistant`.
-2. À la fin de la ligne `ExecStart`, ajoutez `--public-origin https://assistant.exemple.fr`, avec votre adresse.
-3. Redémarrez avec `systemctl --user restart withnav-assistant`.
-4. Donnez cette même adresse à `pair`, avec `--url`.
+Laissez l’assistant sur `127.0.0.1` et suivez [Mettre l’assistant derrière un proxy HTTPS](behind-a-proxy.md).
 
 Avec cette option, l’assistant ne reçoit plus les [appels webhook](triggers.md#un-programme-de-la-machine).
 

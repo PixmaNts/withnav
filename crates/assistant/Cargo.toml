@@ -53,6 +53,11 @@ subtle = { version = "2.6", default-features = false }
 # Authenticated encryption for the secrets vault; ring is already in Cargo.lock (rustls).
 ring = "0.17.14"
 zeroize = "1.9.1"
+# Password hashing (Argon2id); `zeroize` clears its working memory after each hash.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
+# OpenID Connect: discovery, authorization code with PKCE, and every check of a token. Its own HTTP
+# clients are off: the requests go through the reqwest above.
+openidconnect = { version = "4.1", default-features = false }
 # Minisign verification of release archives: Ed25519 signatures, BLAKE2b-512 prehash, base64.
 ed25519-dalek = "2.2.0"
 blake2 = "0.10.6"
@@ -68,3 +73,6 @@ tempfile = "3"
 wiremock = "0.6"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# A certificate nobody vouches for, and a server that shows it.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

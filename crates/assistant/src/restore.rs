@@ -5,7 +5,7 @@
 //! refused. `assistant.json`'s `personas_dir` and `persona_roots` overrides are dropped from
 //! the restored file because the backup already holds those trees at the new home's default
 //! `config/personas` and `personas` locations. Directories are created 0700 and secret files
-//! and databases 0600.
+//! and databases 0600. No browser stays signed in.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -74,6 +74,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     // Marked first: a home that holds restored data is never without its mark.
     let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
         .and_then(|()| write_files(home, files))
+        .and_then(|()| crate::restored::sign_browsers_out(&home.join("data/browser.db")))
         .and_then(|()| move_conversations(home, &manifest))
         .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {

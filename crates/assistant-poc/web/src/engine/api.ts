@@ -1,4 +1,6 @@
+import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
+import { noteRefusal } from "./origin-refused-store"
 
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
@@ -285,12 +287,15 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** For a try refused for now, the seconds the server asks to wait. */
+  retryAfter?: number
   /** For a refused invoice, each field out of bounds. */
   fields: InvoiceProblem[] = []
   /** For a refused administration write at a moved revision: the fresh state to show instead. */
   state?: unknown
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
+    noteRefusal(code)
   }
 }
 
@@ -306,27 +311,64 @@ async function problemCode(response: Response): Promise<string | null> {
   } catch { return null }
 }
 
-/** Which server this is, and whether this browser is paired with it. Never throws. */
-export async function probe(): Promise<Backend> {
+/** How long each request the first screen waits for may take, before the page goes on without its answer. */
+const FIRST_SCREEN_MS = 8000
+
+async function withinFirstScreen<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const limit = new AbortController()
+  const timer = setTimeout(() => limit.abort(), FIRST_SCREEN_MS)
+  try { return await ask(limit.signal) } finally { clearTimeout(timer) }
+}
+
+let sessionSilent = false
+/** Whether the last `probe` gave up on the session: this browser may be signed in all the same. */
+export const sessionUnanswered = () => sessionSilent
+
+/** Which server this is, and whether this browser is paired with it. Never throws, never waits for ever. */
+export const probe = (): Promise<Backend> => withinFirstScreen(askSession)
+
+async function askSession(signal: AbortSignal): Promise<Backend> {
+  sessionSilent = false
   let response: Response
   try {
-    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" } })
-  } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
-  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
+    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" }, signal })
+  } catch {
+    // Not proof that the server is gone: the link and a new try are more use than an error.
+    if (signal.aborted) { sessionSilent = true; return { kind: "engine", paired: false } }
+    return { kind: "unreachable", reason: "le serveur ne répond pas" }
+  }
+  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") {
+    setAuthenticationOff(false)
+    return { kind: "engine", paired: false }
+  }
   if (response.ok) {
     const body: unknown = await response.json().catch(() => null)
     if (isObject(body) && typeof body.timezone === "string") setOwnerZone(body.timezone)
-    if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    if (isObject(body) && (body.via === "cookie" || body.via === "bearer" || body.via === "no_authentication")) {
+      setAuthenticationOff(body.via === "no_authentication")
+      return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
   if (response.status !== 404) return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
   // No session route: the prototype server, if /api/state has its shape.
   try {
-    const state = await fetch("/api/state", { headers: { accept: "application/json" } })
+    const state = await fetch("/api/state", { headers: { accept: "application/json" }, signal })
     const body: unknown = state.ok ? await state.json().catch(() => null) : null
     if (isObject(body) && Array.isArray(body.tasks) && Array.isArray(body.workflows)) return { kind: "prototype", state: body }
     return { kind: "unreachable", reason: `ni le moteur ni le prototype ne répondent (HTTP ${state.status})` }
   } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
+}
+
+/** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
+export async function followAuthentication(): Promise<void> {
+  try {
+    const session = await withinFirstScreen((signal) => getOne("/api/v1/session", signal))
+    if (typeof session?.via === "string") setAuthenticationOff(session.via === "no_authentication")
+  } catch (error) {
+    // Asked for a session: authentication is back. Any other failure says nothing.
+    if (error instanceof EngineError && error.status === 401) setAuthenticationOff(false)
+  }
 }
 
 /**
@@ -344,14 +386,54 @@ export function takePairingCode(): string | null {
 export async function exchange(code: string): Promise<void> {
   let response: Response
   try {
-    response = await fetch("/api/v1/pair/exchange", {
+    response = await withinFirstScreen((signal) => fetch("/api/v1/pair/exchange", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
       body: JSON.stringify({ code }),
-    })
+      signal,
+    }))
   } catch { throw new EngineError(null, null) }
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
+}
+
+/** One way to sign in, with the name the owner gave it when it has one. */
+export type SignInWay = { kind: string; name?: string }
+
+/** The ways a browser can sign in now; one this page does not know is the caller's to ignore. */
+export async function signInWays(): Promise<SignInWay[]> {
+  const body = await withinFirstScreen((signal) => getOne("/api/v1/sign-in", signal))
+  if (!body || !Array.isArray(body.ways)) throw new EngineError(200, "réponse illisible")
+  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [{ kind: way.kind, name: str(way.name) }] : []))
+}
+
+/** A `POST` of the sign-in screen; throws with the delay to respect unless it succeeded. */
+async function postSignIn(path: string, body?: unknown): Promise<Response> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.ok) return response
+  const error = new EngineError(response.status, await problemCode(response))
+  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
+  throw error
+}
+
+/** Trade the owner's e-mail and password for the session cookie. */
+export async function signInWithPassword(email: string, password: string): Promise<void> {
+  await postSignIn("/api/v1/sign-in/password", { email, password })
+}
+
+/** Start signing in at the identity provider; returns where the browser goes for that. */
+export async function startOidc(): Promise<string> {
+  const body: unknown = await (await postSignIn("/api/v1/sign-in/oidc")).json().catch(() => null)
+  if (isObject(body) && typeof body.location === "string") return body.location
+  throw new EngineError(200, "réponse illisible")
 }
 
 export async function logout(): Promise<void> {

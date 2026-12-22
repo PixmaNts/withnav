@@ -390,6 +390,11 @@ fn next_secret<'t>(
             "{id}: \"{field}\" has an invalid secret reference name"
         ));
     }
+    if let Some(why) = crate::secrets::reserved(name) {
+        return Err(format!(
+            "{id}: \"{field}\" has a refused secret reference: {why}"
+        ));
+    }
     Ok(Some((before, name, after)))
 }
 
@@ -642,5 +647,28 @@ mod tests {
         store_secret(dir.path(), "cf_token", "cf_token_value");
         assert!(scope(dir.path(), &[grant("cf", "browse")], &[]).is_ok());
         assert!(catalog_scope(dir.path()).is_ok());
+    }
+
+    // Given the client's secret of the identity provider in the vault
+    // When a declaration names it, alone or beside another reference
+    // Then the file is refused, naming where that secret belongs, and never the value
+    #[test]
+    fn the_identity_providers_secret_is_no_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let _key = crate::vault::install_test_key(dir.path());
+        store_secret(dir.path(), "oidc_client_secret", "marker_value");
+        store_secret(dir.path(), "cf_token", "cf_token_value");
+        let text = r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"X":"{secret:cf_token}{secret:oidc_client_secret}"}}}}"#;
+        std::fs::write(dir.path().join(FILE), text).unwrap();
+        let Err(error) = scope(dir.path(), &[grant("cf", "browse")], &[]) else {
+            panic!("the secret was given");
+        };
+        for error in [
+            error.to_string(),
+            well_formed(dir.path(), text).unwrap_err(),
+        ] {
+            assert!(error.contains("Connexion"), "{error}");
+            assert!(!error.contains("marker_value"), "{error}");
+        }
     }
 }

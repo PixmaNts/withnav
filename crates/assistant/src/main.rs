@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::public_access::{Network, PublicAccess, parse_origin};
+use assistant::web::no_authentication;
 use assistant::{Assistant, AssistantDirs};
 use time::OffsetDateTime;
 
@@ -29,11 +31,15 @@ enum Commands {
         /// Address to listen on. Use a private interface for remote access.
         #[arg(long, default_value = "127.0.0.1:8711")]
         listen: std::net::SocketAddr,
-        /// The origin browsers use behind a trusted HTTPS proxy (`https://assistant.example`).
-        /// Without it, the allowed origin is `http://<listen>` (and `http://localhost:<port>`
-        /// on a loopback address), and session cookies are not marked `Secure`.
+        #[command(flatten)]
+        access: AccessArgs,
+        /// DANGEROUS. Turn authentication off for this run: whoever can reach the address controls
+        /// the assistant, its tools, its files and its secrets. Only sensible when something in
+        /// front already asks for a login, or on a private network of one person.
+        /// `"authentication": "off-anyone-can-take-control"` in `config/assistant.json` does the
+        /// same for every run.
         #[arg(long)]
-        public_origin: Option<String>,
+        dangerously_disable_authentication: bool,
     },
     /// Mint a single-use browser pairing code or sign out every browser.
     Pair {
@@ -75,9 +81,16 @@ enum Commands {
     /// printing the sealing command for each missing credential. Never runs `systemctl`; refuses
     /// to replace an existing unit unless `--force`.
     InstallService {
-        /// Listen address for the unit's `serve --listen`.
-        #[arg(long, default_value = "127.0.0.1:8711")]
-        listen: std::net::SocketAddr,
+        /// Listen address for the unit's `serve --listen`. Without it, the one of an existing unit
+        /// is kept, else 127.0.0.1:8711.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+        #[command(flatten)]
+        access: AccessArgs,
+        /// Write neither --public-origin nor --trusted-proxy in the unit, so that the settings of
+        /// the page apply again. Without it, those of an existing unit are kept.
+        #[arg(long, conflicts_with_all = ["public_origin", "trusted_proxies"])]
+        from_settings: bool,
         /// Replace an existing unit file.
         #[arg(long)]
         force: bool,
@@ -116,6 +129,30 @@ enum Commands {
         #[arg(long, default_value_t = 600)]
         timeout_secs: u64,
     },
+}
+
+/// How browsers reach the host through a proxy. Each option wins over the same setting of
+/// `config/assistant.json`, which the page writes.
+#[derive(Debug, clap::Args)]
+struct AccessArgs {
+    /// The address browsers open, behind an HTTPS proxy (`https://assistant.example`): the only
+    /// one changes are accepted from. Without it, that is `http://<listen>` (and
+    /// `http://localhost:<port>` on a loopback address).
+    #[arg(long, value_parser = parse_origin)]
+    public_origin: Option<String>,
+    /// The address, or the CIDR range, a proxy connects from: its forwarded headers then tell the
+    /// browser's own address and scheme. Repeat it for several; anyone else's are ignored.
+    #[arg(long = "trusted-proxy", value_name = "ADDRESS OR CIDR")]
+    trusted_proxies: Vec<Network>,
+}
+
+impl From<AccessArgs> for PublicAccess {
+    fn from(args: AccessArgs) -> Self {
+        Self {
+            public_origin: args.public_origin,
+            trusted_proxies: args.trusted_proxies,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -183,10 +220,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Serve {
             listen,
-            public_origin,
+            access,
+            dangerously_disable_authentication,
         } => {
             let home = explicit_home(cli.home.clone())?;
-            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
+            let mut dirs = dirs(cli.home)?;
+            dirs.authentication_off |= dangerously_disable_authentication;
+            assistant::web::serve(dirs, home, listen, access.into()).await?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -221,10 +261,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 let (sessions, _) = store.clear()?;
                 println!("revoked {sessions} browser sessions");
             } else {
+                // That start cancels every pending link.
+                anyhow::ensure!(
+                    !assistant::restored::unsettled(&dirs),
+                    "this restored home has not finished its first start: start it, wait a few \
+                     seconds and ask for the link again"
+                );
                 let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
                 let code = store.mint_code(i64::try_from(now)?)?;
                 println!("open {}/#pair={code}", url.trim_end_matches('/'));
                 println!("code {code} (single use, expires in 5 minutes)");
+                if assistant::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
+                    eprintln!("authentication is off: this link is of no use until it is back on");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -261,6 +310,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
+            if detail.authentication == "off" {
+                eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
+            }
             Ok(if assistant::health::healthy(&detail) {
                 ExitCode::SUCCESS
             } else {
@@ -300,6 +352,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
             );
             print_not_included(&assistant::backup::recorded_not_included(&dir));
+            // An invalid file is refused, and explained, by the first start.
+            if let Ok(restored) =
+                AssistantDirs::under(&report.home).and_then(|dirs| dirs.configured())
+                && restored.authentication_off
+            {
+                eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
+            }
             println!("next:");
             println!(
                 "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
@@ -323,9 +382,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 report.unfinished_runs
             );
             println!("  assistant --home {} serve", report.home.display());
+            println!(
+                "  every browser is signed out and every pending link is cancelled: assistant \
+                 --home {} pair",
+                report.home.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
-        Commands::InstallService { listen, force } => {
+        Commands::InstallService {
+            listen,
+            access,
+            from_settings,
+            force,
+        } => {
             let home = cli
                 .home
                 .or_else(|| {
@@ -338,7 +407,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 })?;
             let home = std::path::absolute(home)?;
             let dirs = AssistantDirs::under(&home)?.configured()?;
-            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            let report = assistant::service::install(
+                &home,
+                &dirs,
+                listen,
+                (!from_settings).then(|| access.into()),
+                force,
+            )?;
             println!("unit: {}", report.unit.display());
             println!(
                 "env: {} ({})",
@@ -350,6 +425,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             );
             println!("credentials: {}", report.credentials_dir.display());
+            if let Some(origin) = &report.access.public_origin {
+                println!("public address: {origin}");
+            }
+            if !report.access.trusted_proxies.is_empty() {
+                println!(
+                    "trusted proxies: {}",
+                    assistant::public_access::listed(&report.access.trusted_proxies)
+                );
+            }
             for name in &report.uncommented_env_names {
                 eprintln!(
                     "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
@@ -476,6 +560,11 @@ fn main() -> ExitCode {
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
         .with_writer(std::io::stderr)
+        // Colour codes are noise in the journal of a service or in a file.
+        .with_ansi(
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+        )
         .init();
     let cli = Cli::parse();
     if matches!(&cli.command, Commands::Serve { .. })

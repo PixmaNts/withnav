@@ -50,11 +50,27 @@ describe("devices", () => {
     expect(document.querySelector("[data-device=a1] button")).toBeNull()
   })
 
+  it("says which browsers signed in with the password", async () => {
+    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_with: "terminal_link" }, { ...PHONE, opened_with: "password" }, OLD] }))
+    await open()
+    expect(document.querySelector("[data-device=a1]")!.textContent).toMatch(/Appairé le/)
+    expect(document.querySelector("[data-device=b2]")!.textContent).toMatch(/Connecté avec le mot de passe le .*2026/)
+    expect(document.querySelector("[data-device=c3]")!.textContent).toMatch(/Appairé le/)
+  })
+
   it("shows a name as text, never as markup", async () => {
     serve(() => ({ ...LISTED, devices: [HERE, { ...PHONE, name: "<img src=x>" }] }))
     await open()
     expect(document.querySelector("[data-device] img")).toBeNull()
     expect(screen.getByText("<img src=x>")).toBeTruthy()
+  })
+
+  it("says where each browser was opened from and last seen, and nothing when it is not known", async () => {
+    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_from: "203.0.113.7", last_from: "2001:db8::5" }, { ...PHONE, opened_from: null, last_from: null }, OLD] }))
+    await open()
+    const said = (id: string) => document.querySelector(`[data-device=${id}]`)!.textContent!
+    expect(said("a1")).toMatch(/Appairé le .*2026.* depuis 203\.0\.113\.7\. Dernière utilisation : .*à quelques minutes près, depuis 2001:db8::5\. Expire le/)
+    for (const id of ["b2", "c3"]) expect(said(id)).not.toMatch(/depuis|null|undefined/)
   })
 
   it("shows a new link once, with its QR code, its remaining time and what it gives", async () => {

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, type ComponentProps, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
+import { useCallback, useEffect, useState, type ComponentProps } from "react"
+import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Page, useHashHead } from "../app"
-import { Callout, H1, Loading } from "../ui"
+import { Loading } from "../ui"
 import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
@@ -15,11 +15,15 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
+import { OriginRefused } from "./origin-refused"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
+import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
+
+export { PairingPrompt } from "./sign-in"
 
 /**
  * The engine host's screens, in the order of the nav. Mail reading is not served by the engine, so it has no
@@ -55,6 +59,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
  * on the Conversation screen there is no dock.
  */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
+  const authenticationOff = useAuthenticationOff()
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
@@ -95,6 +100,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
+    if (authenticationOff) return askSignOut()
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
     onSignedOut()
   }
@@ -120,9 +126,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const side = layout.nav === "left" || layout.nav === "right"
   if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
-  if (setup === "needed" && screen !== "administration") return <FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} />
+  if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+      <RefusedHere />
       {side
         ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
         : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />}
@@ -146,6 +153,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       </nav>
     </div>
   )
+}
+
+/** Over every screen: whatever is being changed, none of it goes through at this address. */
+function RefusedHere() {
+  return <div className="fixed inset-x-0 top-0 z-50 mx-auto max-w-3xl p-3 empty:hidden [&>*]:bg-background"><OriginRefused /></div>
 }
 
 type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null; update: string | null }
@@ -283,27 +295,4 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; lo
     </Page>
   )
   return screen === "taches" ? <EngineWork tasks={load.data.tasks} at={load.data.at} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
-}
-
-/** Unpaired: how to pair. Only a browser already paired, or the machine's command line, can make a link. */
-export function PairingPrompt({ problem }: { problem: string | null }) {
-  const url = location.origin
-  useEffect(() => { document.title = "Appairer — Assistant WithNav" }, [])
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
-      <Page className="max-w-xl">
-        <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
-        {problem && <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>}
-        <ol className="m-0 flex flex-col gap-2 pl-5">
-          <li>Depuis un appareil déjà appairé, ouvrez Administration › Appareils, puis « Ajouter un appareil ». Ou, sur la machine de l’assistant, lancez :<Code>assistant pair --url {url}</Code></li>
-          <li>Ouvrez le lien affiché (<LinkSimpleIcon aria-hidden className="inline size-4" /> <code>{url}/#pair=…</code>) dans ce navigateur, dans les cinq minutes.</li>
-        </ol>
-        <p className="m-0 text-meta text-muted-foreground">Le lien ne sert qu’une fois.</p>
-      </Page>
-    </div>
-  )
-}
-
-function Code({ children }: { children: ReactNode }) {
-  return <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>{children}</code></pre>
 }

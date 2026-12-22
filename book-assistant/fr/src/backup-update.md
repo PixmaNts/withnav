@@ -12,9 +12,10 @@ L’assistant se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières co
 cp -a ~/assistant-home/backups /media/disque-externe/
 ```
 
-Gardez deux choses en tête :
+Gardez trois choses en tête :
 
 - Une sauvegarde contient les clés de vos fournisseurs **en clair**. Protégez-la comme un mot de passe.
+- Elle contient aussi votre e-mail et une empreinte de votre mot de passe, si vous l’avez activé. Le mot de passe n’y est pas, mais qui a cette empreinte peut en essayer autant qu’il veut chez lui.
 - Elle ne contient pas la clé du coffre, `~/.config/withnav-assistant/vault.key`. Gardez ce fichier à part. Sans lui, vos secrets sont illisibles.
 
 ## Restaurer sur la même machine
@@ -40,15 +41,7 @@ Gardez deux choses en tête :
    mv ~/assistant-before/bin ~/assistant-home/bin
    ```
 
-4. Déconnectez tous les navigateurs :
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
-
-   **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
-
-5. Débranchez les serveurs MCP de la sauvegarde, le temps de vérifier les droits. Si `mv` répond que le fichier n’existe pas, continuez.
+4. Débranchez les serveurs MCP de la sauvegarde, le temps de vérifier les droits. Si `mv` répond que le fichier n’existe pas, continuez.
 
    ```sh
    mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
@@ -56,19 +49,21 @@ Gardez deux choses en tête :
 
    Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle, les sources HTTP et les outils `bash` et `fetch` restent actifs.
 
-6. Démarrez, puis appairez votre navigateur :
+5. Démarrez, puis appairez votre navigateur. La restauration a déconnecté tous les appareils et annulé les liens en attente. Si `pair` répond que le premier démarrage n’est pas fini, attendez quelques secondes et relancez-la. Si vous ouvrez l’assistant à une autre adresse que `http://127.0.0.1:8711`, ajoutez-la avec `--url` :
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-7. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus. Ne modifiez pas « Serveurs MCP » pour l’instant.
-8. Rebranchez les serveurs MCP. Si `mv` répond que le fichier n’existe pas, la sauvegarde n’en avait aucun :
+6. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus. Ne modifiez pas « Serveurs MCP » pour l’instant.
+7. Rebranchez les serveurs MCP. Si `mv` répond que le fichier n’existe pas, la sauvegarde n’en avait aucun :
 
    ```sh
    mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json && systemctl --user restart withnav-assistant
    ```
+
+Si le mot de passe était activé, il marche encore, tel qu’il était le jour de la sauvegarde.
 
 L’assistant ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
@@ -83,7 +78,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
 
    ```sh
    mkdir ~/assistant-restore
-   tar -xzf ~/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
+   tar -xzf ~/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
    ~/assistant-restore/assistant restore CHEMIN --home ~/assistant-home
    ```
 
@@ -94,14 +89,9 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/withnav-assistant/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs, puis débranchez les serveurs MCP comme à l’étape 5 [ci-dessus](#restaurer-sur-la-même-machine) :
-
-   ```sh
-   ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
-   ```
-
-6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur).
-7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 7 et 8 ci-dessus.
+5. Avant l’étape 7, qui démarre l’assistant, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
+6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur) : la restauration a déconnecté tous les appareils.
+7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 6 et 7 ci-dessus.
 
 ## Mettre à jour
 

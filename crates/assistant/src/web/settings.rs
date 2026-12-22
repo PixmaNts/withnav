@@ -7,9 +7,9 @@
 //! in `engine.db` with a revision of its own and applied at once.
 
 use assistant_api::admin::{
-    AdminAutomaticBackupsWrite, AdminClockConfirmation, AdminConversationWrite,
-    AdminRetentionWrite, AdminSettingsWrite, AdminTimeZone, AdminTimeZoneWrite, AdminZone,
-    AdminZoneWorkflow,
+    AdminAutomaticBackupsWrite, AdminClockConfirmation, AdminConversationWrite, AdminPublicAccess,
+    AdminPublicAccessValues, AdminPublicAccessWrite, AdminRetentionWrite, AdminSettingsWrite,
+    AdminTimeZone, AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
 };
 use assistant_api::web::{Diagnostic, WorkflowQuery};
 use assistant_core::time::zone;
@@ -23,9 +23,11 @@ use axum::response::{IntoResponse, Response};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
-use super::{HostState, problem};
+use super::{HostState, direct_origins, problem};
+use crate::public_access::PublicAccess;
 use crate::settings::{
-    BackupsWriteOutcome, ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome,
+    APPLIES_RESTART, AccessWriteOutcome, BackupsWriteOutcome, ConversationWriteOutcome,
+    SettingsWriteOutcome, TimeZoneWriteOutcome,
 };
 
 /// A settings body holds two small objects; anything larger is not this body.
@@ -234,6 +236,109 @@ pub(super) async fn put_backups(
             problem::internal()
         }
         Err(_) => problem::internal(),
+    }
+}
+
+/// The two settings as saved, beside what this host runs with and what the command line holds.
+fn public_access_state(state: &HostState, config_dir: &Path) -> Result<AdminPublicAccess, String> {
+    let (saved, revision) = crate::settings::read_public_access(config_dir)?;
+    let problems: Vec<_> = [
+        saved.public_origin.as_ref().err(),
+        saved.trusted_proxies.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let values = |access: &PublicAccess| AdminPublicAccessValues {
+        public_origin: access.public_origin.clone(),
+        trusted_proxies: access
+            .trusted_proxies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    };
+    let shown = values(&PublicAccess {
+        public_origin: saved.public_origin.clone().unwrap_or_default(),
+        trusted_proxies: saved.trusted_proxies.clone().unwrap_or_default(),
+    });
+    let flags = &state.access.flags;
+    let from_command = [
+        (flags.public_origin.is_some(), "public_origin"),
+        (!flags.trusted_proxies.is_empty(), "trusted_proxies"),
+    ];
+    Ok(AdminPublicAccess {
+        revision,
+        public_origin: shown.public_origin,
+        trusted_proxies: shown.trusted_proxies,
+        problem: (!problems.is_empty()).then(|| problems.join("; ")),
+        running: values(&state.access.running),
+        from_command: from_command
+            .iter()
+            .filter(|(given, _)| *given)
+            .map(|(_, name)| (*name).to_owned())
+            .collect(),
+        listen: state.access.listen.to_string(),
+        direct_origins: direct_origins(state.access.listen),
+        restart_needed: saved
+            .with(flags)
+            .is_ok_and(|next| next != state.access.running),
+        applies: APPLIES_RESTART.to_owned(),
+    })
+}
+
+fn public_access_response(state: &HostState, config_dir: &Path) -> Response {
+    match public_access_state(state, config_dir) {
+        Ok(access) => Json(access).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "reading the public address setting failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `GET /api/v1/admin/public-access`.
+pub(super) async fn get_public_access(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    public_access_response(&state, &config_dir)
+}
+
+/// `PUT /api/v1/admin/public-access`: the public address and the trusted proxies, read at the next
+/// start. `400 invalid` naming each wrong value, `409 settings_changed` when `assistant.json`
+/// moved.
+pub(super) async fn put_public_access(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_SETTINGS_BODY_BYTES || !super::pause::json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminPublicAccessWrite>(&body) else {
+        return problem::malformed();
+    };
+    let _guard = state.settings_lock.lock().await;
+    match crate::settings::write_public_access(&config_dir, &request) {
+        Ok(AccessWriteOutcome::Applied) => public_access_response(&state, &config_dir),
+        Ok(AccessWriteOutcome::Stale { current }) => conflict(
+            "settings_changed",
+            "",
+            format!("assistant.json is at revision {current}; read it again before writing"),
+        ),
+        Ok(AccessWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing the public address setting failed");
+            problem::internal()
+        }
     }
 }
 

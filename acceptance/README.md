@@ -10,7 +10,8 @@ fakes of Telegram, the model provider and an MCP server on loopback. No real mod
 python3 acceptance/run.py --assistant <path to assistant> [--no-skip] [journey ...]
 ```
 
-`assistant-n1-worker` must be beside the binary. Python 3.10 or later, Linux. The browser is
+`assistant-n1-worker` must be beside the binary. Python 3.10 or later, Linux, and `openssl` for the
+certificate of the proxy in `sign_in`. The browser is
 `WITHNAV_TEST_BROWSER`, else the first Chromium or Chrome on `PATH`; it is never downloaded.
 
 One line per check:
@@ -31,10 +32,11 @@ the screenshots. Folders go under `TMPDIR`. Exit code 2: the binary or its worke
 | Journey | Proves | Does not prove |
 | --- | --- | --- |
 | `first_run` (about 10 s) | `serve` refuses to start without a token; a printed link pairs one browser, once, and lands on the first-start screen; the six main screens of a `seed-demo` home open at 360 and 1280 px without a horizontal scroll bar, an alert or a console error | filling in the first-start screen, sending a message from the page, the systemd service, a phone's own browser |
-| `two_mornings` (6 to 7 min) | a workflow approved on its card runs on schedule, calls an MCP tool, shapes and judges what it got, asks on Telegram, obeys the owner's button and no one else's; a persona does the resulting task and its answer is sent; after a restart only the new offer is asked about; a task stops at a tool the owner did not allow; nothing is sent twice | real Telegram, a real model's judgement, days between runs (each morning is one minute), a question left unanswered until its deadline |
+| `sign_in` (about 15 s) | with the password off a new browser is asked for a link; a connected browser turns it on, another signs in, a wrong one is refused, a link of the terminal replaces a forgotten one and disconnects the others; through an HTTPS proxy a browser pairs, saves a change and signs in, the list of devices shows the address the proxy gives, a conversation streams while its turn waits, and the plain address offers no password; a restore disconnects the browser and keeps the password; with authentication off the terminal and the page warn, another `Host` name is refused, and turning it back on keeps the earlier browser | OpenID Connect, Caddy, Nginx or Traefik (the proxy is the journey's own, on one machine with a certificate nothing checks in the browser), a proxy that is not trusted, the slowing of repeated failures, the ten minutes running out, `install-service`, the `authentication` line of `assistant.json` |
+| `two_mornings` (about 3 min) | a workflow approved on its card runs on schedule, calls an MCP tool, shapes and judges what it got, asks on Telegram, obeys the owner's button and no one else's; a persona does the resulting task and its answer is sent; after a restart only the new offer is asked about; a task stops at a tool the owner did not allow; nothing is sent twice | real Telegram, a real model's judgement, days between runs (each morning is one minute), a question left unanswered until its deadline |
 | `backup_restore` (about 2 min) | a backup taken while the assistant runs restores into a new home that `health` finds sound; the run waiting for an answer and the schedule passed since are not done again; the owner is told once; new work runs | automatic nightly backups, the secrets vault and its key, a restore on another machine or release |
 
-`two_mornings` is slow because a cron fires once a minute at most and an answer waits for the next tick.
+`two_mornings` is slow because a cron fires once a minute at most.
 
 ## Add one
 

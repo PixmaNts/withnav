@@ -247,6 +247,20 @@ impl AssistantDirs {
                         "{field} must be an absolute path without '..'"
                     )));
                 }
+                // A backup copies these folders whole.
+                let resolved = resolve(&value)?;
+                for secret in service_secrets() {
+                    let real = resolve(&secret)?;
+                    if [(&value, &secret), (&resolved, &real)]
+                        .iter()
+                        .any(|(ours, secret)| secret.starts_with(ours) || ours.starts_with(secret))
+                    {
+                        return Err(invalid(format!(
+                            "{field} must not hold the service's secrets, such as {}",
+                            secret.display()
+                        )));
+                    }
+                }
                 *slot = value;
             }
         }
@@ -423,13 +437,29 @@ impl AssistantDirs {
 pub const EARLIER_APP_NAMES: [&str; 3] =
     ["assistant", "withnav-assistant", "withnav-assistant-poc"];
 
+/// `~/.config/bosco`, where the service's variables, credentials and vault key are, whatever the
+/// home. `None` without a user's home directory.
+fn service_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", APP_NAME).map(|dirs| dirs.config_dir().to_path_buf())
+}
+
+/// What [`service_dir`] holds that no backup may copy and no persona may read.
+fn service_secrets() -> Vec<PathBuf> {
+    let names = [
+        crate::service::ENV_FILE,
+        crate::service::CREDENTIALS_DIR,
+        crate::vault::DEFAULT_KEY_FILE,
+    ];
+    service_dir().map_or_else(Vec::new, |dir| names.map(|name| dir.join(name)).to_vec())
+}
+
 impl AssistantDirs {
     /// The folders no persona's file tool may touch: the assistant's configuration, its persona
     /// definitions (wherever `bosco.json` puts them), its data and the tool-less profile's
     /// workspace, `withnav`'s directories, and the per-user folders of [`APP_NAME`], where the
     /// vault's key and the service's variables are whatever the home, and of
     /// [`EARLIER_APP_NAMES`]. One that holds the personas' folders is left out: a home may be
-    /// there, and its own configuration and data are listed apart.
+    /// there, and its own configuration, its data and the service's secrets are listed apart.
     pub fn protected(&self, withnav: &[PathBuf]) -> Vec<PathBuf> {
         let mut dirs = vec![
             self.config_dir.clone(),
@@ -438,6 +468,7 @@ impl AssistantDirs {
             self.workspace.clone(),
         ];
         dirs.extend(withnav.iter().cloned());
+        dirs.extend(service_secrets());
         for name in [APP_NAME].iter().chain(&EARLIER_APP_NAMES) {
             if let Some(user) = directories::ProjectDirs::from("", "", name) {
                 dirs.extend(
@@ -639,6 +670,34 @@ mod tests {
             }
         }
         assert!(inside.protected(&[]).contains(&old_data.join("data")));
+    }
+
+    // Given the folder that holds the service's token, credentials and vault key
+    // When the personas' folders are set to it, around it or among them, or a home is put there
+    // Then the setting is refused, since a backup copies those folders whole; and no persona of
+    //   such a home may touch those files
+    #[test]
+    fn the_services_secrets_stay_out_of_the_personas_folders() {
+        let service = service_dir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let home = AssistantDirs::under(root.path()).unwrap();
+        std::fs::create_dir_all(&home.config_dir).unwrap();
+        for field in ["personas_dir", "persona_roots"] {
+            for path in [
+                service.clone(),
+                service.parent().unwrap().to_path_buf(),
+                service.join("credentials/mine"),
+            ] {
+                let settings = json!({field: path}).to_string();
+                std::fs::write(home.config_dir.join(SETTINGS_FILE), settings).unwrap();
+                let refused = home.clone().configured().unwrap_err().to_string();
+                assert!(refused.contains(field), "{path:?}: {refused}");
+            }
+        }
+        let protected = AssistantDirs::under(&service).unwrap().protected(&[]);
+        for name in ["env", "credentials", "vault.key"] {
+            assert!(protected.contains(&service.join(name)), "{name}");
+        }
     }
 
     #[test]

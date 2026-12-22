@@ -41,7 +41,7 @@ The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them togethe
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service
 ```
 
-The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. Those that start with `systemd-creds` are optional: they encrypt the keys for `systemd`.
+The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
 
 ## 5. Create the server token
 

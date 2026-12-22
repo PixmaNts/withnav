@@ -14,7 +14,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
-import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
+import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
@@ -257,7 +257,7 @@ function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedO
       if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
       if (err instanceof EngineError && err.code === "invalid") setErrors(fieldErrors(err))
       else if (err instanceof EngineError && err.unknown) setErrors({ "": "Résultat inconnu : la tâche a peut-être été créée. Fermez et regardez la liste avant de recommencer." })
-      else setErrors({ "": `La tâche n’a pas pu être créée : ${err instanceof EngineError ? err.code ?? err.message : String(err)}.` })
+      else setErrors({ "": `La tâche n’a pas pu être créée : ${reasonOf(err)}.` })
     } finally { setSending(false) }
   }
   return (
@@ -372,7 +372,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       setDetail(task ? { status: "ready", task } : { status: "missing" })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      setDetail({ status: "error", error: e instanceof EngineError ? e.code ?? e.message : String(e) })
+      setDetail({ status: "error", error: reasonOf(e) })
     }
   }, [id, onSignedOut])
   useEffect(() => { void load() }, [load])
@@ -424,7 +424,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       else if (e instanceof EngineError && e.code === "invalid") { setErrors(fieldErrors(e)); setNotice({ tone: "bad", text: "Modification refusée : corrigez les champs signalés. Rien n’a été écrit." }) }
       else if (e instanceof EngineError && e.code === "transition_refused") setNotice({ tone: "bad", text: `Refusé : ${e.fields[0]?.message ?? "cette tâche ne se modifie pas ici"}.` })
       else if (e instanceof EngineError && e.unknown) setNotice({ tone: "bad", stale: true, text: "Résultat inconnu : la modification a peut-être été enregistrée. Relisez la tâche avant de recommencer." })
-      else setNotice({ tone: "bad", text: `Non enregistré : ${e instanceof EngineError ? e.code ?? e.message : String(e)}.` })
+      else setNotice({ tone: "bad", text: `Non enregistré : ${reasonOf(e)}.` })
       return null
     } finally { inFlight.current = false; setBusy(false) }
   }

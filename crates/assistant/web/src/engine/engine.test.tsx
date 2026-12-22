@@ -1239,6 +1239,18 @@ describe("engine outage", () => {
 })
 
 describe("another server", () => {
+  it("says the disk is full instead of a code, before the session is read and on a screen", async () => {
+    serve(() => ({ status: 507, problem: "disk_full" }))
+    await open("")
+    expect(await screen.findByRole("heading", { name: "Moteur injoignable" })).toBeTruthy()
+    expect(screen.getByText("le disque de Bosco est plein ; libérez de la place, puis réessayez")).toBeTruthy()
+    cleanup()
+    serve((c) => (c.path.startsWith("/api/v1/tasks") ? { status: 507, problem: "disk_full" } : engineHost({ paired: true })(c)))
+    await open("taches")
+    expect(await screen.findByRole("heading", { name: "Moteur illisible" })).toBeTruthy()
+    expect(screen.getByText("le disque de Bosco est plein ; libérez de la place, puis réessayez")).toBeTruthy()
+  })
+
   it("shows the engine as unreachable when the session route does not exist, and asks it nothing else", async () => {
     serve((c) => (c.path === "/api/state" ? { status: 200, body: { workflows: [], tasks: [] } } : undefined))
     await open("")

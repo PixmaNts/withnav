@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent } from "react"
 import { ArrowsLeftRightIcon, CaretDownIcon, LockSimpleIcon, PlayIcon, QuotesIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
-import { EngineError, editTask, editable, getTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
+import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
@@ -188,7 +188,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
         reread()
       }
       else if (e instanceof EngineError && (e.code === "transition_refused" || e.code === "invalid")) setNotice({ tone: "bad", text: `Refusé : ${e.fields[0]?.message || "cette tâche ne se déplace pas d’ici"}. Rien n’a été déplacé.` })
-      else setNotice({ tone: "bad", text: `Non déplacé : ${e instanceof EngineError ? e.code ?? e.message : String(e)}.` })
+      else setNotice({ tone: "bad", text: `Non déplacé : ${reasonOf(e)}.` })
     } finally { inFlight.current = false; setBusy(null) }
   }
   const dropOn = (to: ColumnId) => {

@@ -52,6 +52,8 @@ const readState = (call: Call): Reply | undefined => (call.path === "/api/v1/adm
 beforeEach(() => { Element.prototype.getAnimations ??= () => [] })
 
 afterEach(() => {
+  // Each screen of the menu has its address: the next test starts on none.
+  location.hash = ""
   cleanup()
   vi.unstubAllGlobals()
   signedOut.mockReset()
@@ -221,7 +223,7 @@ describe("Fournisseurs", () => {
     expect(await card.findByText("OK · 42 ms")).toBeTruthy()
     answer = { status: 200, body: { provider: "omniroute", ok: false, status: 401, error: "Unauthorized", elapsed_ms: 9 } }
     fireEvent.click(card.getByRole("button", { name: "Tester" }))
-    expect(await card.findByText("Erreur 401 · Unauthorized")).toBeTruthy()
+    expect(await card.findByText("Clé refusée (401). Vérifiez-la, sans espace autour, puis retestez.")).toBeTruthy()
     // A test only reads the announced list: nothing was written.
     expect(catalogueWrites()).toHaveLength(0)
   })

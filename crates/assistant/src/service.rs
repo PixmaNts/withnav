@@ -776,6 +776,10 @@ fn render_unit(
     }
     let _ = writeln!(unit, "Restart=on-failure");
     let _ = writeln!(unit, "RestartSec=5");
+    // A cause that lasts (a full disk) would write its lines every five seconds: the wait grows to
+    // five minutes in six restarts.
+    let _ = writeln!(unit, "RestartSteps=6");
+    let _ = writeln!(unit, "RestartMaxDelaySec=5min");
     let _ = writeln!(unit);
     let _ = writeln!(unit, "[Install]");
     let _ = writeln!(unit, "WantedBy=default.target");

@@ -8,7 +8,7 @@ import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
+import { EngineError, listPendingCards, listTasks, logout, reasonOf, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { EngineWork } from "./work"
@@ -50,7 +50,7 @@ export const POLL_MS = 30_000
 export type Data = { tasks: EngineTask[]; cards: EngineCard[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
-const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+const describe = (e: unknown) => reasonOf(e)
 
 /**
  * The page on the engine host, for a paired browser: the nav on top by default (or left,

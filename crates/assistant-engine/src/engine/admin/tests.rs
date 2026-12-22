@@ -521,11 +521,11 @@ async fn a_key_is_stored_once_and_never_read_back() {
     ));
     assert_eq!(admin.stored_key("omniroute").as_deref(), Some("sk-second"));
     assert_eq!(
-        engine.clear_admin_key("omniroute").unwrap(),
+        engine.clear_admin_key("omniroute", None).unwrap(),
         AdminKeyOutcome::Cleared
     );
     assert_eq!(
-        engine.clear_admin_key("omniroute").unwrap(),
+        engine.clear_admin_key("omniroute", None).unwrap(),
         AdminKeyOutcome::Missing
     );
     assert_eq!(

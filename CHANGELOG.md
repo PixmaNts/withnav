@@ -82,6 +82,27 @@ requests land in `develop`.
 - Bosco: a systemd credential given to a system service that runs as its own user was refused, because
   systemd leaves the file to root and opens it with an access rule.
 - Bosco: the log of a service or in a file no longer holds colour codes.
+- Bosco, first start: when your provider does not say how much a model can read at once, the page asks
+  for this size instead of letting the first message fail. A model without one is marked in
+  Administration › Modèles, and the error of a conversation is in French and leads to the field. The
+  size is now read from Mistral, Anthropic, vLLM and llama.cpp too; OpenAI, Gemini, Ollama and
+  LM Studio state none, nor does LiteLLM for a model it does not know.
+- Bosco and nav: a provider that names no key (`api_key_env` left out: Ollama, llama.cpp, LM Studio)
+  works without one, and its requests carry no `Authorization` header. Until now its test and its
+  conversations failed with « no key is available ». `OMNIROUTE_API_KEY` is read for the provider
+  `omniroute` alone when it names no variable, and no longer sent to any other. **If a provider under
+  another name relied on it, write `"api_key_env": "OMNIROUTE_API_KEY"` in its entry of `models.json`.**
+- Bosco, first start: the page scrolls in a small window, as do the pages to sign in and to ask for a
+  link. A failed test of a provider says why in French and leaves nothing saved.
+- Bosco: the helper of an update says in its journal how it ended, with both versions and the reason.
+- Bosco: a full disk is named, in the page and in the journal, instead of « internal » and
+  « disk I/O error ». The service waits longer and longer between two failed starts, up to five
+  minutes, instead of five seconds each time: `install-service --force` rewrites an existing unit.
+  The error of a cause that lasts is written once, then once an hour.
+- Bosco, Administration: each screen has its address, so a reload comes back to it. After an update
+  started from the menu, the page says the version you now use.
+- Bosco: a reply cut because the service stopped or was killed keeps the text received, says that it was
+  interrupted, and no longer leaves « Arrêter » on. nav keeps the text of a reply you interrupt too.
 
 ### Removed
 

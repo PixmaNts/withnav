@@ -392,3 +392,35 @@ fn closing_releases_the_lock_while_a_forked_child_still_holds_its_descriptor() {
     ));
     reopened.unwrap().close();
 }
+
+// Given SQLite's two answers for a full disk, a lock file that cannot be written for it, and an
+//   I/O error of another cause
+// When the engine reports each
+// Then the first three name the full disk and the last one does not
+#[tokio::test]
+async fn a_full_disk_is_named_whatever_sqlite_calls_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("engine.db")).unwrap();
+    // The real error of a database that cannot grow.
+    let full = store
+        .write(|tx| {
+            tx.pragma_update(None, "max_page_count", 1)?;
+            tx.execute_batch("CREATE TABLE big (x); INSERT INTO big VALUES (zeroblob(4000000));")
+        })
+        .await
+        .unwrap_err();
+    let io_error = |extended| {
+        let failure = rusqlite::ffi::Error::new(extended);
+        StoreError::from(rusqlite::Error::SqliteFailure(failure, None))
+    };
+    let said = |error: StoreError| crate::EngineError::from(error).to_string();
+    let named = "engine store: the disk is full (";
+    let text = said(full);
+    assert!(text.starts_with(named), "{text}");
+    let text = said(io_error(rusqlite::ffi::SQLITE_IOERR_SHMSIZE));
+    assert!(text.starts_with(named), "{text}");
+    let text = said(StoreError::Lock(std::io::ErrorKind::StorageFull.into()));
+    assert!(text.starts_with(named), "{text}");
+    let text = said(io_error(rusqlite::ffi::SQLITE_IOERR_READ));
+    assert!(!text.contains("disk is full"), "{text}");
+}

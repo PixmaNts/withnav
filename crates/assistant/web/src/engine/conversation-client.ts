@@ -1,4 +1,5 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
+import { DISK_FULL_FR } from "./api"
 import { noteRefusal } from "./origin-refused-store"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -28,6 +29,24 @@ export type ConversationOffer = { id: string; live: boolean; advertised: string[
 export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+
+/** The refusals of a conversation the owner can put right, said as this page says things. */
+function ownWords(code: string | undefined, body: unknown): string | null {
+  if (code === "disk_full") return `Rien n’a été enregistré : ${DISK_FULL_FR}.`
+  const model = modelToSize(code, body)
+  if (model === null) return null
+  return code === "no_context_window"
+    ? `La taille du contexte de « ${model} » est inconnue : sans elle, ce modèle ne peut pas répondre.`
+    : `La taille du contexte de « ${model} » est trop petite : ce modèle ne peut pas répondre.`
+}
+
+/** The model a refusal says the context size of is missing or too small; null for any other refusal. */
+export function modelToSize(code: string | undefined, body: unknown): string | null {
+  if (code !== "no_context_window" && code !== "impossible_context_budget") return null
+  const first = isObject(body) && Array.isArray(body.errors) ? body.errors.find(isObject) : undefined
+  const path = typeof first?.path === "string" ? first.path.match(/^\/models\/(.+)\/context_window$/) : null
+  return path ? path[1] : null
+}
 
 /** A refusal's words: the problem's first diagnostic, else its title, else its code. */
 function problemMessage(body: unknown, status: number): string {
@@ -71,7 +90,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
     const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
     noteRefusal(code)
-    throw new HttpError(response.status, problemMessage(parsed, response.status), code, parsed)
+    throw new HttpError(response.status, ownWords(code, parsed) ?? problemMessage(parsed, response.status), code, parsed)
   }
   return response
 }
@@ -281,17 +300,22 @@ export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthori
 
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
-  request<{ models?: { name: string; gateway?: string; provider_group?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
+  request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
 
 /**
  * The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. `confirmFolder`
  * asks the owner before a file of a conversation is written in a folder that is not the assistant's own; without it none
- * is. `onStored` is told of each file once it is in the persona's folder, before any message names it.
+ * is. `onStored` is told of each file once it is in the persona's folder, before any message names it. `onModelToSize`
+ * is told of the model whose context size made the host refuse a request.
  */
-export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}): SessionClient {
+export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`
   const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
-  const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body)
+  const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body).catch((e: unknown) => {
+    const model = e instanceof HttpError ? modelToSize(e.reason, e.body) : null
+    if (model !== null) onModelToSize(model)
+    throw e
+  })
 
   // The host receives few uploads at once, for every page and persona together: this page sends one at a time.
   let last: Promise<unknown> = Promise.resolve()

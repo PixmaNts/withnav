@@ -129,7 +129,9 @@ export type AdminConnectionTest = {
   ok: boolean
   status?: number
   models?: number
+  /** The service's own English words, for whoever needs the detail. */
   error?: string
+  reason?: "no_key" | "unusable" | "unreachable" | "timeout" | "status" | "not_a_list"
   elapsed_ms: number
 }
 
@@ -351,7 +353,7 @@ export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
 export function adminTest(v: unknown): AdminConnectionTest | null {
   const o = objectValue(v)
   if (!o || typeof o.provider !== "string") return null
-  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), elapsed_ms: num(o.elapsed_ms) ?? 0 }
+  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), reason: str(o.reason) as AdminConnectionTest["reason"], elapsed_ms: num(o.elapsed_ms) ?? 0 }
 }
 
 export function adminUsage(v: unknown): AdminModelUsage | null {
@@ -513,10 +515,12 @@ export async function storeAdminKey(provider: string, api_key: string): Promise<
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, answer, response.ok)
 }
 
-/** Forget one connection's stored key. */
-export async function clearAdminKey(provider: string): Promise<void> {
+/** Forget one connection's stored key; with `only`, unless another key is stored (409 `key_changed`). */
+export async function clearAdminKey(provider: string, only?: string): Promise<void> {
   const response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key/clear`, {
-    method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" },
+    method: "POST", credentials: "same-origin",
+    headers: { "x-assistant-request": "1", ...(only !== undefined && { "content-type": "application/json" }) },
+    body: only === undefined ? undefined : JSON.stringify({ api_key: only }),
   })
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)

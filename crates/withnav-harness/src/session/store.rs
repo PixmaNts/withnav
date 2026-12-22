@@ -80,6 +80,7 @@
 //! `/model` switch to another model identity. It is written with the model,
 //! resolution and variant of the switch, in the same transaction.
 
+mod cut;
 mod read;
 pub mod search;
 
@@ -383,6 +384,8 @@ enum Write {
     AppendEvent {
         id: Ulid,
         envelope: Arc<EventEnvelope>,
+        /// The event ends a reply whose text was kept as it grew (`cut`).
+        ends_partial: bool,
     },
     SaveTranscript {
         id: Ulid,
@@ -392,6 +395,11 @@ enum Write {
         id: Ulid,
         transcript: Vec<ChatMessage>,
         checkpoint: String,
+    },
+    /// The text received so far of a reply its model has not finished (`cut`).
+    SavePartial {
+        id: Ulid,
+        reply: String,
     },
     SetTitle {
         id: Ulid,
@@ -432,6 +440,8 @@ pub struct HistoryStore {
     owner: Option<Ulid>,
     tx: mpsc::Sender<Msg>,
     path: Arc<PathBuf>,
+    /// Set by [`HistoryStore::keep_cut_replies`]; shared by every clone.
+    keeps_partial: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(debug_assertions)]
     selection_commit_barrier: Arc<std::sync::Mutex<Option<Arc<SelectionCommitBarrier>>>>,
 }
@@ -626,6 +636,7 @@ impl HistoryStore {
             owner: None,
             tx,
             path: Arc::new(path),
+            keeps_partial: Arc::default(),
             #[cfg(debug_assertions)]
             selection_commit_barrier: Arc::new(std::sync::Mutex::new(None)),
         })
@@ -1266,9 +1277,16 @@ impl HistoryStore {
         id: Ulid,
         envelope: impl Into<Arc<EventEnvelope>>,
     ) -> Result<(), String> {
+        let envelope = envelope.into();
+        // Only a store that keeps partial replies has their column.
+        let ends_partial = self
+            .keeps_partial
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && cut::ends_reply(&envelope.kind);
         self.acked(Write::AppendEvent {
             id,
-            envelope: envelope.into(),
+            envelope,
+            ends_partial,
         })
         .await
     }
@@ -1740,7 +1758,11 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
                 return Err(WriteError::UnknownSession(id));
             }
         }
-        Write::AppendEvent { id, envelope } => {
+        Write::AppendEvent {
+            id,
+            envelope,
+            ends_partial,
+        } => {
             if envelope.kind == "permission.resolved" {
                 let parent = tx
                     .query_row(
@@ -1788,6 +1810,12 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
                 // Dropping the transaction rolls the orphan event back.
                 return Err(WriteError::UnknownSession(id));
             }
+            if ends_partial {
+                tx.execute(
+                    "UPDATE sessions SET partial_reply = NULL WHERE id = ?1",
+                    [id.to_string()],
+                )?;
+            }
         }
         Write::SaveTranscript { id, transcript } => {
             let payload = serde_json::to_string(&transcript)?;
@@ -1813,6 +1841,12 @@ fn apply(conn: &mut Connection, write: Write) -> Result<(), WriteError> {
             if touched == 0 {
                 return Err(WriteError::UnknownSession(id));
             }
+        }
+        Write::SavePartial { id, reply } => {
+            tx.execute(
+                "UPDATE sessions SET partial_reply = ?2 WHERE id = ?1",
+                params![id.to_string(), reply],
+            )?;
         }
         Write::SetTitle { id, title } => {
             tx.execute(
@@ -2046,6 +2080,7 @@ use crate::bus::sequencer::Emitter;
 /// clients. Live-only events are filtered and never stored.
 pub struct PersistingEmitter {
     mirror: Option<(Ulid, Ulid, crate::bus::sequencer::Sequencer)>,
+    partial: cut::PartialReply,
     bus: crate::bus::SessionBus,
     session_id: Ulid,
     store: HistoryStore,
@@ -2064,6 +2099,7 @@ impl PersistingEmitter {
     pub fn new(session_id: Ulid, bus: crate::bus::SessionBus, store: HistoryStore) -> Self {
         Self {
             mirror: None,
+            partial: cut::PartialReply::default(),
             bus,
             session_id,
             store,
@@ -2079,6 +2115,9 @@ impl Emitter for PersistingEmitter {
         let store = self.store.clone();
         let session_id = self.session_id;
         let owned: Vec<EventEnvelope> = envelopes.to_vec();
+        if envelopes.iter().any(|e| cut::ends_reply(&e.kind)) {
+            self.partial.finished();
+        }
         Box::pin(async move {
             for envelope in owned {
                 let kind = envelope.kind.as_str();
@@ -2103,6 +2142,15 @@ impl Emitter for PersistingEmitter {
     }
 
     fn emit(&mut self, envelope: EventEnvelope) {
+        if envelope.kind == EventKind::LlmDelta.as_str()
+            && self
+                .store
+                .keeps_partial
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.partial
+                .received(&self.store, self.session_id, &envelope);
+        }
         if matches!(
             envelope.kind.as_str(),
             "permission.requested" | "permission.resolved"

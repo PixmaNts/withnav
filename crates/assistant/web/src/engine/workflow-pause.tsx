@@ -2,12 +2,12 @@ import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ArrowClockwiseIcon, PauseIcon, PlayIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, type WorkflowItem } from "./api"
+import { EngineError, reasonOf, type WorkflowItem } from "./api"
 import { confirmable, confirmPause, getPausePreview, type PauseAction, type PausePreview } from "./workflow-pause-api"
 
 type Read = { status: "loading" } | { status: "ready"; preview: PausePreview } | { status: "missing" } | { status: "error"; error: string }
 
-const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+const describe = (e: unknown) => reasonOf(e)
 
 /** The state the workflow is in: the resume preview when paused, else the pause preview. */
 async function readState(id: string): Promise<PausePreview | null> {

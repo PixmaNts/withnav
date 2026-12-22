@@ -17,7 +17,7 @@ const EVENTS = [
   event(6, "context.compacted", { estimate_before: 2000, estimate_after: 1000 }),
 ].join("")
 
-function host() {
+function host(stream: () => string = () => EVENTS) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
     if (url.pathname === "/api/v1/session") return reply(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
@@ -30,7 +30,7 @@ function host() {
     if (rest === "definition") return reply(200, { access: "full", model: { effective: "mock/sees" }, mcp: { servers: [] } })
     if (rest === "models") return reply(200, { default_agent: persona, models: [{ name: "mock/sees", gateway: "mock", provider_group: "mock", upstream_id: "sees", api: "chat", supports_tools: true, supports_parallel_tool_calls: true, context_window: 128000 }] })
     if (rest === "conversations") return reply(200, { sessions: [row] })
-    if (rest === "conversations/c1/events") return new Response(EVENTS, { status: 200, headers: { "content-type": "text/event-stream" } })
+    if (rest === "conversations/c1/events") return new Response(stream(), { status: 200, headers: { "content-type": "text/event-stream" } })
     if (/^conversations\/\w+$/.test(rest)) return reply(200, { session_id: "c1", actor_state: "running", agent: persona, model: "mock/sees", variant: null, current_seq: 6, read_only: false, resume_disabled_reason: null })
     return reply(404, {})
   }))
@@ -87,4 +87,38 @@ it("words the composer, the slash list, the model picker, tool rows and confirma
   expect(chat.getByRole("dialog", { name: "Modèle de cette conversation" })).toBeTruthy()
   expect(chat.getByRole("combobox", { name: "Chercher un modèle" })).toBeTruthy()
   expect(words()).not.toMatch(ENGLISH)
+})
+
+it("keeps what was received of a reply the service's end cut, says so, and takes the next message", async () => {
+  const start = [event(1, "message.received", { source: "user:http", content: "Raconte" }), event(2, "turn.start", { turn_id: "t1", task_id: "k" })].join("")
+  const delta = event(3, "llm.delta", { turn_id: "t1", step_id: "s1", delta: { delta_type: "text", text: "Il était une fois" } })
+  const end = [
+    event(3, "llm.response", { turn_id: "t1", step_id: "s1", message: { text: "Il était une fois" } }),
+    event(4, "turn.end", { turn_id: "t1", outcome: "interrupted", duration_ms: 0 }),
+    event(5, "session.end", { reason: "the server stopped", final_seq: 5 }),
+  ].join("")
+  // The page had read further than what the killed service stored: it is told to read everything again.
+  const streams = [start + delta + event(9, "context.updated", {}), "event: resync\ndata: cursor out of range\n\n"]
+  host(() => streams.shift() ?? start + end)
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+  const chat = within(shadow())
+  await waitFor(() => expect(chat.getByText("Réponse interrompue avant la fin.")).toBeTruthy(), { timeout: 3000 })
+  expect(chat.getAllByText("Il était une fois")).toHaveLength(1)
+  expect(chat.queryByRole("button", { name: "Arrêter" })).toBeNull()
+  expect(chat.getByRole("button", { name: "Envoyer" })).toBeTruthy()
+})
+
+it("says in French that the conversation no longer fits the model", async () => {
+  host(() => [
+    event(1, "message.received", { source: "user:http", content: "Bonjour" }), event(2, "turn.start", { turn_id: "t1", task_id: "k" }),
+    event(3, "turn.end", { turn_id: "t1", outcome: "error", error: { code: "compaction", message: "the conversation outgrew the model's context window: /compact cannot help either" } }),
+  ].join(""))
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+  await waitFor(() => expect(within(shadow()).getByText(/^La conversation ne tient plus dans le contexte du modèle\./)).toBeTruthy())
 })

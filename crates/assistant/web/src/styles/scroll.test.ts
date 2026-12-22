@@ -8,8 +8,10 @@ const app = readFileSync(`${process.cwd()}/src/engine/app.tsx`, "utf8")
 const shell = readFileSync(`${process.cwd()}/src/engine/shell.css`, "utf8")
 
 describe("one scroll container", () => {
-  it("never lets the page itself scroll", () => {
-    expect(css).toContain("html, body { height: 100%; overflow: hidden; }")
+  it("never lets the page itself scroll around the shell, and lets every screen without it", () => {
+    expect(css).toContain("html, body { height: 100%; }")
+    expect(css).toMatch(/html:has\(\.wn-shell, \.wn-open\), html:has\(\.wn-shell, \.wn-open\) body \{ overflow: hidden; \}/)
+    expect(css).not.toMatch(/html, body \{[^}]*overflow/)
   })
   it("positions the shell and the main panel, so absolute descendants (.sr-only labels) scroll and clip inside main", () => {
     expect(shell).toMatch(/\.wn-shell \{[^}]*position: relative;[^}]*overflow: hidden;/)

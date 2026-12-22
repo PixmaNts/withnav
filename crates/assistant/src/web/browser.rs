@@ -15,6 +15,8 @@ pub(crate) async fn browser_operation<T: Send + 'static>(
 ) -> Result<T, BrowserError> {
     match tokio::task::spawn_blocking(move || operation(&mut PairingStore::open(&path)?)).await {
         Ok(Ok(value)) => Ok(value),
+        // Not what failed, which could hold a secret; a full disk is named by the response's own
+        // line (`name_full_disk`).
         _ => {
             tracing::error!("browser credential operation failed");
             Err(BrowserError)

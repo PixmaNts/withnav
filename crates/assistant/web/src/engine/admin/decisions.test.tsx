@@ -68,7 +68,7 @@ const openDeclare = () => {
 }
 
 beforeEach(() => { Element.prototype.getAnimations ??= () => [] })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { location.hash = ""; cleanup(); vi.unstubAllGlobals() })
 
 describe("declaring a decision model from Rôles", () => {
   const DECLARED = { ...STATE, revision: 8, models: [STATE.models[0], { ...STATE.models[1], api: "systemone" }] }
@@ -121,7 +121,7 @@ describe("declaring a decision model from Rôles", () => {
     pick("Modèle à déclarer", SPARE)
     declare()
     await waitFor(() => expect(toast()).toContain(`Enregistré : ${SPARE} est déclaré comme modèle de décision.`))
-    expect(toast()).toContain("Non enregistré : son affectation à la couche Décision (disk_full)")
+    expect(toast()).toContain("Non enregistré : son affectation à la couche Décision (le disque de Bosco est plein ; libérez de la place, puis réessayez)")
     expect(toast()).not.toContain("Rien n’a été écrit")
   })
 

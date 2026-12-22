@@ -1,4 +1,5 @@
-# Without authentication: the warnings, and the names that are still refused.
+# Without authentication: the warnings, and the names that are still refused. Also a restore by the
+# guide when the backups stay in the state folder, as they do by default.
 { ... }:
 {
   name = "bosco-no-authentication";
@@ -15,7 +16,9 @@
     { nodes, ... }:
     ''
       import json
+      import re
 
+      PAGE = open("${../../book-bosco/en/src/nixos.md}", encoding="utf-8").read()
       URL = "http://127.0.0.1:8711"
 
 
@@ -46,5 +49,24 @@
           t.assertEqual(status("bosco.example.test"), "200")
           t.assertEqual(status("other.example.test"), "403")
           t.assertEqual(status("other.example.test", "health"), "403")
+
+      with subtest("a restore by the guide loses none of the backups kept in the state folder"):
+          backups = "/var/lib/bosco/backups"
+          machine.succeed("bosco backup", "sleep 1", "bosco backup")
+          before = machine.succeed(f"cd {backups} && sha256sum */manifest.json")
+          t.assertEqual(before.count("manifest.json"), 2, before)
+          name = before.split()[1].split("/")[0]
+          blocks = re.findall(r"```sh\n(.*?)```", PAGE, re.S)
+          (restore,) = [b for b in blocks if "bosco restore" in b]
+          machine.succeed(
+              restore.replace(
+                  "/mnt/backup/bosco/backup-…", f"/var/lib/bosco.before/backups/{name}"
+              )
+          )
+          machine.wait_until_succeeds(f"curl -sf {URL}/api/v1/health", timeout=60)
+          (back,) = [b for b in blocks if "mv -n" in b]
+          machine.succeed(back, "rm -r /var/lib/bosco.before")
+          t.assertEqual(machine.succeed(f"cd {backups} && sha256sum */manifest.json"), before)
+          t.assertEqual(machine.succeed(f"stat -c %U {backups}/{name}").strip(), "bosco")
     '';
 }

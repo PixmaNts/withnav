@@ -224,7 +224,8 @@ Each call is decided by your rules for that tool, in the conversation the app wa
 `deny` rule stops it unless yolo is on, an `allow` rule, bypass or yolo lets it run. Otherwise you are asked, next to
 the app and never inside it: **Allow once**, for this tool while the app stays open (nothing is saved), or
 **Reject**. Closing the app while the question waits records the call as cancelled, not as your
-refusal. An app opened from a web address can change page freely, so only **Allow once** and **Reject**
+refusal. This needs an extension and a `nav` that are both from 0.12.0 or later: an older extension records your
+refusal, and an older `nav` records nothing. The call never runs. An app opened from a web address can change page freely, so only **Allow once** and **Reject**
 are offered for it; a rule of yours is the way to allow one of its tools for good. The permission flow is not consulted: you made no request it could compare the call with.
 **Reject** also refuses the calls of that tool already waiting. Closing or reloading the app rejects
 everything that waits. `nav permissions history` marks these decisions

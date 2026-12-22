@@ -1,6 +1,7 @@
-//! The two commits of one MCP tool call by a workflow step.
+//! The two commits of one tool call by a workflow step.
 //!
-//! The first records the call as `dispatching` (non-idempotent), only under the run's live
+//! The first records the call as `dispatching`, non-idempotent for an MCP tool and a read for a
+//! read-only native one, only under the run's live
 //! claim at that step, with no cancellation asked for, while its workflow is enabled at the
 //! run's pinned version with its persona not paused and that version holds an unrevoked right
 //! to call exactly this tool; it is the only place a permit for the call is issued. The second
@@ -8,10 +9,12 @@
 //! commits the effect as sent with the step's result and the run's next position together;
 //! an answer that cannot be used, a definite failure or a refusal is recorded on the effect
 //! and the run stays at the step; an unknown outcome stops the run with an incident and the
-//! call is never sent again.
+//! call is never sent again. A read interrupted by a crash is the one call made again: recovery
+//! leaves it as `intent`, and the first commit takes that same record back.
 
 use std::sync::Arc;
 
+use assistant_core::definitions::rights;
 use rusqlite::{OptionalExtension, params};
 
 use super::super::{Store, claim::map_store_error};
@@ -24,16 +27,46 @@ use crate::{
 
 /// The right a workflow version holds on an MCP tool it calls (`grant_right`).
 pub(crate) const TOOL_TARGET: &str = "mcp_tool";
+/// The right a workflow version holds on a native tool it calls.
+const NATIVE_TARGET: &str = "native_tool";
 pub(crate) const CALL: &str = "call";
 
-/// One tool call about to be sent: the claimed run, the step and its iteration, and the tool
-/// as `<server>/<tool>`.
+/// The tool a step calls, as its right names it: an MCP tool as `<server>/<tool>`, or a read-only
+/// native tool by its name.
+#[derive(Clone, Debug)]
+pub(crate) enum ToolTarget {
+    Mcp(String),
+    Native(String),
+}
+
+impl ToolTarget {
+    /// The `target_kind` and `target_id` of the right to call it.
+    pub(crate) fn right(&self) -> (&'static str, &str) {
+        match self {
+            Self::Mcp(tool) => (TOOL_TARGET, tool),
+            Self::Native(name) => (NATIVE_TARGET, name),
+        }
+    }
+
+    /// Every tool `definition`'s steps call.
+    pub(crate) fn all(definition: &serde_json::Value) -> Vec<Self> {
+        let mcp = rights::tools(definition)
+            .into_iter()
+            .map(|(server, name)| Self::Mcp(format!("{server}/{name}")));
+        let native = rights::native_tools(definition)
+            .into_iter()
+            .map(Self::Native);
+        mcp.chain(native).collect()
+    }
+}
+
+/// One tool call about to be sent: the claimed run, the step and its iteration, and the tool.
 pub(crate) struct ToolDispatch {
     pub(crate) token: ClaimToken,
     pub(crate) effect_id: String,
     pub(crate) node_id: String,
     pub(crate) iteration: i64,
-    pub(crate) tool: String,
+    pub(crate) tool: ToolTarget,
 }
 
 /// Why the first commit records no call.
@@ -56,6 +89,8 @@ pub(crate) enum ToolSettlement {
         next_node: String,
         next_iteration: i64,
         elapsed: std::time::Duration,
+        /// What is recorded of the answer, without its content.
+        outcome: &'static str,
     },
     /// The server answered, but not with a result the step can use.
     Unusable(String),
@@ -115,6 +150,11 @@ impl Store {
                     "the workflow is no longer enabled at this run's version",
                 ))));
             }
+            let (target_kind, target) = dispatch.tool.right();
+            let class = match dispatch.tool {
+                ToolTarget::Mcp(_) => "non_idempotent",
+                ToolTarget::Native(_) => "read",
+            };
             let granted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN grant_right g
                    ON g.holder_kind='workflow' AND g.holder_id=r.workflow_id
@@ -123,7 +163,7 @@ impl Store {
                  WHERE r.id=?1 AND g.provenance='definition' AND g.target_kind=?2
                    AND g.target_id=?3 AND g.right_name=?4 AND g.revoked_at IS NULL
                    AND (g.expires_at IS NULL OR g.expires_at>?5))",
-                params![run, TOOL_TARGET, dispatch.tool, CALL, now],
+                params![run, target_kind, target, CALL, now],
                 |r| r.get(0),
             )?;
             if !granted {
@@ -136,7 +176,18 @@ impl Store {
                     "the workflow's persona is paused",
                 ))));
             }
-            // One call per step and iteration, ever: a recorded attempt is never sent again.
+            // A read whose run died before its answer was recorded: recovery made it an intent.
+            let repeated = class == "read"
+                && tx.execute(
+                    "UPDATE effect SET state='dispatching',attempt=attempt+1
+                     WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4
+                       AND effect_class='read' AND state='intent'",
+                    params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration],
+                )? == 1;
+            if repeated {
+                return Ok(Ok(Ok(dispatch.effect_id)));
+            }
+            // One call per step and iteration, ever: any other recorded attempt is never sent again.
             let attempted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM effect WHERE run_id=?1 AND ((node_id=?2 AND iteration=?3) OR state='dispatching'))",
                 params![run, dispatch.node_id, dispatch.iteration],
@@ -147,8 +198,8 @@ impl Store {
             }
             tx.execute(
                 "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
-                 VALUES (?1,?2,?3,?4,0,'non_idempotent','dispatching')",
-                params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration],
+                 VALUES (?1,?2,?3,?4,0,?5,'dispatching')",
+                params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration, class],
             )?;
             Ok(Ok(Ok(dispatch.effect_id)))
         })
@@ -191,12 +242,13 @@ impl Store {
                     next_node,
                     next_iteration,
                     elapsed,
+                    outcome,
                 } => {
                     let elapsed_ms = i64::try_from(elapsed.as_nanos().div_ceil(1_000_000))
                         .unwrap_or(i64::MAX);
                     tx.execute(
-                        "UPDATE effect SET state='sent',outcome='answered' WHERE id=?1",
-                        [&effect_id],
+                        "UPDATE effect SET state='sent',outcome=?1 WHERE id=?2",
+                        params![outcome, effect_id],
                     )?;
                     tx.execute(
                         "UPDATE run SET next_node=?1,iteration=?2,remaining_allowance_ms=?3 WHERE id=?4",

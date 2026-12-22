@@ -10,6 +10,7 @@ import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowPreview } from "./workflow-simulation"
 import { WorkflowTestReport } from "./workflow-test-report"
+import { textCalls, type TextCall } from "./workflow-tool-text"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -123,6 +124,42 @@ export function McpCallFacts({ call }: { call: McpCall }) {
       <dt className="text-muted-foreground">Garde</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
     </dl>
+  )
+}
+
+/** One call whose answer is kept as text: the exact tool, what it sends, how much is kept and what a longer text does. */
+export function TextCallFacts({ call }: { call: TextCall }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      {call.server !== undefined && <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd></>}
+      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code>{call.server === undefined && " (outil natif, lecture seule)"}</dd>
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
+      <dt className="text-muted-foreground">Envoie</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dt className="text-muted-foreground">Garde</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.step}.text</code>, au plus {call.maxBytes} octets ; un texte plus long {call.truncates ? <>est coupé et <code className="font-mono">{call.step}.truncated</code> vaut vrai</> : "fait échouer l’étape"}</dd>
+    </dl>
+  )
+}
+
+/** What a native tool may do in a workflow run, where nobody can answer a question. */
+export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
+
+/** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
+function TextRequest({ card }: { card: EngineCard }) {
+  if (!card.change || card.change.target_kind !== "workflow") return null
+  const calls = textCalls(card.change.definition)
+  if (!calls.length) return null
+  return (
+    <section data-section="card-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Textes lus par des outils</p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {calls.map((call) => <li key={call.step} data-text-call={call.server === undefined ? `native:${call.name}` : mcpRight({ server: call.server, name: call.name })} className="border-t pt-2 first:border-t-0 first:pt-0"><TextCallFacts call={call} /></li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.</p>
+      {calls.some((call) => call.server === undefined) && <p className="m-0 text-meta text-muted-foreground">{NATIVE_LIMITS}</p>}
+      {calls.some((call) => call.server !== undefined) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+    </section>
   )
 }
 
@@ -614,6 +651,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <LoopRequest card={card} />
           <DecisionRequest card={card} />
            <ToolRequest card={card} />
+           <TextRequest card={card} />
            <CallableRequest card={card} />
            <AgentRequest card={card} />
            <TransformRequest card={card} />

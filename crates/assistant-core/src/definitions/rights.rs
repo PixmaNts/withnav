@@ -9,7 +9,8 @@
 //! exactly those calls to that version. Each is one more right in the same lists, written
 //! `mcp:<server>/<tool>` ([`tool_right`]): a server id never holds `/` (`[a-z0-9_-]`), so the
 //! first `/` after the prefix always ends it, and no declared input is accepted beside it. A
-//! client that does not know the form still sees a right asked for.
+//! client that does not know the form still sees a right asked for. A step that calls one of the
+//! host's native tools asks for `native:<name>` the same way.
 //!
 //! A source holds one right instead: `net:<scheme>://<host>[:<port>]` for the canonical origin of
 //! its fixed fetch URL. The origin is lowercased with the default port omitted, so two spellings
@@ -21,11 +22,18 @@ use std::collections::BTreeSet;
 /// What starts the right to call one MCP tool.
 pub const TOOL_RIGHT: &str = "mcp:";
 
+/// What starts the right to call one of the host's native tools: `native:<name>`.
+pub const NATIVE_RIGHT: &str = "native:";
+
+/// The server id that stands for the host's native tools where a tool is named by server and name.
+/// A definition never holds it (a server id is not empty), so it cannot be an MCP server's.
+pub const NATIVE_SERVER: &str = "";
+
 /// What starts the right to fetch one source origin: `net:<scheme>://<host>[:<port>]`.
 pub const NET_RIGHT: &str = "net:";
 
 /// Rights the proposed version holds and the base does not (`added`), and the reverse
-/// (`removed`): its declared inputs and the MCP tools it calls. `base` is `None` for a new
+/// (`removed`): its declared inputs and the tools it calls. `base` is `None` for a new
 /// definition.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RightsDelta {
@@ -63,6 +71,14 @@ pub fn tools(definition: &Value) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// The native tools `definition`'s `tool` steps call, at any depth.
+pub fn native_tools(definition: &Value) -> BTreeSet<String> {
+    super::blocks::all(&definition["steps"])
+        .into_iter()
+        .filter_map(|step| Some(step.pointer("/tool/native")?.as_str()?.to_owned()))
+        .collect()
+}
+
 /// The inputs `definition` declares.
 pub fn inputs(definition: &Value) -> BTreeSet<String> {
     definition["inputs"]
@@ -88,6 +104,11 @@ fn rights(definition: &Value) -> BTreeSet<String> {
         tools(definition)
             .into_iter()
             .map(|(server, tool)| tool_right(&server, &tool)),
+    );
+    rights.extend(
+        native_tools(definition)
+            .into_iter()
+            .map(|name| format!("{NATIVE_RIGHT}{name}")),
     );
     rights
 }
@@ -134,6 +155,30 @@ mod tests {
             delta(Some(&base), &new).to_value(),
             json!({"added": ["bank"], "removed": ["calendar"]})
         );
+    }
+
+    // Given a workflow whose steps call an MCP tool and native tools, one of them twice and one
+    //   inside a branch
+    // When its rights are compared with no base, then dropped by the next version
+    // Then each native tool is one `native:<name>` right beside the MCP ones, and the MCP list
+    //   names no native tool
+    #[test]
+    fn a_native_tool_is_its_own_right() {
+        let calls = json!({"inputs": [], "steps": [
+            {"id": "a", "tool": {"native": "read"}},
+            {"id": "b", "if": "True", "then": [{"id": "c", "tool": {"native": "glob"}}],
+             "else": [{"id": "d", "tool": {"native": "read"}}]},
+            {"id": "e", "tool": {"server": "s", "name": "t"}}
+        ]});
+        assert_eq!(
+            delta(None, &calls).to_value(),
+            json!({"added": ["mcp:s/t", "native:glob", "native:read"], "removed": []})
+        );
+        assert_eq!(
+            delta(Some(&calls), &json!({"inputs": []})).to_value(),
+            json!({"added": [], "removed": ["mcp:s/t", "native:glob", "native:read"]})
+        );
+        assert_eq!(tools(&calls), BTreeSet::from([("s".into(), "t".into())]));
     }
 
     #[test]

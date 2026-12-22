@@ -302,6 +302,13 @@ its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
 
+A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
+workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
+ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
+(`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
+the definition says. See the
+[native tool contract](assets/skills/workflow-steps/SKILL.md#read-a-file-or-a-page-with-a-native-tool).
+
 A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
 commit add this key to the set?), `add` records it and exposes `added` (`true` when it was new).
 The key is an N0 text of 1 to 200 characters after trimming, else the run fails

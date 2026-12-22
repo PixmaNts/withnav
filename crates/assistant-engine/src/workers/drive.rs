@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use assistant_core::definitions::blocks;
+use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
@@ -42,12 +43,12 @@ use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
-use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
+use crate::ports::tools::{PersonaTools, TextAnswer, ToolAnswer, ToolFailure, ToolRequest};
 use crate::ports::transform::{TransformReply, TransformRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
-use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement};
+use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement, ToolTarget};
 use crate::store::{
     Store,
     checkpoint::{NodeOutput, NodeTask},
@@ -1209,6 +1210,18 @@ async fn drive(
                 ToolStep::Failed(outcome) => {
                     return finish(store, &token, outcome, &at, clock, None).await;
                 }
+                ToolStep::Code(code) => {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        code,
+                        json!({"reason": code}),
+                    )
+                    .await;
+                }
                 // The run is stopped with an incident: it has ended for this drain.
                 ToolStep::Stopped => return Ok(Driven::Finished),
                 ToolStep::Lost => return Ok(Driven::Lost),
@@ -2303,6 +2316,9 @@ enum ToolStep {
     /// an answer without the declared result). The first two leave the workflow's failure
     /// streak alone.
     Failed(FinishOutcome),
+    /// The answer's text is not one the step declared: the run fails at the step with this code
+    /// in its path, so the owner reads why.
+    Code(&'static str),
     /// The outcome is unknown: the run was stopped with an incident; the call is never resent.
     Stopped,
     /// The claim was lost under the driver.
@@ -2334,6 +2350,73 @@ fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -> Op
     (kept.to_string().len() <= max_bytes).then_some(kept)
 }
 
+/// Why an answer that came back gives the step nothing: what is recorded on its call, and the
+/// code shown in the run's path, when there is one.
+struct Unusable {
+    code: Option<&'static str>,
+    reason: &'static str,
+}
+
+const fn unusable(reason: &'static str) -> Unusable {
+    Unusable { code: None, reason }
+}
+
+/// The declared fields of a structured answer.
+fn structured_answer(answer: ToolAnswer, declared: &Value) -> Result<Value, Unusable> {
+    if answer.is_error {
+        return Err(unusable("the tool answered with an error"));
+    }
+    let Some(structured) = answer.structured else {
+        return Err(unusable("the answer holds no structured content"));
+    };
+    declared_result(&structured, declared, MAX_TOOL_RESULT_BYTES)
+        .ok_or(unusable("the answer does not hold the declared result"))
+}
+
+/// The bounded text of an answer, as `declared` keeps it: whole, or cut at a character and
+/// marked `truncated`. The text is outside data and is stored as a string whatever it holds.
+fn text_answer(answer: TextAnswer, declared: &Value) -> Result<Value, Unusable> {
+    if answer.is_error {
+        return Err(unusable("the tool answered with an error"));
+    }
+    let Some(mut text) = answer.text else {
+        return Err(Unusable {
+            code: Some("tool_text_missing"),
+            reason: "the answer holds no text",
+        });
+    };
+    const TOO_LONG: Unusable = Unusable {
+        code: Some("tool_text_too_long"),
+        reason: "the answer's text is longer than declared",
+    };
+    let max = declared["max_bytes"]
+        .as_u64()
+        .and_then(|max| usize::try_from(max).ok())
+        .unwrap_or(0);
+    let truncated = answer.cut || text.len() > max;
+    if truncated && declared["too_long"] != "truncate" {
+        return Err(TOO_LONG);
+    }
+    text.truncate(text.floor_char_boundary(max));
+    let kept = json!({"text": text, "truncated": truncated});
+    if kept.to_string().len() > MAX_TOOL_RESULT_BYTES {
+        return Err(TOO_LONG);
+    }
+    Ok(kept)
+}
+
+/// `outcome` with its answer read by `read`; a call that gave none stays as it is.
+fn read_answer<T>(
+    outcome: EffectOutcome<T, ToolFailure>,
+    read: impl FnOnce(T) -> Result<Value, Unusable>,
+) -> EffectOutcome<Result<Value, Unusable>, ToolFailure> {
+    match outcome {
+        EffectOutcome::Succeeded(answer) => EffectOutcome::Succeeded(read(answer)),
+        EffectOutcome::Failed(failure) => EffectOutcome::Failed(failure),
+        EffectOutcome::InDoubt => EffectOutcome::InDoubt,
+    }
+}
+
 /// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
 /// claim and the version's right (the permit), call the host outside any transaction within
 /// the run's allowance and the claim's lease, then record what it came to, once.
@@ -2358,7 +2441,7 @@ async fn call_tool(
     let Some(tools) = tools else {
         return refuse(
             FinishOutcome::OutsideServiceUnavailable,
-            "the host gave no MCP tools",
+            "the host gave no tools",
         );
     };
     let env = reading.env();
@@ -2383,15 +2466,24 @@ async fn call_tool(
             "no time is left in the run's allowance or the claim's lease",
         );
     };
-    let server = call.tool["server"].as_str().unwrap_or_default();
-    let name = call.tool["name"].as_str().unwrap_or_default();
+    let native = call.tool.get("native").and_then(Value::as_str);
+    let (server, name) = match native {
+        Some(name) => (NATIVE_SERVER, name),
+        None => (
+            call.tool["server"].as_str().unwrap_or_default(),
+            call.tool["name"].as_str().unwrap_or_default(),
+        ),
+    };
     let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
     let dispatch = ToolDispatch {
         token: token.clone(),
         effect_id: effect_id.clone(),
         node_id: at.next_node.clone(),
         iteration: at.iteration,
-        tool: format!("{server}/{name}"),
+        tool: match native {
+            Some(name) => ToolTarget::Native(name.to_owned()),
+            None => ToolTarget::Mcp(format!("{server}/{name}")),
+        },
     };
     let permit = match store.begin_tool_effect(dispatch, clock.clone()).await {
         Ok(Ok(permit)) => permit,
@@ -2421,40 +2513,50 @@ async fn call_tool(
     };
     let started = clock.monotonic_now();
     // The host gives up at `timeout`; this bound only covers a host that does not.
-    let outcome = tokio::time::timeout(
-        timeout + std::time::Duration::from_millis(1_000),
-        crate::steps::actions::execute_tool(tools, permit, request),
-    )
-    .await
-    .unwrap_or(EffectOutcome::InDoubt);
+    let bound = timeout + std::time::Duration::from_millis(1_000);
+    let outcome = match call.tool.get("text") {
+        Some(declared) => read_answer(
+            tokio::time::timeout(bound, tools.perform_text(permit, request))
+                .await
+                .unwrap_or(EffectOutcome::InDoubt),
+            |answer| text_answer(answer, declared),
+        ),
+        None => read_answer(
+            tokio::time::timeout(
+                bound,
+                crate::steps::actions::execute_tool(tools, permit, request),
+            )
+            .await
+            .unwrap_or(EffectOutcome::InDoubt),
+            |answer| structured_answer(answer, &call.tool["result"]),
+        ),
+    };
     let elapsed = clock
         .monotonic_now()
         .checked_duration_since(started)
         .unwrap_or_default();
     let mut committed = None;
     let mut failed = FinishOutcome::Failed;
+    let mut code = None;
     let settlement = match outcome {
-        EffectOutcome::Succeeded(ToolAnswer {
-            structured: Some(structured),
-            is_error: false,
-        }) => match declared_result(&structured, &call.tool["result"], MAX_TOOL_RESULT_BYTES) {
-            Some(result) => {
-                let settlement = ToolSettlement::Sent {
-                    result: result.to_string(),
-                    next_node: call.next_node,
-                    next_iteration: call.next_iteration,
-                    elapsed,
-                };
-                committed = Some(result);
-                settlement
-            }
-            None => ToolSettlement::Unusable("the answer does not hold the declared result".into()),
-        },
-        EffectOutcome::Succeeded(ToolAnswer { is_error: true, .. }) => {
-            ToolSettlement::Unusable("the tool answered with an error".into())
+        EffectOutcome::Succeeded(Ok(result)) => {
+            let settlement = ToolSettlement::Sent {
+                outcome: if call.tool.get("text").is_some() && result["truncated"] == true {
+                    "answered, text truncated"
+                } else {
+                    "answered"
+                },
+                result: result.to_string(),
+                next_node: call.next_node,
+                next_iteration: call.next_iteration,
+                elapsed,
+            };
+            committed = Some(result);
+            settlement
         }
-        EffectOutcome::Succeeded(_) => {
-            ToolSettlement::Unusable("the answer holds no structured content".into())
+        EffectOutcome::Succeeded(Err(unusable)) => {
+            code = unusable.code;
+            ToolSettlement::Unusable(unusable.reason.into())
         }
         EffectOutcome::Failed(ToolFailure::Refused(reason)) => {
             failed = FinishOutcome::Revoked;
@@ -2467,6 +2569,11 @@ async fn call_tool(
         EffectOutcome::Failed(ToolFailure::Invalid(reason)) => ToolSettlement::Refused(reason),
         EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
             ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))
+        }
+        // A native tool a step may call only reads: without an answer nothing is in doubt.
+        EffectOutcome::InDoubt if native.is_some() => {
+            failed = FinishOutcome::OutsideServiceUnavailable;
+            ToolSettlement::Failed("the native tool gave no answer in time".into())
         }
         EffectOutcome::InDoubt => ToolSettlement::Unknown {
             reason: "MCP tool call outcome unknown; it is never sent again".into(),
@@ -2491,7 +2598,7 @@ async fn call_tool(
                 step = %at.next_node,
                 "the tool call did not give a usable answer; the run fails at its step"
             );
-            ToolStep::Failed(failed)
+            code.map_or(ToolStep::Failed(failed), ToolStep::Code)
         }
     })
 }

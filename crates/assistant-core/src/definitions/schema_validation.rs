@@ -5,6 +5,9 @@ use super::shape::Diagnostic;
 use serde_json::Value;
 
 const SCHEMA: &str = include_str!("../../schemas/workflow.json");
+/// The shapes of a `tool` step whose answer is text, beside the structured one of the workflow
+/// schema: each is one more alternative of a step.
+const TOOL_STEPS: &str = include_str!("tool_steps.json");
 const SOURCE_SCHEMA: &str = include_str!("../../schemas/source.json");
 
 /// Validate a bundled provisional definition schema, chosen by the document's top-level `kind`:
@@ -20,9 +23,32 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
         Ok(schema) => schema,
         Err(_) => return vec![error("", "bundled schema is invalid")],
     };
+    let schema = if text == SCHEMA {
+        match with_tool_steps(schema) {
+            Some(schema) => schema,
+            None => return vec![error("", "bundled schema is invalid")],
+        }
+    } else {
+        schema
+    };
     let mut errors = Vec::new();
     check(&schema, &schema, document, "", 0, &mut errors);
     errors
+}
+
+/// The workflow schema with the [`TOOL_STEPS`] shapes added to the ones a step may take.
+fn with_tool_steps(mut schema: Value) -> Option<Value> {
+    let shapes: Value = serde_json::from_str(TOOL_STEPS).ok()?;
+    let definitions = schema.get_mut("$defs")?.as_object_mut()?;
+    for (name, shape) in shapes.as_object()? {
+        definitions.insert(name.clone(), shape.clone());
+        definitions
+            .get_mut("step")?
+            .get_mut("oneOf")?
+            .as_array_mut()?
+            .push(serde_json::json!({"$ref": format!("#/$defs/{name}")}));
+    }
+    Some(schema)
 }
 
 fn error(path: &str, message: &str) -> Diagnostic {

@@ -8,6 +8,11 @@ requests land in `develop`.
 
 ### Added
 
+- Assistant, workflows: a tool step can read with a native tool (`read`, `grep`, `glob`, `fetch`) as
+  the workflow's persona. The right is granted to the approved version, files stay in the persona's
+  folder, and what would ask the owner is refused. Tools that write or run commands are refused.
+- Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
+  cutting a longer one, for later steps to read. Only native tools give their text for now.
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm

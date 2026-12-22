@@ -6988,6 +6988,265 @@ async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
     host.personas.close().await;
 }
 
+/// A workflow of Budget's on the owner's notes calling the native tool `name` with the note's text
+/// as `argument`, whose text it writes as its output.
+fn native_workflow(id: &str, name: &str, argument: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"body": {"type": "string"}},
+        "steps": [
+            {"id": "page", "tool": {"native": name,
+                "arguments": {argument: "event.payload.text"},
+                "text": {"max_bytes": 200, "too_long": "refuse"}}},
+            {"id": "say", "output": {"body": "page.text"}}
+        ]
+    })
+}
+
+impl Host {
+    /// Proposes `workflow`: the codes refusing it, or none once its card is approved.
+    async fn activate(&self, workflow: &Value) -> Vec<String> {
+        use assistant_engine::Proposal;
+        let card = match self
+            .engine
+            .propose_workflow(serde_json::to_vec(workflow).unwrap())
+            .await
+            .unwrap()
+        {
+            Proposal::Proposed { card, .. } => card,
+            Proposal::Invalid(errors) => return errors.into_iter().map(|e| e.code).collect(),
+        };
+        self.engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                assistant_engine::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+        vec![]
+    }
+
+    /// Runs `workflow` on the note `text`: the text it wrote, or why the run failed with the state
+    /// of its last call.
+    async fn note(&self, workflow: &str, text: &str) -> Result<String, (String, String)> {
+        let assistant_engine::NoteSubmitted::Started(run) = self
+            .engine
+            .run_owner_note(workflow, &format!("{workflow} {text}"), text, None)
+            .await
+            .unwrap()
+        else {
+            panic!("the note was not started");
+        };
+        let detail = self.engine.run(&run.run_id).unwrap().unwrap();
+        match detail.outputs.first() {
+            Some(output) => Ok(output.value.as_str().unwrap().to_owned()),
+            None => Err((
+                detail.item.failure_cause.unwrap(),
+                detail
+                    .effects
+                    .last()
+                    .map(|effect| format!("{}/{}", effect.state, effect.class))
+                    .unwrap_or_default(),
+            )),
+        }
+    }
+}
+
+// Given Budget holding `read`, `grep` and `glob`, a file in its folder, a file outside it, a link
+//   from the folder to that file, a credential and a picture inside
+// When approved workflows read, search and list, then the grant of `read` is withdrawn
+// Then what is inside is read; a path outside, by any spelling, and a credential are refused with
+//   nothing read, although the owner's own conversation could ask; a missing file, a folder and a
+//   picture give no text; the withdrawn tool is refused to the approved version and to a new one
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let grants = Arc::new(Revocable::default());
+    let host = {
+        let grants = grants.clone();
+        Host::serving_with(
+            model,
+            &base,
+            &[Persona::Coordinator, Persona::Budget],
+            ServingSettings::default(),
+            move |_| grants as Arc<dyn PersonaGrants>,
+        )
+        .await
+    };
+    let root = host.personas.workspace(Persona::Budget).to_path_buf();
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("other.md");
+    std::fs::write(&secret, "ailleurs").unwrap();
+    std::fs::write(root.join("notes.md"), "loyer 900\ncourses 80").unwrap();
+    std::fs::write(root.join(".env"), "KEY=1").unwrap();
+    std::fs::write(
+        root.join("shot.png"),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&secret, root.join("link.md")).unwrap();
+    assert_eq!(
+        host.activate(&native_workflow("lire", "read", "path"))
+            .await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        host.note("lire", "notes.md").await,
+        Ok("loyer 900\ncourses 80".into())
+    );
+    let refused = || Err(("revoked".to_owned(), "refused/read".to_owned()));
+    for path in [secret.to_str().unwrap(), "link.md", ".env", "../../x"] {
+        assert_eq!(host.note("lire", path).await, refused(), "{path}");
+    }
+    assert_eq!(
+        host.note("lire", "absent.md").await.unwrap_err().1,
+        "sent/read"
+    );
+    let mut found = native_workflow("chercher", "grep", "pattern");
+    found["steps"][0]["tool"]["arguments"]["path"] = json!("'notes.md'");
+    assert_eq!(host.activate(&found).await, Vec::<String>::new());
+    assert!(
+        host.note("chercher", "loyer")
+            .await
+            .unwrap()
+            .contains("loyer 900")
+    );
+    assert_eq!(
+        host.note("chercher", "(").await,
+        Err(("failure".into(), "refused/read".into())),
+        "a pattern that is not one is the workflow's own failure"
+    );
+    std::fs::create_dir(root.join("dossier")).unwrap();
+    std::fs::write(root.join("dossier/bail.md"), "").unwrap();
+    let mut listed = native_workflow("lister", "glob", "pattern");
+    listed["steps"][0]["tool"]["arguments"]["path"] = json!("'dossier'");
+    assert_eq!(host.activate(&listed).await, Vec::<String>::new());
+    assert_eq!(host.note("lister", "*.md").await, Ok("bail.md".into()));
+    assert_eq!(host.note("lister", "*.txt").await, Ok(String::new()));
+    assert_eq!(host.note("lister", "../*").await, refused());
+    assert_eq!(
+        host.note("lire", "shot.png").await.unwrap_err().1,
+        "sent/read"
+    );
+
+    grants.0.lock().unwrap().insert("read".into());
+    assert_eq!(host.note("lire", "./notes.md").await, refused());
+    assert_eq!(
+        host.activate(&native_workflow("relire", "read", "path"))
+            .await,
+        ["unavailable_tool"]
+    );
+    for name in ["write", "bash"] {
+        assert_eq!(
+            host.activate(&native_workflow("ecrire", name, "path"))
+                .await,
+            ["native_tool_not_read_only"]
+        );
+    }
+    assert_eq!(
+        host.activate(&native_workflow("argument", "glob", "motif"))
+            .await,
+        ["unknown_tool_argument", "missing_tool_argument"]
+    );
+    host.personas.close().await;
+}
+
+// Given Budget without `fetch`, then granted it by its definition, and a page on the network
+// When a workflow fetching the note's address is proposed, then run with no permission rule, with
+//   a written allow rule for that page, and on a page that sends elsewhere
+// Then it is refused before any card without the grant; without the rule nothing is requested;
+//   with it the page's text is read once; a page that moved to another site is not read as text
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_fetches_only_what_a_written_rule_allows() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let pages = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/prix"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("12 euros", "text/plain"))
+        .mount(&pages)
+        .await;
+    Mock::given(wiremock::matchers::path("/parti"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "http://elsewhere.invalid/"),
+        )
+        .mount(&pages)
+        .await;
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let host = Host::serving(
+        model,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    let workflow = native_workflow("prix", "fetch", "url");
+    assert_eq!(host.activate(&workflow).await, ["unavailable_tool"]);
+    let definition = host.dirs.personas_dir.join("budget.md");
+    let granted = std::fs::read_to_string(&definition)
+        .unwrap()
+        .replace("  edit: true\n", "  edit: true\n  fetch: true\n");
+    std::fs::write(&definition, granted).unwrap();
+    let host = host.restart(&[Persona::Coordinator, Persona::Budget]).await;
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    let page = |path: &str| format!("{}{path}", pages.uri());
+    assert_eq!(
+        host.note("prix", &page("/prix")).await,
+        Err(("revoked".into(), "refused/read".into()))
+    );
+    assert!(pages.received_requests().await.unwrap().is_empty());
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "fetch",
+            &page("/*"),
+            Effect::Allow,
+            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    assert_eq!(
+        host.note("prix", &page("/prix?jour=2")).await,
+        Ok("12 euros".into())
+    );
+    assert_eq!(pages.received_requests().await.unwrap().len(), 1);
+    assert_eq!(
+        host.note("prix", &page("/parti")).await.unwrap_err().1,
+        "sent/read"
+    );
+    host.personas.close().await;
+}
+
+// Given the Shopper's granted MCP search tool, whose answers the harness hands over as structured
+//   content only
+// When a workflow declares its text
+// Then the proposal says so before any card and nothing is sent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_text_this_host_cannot_read_is_refused_before_any_card() {
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let mut workflow = search_workflow();
+    let tool = workflow["steps"][0]["tool"].as_object_mut().unwrap();
+    tool.remove("result");
+    tool.insert(
+        "text".into(),
+        json!({"max_bytes": 100, "too_long": "refuse"}),
+    );
+    workflow["outputs"] = json!({"by": {"type": "string"}});
+    workflow["steps"] = json!([workflow["steps"][0],
+        {"id": "say", "output": {"by": "search.text"}}]);
+    assert_eq!(host.activate(&workflow).await, ["tool_text_unavailable"]);
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
 // Given two owner tasks for Budget, whose automatic tasks are off, and a model that holds its answer
 // When the owner switches automatic tasks on and stops each running task through HTTP
 // Then each task runs started by the board, is stoppable, and ends cancelled; the second one

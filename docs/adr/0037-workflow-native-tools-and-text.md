@@ -1,0 +1,39 @@
+# A workflow step reads with native tools and keeps text
+
+Status: accepted (owner, 2026-12-20: native tools are granted to workflows case by case). Follows
+[0034](0034-workflows-as-persona-tools.md) and section 2 of the
+[definition specification](../architecture/assistant-tech/03-definitions.md).
+
+## Context
+
+A `tool` step could call MCP tools only, and only those answering with structured content. Reading a
+note in the persona's folder needed a whole `agent` step, a billed model turn, to copy a file. Many
+tools answer with plain text, which failed the step after the call had been made.
+
+## Decision
+
+- **Text is declared, never guessed.** `text` replaces `result`. It gives a size and says what a
+  longer text does: fail the step, or be cut with `truncated` set. Text is not parsed; a `transform`
+  step does that. A step that declares fields behaves as before.
+- **What a tool left out counts as cut.** A listing stopped at its own limit is refused or marked
+  exactly like a text over the size.
+- **A closed list of native tools that only read.** `read`, `grep`, `glob` and `fetch`. Nobody
+  watches a run and no model judges the step, so tools that write or run commands are refused at
+  validation, whatever the persona holds.
+- **The same checks as an MCP call.** The right `native:<name>` belongs to the approved version and
+  is checked in the transaction that records the call. The persona's definition, grants, gate and
+  permission rules are read at each call, and the folder limit is the one of unattended turns. A
+  question to the owner is a refusal. A read inside the folder needs no written rule, as in a
+  conversation; `fetch` does.
+- **A read may be repeated.** It is recorded as an effect of class `read`: a crash repeats it, and a
+  missing answer is a failure without an incident. MCP calls keep their rule: never sent twice.
+- **A host says whether it can give a tool's text.** Otherwise the proposal is refused, instead of
+  failing after a call that may have acted.
+
+## Consequences
+
+Definitions approved before keep their bytes and hash: both forms are additions, and no default is
+filled in. No table changed.
+
+The harness gives a direct MCP caller the structured content of an answer only, so the text form is
+refused for MCP tools until it returns the text too. The engine side is ready for it.

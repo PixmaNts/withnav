@@ -150,6 +150,29 @@ mod tests {
         );
     }
 
+    // Given a definition whose tool step declares structured fields, as versions approved before
+    //   text answers and native tools were accepted do
+    // When it is parsed
+    // Then its canonical bytes and hash are the ones its approval was bound to
+    #[test]
+    fn a_tool_step_with_structured_fields_keeps_its_canonical_bytes_and_hash() {
+        let input = br#"{"lang":1,"kind":"workflow","id":"stock","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"owner.note@1"}],"limits":{"allowance_s":60},"outputs":{"label":{"type":"string"}},"steps":[{"id":"stock","tool":{"server":"catalogue","name":"stock","arguments":{"item":"event.payload.text"},"result":{"label":{"type":"string"}}}},{"id":"say","output":{"label":"stock.label"}}]}"#;
+        let (_, canonical) = parse(input).unwrap();
+        assert_eq!(
+            String::from_utf8(canonical.bytes).unwrap(),
+            r#"{"id":"stock","inputs":[],"kind":"workflow","lang":1,"limits":{"allowance_s":60},"mode":"parallel","outputs":{"label":{"type":"string"}},"persona":"budget","sensitivity":"private","steps":[{"id":"stock","tool":{"arguments":{"item":"event.payload.text"},"name":"stock","result":{"label":{"type":"string"}},"server":"catalogue"}},{"id":"say","output":{"label":"stock.label"}}],"subscribe":[{"event":"owner.note@1"}]}"#
+        );
+        let hex: String = canonical
+            .sha256
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "453f84f2feebbc6800628b86dd9eec448254b5945f6272b79cab9c2c4416d4db"
+        );
+    }
+
     #[test]
     fn definition_duplicate_keys_and_fractional_numbers_rejected() {
         for input in [

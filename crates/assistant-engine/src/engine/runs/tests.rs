@@ -649,6 +649,7 @@ mod retention;
 mod schedule;
 mod seen;
 mod tool;
+mod tool_text;
 mod transform;
 mod waiting;
 mod webhook;

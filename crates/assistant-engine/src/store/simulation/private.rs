@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
+use super::super::effects::tool::ToolTarget;
 use super::super::{Store, StoreError};
 use super::{
     ReplayInput, ReplayInputSnapshot, ReplayKindDefinition, ReplaySeenKey, ReplayTaskRow,
@@ -117,18 +118,18 @@ impl Store {
         .await
     }
 
-    /// Give the private workflow version the right to call each MCP tool its steps name, as an
+    /// Give the private workflow version the right to call each tool its steps name, as an
     /// approval would. A test-case run goes through the production dispatch check, which refuses
     /// a call without it; the canned tool port answers instead of any host tool.
     pub(crate) async fn grant_replay_tool_rights(
         &self,
         workflow_id: String,
         version: i64,
-        tools: Vec<(String, String)>,
+        tools: Vec<ToolTarget>,
     ) -> Result<(), StoreError> {
         self.write(move |tx| {
-            for (server, name) in tools {
-                let tool = format!("{server}/{name}");
+            for target in tools {
+                let (target_kind, tool) = target.right();
                 tx.execute(
                     "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,
                                              right_name,provenance,definition_kind,definition_id,
@@ -137,7 +138,7 @@ impl Store {
                     params![
                         format!("workflow:{workflow_id}@{version}:{tool}"),
                         workflow_id,
-                        crate::store::effects::tool::TOOL_TARGET,
+                        target_kind,
                         tool,
                         crate::store::effects::tool::CALL,
                         version

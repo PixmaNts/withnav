@@ -9,7 +9,8 @@
 //! step other than `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and
 //! nothing is stored. A `tool` step names an MCP tool its persona may call now, as the host
 //! describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
-//! approving it grants exactly those calls to that version. An optional `callable` contract names
+//! approving it grants exactly those calls to that version. A step naming one of the host's
+//! read-only native tools is held to the same rules, under a right `native:<name>`. An optional `callable` contract names
 //! personas allowed to execute the workflow and the separate pinned subset; the card lists each
 //! allowed persona as an `execute:<persona>` right, approval writes that version's execute grants,
 //! and the pinned subset stays a context choice. A workflow reads the event only from an approved
@@ -25,6 +26,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
+use super::effects::tool::ToolTarget;
 use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
@@ -150,6 +152,7 @@ struct DescribedTool {
     server: String,
     name: String,
     input_schema: Option<Value>,
+    text: bool,
 }
 
 /// The tools `definition`'s steps call that its persona may call now; a step naming any other
@@ -162,13 +165,17 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
     blocks::all(&definition["steps"])
         .into_iter()
         .filter_map(|step| {
-            let server = step.pointer("/tool/server")?.as_str()?;
-            let name = step.pointer("/tool/name")?.as_str()?;
+            let tool = step.get("tool")?;
+            let (server, name) = match tool.get("native") {
+                Some(native) => (rights::NATIVE_SERVER, native.as_str()?),
+                None => (tool["server"].as_str()?, tool["name"].as_str()?),
+            };
             let described = tools.describe(persona, server, name)?;
             Some(DescribedTool {
                 server: server.to_owned(),
                 name: name.to_owned(),
                 input_schema: described.input_schema,
+                text: tools.answers_text(server),
             })
         })
         .collect()
@@ -296,6 +303,7 @@ fn validate(
                 server: &t.server,
                 name: &t.name,
                 input_schema: t.input_schema.as_ref(),
+                text: t.text,
             })
             .collect::<Vec<_>>(),
     };
@@ -1317,17 +1325,17 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
             [&change.target_id],
         )?;
     }
-    // The version's right to call each MCP tool its steps name: what the dispatch of every call
+    // The version's right to call each tool its steps name: what the dispatch of every call
     // checks, so a later version, or a revocation, never inherits it.
-    for (server, name) in rights::tools(definition) {
-        let tool = format!("{server}/{name}");
+    for target in ToolTarget::all(definition) {
+        let (target_kind, tool) = target.right();
         tx.execute(
             "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version)
              VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",
             params![
-                format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, crate::store::effects::tool::TOOL_TARGET),
+                format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, target_kind),
                 change.target_id,
-                crate::store::effects::tool::TOOL_TARGET,
+                target_kind,
                 tool,
                 crate::store::effects::tool::CALL,
                 change.proposed_version

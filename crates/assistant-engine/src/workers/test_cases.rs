@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use assistant_api::web::{
     ExpectedTask, TestCase, TestCaseReport, TestEvent, TestMismatch, TestPartial, TestVerdict,
 };
-use assistant_core::definitions::{blocks, rights};
+use assistant_core::definitions::blocks;
 use assistant_core::n0::{schema, value};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -29,10 +29,13 @@ use crate::ports::clock::{Clock, Wait};
 use crate::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
-use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
+use crate::ports::tools::{
+    PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
+};
 use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
 use crate::store::Store;
 use crate::store::claim::Limits;
+use crate::store::effects::tool::ToolTarget;
 use crate::store::simulation::{
     ProposalSnapshot, ReplayInput, ReplayInputSnapshot, ReplayRunSnapshot,
 };
@@ -102,6 +105,26 @@ impl crate::ports::actuator::Actuator for Canned {
 impl PersonaTools for Canned {
     fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
         Some(ToolDescription::default())
+    }
+
+    fn answers_text(&self, _: &str) -> bool {
+        true
+    }
+
+    fn perform_text(
+        &self,
+        _permit: Permit,
+        _request: ToolRequest,
+    ) -> ActuatorFuture<'_, TextAnswer, ToolFailure> {
+        let outcome = match self.fixture() {
+            Some(Value::String(text)) => EffectOutcome::Succeeded(TextAnswer {
+                text: Some(text),
+                cut: false,
+                is_error: false,
+            }),
+            _ => EffectOutcome::Failed(ToolFailure::Unavailable("no canned text".into())),
+        };
+        Box::pin(ready(outcome))
     }
 }
 
@@ -247,6 +270,13 @@ fn fixture_need(step: &Value) -> Result<Option<Shaped>, ()> {
             when(
                 fixture.is_object(),
                 "the fixture has the wrong shape for this step",
+            )
+        }))
+    } else if step.pointer("/tool/text").is_some() {
+        Ok(Some(|_, fixture| {
+            when(
+                fixture.is_string(),
+                "the fixture is not the text this tool step declares",
             )
         }))
     } else if step.get("tool").is_some() || step.get("transform").is_some() {
@@ -541,7 +571,7 @@ pub(crate) async fn run_cases(
         .and_then(|seconds| seconds.checked_mul(1_000))
         .filter(|millis| *millis > 0)
         .ok_or_else(|| EngineError::Store("the proposal has no allowance".into()))?;
-    let tools: Vec<(String, String)> = rights::tools(definition).into_iter().collect();
+    let tools = ToolTarget::all(definition);
     let mut reports = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
         let planned = match plan(definition, snapshot, &case.event, now_ms) {

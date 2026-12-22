@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
-import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
+import type { GraphNode, RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { callsNative, failureWords } from "./workflow-tool-text"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
@@ -21,7 +22,8 @@ const KINDS = new Map([
   ["wait", { label: "Attendre", icon: ClockIcon, tone: "text-muted-foreground", idle: "Attend" }],
   ["schedule", { label: "Planifier", icon: BellIcon, tone: "text-sub", idle: "Planifie un rappel" }],
 ])
-export const kindOf = (kind: string) => KINDS.get(kind) ?? { label: "Étape", icon: FlowArrowIcon, tone: "text-muted-foreground", idle: "Étape du workflow" }
+const NATIVE_TOOL = { label: "Outil natif", icon: MagnifyingGlassIcon, tone: "text-info", idle: "Lit avec un outil natif" }
+export const kindOf = (kind: string, step?: ObjectValue) => (kind === "tool" && callsNative(step) ? NATIVE_TOOL : KINDS.get(kind)) ?? { label: "Étape", icon: FlowArrowIcon, tone: "text-muted-foreground", idle: "Étape du workflow" }
 
 export function PersonaMark({ persona, dotOnly }: { persona: string; dotOnly?: boolean }) {
   const label = nameOf(persona)
@@ -52,6 +54,7 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
     const program = transform?.program
     return typeof program === "string" && program.split("\n")[0].length <= 80 ? program.split("\n")[0] : "Transformation N1"
   }
+  if (node.kind === "tool" && callsNative(step)) return `outil natif ${String(objectValue(step?.tool)?.native)}`
   if (node.kind === "seen") {
     const seen = objectValue(step?.seen)
     const set = typeof seen?.set === "string" ? seen.set : "?"
@@ -89,7 +92,7 @@ export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | un
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
-  if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}`
+  if (checkpoint?.failure) return `Échec : ${failureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)
   if (effect) {
     if (effect.state === "sent") {
@@ -213,7 +216,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
             data-edge-label={edge.label} data-loop-edge={edge.label === "each" ? "iteration" : undefined} data-trace={trace?.wires.has(edge) ? "taken" : trace ? "off" : undefined} />)}
         </svg>
         {nodes.map((node) => {
-          const kind = kindOf(node.kind)
+          const kind = kindOf(node.kind, steps.get(node.id))
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
           const failure = run?.path.findLast((step) => step.node_id === node.id)?.failure

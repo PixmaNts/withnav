@@ -62,6 +62,8 @@ pub async fn serve(
     let (zone, _) =
         crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     engine.set_owner_zone(zone).await?;
+    // Before anything that acts: a home just restored does nothing its source may have done since.
+    crate::restored::settle(&dirs, &engine).await?;
     // engine.db is this process's alone, and a delegation lives only inside the tool call of
     // the host that ran it: one still running now was cut off when a previous server stopped.
     // It is failed with that reason, never run again. Before the personas start, so no

@@ -316,8 +316,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                  store the telegram_bot_token secret"
             );
             println!(
-                "  this home holds {} unfinished workflow run(s): they may continue at the first \
-                 start, and send again what the source home sent after this backup",
+                "  this home holds {} unfinished workflow run(s): the first start stops them and \
+                 sends nothing again, skips the schedules and missions that came due since the \
+                 backup, blocks the tasks a persona would start by itself, and lists all of it in \
+                 one incident",
                 report.unfinished_runs
             );
             println!("  assistant --home {} serve", report.home.display());

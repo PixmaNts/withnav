@@ -25,8 +25,8 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 - Fresh schema; embedded forward-only migrations, preceded by a consistent copy; nightly
   consistent backup of `engine.db` (7 nights) into the host's automatically backed-up `cloud_data` space, never
   alongside the vault key. After a restore, no unfinished run resumes on its own.
-  *(Amended by [0039](0040-automatic-backups.md): the nightly backup is of the whole home, beside it;
-  a restored home does continue its unfinished runs.)*
+  *(Amended by [0040](0040-automatic-backups.md): the nightly backup is of the whole home, beside it.
+  Its first start after a restore stops the unfinished runs and tells the owner once.)*
 - A free-space floor stops admission and dispatch before the disk fills.
 - Every transaction is instrumented.
 

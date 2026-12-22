@@ -56,6 +56,7 @@ describe("backups", () => {
     const text = document.body.textContent!
     for (const word of ["conversations", "clés des fournisseurs", "clé du coffre", "vault.key", "3,5 Mo", "2026"]) expect(text).toContain(word)
     expect(text).toContain(ENTRY.restore_command)
+    expect(text).toContain("les exécutions non terminées sont arrêtées et rien n’est renvoyé")
     expect(document.querySelector("a[href*='backup']")).toBeNull()
   })
 
@@ -128,8 +129,8 @@ describe("backups", () => {
     expect(text).toContain("Recopiez ailleurs le dossier /home/x/backups")
     expect(text).toContain("Ne contient pas la clé du coffre")
     expect(text).toContain("Espace utilisé : 7 Mo")
-    expect(document.querySelector('[data-backup^="backup-auto"]')!.textContent).toContain("automatique")
-    expect(document.querySelector(`[data-backup="${ENTRY.name}"]`)!.textContent).not.toContain("automatique")
+    expect(document.querySelector('[data-backup^="backup-auto"] p')!.textContent).toContain("automatique")
+    expect(document.querySelector(`[data-backup="${ENTRY.name}"] p`)!.textContent).not.toContain("automatique")
   })
 
   it("shows the last success, the next backup and the last failure with its reason", async () => {

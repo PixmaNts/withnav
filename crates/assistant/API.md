@@ -528,7 +528,8 @@ approval names it: the old token and the old approval stay dead.
 A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `state`,
 `event_kind`, `occurred_at`, `finished_at`, `failure_cause`, and `cancel_requested: true` while it is
 asked to stop. `failure_cause` is `cancelled_by_owner` once the owner asked to cancel it; a
-`cancelled` run without it was ended by the run that called it or by its workflow's retirement. Its detail adds `path` (finished nodes
+`cancelled` run without it was ended by the run that called it or by its workflow's retirement; `home_restored` is a run `stopped`
+by the first start after `assistant restore`. Its detail adds `path` (finished nodes
 in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
 `truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
 `effects` (`node_id`, `iteration`, `attempt`, `class`, `state`, `incident_task_id` when an incident

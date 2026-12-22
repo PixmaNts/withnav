@@ -30,6 +30,19 @@ pub(super) fn insert_incident(
     Ok(())
 }
 
+/// Insert an incident assigned to the owner. `effect_recovery` is the creator the schema keeps for
+/// an incident the engine opens on its own; its category says what it is about.
+pub(super) fn insert_owner_incident(
+    tx: &Transaction<'_>,
+    id: &str,
+    category: &str,
+    title: &str,
+    description: &str,
+) -> rusqlite::Result<()> {
+    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES (?1,?2,?3,'incident',?4,'todo','owner','effect_recovery','[]','[]')", params![id,title,description,category])?;
+    Ok(())
+}
+
 mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
@@ -38,7 +51,7 @@ pub(crate) use delegation::{
     AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, MISSION_LOCK, OWNER_TASK_LOCK,
     auto_task_usage_bucket, started_by,
 };
-pub(in crate::store) use delegation::{start_locked, task_interruption};
+pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
 
 fn index_waiting(
     tx: &Transaction<'_>,

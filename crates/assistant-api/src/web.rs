@@ -1384,6 +1384,7 @@ pub struct RunItem {
     /// `failure`, `timeout`, `revoked` or `outside_service_unavailable` for a failed run.
     /// `cancelled_by_owner` from the moment the owner asks to cancel the run: a `cancelled` run
     /// without it was ended by the run that called it or by its workflow's retirement.
+    /// `home_restored` for a run the first start of a restored home stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
     /// An unfinished run asked to stop: the step under way ends first. Absent unless true.

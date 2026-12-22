@@ -343,6 +343,36 @@ fn claim_occurrence(
     }))
 }
 
+/// Moves the schedule of every HTTP input source to `now_ms`, so what came due before is never
+/// fetched; the sources in service that missed an occurrence. One never scanned starts at its
+/// first scan, as always.
+pub(super) fn skip_missed(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<Vec<String>> {
+    let sources: Vec<(String, String)> = tx
+        .prepare("SELECT id, cursor FROM source WHERE kind=?1 AND cursor IS NOT NULL ORDER BY id")?
+        .query_map([source::SOURCE_KIND], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let now = at_ms(now_ms).ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut missed = Vec::new();
+    for (id, cursor) in sources {
+        let since = OffsetDateTime::parse(&cursor, &Rfc3339).ok();
+        if since.is_some_and(|since| since >= now) {
+            continue;
+        }
+        let schedule = active_source(tx, &id)?.and_then(|active| schedule_of(&active.definition));
+        if let (Some(schedule), Some(since)) = (schedule, since)
+            && let Ok(due) = schedule.cron.due(schedule.zone, since, now, CatchUp::One)
+            && due.missed > 0
+        {
+            missed.push(id.clone());
+        }
+        tx.execute(
+            "UPDATE source SET cursor=?2 WHERE id=?1",
+            params![id, occurred_text(now_ms)?],
+        )?;
+    }
+    Ok(missed)
+}
+
 impl Store {
     /// The home's installed HTTP input sources, ordered by id.
     pub(crate) fn http_sources(&self) -> Result<Vec<SourceItem>, StoreError> {

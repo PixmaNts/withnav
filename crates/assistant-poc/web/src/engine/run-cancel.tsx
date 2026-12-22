@@ -5,6 +5,8 @@ import { cancelRun, EngineError, getRunCancellation, type RunCancellation, type 
 import { dateFr } from "./task-words"
 
 const BY_OWNER = "cancelled_by_owner"
+/** A run the first start of a restored home stopped. */
+const HOME_RESTORED = "home_restored"
 const UNFINISHED = ["held", "queued", "running", "waiting"]
 /** A run asked to stop is read again at this pace until it ends. */
 const STOPPING_POLL_MS = 5_000
@@ -19,6 +21,7 @@ export function RunEnd({ run }: { run: RunItem }) {
     return UNFINISHED.includes(run.state) ? null
       : <> · vous avez demandé son annulation, mais un appel externe a une issue inconnue : voyez l’incident dans Travail</>
   }
+  if (run.failure_cause === HOME_RESTORED) return <> · arrêtée au premier démarrage après une restauration{at && <>, le {at}</>}</>
   return <>{at && <> · terminée le {at}</>}{run.failure_cause && <> · cause : {run.failure_cause}</>}</>
 }
 

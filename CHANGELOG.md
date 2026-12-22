@@ -30,9 +30,11 @@ requests land in `develop`.
   days without a success are told once on Telegram, and health gives `last_automatic_backup`. They
   are on the same disk as the assistant: copy the folder elsewhere. Before going back to an older
   release, put these settings back to their defaults, or it refuses `assistant.json`.
-- Assistant: `restore` says how many unfinished workflow runs the restored home holds. The
-  documentation said such a home does not redo what was done; it now says what a test shows: a run
-  still queued in the backup runs again and may send a second time what the source home sent since.
+- Assistant: **a restored home sends nothing again**. Its first start stops the runs the backup held
+  unfinished, skips the schedules, HTTP sources and missions that came due since, waits for your
+  agreement before a persona takes its automatic tasks, ignores the Telegram messages waiting, and
+  lists all of it in one incident. Until now a queued run was run again and could repeat an external
+  call the original home had already made.
 - Assistant, Administration › Appareils: add a browser or a phone from the page, with a single-use
   link of five minutes shown once and its QR code; see the paired browsers, with their last use; and
   disconnect one, or all the others with every pending link. Until now only `assistant pair` made a

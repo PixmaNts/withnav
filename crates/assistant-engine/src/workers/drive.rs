@@ -67,7 +67,7 @@ use crate::workers::checkpoint::{self, CompletedNode};
 const OWNER: &str = "engine-driver";
 pub(crate) const LEASE_MS: i64 = 60_000;
 const LOOP_BODY_ESTIMATE_MS: i64 = 30_000;
-const COORDINATOR: &str = "coordinator";
+pub(crate) const COORDINATOR: &str = "coordinator";
 
 /// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;

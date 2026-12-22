@@ -41,6 +41,7 @@ pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
 pub(crate) mod persona;
+pub(crate) mod restored;
 pub(crate) mod retention;
 pub(crate) mod retire;
 pub(crate) mod runs;

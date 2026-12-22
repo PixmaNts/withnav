@@ -50,8 +50,8 @@ type ExistingEffect = (
     Option<String>,
 );
 
-/// Must share the caller's transaction with stopping the run and changing the effect.
-pub(super) fn record_unknown(
+/// Records a call being sent as of unknown outcome, with its incident.
+pub(super) fn mark_unknown(
     tx: &Transaction<'_>,
     run_id: &str,
     effect_id: &str,
@@ -60,6 +60,18 @@ pub(super) fn record_unknown(
 ) -> rusqlite::Result<()> {
     let incident = insert_unknown_incident(tx, run_id, effect_id, coordinator, reason)?;
     if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(())
+}
+
+/// Must share the caller's transaction with stopping the run and changing the effect.
+pub(super) fn record_unknown(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    mark_unknown(tx, run_id, effect_id, coordinator, reason)?;
     // Pilot timeout ruling: a timed-out run remains terminal while its effect is resolved.
     if tx.execute("UPDATE run SET state=CASE WHEN state='timed_out' THEN state ELSE 'stopped' END,claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state IN ('running','timed_out')", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     Ok(())

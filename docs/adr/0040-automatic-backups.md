@@ -38,6 +38,27 @@ outside `engine.db`, so a copy of that file alone does not bring an assistant ba
   for two failures in a row or three days without a success. The silence must have been seen for an
   hour: a host that was off for a week is about to catch up.
 
+## After a restore
+
+The source home may have gone on after the backup, so its copy must not do anything it may have
+done. A test showed that a queued run finished since by the source home was run again by the copy
+and sent its external call a second time (2026-12-22).
+
+- **The mark.** `restore` writes `data/restored.mark`, holding the restore's id, before any other
+  file. The first `serve` settles the home before it starts anything and only then removes it. A file
+  rather than a row: a backup may hold a database of an older schema, or none, and an older release
+  ignores it. Backups leave it out.
+- **One transaction** (`store/restored.rs`) stops every unfinished run through the code that ends a
+  cancelled one, skips the schedules, HTTP sources and missions due since, blocks the tasks an
+  automatic persona would take, and writes the summary incident. The incident's id is the
+  restore's: a start cut off between the commit and the removal finds it and changes nothing.
+- **Schedules** are skipped with the cursors a workflow brought back from retirement already uses,
+  whatever `catch_up` says.
+- **Automatic tasks** are blocked, not failed: putting one back to do is the owner's agreement. Only
+  those of a persona whose switch is on are, the others start by hand anyway.
+- **Telegram** forgets its position in the message queue, which is what a first start does.
+- A failure to settle refuses the start: serving would do what the mark is there to prevent.
+
 ## Consequences
 
 - The backups are on the same disk as the home. They protect against a mistake or a bad update, not
@@ -45,8 +66,8 @@ outside `engine.db`, so a copy of that file alone does not bring an assistant ba
 - Each backup is a whole copy: seven of them take seven times the home, and the page shows how much.
 - A stop while a backup is being copied waits for the copy, as for one made from the page, and may be
   cut off by systemd; that attempt is then a failure, made again an hour after it began.
-- **A restored home continues its unfinished runs**, contrary to what 0018 planned. Proven by
-  `crates/assistant/tests/host_restore_runs.rs`: a run queued in the backup and finished since by the
-  source home runs again and sends its external call a second time; one waiting for the owner does so
-  only if he answers again; one caught in the middle of a call never repeats it and leaves an
-  incident. `restore` prints their number. Holding them until the owner decides is not done here.
+- A restored home knows nothing of what arrived after its backup. A workflow or an HTTP source that
+  reads a mailbox or a feed again treats it as new at its next occurrence, even if the source home
+  handled it. No local rule can tell; the incident and the README say so.
+- An older release does not read the mark: a home restored by this release and first served by an
+  older one goes on with its unfinished runs, as before.

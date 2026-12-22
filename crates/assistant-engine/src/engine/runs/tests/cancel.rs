@@ -697,3 +697,76 @@ async fn the_purge_erases_a_cancelled_run_and_keeps_who_cancelled_it() {
         ("cancelled", BY_OWNER)
     );
 }
+
+// Given a restored home with a parent run waiting for the run it called, one stopped during an
+//   agent's call that may have acted, and one stopped during a read, their workflow two failures
+//   away from being stopped
+// When the first start is settled, twice for the same restore
+// Then all of them end stopped by the restore, once; the agent's call has its incident and the
+//   read none; the failure streak has not moved and nothing is left to drive
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_home_stops_nested_runs_and_settles_their_calls() {
+    let (_dir, clock, engine) = fresh();
+    let (parent, child) = parent_waiting_for_an_asking_child(&engine).await;
+    approved(&engine, &simple("simple")).await;
+    for reference in ["agent", "read"] {
+        let bytes =
+            crate::notes::event("simple", reference, "x", None, "2026-12-09T09:00:00Z").unwrap();
+        engine
+            .store
+            .admit_owner_note(
+                ParsedEvent::parse(&bytes).unwrap(),
+                "simple".into(),
+                Arc::new(clock.clone()),
+            )
+            .await
+            .unwrap();
+    }
+    sql(
+        &engine,
+        "UPDATE workflow SET failure_streak=2 WHERE id='simple';
+         UPDATE run SET state='running', next_node='mark', claim_owner='gone', claim_expiry=1
+           WHERE workflow_id='simple';
+         INSERT INTO agent_call(run_id,step_id,seq,iteration,tool,read_only,dispatched_at)
+           SELECT id,'mark',1,0,'mail/send',0,1 FROM run WHERE workflow_id='simple' ORDER BY id LIMIT 1;
+         INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
+           SELECT 'read',id,'mark',0,0,'read','dispatching' FROM run
+           WHERE workflow_id='simple' ORDER BY id DESC LIMIT 1;",
+    )
+    .await;
+    assert_eq!(engine.settle_restored("r1", vec![]).await.unwrap(), Some(4));
+    assert_eq!(engine.settle_restored("r1", vec![]).await.unwrap(), None);
+    for run in [&parent, &child] {
+        assert_eq!(state(&engine, run), "stopped");
+        assert_eq!(
+            item(&engine, run).failure_cause.as_deref(),
+            Some("home_restored")
+        );
+    }
+    assert_eq!(
+        text(&engine, "SELECT group_concat(DISTINCT state) FROM run"),
+        "stopped"
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT group_concat(category) FROM (SELECT category FROM task WHERE kind='incident' ORDER BY category)"
+        ),
+        "effect_recovery,home_restored"
+    );
+    assert_eq!(text(&engine, "SELECT state FROM effect"), "failed");
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(failure_streak AS TEXT) || state FROM workflow WHERE id='simple'"
+        ),
+        "2enabled"
+    );
+    clock.advance(Duration::from_secs(3600));
+    engine.drain_runs().await.unwrap();
+    engine.drive_call_runs().await.unwrap();
+    assert_eq!(
+        text(&engine, "SELECT group_concat(DISTINCT state) FROM run"),
+        "stopped"
+    );
+}

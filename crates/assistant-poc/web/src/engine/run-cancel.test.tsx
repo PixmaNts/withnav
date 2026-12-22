@@ -137,4 +137,11 @@ describe("cancelling a run", () => {
     said = q("article[aria-label^='Exécution']")!.textContent!
     expect(said).toContain("annulée sans demande de votre part")
   })
+
+  it("says a run was stopped because the home was restored", async () => {
+    run = { ...run, state: "stopped", finished_at: "2026-12-22T09:05:00Z", failure_cause: "home_restored" }
+    await mount()
+    expect(document.body.textContent).toContain("arrêtée au premier démarrage après une restauration")
+    expect(document.body.textContent).not.toContain("home_restored")
+  })
 })

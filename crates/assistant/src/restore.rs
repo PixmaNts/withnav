@@ -26,8 +26,7 @@ pub struct RestoreReport {
     pub files: usize,
     pub rewritten_rules: usize,
     pub unchanged_project_rules: usize,
-    /// The workflow runs the backup holds queued, running or waiting: the first start takes them
-    /// up again, whatever the source home did with them after the backup.
+    /// The workflow runs the backup holds unfinished, which the first start stops.
     pub unfinished_runs: u64,
 }
 
@@ -72,7 +71,10 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     let files = verify_files(backup_dir, &manifest)?;
     let count = files.len();
     ensure_home(home, home_existed)?;
-    let rules = write_files(home, files).and_then(|()| rewrite_project_rules(home, &manifest));
+    // Marked first: a home that holds restored data is never without its mark.
+    let rules = crate::restored::mark(&home.join("data"))
+        .and_then(|()| write_files(home, files))
+        .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
         Ok(rules) => rules,
         Err(error) => {
@@ -101,7 +103,7 @@ fn unfinished_runs(home: &Path) -> u64 {
     )
     .and_then(|connection| {
         connection.query_row(
-            "SELECT count(*) FROM run WHERE state IN ('queued','running','waiting')",
+            "SELECT count(*) FROM run WHERE state IN ('held','queued','running','waiting')",
             [],
             |row| row.get::<_, i64>(0),
         )

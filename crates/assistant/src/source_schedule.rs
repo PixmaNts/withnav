@@ -287,6 +287,40 @@ mod tests {
             .unwrap()
     }
 
+    // Given a source scheduled every five minutes, and a home restored after three occurrences
+    // When its first start is settled and the schedule loop ticks
+    // Then the missed occurrences fetch nothing, and the next one is fetched
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restored_home_does_not_fetch_the_occurrences_it_missed() {
+        let clock = TestClock::new("2026-12-15T10:02:00Z");
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine_at(&dir.path().join("engine.db"), clock.clone());
+        approve_source(&engine, &source_definition("prices", "*/5 * * * *")).await;
+        assert_eq!(
+            engine
+                .claim_source_occurrence("source.prices")
+                .await
+                .unwrap(),
+            None
+        );
+        clock.set("2026-12-15T10:17:00Z");
+        engine.settle_restored("mark", vec![]).await.unwrap();
+        assert_eq!(
+            engine
+                .claim_source_occurrence("source.prices")
+                .await
+                .unwrap(),
+            None
+        );
+        clock.set("2026-12-15T10:20:00Z");
+        let claimed = engine
+            .claim_source_occurrence("source.prices")
+            .await
+            .unwrap();
+        assert_eq!(claimed.unwrap().occurrence, "2026-12-15T10:20:00Z");
+        engine.close();
+    }
+
     // Given a source scheduled every five minutes and a loopback feed
     // When the schedule loop ticks at each occurrence, once with the engine reopened between
     // Then each occurrence is fetched and run once, and the reopened engine repeats nothing

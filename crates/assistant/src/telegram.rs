@@ -42,7 +42,7 @@
 //! incident, with one reminder after six hours and nothing when they are resolved; a workflow
 //! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
 //! source is told once per stop, a running run whose claim expired long ago with no taker is told
-//! once, nightly backups that failed twice in a row or gave nothing for three days are told once
+//! once, a home just restored is told once with the runs it stopped, nightly backups that failed twice in a row or gave nothing for three days are told once
 //! until the next success, and terminal task notices are told too: a board-started task's ending line, and the
 //! result of any task whose creation asked for it on Telegram, sent as its own message when the
 //! task ends done with a text answer (its ending line is omitted then). Lines carry no message
@@ -2119,6 +2119,36 @@ fn workflow_failure_line(
     format!("{subject} désactivé après trois échecs ; {reference}")
 }
 
+/// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
+/// skipped as at a first start, since the source home may have answered them, and a morning
+/// summary whose hour has passed today counts as sent. Nothing to do without a state.
+pub(crate) fn skip_replayed(
+    dirs: &crate::AssistantDirs,
+    now: OffsetDateTime,
+    zone: &dyn Zone,
+) -> Result<(), String> {
+    let path = dirs.data_dir.join(STATE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut state: State = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    state.offset = None;
+    let digest_at = config(&dirs.config_dir)
+        .ok()
+        .flatten()
+        .and_then(|config| hh_mm_minutes(config.digest_at.as_deref()?));
+    let (date, minute) = local_date_and_minute(now.into(), zone);
+    if digest_at.is_some_and(|at| minute >= at)
+        && !date_served(state.last_digest_day.as_deref(), date)
+    {
+        state.last_digest_day = Some(date_text(date));
+    }
+    let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
+    crate::persona_editor::write_atomically(&path, &bytes).map_err(|error| error.to_string())
+}
+
 /// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
 /// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
 /// workflows disabled after three failures, a webhook source the owner stopped, each workflow
@@ -2155,6 +2185,26 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
             line: format!(
                 "{}; check outside before relaunching by hand; {reference}.",
                 clip(&task.title, 140)
+            ),
+        });
+    }
+    let restored = engine
+        .tasks(&TaskQuery {
+            category: Some("home_restored".into()),
+            limit: Some(ALERT_SCAN),
+            ..TaskQuery::default()
+        })
+        .map_err(failed)?;
+    for task in restored.items.into_iter().filter(|t| t.kind == "incident") {
+        let reference = match web_url {
+            Some(base) => task_link(base, &task.id),
+            None => format!("voir la fiche dans l'application ({})", task.id),
+        };
+        found.lines.push(Alert {
+            key: format!("home-restored:{}", task.id),
+            line: format!(
+                "{} ; rien n’a été renvoyé ; {reference}",
+                clip(&task.title, 80)
             ),
         });
     }

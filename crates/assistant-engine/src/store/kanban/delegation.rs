@@ -439,6 +439,41 @@ fn claim_owner_task_from(
     start_from_locked(tx, id, from, lock, now, lease_ms)
 }
 
+/// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
+/// aside.
+const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
+    AND t.required_rights='[]' AND t.assignee_kind='persona'
+    AND (t.creator_kind IN ('owner','persona')
+         OR (t.creator_kind='workflow'
+             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))";
+
+/// Blocks, for `reason`, the tasks to do that the automatic loop would start for `personas`, now
+/// or once their predecessors are done: the owner puts back to do those he still wants. Their
+/// titles, oldest first.
+pub(in crate::store) fn block_auto_tasks(
+    tx: &Transaction<'_>,
+    personas: &[String],
+    reason: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let personas = serde_json::json!(personas).to_string();
+    let tasks: Vec<(String, String)> = tx
+        .prepare(&format!(
+            "SELECT t.id, t.title FROM task t WHERE {STARTS_ALONE}
+               AND t.assignee_id IN (SELECT value FROM json_each(?1)) ORDER BY t.rowid"
+        ))?
+        .query_map([&personas], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut titles = Vec::with_capacity(tasks.len());
+    for (id, title) in tasks {
+        tx.execute(
+            "UPDATE task SET state='blocked', block_reason=?2, revision=revision+1 WHERE id=?1",
+            params![id, reason],
+        )?;
+        titles.push(title);
+    }
+    Ok(titles)
+}
+
 impl Store {
     #[cfg(test)]
     pub(crate) async fn delegation_attempt_outcome(
@@ -649,13 +684,9 @@ impl Store {
                 "WITH bounds(persona_id, concurrent_limit, per_hour_limit) AS (VALUES {bounds_values})
                  SELECT t.id, t.assignee_id FROM task t
                  JOIN bounds b ON b.persona_id=t.assignee_id
-                 WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
-                   AND t.required_rights='[]' AND t.assignee_kind='persona'
+                 WHERE {STARTS_ALONE}
                    AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
                                   WHERE d.task_id=t.id AND p.state<>'done')
-                   AND (t.creator_kind IN ('owner','persona')
-                        OR (t.creator_kind='workflow'
-                            AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
                    AND NOT EXISTS(SELECT 1 FROM persona p
                                   WHERE p.id=t.assignee_id AND p.state='paused')
                    AND (SELECT count(*) FROM task r

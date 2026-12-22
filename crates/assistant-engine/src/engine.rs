@@ -44,6 +44,7 @@ mod delegation;
 mod missions;
 mod owner_done_wake;
 mod persona;
+mod restored;
 mod retention;
 mod retire;
 mod rights;

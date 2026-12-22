@@ -701,8 +701,11 @@ impl Writer {
         let file_type = entry
             .file_type()
             .with_context(|| format!("inspect {}", entry.path().display()))?;
-        // It tells of this home's own backup folder: a restored home has none yet.
-        if relative == format!("data/{}", crate::auto_backup::STATE_FILE) {
+        // Both tell of this home alone: a restored one has its own mark and no backup yet.
+        if [crate::auto_backup::STATE_FILE, crate::restored::MARK_FILE]
+            .iter()
+            .any(|own| relative == format!("data/{own}"))
+        {
             return Ok(());
         }
         if file_type.is_symlink() {

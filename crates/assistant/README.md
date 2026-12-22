@@ -99,9 +99,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
   while `serve` runs, but it is then not one snapshot of the whole home: each database is
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
-  example) may miss its last seconds; a restore from such a copy can therefore answer a Telegram
-  update or run a step handled in those seconds once more. For the strongest guarantee, stop the
-  host before backing up. Locks, migration markers and pre-migration copies are left out. The
+  example) may miss its last seconds. For one instant of the whole home, stop the host before
+  backing up. Locks, migration markers and pre-migration copies are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
   key file is skipped even if one was misplaced in the home). Keep backups as private as the home:
   they hold its encrypted secrets, which the matching key opens.
@@ -112,18 +111,30 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   the new home's defaults), points permission rules written for a persona's folder in the old
   home at the same folder in the new one, and prints the environment the host needs, including
   that the secrets vault key must be provided again (the same key file or systemd credential).
-  A restored home knows what was done up to its backup, and nothing after it. What was finished
-  then is not done again: cron occurrences received before the backup are not admitted again, keys a
-  workflow remembered stay remembered, pending questions stay answerable, the Telegram channel
-  resumes after the last update it had handled. What was unfinished goes on at the first `serve`,
-  **even if the source home finished it after the backup**, and `restore` prints how many runs that
-  is: a run still queued is run, so an external call the source home made afterwards **is sent a
-  second time**, with nothing asked; a run waiting for an answer keeps waiting, and makes its call
-  again if you answer again; only a run stopped in the middle of an external call never repeats
-  that call: it ends `stopped`, with an incident saying its outcome is unknown. A schedule's
-  occurrence that came after the backup is caught up like one missed while the host was off. When
-  the source home went on working after the backup, look at those runs before you start the copy
-  on anything that writes outside. Restored without its key the vault
+  A restored home knows what was done up to its backup, and nothing after it, so **nothing the
+  source home may have done since is done a second time**. `restore` leaves a mark
+  (`data/restored.mark`); the first `serve` settles it before it starts anything, in one
+  transaction, and refuses to start if it cannot. Cut off, it is taken up again by the next start.
+  - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
+    call caught without an outcome keeps its own incident. None of it counts as a failure of the
+    workflow, which runs normally at its next event.
+  - Schedules (cron, one instant, HTTP sources) skip what came due since the backup, whatever
+    `catch_up` says, and run at their next occurrence. A recurring mission does the same; a one-time
+    mission already due is stopped.
+  - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
+    those you still want, and the persona takes them. A task a persona was working on is failed, as
+    after any stop, and not run again. Every other task is untouched.
+  - The Telegram channel skips the messages waiting for it, as at a first start, and the morning
+    summary of the day if its hour has passed. Reminders do fire: they only leave a notice.
+  - One incident for you, in Travail and once on Telegram when `notify` is on, gives the counts and
+    the first names of each kind, and how to run again what still matters. A run is not resumed:
+    trigger its workflow again.
+  - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
+    mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
+    it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
+
+  What was finished before the backup is not done again: occurrences already received are not
+  admitted again and keys a workflow remembered stay remembered. Restored without its key the vault
   reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
   also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
   Administration › Droits after a restore.

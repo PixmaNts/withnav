@@ -12,6 +12,9 @@ use super::demo::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::engine::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 
+/// A recurring mission's first occurrence after `?1`, those it missed skipped.
+pub(super) const NEXT_DUE_AFTER: &str = "next_due+((?1-next_due)/interval_ms+1)*interval_ms";
+
 /// The `kv_entry` owner kind and key keeping when a pause began, in Unix milliseconds. Runs held
 /// before that instant were held for another reason (an invalid workflow) and are never released
 /// by a resume.
@@ -315,7 +318,7 @@ impl Store {
             tx.execute(
                 &format!(
                     "UPDATE mission SET next_due=CASE WHEN interval_ms IS NULL THEN ?1+?2
-                       ELSE next_due+((?1-next_due)/interval_ms+1)*interval_ms END
+                       ELSE {NEXT_DUE_AFTER} END
                      WHERE {due}"
                 ),
                 params![now, PUT_OFF_MS],

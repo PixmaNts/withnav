@@ -1,5 +1,6 @@
 //! Ending one run before its last step. A run no worker holds ends at once ([`end_run`], shared
-//! with the retirement of a workflow); a run being executed is asked to stop and its driver ends
+//! with the retirement of a workflow, over [`end_as`], shared with the first start of a restored
+//! home); a run being executed is asked to stop and its driver ends
 //! it at the next step boundary. A run holding an outside call whose outcome is not recorded is
 //! never ended here: it is asked to stop, and the claim or recovery that ends it opens the
 //! incident of the unknown outcome.
@@ -22,7 +23,7 @@ use crate::ports::clock::Clock;
 /// The `failure_cause` of a run its owner cancelled.
 const BY_OWNER: &str = "cancelled_by_owner";
 
-/// Withdraws the pending cards of a run that ends cancelled.
+/// Withdraws the pending cards of a run ended before its last step.
 pub(super) fn withdraw_cards(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<()> {
     let cards: Vec<String> = tx
         .prepare(
@@ -72,18 +73,30 @@ pub(super) fn end_run(
     if in_doubt(tx, run, node.as_deref(), iteration)? {
         return ask_to_stop(tx, run, cause);
     }
-    tx.execute(
-        "UPDATE run SET state='cancelled', claim_owner=NULL, claim_expiry=NULL,
-           wait_reason=NULL, finished_at=?2, failure_cause=COALESCE(?3, failure_cause),
-           finished_sequence=(SELECT COALESCE(MAX(finished_sequence),0)+1 FROM run)
-         WHERE id=?1",
-        params![run, now_ms, cause],
-    )?;
-    withdraw_cards(tx, run)?;
+    end_as(tx, run, "cancelled", cause, now_ms)?;
     if let Some(node) = node {
         super::calls::cancel_linked_child(tx, run, &node)?;
     }
     Ok(())
+}
+
+/// Ends a run in `state` and withdraws its pending cards. No worker holds it and its calls are
+/// settled: the caller made sure.
+pub(super) fn end_as(
+    tx: &Transaction<'_>,
+    run: &str,
+    state: &str,
+    cause: Option<&str>,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE run SET state=?4, claim_owner=NULL, claim_expiry=NULL,
+           wait_reason=NULL, finished_at=?2, failure_cause=COALESCE(?3, failure_cause),
+           finished_sequence=(SELECT COALESCE(MAX(finished_sequence),0)+1 FROM run)
+         WHERE id=?1",
+        params![run, now_ms, cause, state],
+    )?;
+    withdraw_cards(tx, run)
 }
 
 fn ask_to_stop(tx: &Transaction<'_>, run: &str, cause: Option<&str>) -> rusqlite::Result<()> {

@@ -1,3 +1,5 @@
+> Design reference, dated 2026-10-18, not a description of the product. For current behaviour see the [README](../../README.md) and [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+
 # Rebrand Navai → WithNav: migrate the repo
 
 You are working in `PixmaNts/Navai` (crate `rust-agent`). The product is renamed **WithNav** (domain `withnav.dev`). A design handoff is in `design_handoff_withnav/`: read `README.md` first, then use `WithNav Brand.dc.html` (brand book, open in a browser with `support.js` beside it) as the source of truth for names, copy and colors. The other `.dc.html` files are HTML references for the TUI, VS Code and WebUI screens. They are not code to copy.

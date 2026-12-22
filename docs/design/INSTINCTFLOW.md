@@ -1,3 +1,5 @@
+> Design reference, dated 2026-10-18, not a description of the product. For current behaviour see the [InstinctFlow guide](../instinct-flow.md).
+
 # Handoff: WithNav — InstinctFlow
 
 Design reference: `WithNav InstinctFlow.dc.html` (open in a browser next to `support.js`). Top bar switches **theme**. InstinctFlow was previously called Instinct flows. Layers, model names and agents are specified in `SETTINGS.md`.

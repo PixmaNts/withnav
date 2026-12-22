@@ -1,3 +1,5 @@
+> Design reference, dated 2026-11-26, not a description of the product. For current behaviour see [Memory register](../../book/src/memory.md), [Using Nav](../../book/src/using-nav.md#session-goal) and [Permissions](../../book/src/permissions.md).
+
 # Prompt for Claude Design: WithNav web UI, memory, goal watch and permission review
 
 Design new screens for the WithNav web UI. WithNav is a pair-programming assistant. The human is

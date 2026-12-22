@@ -1,3 +1,5 @@
+> Design reference, dated 2026-11-26, not a description of the product. For current behaviour see [Configuration](../../book/src/configuration.md) and [Settings screens](../../book/src/using-nav.md#settings-screens).
+
 # Handoff: WithNav — Settings
 
 Design reference: `WithNav Settings.dc.html` (open in a browser next to `support.js`). Top bar switches **screen** (Settings · TUI, Settings · WebUI, Settings · VS Code) and **theme** (Ayu Dark/Light, Nord Dark/Light, same tokens as `README.md` and `crates/withnav-tui/src/theme.rs`).

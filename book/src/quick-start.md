@@ -80,7 +80,8 @@ line. See [Troubleshooting](troubleshooting.md) for how to read the output.
 
 In a project folder, pick one:
 
-- **VS Code:** open the folder and click the WithNav icon in the activity bar to open the Nav chat.
+- **VS Code:** open the folder and click the WithNav icon in the secondary side bar (the one on the
+  right by default) to open the Nav chat, or run **WithNav: Focus Nav Chat**.
   See [VS Code extension](vscode.md).
 - **Terminal:** run `nav` (or `nav tui`).
 - **Browser:** run `nav web`.

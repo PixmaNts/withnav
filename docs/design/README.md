@@ -1,3 +1,5 @@
+> Design reference, dated 2026-10-08, not a description of the product. For current behaviour see the [user guide](../../book/src/using-nav.md) and the [InstinctFlow guide](../instinct-flow.md).
+
 > **Rebrand, Oct 2026.** Navai is now **WithNav** (withnav.dev). The main agent is **Nav**; the crew is **Vigie** (The Lookout, read-only scouting, was `explore`/`librarian`), **Lux** (The Expert Advisor, was `review`/`oracle`) and **Mousse** (The Lightweight Deckhand, new, small model for local edits). Extended crew, on demand: **Cartographe** (The Cartographer, maps modules and data flows) and **Sondeur** (The Deep Diver, root causes). The user is **the Captain**. Paths: `.withnav/`, `~/.config/withnav/`, CLI `nav`, env `WITHNAV_*`. Layers (reflex, instinct, cognition, metacognition) keep their technical names. Full identity: `WithNav Brand.dc.html`. Logo files: `logo/` (wordmarks are outlined paths, no font needed).
 
 # Handoff: WithNav — TUI, VS Code extension, WebUI

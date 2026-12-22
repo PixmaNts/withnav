@@ -20,9 +20,23 @@ do that.
 
 ## Tools
 
-Agents work through these tools: `read`, `write`, `edit`, `bash`, `grep`, `glob`, `fetch`, `ask`
-and `task` (hand work to a subagent), plus `skill` when [skills](rules-and-skills.md) are found.
-`write`, `edit`, `bash` and `fetch` go through the permission gate.
+Every agent can use `read`, `grep`, `glob` and `fetch`. An agent with `full` access also has
+`write`, `edit` and `bash`. Other tools depend on the session:
+
+| Tool | What it does | Who has it |
+|---|---|---|
+| `ask` | Ask you a question. | Not subagents, not read-only agents. |
+| `request_secret` | Ask you for a [secret](secrets.md). | Not subagents, not read-only agents. |
+| `skill` | Load a [skill](rules-and-skills.md). | Any agent, when skills are found. |
+| `task` | Start a subagent. | Primary agents. |
+| `steer_subagent` | Send a subagent new instructions. | Primary agents. |
+| `decide_subagent` | Continue or stop a paused subagent. It cannot approve a permission. | Primary agents. |
+| `project_group_add`, `project_group_remove`, `session_attach`, `session_detach` | Change project groups and attach projects to the session, for the [memory register](memory.md). | The main conversation, with a `full` access agent. |
+| `intent` | Update the intent record. | [Editor sessions](glossary.md). |
+| `reveal` | Open a file in your editor. | Editor sessions. |
+
+[MCP servers](mcp-servers.md) add their own tools. Every call goes through the
+[permission rules](permissions.md).
 
 ## Assign models to agents
 
@@ -58,8 +72,7 @@ To use the crew, call on `vigie` (scouting), `lux` (advice) or `mousse` (small e
 are available on demand.
 
 The old agent ids `explore`, `librarian`, `review`, `oracle` and `explorer` still resolve, to
-`vigie`, `vigie`, `lux`, `lux` and `mousse`, with a deprecation warning. They are planned for
-removal in 0.8.
+`vigie`, `vigie`, `lux`, `lux` and `mousse`, with a deprecation warning. Use the new ids.
 
 ## Custom agents
 
@@ -96,10 +109,14 @@ You review a diff and list the changes that have no test.
 `build` and `plan` are reserved. A file with one of those names never replaces the built-in and is
 reported. A malformed header rejects that file only. Other keys are kept but have no effect.
 
+Two complete examples,
+[`examples/agents`](https://github.com/PixmaNts/withnav/tree/develop/examples/agents), can be copied
+into one of these folders.
+
 ## Subagents
 
 An agent can start a subagent with the `task` tool. A subagent is a real child session with its
-own transcript. In the terminal client and in VS Code you can open a subagent's read-only
+own transcript. In the terminal client, the browser and VS Code you can open a subagent's read-only
 transcript while the parent chat stays open. A subagent's permission requests appear in the
 **parent** conversation, and you answer them there. Its result comes back to the parent once, as
 text labelled untrusted.
@@ -110,5 +127,5 @@ and when it runs out it pauses and its parent is told, with how many steps it us
 tool activity. The parent can continue it with one more step budget, up to 3 times per subagent
 (200 steps at most at the default budget, more if the override raises it), or stop it and start
 a new subagent with a narrower task. Stopping keeps the output so far. After the third top-up, or
-whenever you prefer, you can continue it yourself (`alt+c` in the terminal, a button in VS Code);
+whenever you prefer, you can continue it yourself (`alt+c` in the terminal, a button in the browser and VS Code);
 your continue does not use a top-up.

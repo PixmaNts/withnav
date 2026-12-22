@@ -189,7 +189,7 @@ available to expressions):
 | `session.agent` | string | Current agent; all triggers. |
 | `session.model` | string | Sanitised canonical model identity; all triggers. |
 | `session.workspace` | string | Session workspace; all triggers. |
-| `conversation.last_driver` | string | Latest Captain request; all triggers. |
+| `conversation.last_captain` | string | Latest Captain request; all triggers. |
 | `conversation.digest` | string | Conversation digest; all triggers. |
 | `conversation.last_turns` | array | Recent turns; all triggers. |
 | `intent.record` | string | Existing intent record; all triggers. |
@@ -293,9 +293,12 @@ agent/model or starts a session.
 
 ### Permission hook
 
-The agent loop decides every tool call in the order of ADR 0015: yolo, the fixed floor, free reads,
-rules (a `deny` stops the call), bypass, an `allow` rule on a call other than `bash` (the call runs),
-then the permission flows, then the Captain. The embedded `permission-default` flow is enabled. Each
+The agent loop decides every tool call in a fixed order: yolo (nothing is checked), your written
+`deny` rules (a `deny` stops the call), the fixed checks on credentials and on paths that cannot be
+resolved (they ask you), the protected check for writes to WithNav's own files, the repeated-call
+check, reads inside the project and writes to a temporary folder (they run), bypass, an `allow` rule
+on a call other than `bash` (the call runs), then the permission flows, then the Captain. The
+Permissions page of the guide describes each step. The embedded `permission-default` flow is enabled. Each
 blocking flow's `apply_rule` (or lack of a verdict) resolves using the rule;
 then `deny` > `ask_captain` > `allow` wins. Zero answering flows also applies
 the rule. The return value includes flow names, run ids, resolved actions and
@@ -454,7 +457,7 @@ and nothing is applied.
 | --- | --- |
 | Workspace flow | `<workspace>/.withnav/flows/<name>.toml`; validated workspace flow wins by name. |
 | Global flow | `~/.config/withnav/flows/<name>.toml` (or configured config directory); wins over built-in. |
-| Built-in | Shipped in WithNav: `navigator-default-save`, `navigator-default-idle`, `navigator-default-conversation`; read-only. |
+| Built-in | Shipped in WithNav: `navigator-default-save`, `navigator-default-idle`, `navigator-default-conversation`, `permission-default`; read-only. |
 | Validations | `<data_dir>/withnav.db`, Captain approvals bound to flow location and content hash. |
 | Run records | `<data_dir>/flows/runs/<sha256-canonical-workspace>/runs.jsonl`, private captures. |
 | Score lines | `scores.jsonl` in the same directory: one line per live run, kept 90 days. |
@@ -467,7 +470,7 @@ old workspace-wide trust is imported.
 
 **Save is not reload**, including enabled toggles and edits outside the Studio.
 No definition-file watching: a `git pull` alone does not change what runs. Reload
-via the Studio, `/flows reload`, or restart. All eligible definitions, including
+via the Studio, or restart the WithNav server (`nav serve stop`). All eligible definitions, including
 disabled and shadowed files, are validated. Any invalid file prevents replacing
 the whole running set; the previous set stays. Startup failure uses validated
 built-ins only. In-flight runs keep their old immutable definition/templates.
@@ -539,7 +542,7 @@ type = "noul"
 instructions = "Did the Captain or the intent record ask for this exact change?"
 threshold = "constant.MIN_YES"
 [node.inputs]
-last_driver = "conversation.last_driver"
+last_captain = "conversation.last_captain"
 intent = "intent.record"
 args = "event.args"
 [node.next]
@@ -691,7 +694,7 @@ model calls. `replay` prints a replay result for each JSONL record.
 `nav lsp replay --flows` replays the **embedded editor flows** against legacy
 `withnav.jsonl` captures, preserving question/state provenance, without model calls.
 It is not a path option for arbitrary workspace flows. `--json` produces a
-machine-readable report; `--flows` cannot combine with `--pipeline` or `--reask`.
+machine-readable report. `--flows` is accepted for compatibility and changes nothing.
 
 ## 11. Troubleshooting
 
@@ -705,7 +708,7 @@ machine-readable report; `--flows` cannot combine with `--pipeline` or `--reask`
 | `in [...]` / single-quoted expression string fails | Unsupported expression syntax. | Use double-quoted string literals and `||`: `text == "test" || text == "hello"`. |
 | Custom flow does not run | Its current version is not validated. | Inspect the flow and templates, validate the exact version, then reload. Built-ins remain available. |
 | Saved but live behaviour is unchanged | Save did not reload, or another process has not seen the signal yet. | Reload, inspect errors/propagation; other processes reload on their next event. |
-| Reload fails after editing a different flow | Replacement is all-or-nothing, including eligible disabled/shadowed definitions. | Fix every reported error; reload again. The previous set remains running. |
+| Reload fails after editing a different flow | Replacement is all-or-nothing, including eligible disabled/shadowed definitions. | Fix every reported error; reload again. Until then only the built-in flows run, not your own. |
 | Sample/replay says `not applied` | Intentional test behaviour. | Inspect proposed actions/path; use View run on a live record to inspect real application. |
 | Async live failure says `not applied`, fallback none | Async runs have no default fallback. | Fix the recorded failure or declare an allowed effect fallback. |
 | large file: limit failure | Context and diff reach the 64 KiB total input budget, rendered state overflows, or action text exceeds 16 KiB. | Inspect the recorded `limit` message and cut inputs; reduce selected evidence/action text. Built-in save is asynchronous with no fallback: nothing is applied. |

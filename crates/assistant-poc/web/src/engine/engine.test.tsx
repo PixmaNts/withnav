@@ -107,6 +107,7 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
       return { status: 204 }
     }
     if (c.path === "/api/v1/logout" && c.method === "POST") { paired = false; return { status: 204 } }
+    if (c.path === "/api/v1/sign-in") return { status: 200, body: { ways: [{ kind: "link" }] } }
     if (!paired && c.path.startsWith("/api/v1/")) return { status: 401, problem: "unauthenticated" }
     if (c.path === "/api/v1/session") return { status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } }
     if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
@@ -238,7 +239,7 @@ describe("engine host", () => {
     await open("")
     expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
     expect(screen.getByText(/assistant pair --url http:\/\/localhost/)).toBeTruthy()
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session"])
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/sign-in"])
   })
 
   it("exchanges the link's code once, strips it, and shows the engine's tasks and pending card", async () => {

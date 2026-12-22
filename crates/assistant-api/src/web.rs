@@ -1577,6 +1577,29 @@ pub struct PairExchange {
     pub code: String,
 }
 
+/// `GET /api/v1/sign-in`: the ways a browser can sign in now, and nothing about the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SignInWays {
+    pub ways: Vec<SignInWay>,
+}
+
+/// One way to sign in; one that needs more than its name to be shown carries it here.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SignInWay {
+    /// A single-use pairing link: always open.
+    Link,
+    Password,
+}
+
+/// `POST /api/v1/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordSignIn {
+    pub email: String,
+    pub password: String,
+}
+
 /// One validation failure inside a `422 invalid` problem.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {

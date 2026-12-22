@@ -688,6 +688,9 @@ pub struct AdminDevice {
     pub last_used_at: Option<String>,
     pub expires_at: String,
     pub current: bool,
+    /// `terminal_link`, `browser_link` or `password`; `null` for a session opened by a release that
+    /// did not keep it.
+    pub opened_with: Option<String>,
 }
 
 /// A pairing link not used yet; its code is only in the answer that minted it.
@@ -706,7 +709,44 @@ pub struct PairingLink {
     pub expires_in_seconds: i64,
 }
 
-/// `POST /api/v1/admin/devices/disconnect-others`: what was removed.
+/// `GET /api/v1/admin/sign-in`: the ways to sign in that the owner turns on, one field each.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminSignIn {
+    pub password: AdminPassword,
+}
+
+/// The state of the password, without the e-mail.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminPassword {
+    pub on: bool,
+    /// `false` where this request came to another address than the host's own, or to one where a
+    /// password would travel in clear: it can then be neither set nor used from there.
+    pub allowed_here: bool,
+    /// Changing it or turning it off asks this browser for the current one.
+    pub current_password_needed: bool,
+    /// Seconds during which this browser, opened by a link of the command line, may still replace
+    /// the password once without the current one; `null` without that right or that password.
+    pub replace_seconds_left: Option<i64>,
+}
+
+/// `PUT /api/v1/admin/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordSet {
+    /// Needed the first time; absent afterwards to keep the same.
+    pub email: Option<String>,
+    pub password: String,
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/password/off` body. No `Debug`, as above.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordOff {
+    pub current_password: Option<String>,
+}
+
+/// What was removed: by `POST /api/v1/admin/devices/disconnect-others`, or by a changed password.
 #[derive(Clone, Debug, Serialize)]
 pub struct DevicesDisconnected {
     pub disconnected: usize,

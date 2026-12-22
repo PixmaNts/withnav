@@ -19,6 +19,7 @@ import { SecretsScreen } from "./admin/secrets"
 import { SettingsScreen } from "./admin/settings"
 import { McpScreen } from "./admin/mcp"
 import { DevicesScreen } from "./admin/devices"
+import { SignInScreen } from "./admin/sign-in"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
@@ -31,7 +32,7 @@ type Screen = ModelScreen | "mcp"
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Nine screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Appareils, Réglages, Mises à jour.
+ * Ten screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Appareils, Connexion, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -40,8 +41,8 @@ type Screen = ModelScreen | "mcp"
 
 type Load = { status: "loading" } | { status: "ready"; state: AdminState } | { status: "error"; error: string }
 
-/** The screens of the sub-navigation: the settings documents' screens, and the rights and the devices, which read their own. */
-type Tab = Screen | "rights" | "devices"
+/** The screens of the sub-navigation: the settings documents' screens, and the rights, the devices and the ways to sign in, which read their own. */
+type Tab = Screen | "rights" | "devices" | "sign-in"
 
 const NAV: { id: Tab; label: string }[] = [
   { id: "providers", label: "Fournisseurs" },
@@ -51,13 +52,14 @@ const NAV: { id: Tab; label: string }[] = [
   { id: "rights", label: "Droits" },
   { id: "mcp", label: "Serveurs MCP" },
   { id: "devices", label: "Appareils" },
+  { id: "sign-in", label: "Connexion" },
   { id: "settings", label: "Réglages" },
   { id: "updates", label: "Mises à jour" },
 ]
 
 /** The hash argument that opens a screen directly (`#administration/mises-a-jour`, the header pill's link). */
 const SCREEN_OF_ARG: Partial<Record<string, Tab>> = {
-  fournisseurs: "providers", modeles: "models", roles: "roles", secrets: "secrets", droits: "rights", "serveurs-mcp": "mcp", appareils: "devices", "mises-a-jour": "updates",
+  fournisseurs: "providers", modeles: "models", roles: "roles", secrets: "secrets", droits: "rights", "serveurs-mcp": "mcp", appareils: "devices", connexion: "sign-in", "mises-a-jour": "updates",
 }
 
 /** How long the service keeps the undo of a replacement (`crates/assistant/API.md`, replace/{token}/undo). */
@@ -569,6 +571,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
           {/* Mounted only while shown: leaving the screen forgets the link it displays. */}
           {screen === "devices" && <DevicesScreen onSignedOut={onSignedOut} />}
+          {/* The same for a password half typed. */}
+          {screen === "sign-in" && <SignInScreen onSignedOut={onSignedOut} />}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
           {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 

@@ -286,6 +286,8 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** For a try refused for now, the seconds the server asks to wait. */
+  retryAfter?: number
   /** For a refused invoice, each field out of bounds. */
   fields: InvoiceProblem[] = []
   /** For a refused administration write at a moved revision: the fresh state to show instead. */
@@ -308,12 +310,32 @@ async function problemCode(response: Response): Promise<string | null> {
   } catch { return null }
 }
 
-/** Which server this is, and whether this browser is paired with it. Never throws. */
-export async function probe(): Promise<Backend> {
+/** How long each request the first screen waits for may take, before the page goes on without its answer. */
+const FIRST_SCREEN_MS = 8000
+
+async function withinFirstScreen<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const limit = new AbortController()
+  const timer = setTimeout(() => limit.abort(), FIRST_SCREEN_MS)
+  try { return await ask(limit.signal) } finally { clearTimeout(timer) }
+}
+
+let sessionSilent = false
+/** Whether the last `probe` gave up on the session: this browser may be signed in all the same. */
+export const sessionUnanswered = () => sessionSilent
+
+/** Which server this is, and whether this browser is paired with it. Never throws, never waits for ever. */
+export const probe = (): Promise<Backend> => withinFirstScreen(askSession)
+
+async function askSession(signal: AbortSignal): Promise<Backend> {
+  sessionSilent = false
   let response: Response
   try {
-    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" } })
-  } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
+    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" }, signal })
+  } catch {
+    // Not proof that the server is gone: the link and a new try are more use than an error.
+    if (signal.aborted) { sessionSilent = true; return { kind: "engine", paired: false } }
+    return { kind: "unreachable", reason: "le serveur ne répond pas" }
+  }
   if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
   if (response.ok) {
     const body: unknown = await response.json().catch(() => null)
@@ -324,7 +346,7 @@ export async function probe(): Promise<Backend> {
   if (response.status !== 404) return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
   // No session route: the prototype server, if /api/state has its shape.
   try {
-    const state = await fetch("/api/state", { headers: { accept: "application/json" } })
+    const state = await fetch("/api/state", { headers: { accept: "application/json" }, signal })
     const body: unknown = state.ok ? await state.json().catch(() => null) : null
     if (isObject(body) && Array.isArray(body.tasks) && Array.isArray(body.workflows)) return { kind: "prototype", state: body }
     return { kind: "unreachable", reason: `ni le moteur ni le prototype ne répondent (HTTP ${state.status})` }
@@ -346,14 +368,39 @@ export function takePairingCode(): string | null {
 export async function exchange(code: string): Promise<void> {
   let response: Response
   try {
-    response = await fetch("/api/v1/pair/exchange", {
+    response = await withinFirstScreen((signal) => fetch("/api/v1/pair/exchange", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
       body: JSON.stringify({ code }),
-    })
+      signal,
+    }))
   } catch { throw new EngineError(null, null) }
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
+}
+
+/** The ways a browser can sign in now, by name; one this page does not know is the caller's to ignore. */
+export async function signInWays(): Promise<string[]> {
+  const body = await withinFirstScreen((signal) => getOne("/api/v1/sign-in", signal))
+  if (!body || !Array.isArray(body.ways)) throw new EngineError(200, "réponse illisible")
+  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [way.kind] : []))
+}
+
+/** Trade the owner's e-mail and password for the session cookie. */
+export async function signInWithPassword(email: string, password: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/sign-in/password", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ email, password }),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.status === 204) return
+  const error = new EngineError(response.status, await problemCode(response))
+  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
+  throw error
 }
 
 export async function logout(): Promise<void> {

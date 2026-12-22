@@ -103,7 +103,7 @@ pub(super) async fn exchange(
 }
 
 /// `204` setting the session cookie; an empty secret with age 0 clears it.
-fn cookie(secret: &str, max_age: i64, secure: bool) -> Response {
+pub(super) fn cookie(secret: &str, max_age: i64, secure: bool) -> Response {
     let mut response = StatusCode::NO_CONTENT.into_response();
     let mut value = HeaderValue::from_str(&format!(
         "{}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",

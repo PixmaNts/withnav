@@ -33,6 +33,7 @@ Then ask it for its state:
 | What you see | Cause and fix |
 |---|---|
 | **« Appairer ce navigateur »** (pair this browser) | The connection expired or was removed. [Ask for a link](devices.md#the-first-browser). |
+| **« E-mail ou mot de passe incorrect. »** (wrong e-mail or password) | Try again, or [replace the password](sign-in.md#forgotten-password). |
 | **« Lecture échouée »** (read failed), or a red box with **« Réessayer »** (retry) | The assistant does not answer. See whether it is running. |
 | The first-start screen comes back | The default model can no longer be used. Check **« Fournisseurs »** (providers), then **« Rôles »** (roles). |
 | **« Coffre verrouillé : clé absente. »** (vault locked: key missing) | Put `~/.config/withnav-assistant/vault.key` back, or create the vault. |

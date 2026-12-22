@@ -42,6 +42,7 @@ pub mod missions;
 pub mod n1;
 pub mod note_runs;
 pub mod pairing;
+pub(crate) mod password;
 pub(crate) mod persona_agents;
 pub mod persona_editor;
 pub(crate) mod persona_erase;

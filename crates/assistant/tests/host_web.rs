@@ -1066,6 +1066,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/health", Class::Public),
         ("GET", "/api/v1/health/detail", Class::Read),
         ("POST", "/api/v1/pair/exchange", Class::Public),
+        ("GET", "/api/v1/sign-in", Class::Public),
+        ("POST", "/api/v1/sign-in/password", Class::Public),
         ("GET", "/api/v1/session", Class::Read),
         ("POST", "/api/v1/logout", Class::Owner),
         ("GET", "/api/v1/tasks", Class::Read),
@@ -1128,6 +1130,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/admin/devices/disconnect-others",
             Class::Owner,
         ),
+        ("GET", "/api/v1/admin/sign-in", Class::Owner),
+        ("PUT", "/api/v1/admin/sign-in/password", Class::Owner),
+        ("POST", "/api/v1/admin/sign-in/password/off", Class::Owner),
         ("GET", "/api/v1/admin/conversations", Class::Owner),
         ("PUT", "/api/v1/admin/conversations", Class::Owner),
         ("GET", "/api/v1/admin/public-access", Class::Owner),
@@ -1667,13 +1672,21 @@ async fn public_routes_are_rate_limited() {
         StatusCode::OK
     );
     assert_eq!(host.get("/", &[]).await.status(), StatusCode::OK);
-    let limited = host.exchange("guess", Some(ORIGIN)).await;
-    let retry = limited.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(retry.parse::<u64>().unwrap() > 0);
-    assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    let page = host.get("/api/v1/health", &[]).await;
+    // Links have a budget of their own.
+    for _ in 0..2 {
+        let guess = host.exchange("guess", Some(ORIGIN)).await;
+        assert_problem(guess, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    }
+    let link = host.exchange("guess", Some(ORIGIN)).await;
+    for limited in [page, link] {
+        let retry = limited.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(retry.parse::<u64>().unwrap() > 0);
+        assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    }
     // Authenticated reads have no public budget.
     let bearer = format!("Bearer {TOKEN}");
     let tasks = host

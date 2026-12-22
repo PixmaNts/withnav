@@ -1,5 +1,8 @@
 # 01 Execution core implementation plan
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 1](../assistant-tech/01-execution-core.md) and `crates/assistant-engine/src/workers/`.
+
 ## Scope and open decisions
 
 Implements [execution core §§1–10](../assistant-tech/01-execution-core.md), product §§2.3, 4 and 6.5, ADRs

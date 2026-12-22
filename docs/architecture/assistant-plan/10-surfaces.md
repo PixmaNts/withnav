@@ -1,5 +1,8 @@
 # Assistant implementation plan: surfaces
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: the [HTTP API](../../../crates/assistant/API.md), the [README](../../../crates/assistant/README.md) and [zoom 10](../assistant-tech/10-surfaces.md).
+
 ## Scope and open decisions
 
 Implements [surfaces specification](../assistant-tech/10-surfaces.md) §§2–7 and its 52 checks; product surface

@@ -1,5 +1,8 @@
 # Plan 06: rights, guard and secrets
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 6](../assistant-tech/06-rights-guard-secrets.md) and [ADR 0033](../../adr/0033-encrypted-secrets-vault.md).
+
 ## Scope and open decisions
 
 Implements technical specification 06 §§1–6, 8; product §§6.3 and 7, ADRs 0017/0018. A no-card revoke gesture

@@ -1,5 +1,8 @@
 # Plan 08: N2 extensions
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 8](../assistant-tech/08-n2-extensions.md). None of it is built: the owner postponed N2 on 2026-12-21.
+
 ## Scope and open decisions
 
 Implements technical specification 08 §§1–9, 12, product §§2.2, 7.4–7.5, 8, ADRs 0017/0018. M9 packages can be

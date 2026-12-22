@@ -1,10 +1,27 @@
 # Technical specification 4: kanban and dispatcher
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews and the owner's decisions.
-Product specification: [assistant-engine.md](../assistant-engine.md) (sections
+Status: **in service in another form**. Written 2026-12-03 as a design; checked against the code of
+release 0.11.0 on 2026-12-22. [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md) (waiting tasks) and
+[ADR 0029](../../adr/0029-automatic-tasks.md) (automatic tasks) are the references. Sections 1 and 2 are
+close to the code; sections 3 to 5 are not. Product specification: [assistant-engine.md](../assistant-engine.md) (sections
 4.4, 4.5, 5.2, 6.1, 6.2). Storage: [zoom 2](02-data-and-storage.md) (`task`, `usage`).
 
+**As built, in short.**
+
+- A task assigned to a persona starts when the owner asks (« Lancer »), or by itself when the persona's
+  « Tâches automatiques » switch is on and the task may start alone.
+- Limits: automatic tasks at a time per persona (1 by default) and in total (4), and starts per hour (6).
+- The turn's end closes the task: `done`, `blocked`, `failure` or `cancelled`. There is no `finish` tool.
+- The lock lasts longer than the turn may, and is never renewed. A lost turn fails the task; nothing is
+  started again by itself.
+- A task may wait for up to 8 earlier tasks. This came later than this design.
+- Incidents are recorded and told to the owner. Waking the Coordinator with them is planned.
+- Suggestions of personas are planned. Costs and budgets are postponed (owner, 2026-12-21).
+
 ## 1. A task
+
+**As built.** The fields exist, except the N0 use of « waiting for » (section 2). `required rights` is always
+empty today. A workflow does not fill the due date.
 
 | Field | Meaning |
 | --- | --- |
@@ -51,6 +68,8 @@ asks the owner instead of closing the task twice.
 > `category`, `assignee`, `state` and `waiting_for` pairs through the index; the N0 condition is
 > not offered yet, and a revision conflict stays a named failure (`task_revision_changed`) with
 > nothing written. See [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md).
+
+```mermaid
 sequenceDiagram
     participant R as Workflow Receipt
     participant K as Kanban
@@ -70,6 +89,11 @@ sequenceDiagram
 ```
 
 ## 3. The dispatcher
+
+**Historical**, 2026-12-03, replaced by [ADR 0029](../../adr/0029-automatic-tasks.md). Still true: it is
+deterministic code, one transaction checks and claims, and a loop woken by board changes looks again every
+30 seconds. Not true: reservations, automatic redelivery, two sessions per persona, a slot kept for
+incidents, reassignment to the Coordinator.
 
 Deterministic code, not a model (product spec 5.1). **It is the only actor that moves a task to
 running.** Anyone else who wants a persona to work on a task (a background result arrived, a block
@@ -113,6 +137,9 @@ flowchart TD
 
 ## 4. Sessions, locks and finishing
 
+**Historical**, 2026-12-03, replaced by [ADR 0029](../../adr/0029-automatic-tasks.md). Still true: a session whose
+lock was lost cannot start another tool call. A turn is limited to 10 minutes.
+
 - **Lock**: 2 minutes, renewed every 30 seconds **by the host loop around the session** (a session
   has no timer of its own). A task has a **maximum working duration** (e.g. 30 minutes), after which
   renewal stops even if the model call hangs. Time parked on a synchronous workflow's card is
@@ -136,6 +163,10 @@ flowchart TD
   which requires an unresolved outcome.
 
 ## 5. Budgets
+
+**Not built, postponed** (owner, 2026-12-21): the model gateway handles budgets. Only the counts of automatic
+tasks exist. Pausing a persona is in service, by the owner's hand
+([ADR 0036](../../adr/0036-persona-lifecycle.md)).
 
 ### 5.1 Counting
 
@@ -173,6 +204,9 @@ resets the daily cost.
 
 ## 6. The owner's tasks, suggestions and reminders
 
+**As built.** The owner's tasks are on the page. A due date creates no reminder. Reminders are timers of
+their own: when due, they leave a notice on the page. Reminders on Telegram and suggestions are planned.
+
 - The dispatcher delivers nothing to the owner. The owner's tasks appear in the web app's kanban and
   in the morning digest.
 - A task with a due date creates **one** scheduled reminder, sent in the topic of the persona that
@@ -184,6 +218,8 @@ resets the daily cost.
 
 ## 7. Reuse
 
+**Historical**, 2026-12-03.
+
 - Session start and next-turn delivery: the harness session service and the bus's next-turn
   command, as the current persona host uses them; created personas need their service started at
   runtime (today only built-in personas get one at startup).
@@ -191,6 +227,8 @@ resets the daily cost.
 - Restart: the Ask dispatcher's recovery already assumes sessions die with the process.
 
 ## 8. Checks
+
+This is what the design wanted proven, not a list of existing tests.
 
 | Contract | Proof |
 | --- | --- |

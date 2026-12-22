@@ -1,7 +1,8 @@
 # Technical specification 3: definitions
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews and the owner's
-decisions. Product specification: [assistant-engine.md](../assistant-engine.md) (sections 4.2, 4.3,
+Status: **in service** for workflows and HTTP sources, except what the « As built » paragraphs correct.
+Written 2026-12-03 as a design; checked against the code of release 0.11.0 on 2026-12-22. Product
+specification: [assistant-engine.md](../assistant-engine.md) (sections 4.2, 4.3,
 4.7, 4.9, 5, 6.3). Storage: [zoom 2](02-data-and-storage.md) (`definition_version`, `change`,
 `card`). Expressions and code inside definitions: [zoom 5](05-code-n0-n1.md).
 
@@ -9,7 +10,14 @@ A **definition** is the reviewed description of something the engine runs or hos
 persona, an input, an event kind or an N2 extension. The coordinator (a model) writes it; the owner reads it as a
 graph in the web app and as a diff on a card, and can also edit it in the web app.
 
+**As built.** Versioned definitions exist for workflows, HTTP sources and event kinds. A persona is a file
+(section 4). There is no definition of an input, and no N2 extension. The owner reads a definition on
+its page and changes it with the Coordinator: the page does not edit it.
+
 ## 1. Format and hash
+
+**As built.** In service. The schemas are `crates/assistant-core/schemas/workflow.json` and
+`source.json`. There is no YAML rendering.
 
 - Stored as **JSON**, validated by a **JSON Schema per definition kind** (the schema describes the
   workflow language itself). Every definition carries a **language version** (`"lang": 1`).
@@ -38,8 +46,8 @@ can fail have explicit syntax:
 | --- | --- |
 | `decide` | one branch per answer **plus `unsure`** (product spec 4.2) |
 | `ask` | branch per option, plus `on_refused` (expiry counts as refusal); optional `urgent` flag |
-| N2 tool | required `on_refused` and declared purpose; trusted review goal also uses the approved workflow description |
-| any step with effects or model calls | optional `on_failure`; without it the run fails (zoom 1) |
+| N2 tool (**not built**) | required `on_refused` and declared purpose; trusted review goal also uses the approved workflow description |
+| any step with effects or model calls | optional `on_failure` (**not built**: a failed step ends the run) |
 | `find_tasks` | `none`, `one`, `several` |
 
 ```json
@@ -98,6 +106,11 @@ revision from the offered matches; `matched` is true only after a successful upd
 
 ## 3. Validation before any card
 
+**As built.** Validation is in service and refuses before any card. Differences: a subscription condition is
+refused; outputs are primitive and always required; there is no price; N1 programs carry no examples.
+A change of outputs does not list the callers on the card: a call whose recorded contract no longer
+matches fails at run time.
+
 | Check | Example of a refusal |
 | --- | --- |
 | Shape against the JSON Schema | an `if` without `then` |
@@ -121,6 +134,11 @@ set", fixed choices) are the base to reuse.
 
 ## 4. Persona definitions
 
+**As built.** Different. A persona is the file `config/personas/<id>.md`, edited by the owner from the page
+or by hand: no version, no card, no `grant_right` row. A saved role, model or tool reaches new
+conversations at once, and a withdrawn tool is refused at the next call. Pausing, naming and deleting:
+[ADR 0036](../../adr/0036-persona-lifecycle.md). The design of 2026-12-03 follows.
+
 Same format and cycle (version, hash, card). **The definition is the single source of truth** for:
 role, base instructions, tools, skills, budget and topic. Rights rows (`grant`) for its tools are
 **derived** from the active definition at activation. The owner may directly narrow a grant by
@@ -135,6 +153,12 @@ A persona session uses the persona version active when the session started; a ne
 to new sessions.
 
 ## 5. Drafts, versions, activation, rollback
+
+**As built.** Versions, the check of the base and the return to an earlier version are in service
+([ADR 0024](../../adr/0024-workflow-modification.md), [ADR 0026](../../adr/0026-workflow-rollback.md)).
+**Draining was abandoned** on 2026-12-16: the approved version is active at once, and a run already
+admitted finishes on its own version. There are no stored drafts and no edit by the owner on the page.
+In the diagram and the list below, « Draining » does not exist.
 
 ```mermaid
 stateDiagram-v2
@@ -167,6 +191,10 @@ stateDiagram-v2
 
 ## 6. Cards for definitions
 
+**As built.** The card is answered in the web app only. It shows a line difference with the active version,
+the rights added and removed, and the tools that may act outside. Approval from Telegram is planned.
+The list of affected readers is planned: the field exists and is always empty.
+
 - The diff is computed between the active and proposed versions by **stable step id** (moves,
   added and removed steps, old and new values), plus the **rights delta** and the **affected
   readers** of changed outputs.
@@ -177,6 +205,18 @@ stateDiagram-v2
 - N2 extensions are the exception: created and imported only in the web app (product spec 8).
 
 ## 7. Simulation
+
+**As built.** Two tools replace this design, and neither calls a model:
+
+- **test cases**, for a new workflow or a change: 1 to 20 synthetic events with canned answers for models,
+  tools, transforms, called workflows and questions, run by the real engine in a private in-memory
+  copy;
+- **preview of a change**: the latest retained events of the workflow are replayed on a copy of the
+  current state, and the replay stops before the first step that would call a tool, a model, a persona
+  or a transform.
+
+There is no simulation budget, and no universal simulator by the owner's choice (2026-12-20). The design
+of 2026-12-03, not built, follows.
 
 - Started **by the owner only**, on the last N real events of the workflow's inputs.
 - **Reads** a timestamped snapshot of today's kanban, outputs and key-value spaces, labeled "simulated
@@ -200,11 +240,15 @@ stateDiagram-v2
 
 ## 8. Source of truth, export and import
 
+**As built.** The database is the only source of truth. Export and import are **not built**.
+
 The database is the only source of truth. **Export** writes one canonical file per definition into a
 folder; **import** goes through the same validation and card as a creation (N2 extensions: web app
 only).
 
 ## 9. Reuse
+
+**Historical**, 2026-12-03.
 
 From the current workflow editor: stale-base check, one pending edit per target, revalidation and
 rights-delta recheck inside the activation transaction, rights-delta banner on cards, rollback that
@@ -212,6 +256,9 @@ never restores rights silently; the validation diagnostics. New dependency: a JS
 crate (none in the workspace today).
 
 ## 10. Checks
+
+This is what the design wanted proven, not a list of existing tests. The rows on draining, persona
+rights, simulation, Telegram approval and export have no code to test in this form.
 
 | Contract | Proof |
 | --- | --- |

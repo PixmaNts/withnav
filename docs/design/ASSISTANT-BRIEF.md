@@ -1,5 +1,7 @@
 # Brief: build the personal assistant's web UI
 
+> **Historical brief, December 2026; not kept up to date.** The assistant exists: see [the product specification](../architecture/assistant-engine.md) and [its README](../../crates/assistant/README.md).
+
 For the agent that writes the code. The design and every decision are in `ASSISTANT.md`, next to
 this file; this page says where things are, what exists today, and what to do first.
 

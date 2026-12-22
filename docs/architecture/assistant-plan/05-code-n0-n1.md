@@ -1,5 +1,8 @@
 # Plan 05: N0 and N1
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 5](../assistant-tech/05-code-n0-n1.md), [ADR 0021](../../adr/0021-n1-worker-monty-supervised-process.md) and [ADR 0022](../../adr/0022-transform-step.md).
+
 ## Scope and open decisions
 
 Implements technical specification 05 §§1–5, 7, product specification §2.2, ADR 0017; follows general plan §§5,

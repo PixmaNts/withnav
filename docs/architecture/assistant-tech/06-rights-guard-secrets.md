@@ -1,10 +1,31 @@
 # Technical specification 6: rights, guard and secrets
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews; three owner decisions
-pending (section 7). Product specification: [assistant-engine.md](../assistant-engine.md) (sections
+Status: **in service in part**. Written 2026-12-03 as a design; checked against the code of release
+0.11.0 on 2026-12-22. Each section starts with « As built », which says what the code allows today
+and wins over the design text below it. Product specification: [assistant-engine.md](../assistant-engine.md) (sections
 6.3, 7). Storage: [zoom 2](02-data-and-storage.md) (`grant`, `secret`, `card`).
 
+**What this chapter does not promise.** A persona may be granted a general shell (`bash`) and local
+MCP programs. Neither is confined: both run with the account the service runs as. The limits on
+files apply to the file tools only ([section 3](#3-fixed-floor-and-the-persona-environment)).
+
 ## 1. Rights
+
+**As built.**
+
+- A persona's rights are in its definition file, `config/personas/<id>.md`, edited by the owner. They
+  are read at each call, not copied into `grant_right` rows.
+- A workflow's rights are `grant_right` rows of each approved version: one per tool of a `tool` step
+  and one `execute` row per persona allowed to call it.
+- Approving a new version does not revoke the rights of the old one: its unfinished runs keep them
+  ([ADR 0024](../../adr/0024-workflow-modification.md)).
+- The owner withdraws a workflow's right, or an « Always » rule, in Administration › Droits. The
+  withdrawal covers every version and applies at the next call. The right comes back only through a
+  card that names it.
+- The tools of an `agent` step have no row of their own: the approved version is the grant.
+- Not built: temporary rights (planned) and N2 rights (postponed).
+
+The design of 2026-12-03 follows.
 
 - **Source of truth**: rights come from **active definitions** (zoom 3). `grant` rows are derived,
   and record their provenance: *definition* (with the version) or *card* (temporary rights).
@@ -31,7 +52,18 @@ pending (section 7). Product specification: [assistant-engine.md](../assistant-e
 
 ## 2. The guard
 
-One core function that every effect passes through.
+**As built.** Three paths, three checks:
+
+| Path | Checked before the call |
+| --- | --- |
+| `tool` step of a workflow | the version's right, in the transaction that records the call and issues the permit; then the persona's own grant and its written permission rules. What would ask the owner is refused |
+| `agent` step of a workflow | the tool is listed in the approved step; file tools stay in the persona's folder; `fetch` needs a written rule for each address; a workflow tool needs the persona's `execute` right. Each call is recorded before it starts. No permission question is asked |
+| Persona's conversation or task | the tool gate (the persona's grants, the folder rule, whether the owner is present), then the harness's permission decision |
+
+In the owner's conversation, a permission question becomes a card the owner answers in the web app.
+In a turn the owner is not part of, it stops the turn and the task ends `blocked`.
+
+The design of 2026-12-03 follows. One core function that every effect passes through.
 
 - **Engine actuators** can only be called with a **permit**, a value only the guard can create, so a
   forgotten check does not compile.
@@ -39,8 +71,8 @@ One core function that every effect passes through.
   claim or lock generation, then the `dispatching` record. The permit is single-use, bound to that
   effect key, and checked again on any retry. A revocation therefore lands either before (refused)
   or after (the effect already dispatching may finish).
-- **Direct persona tools** use the proposed assistant tool gate at dispatch (zoom 9). It only
-  narrows harness permissions; harness permission questions become tool errors, not cards.
+- **Direct persona tools** use the assistant tool gate at dispatch (zoom 9). It only
+  narrows harness permissions.
 
 ```mermaid
 flowchart TD
@@ -63,14 +95,39 @@ flowchart TD
 
 ## 3. Fixed floor and the persona environment
 
-- The fixed floor (product spec 7.4) is enforced by the guard for engine actuators and by process
-  isolation for N2 extensions (zoom 8). WithNav's permission floor gives the base list of forbidden
-  paths; its policy (which allows reading configuration) is not reused as is.
-- **Trusted persona sessions** run in process with no shell and file tools confined to the
-  resolved persona folder. MCP is HTTP only initially; no local MCP subprocess runs. Generated
-  N2 code is separate and runs under the launcher's subordinate uid (zoom 8).
+**As built.** This section replaces the design of 2026-12-03, which allowed no shell and HTTP MCP
+servers only. The owner's grants went further on 2026-12-12.
+
+- **File tools** (`read`, `grep`, `glob`, `write`, `edit`) are confined. They never touch a credential
+  or a protected folder: the assistant's configuration, definitions, data and backups, and WithNav's.
+  Outside the persona's folder they need the owner's card in the owner's own conversation, and are
+  refused everywhere else. Details: [zoom 9, section 5.3](09-software-architecture.md#53-the-fixed-floor-of-persona-files).
+- **`bash`** may be granted to a persona, by name only; no built-in persona holds it. It starts in the
+  persona's folder but is **neither confined to it nor a sandbox**: a command can read, write and
+  reach the network as the service's account can. A persona calls it in the owner's own
+  conversation only, through the permission flow; a card for it is answered once, never « Always ».
+- **`fetch`** may be granted the same way. It reads any http(s) address, the local network included,
+  after the same permission flow.
+- **An approved `agent` step** may list `bash`, `write`, `edit` and `fetch`. The approval card names
+  them and says they can act outside. The approved version is the permission: nobody is asked at run
+  time. The file tools stay in the persona's folder and `fetch` follows written rules
+  ([ADR 0037](../../adr/0037-workflow-native-tools-and-text.md)); `bash` has no such limit.
+- **MCP servers** are HTTP servers or **local programs**. The owner declares them in
+  `config/persona-mcp.json` or on the page, which shows a program's exact command and asks for a
+  confirmation. A program runs with the service's account.
+- **So the fixed floor of the product specification (7.4) holds for the file tools.** It is not a
+  limit on `bash` or on a local MCP program. Grant them as you would give access to the account.
+- **Generated N2 code** does not exist yet ([zoom 8](08-n2-extensions.md)). N1 programs run in a
+  worker process with language-level confinement and resource limits, without system isolation
+  ([ADR 0021](../../adr/0021-n1-worker-monty-supervised-process.md)).
 
 ## 4. Owner identity and cards
+
+**As built.** In service, with one limit: Telegram answers only the questions of `ask` steps. A
+workflow or source proposal, and a persona's permission card, are answered in the web app. A Telegram
+button carries the card's id and the choice; it counts only from the owner, in a configured chat.
+
+The design of 2026-12-03 follows.
 
 - **Cards are answered by the owner only**: on Telegram, the owner's user id, a non-bot sender, the
   configured group and topic, the card's message, and the card's 128-bit button token (as the
@@ -81,6 +138,13 @@ flowchart TD
   atomically. Button tokens live in one place (the Telegram tables), referenced by the card.
 
 ## 5. Network exposure of the web app
+
+**As built.** The listen address and the public origin are options of `assistant serve` (`--listen`,
+`--public-origin`), not settings. The cookie is `Secure` when the public origin is `https`, and the
+`Origin` check compares with that origin. There is no trusted-proxy setting: forwarded headers are
+never read.
+
+The design of 2026-12-03 follows.
 
 - Listen address and port are settings; the default listens on localhost only. The owner's
   deployment: Tailscale only, behind Traefik for a clean HTTPS URL.
@@ -95,7 +159,15 @@ flowchart TD
 
 ## 6. Secrets
 
+**As built.** The vault is in service since 2026-12-20:
+[ADR 0033](../../adr/0033-encrypted-secrets-vault.md) is the reference. It holds the owner's **named
+secrets**. Sections 6.1 to 6.4 are the design of 2026-12-03, and differ from the code as noted in each.
+
 ### 6.1 Vault key
+
+**As built.** Key delivery, the key-check value and the locked states are in service. A locked vault
+is shown on the page and by `assistant health`. Not built: the Telegram message about a locked vault,
+and the rotation of the vault key (deferred in ADR 0033).
 
 - **systemd encrypted credentials** (owner, 2026-12-03): the key is delivered to the service by
   systemd from a credential encrypted with the host's key (and the TPM when present). **Fallback**: a
@@ -111,10 +183,24 @@ flowchart TD
 
 ### 6.2 Encryption
 
+**As built.** ChaCha20-Poly1305. The associated data is the length-prefixed name and the key id;
+there is no owner in it, because a named secret has no owner.
+
 Authenticated encryption (e.g. XChaCha20-Poly1305) with associated data = the secret's name and
 owner, **length-prefixed** (so ("ab","c") and ("a","bc") differ), and the key id.
 
 ### 6.3 Use
+
+**As built.**
+
+- A secret is used by name in `config/persona-mcp.json` (`{secret:NAME}`), HTTP headers and program
+  environments alike, and for the Telegram token. It has no scope and no expiry date.
+- **Provider keys are not in the vault.** Keys typed in Administration are stored in clear in
+  `config/auth.json` (mode 0600). A key may also come from a systemd credential or the environment.
+- The answers of an MCP server are cleared of the values declared for that server, raw or
+  JSON-escaped. Base64, percent-encoded and hexadecimal forms are not recognised, and the other
+  values of the vault are not searched for.
+- A value may be 1 to 4,096 bytes long: there is no 12-character minimum.
 
 - Models only ever see a secret's **name**.
 - **Engine-side injection** is preferred: the engine adds the value to the header or parameter of
@@ -133,6 +219,9 @@ owner, **length-prefixed** (so ("ab","c") and ("a","bc") differ), and the key id
 
 ### 6.4 Entry link
 
+**As built.** Not built. The owner types secrets in Administration › Secrets, in a paired browser
+([ADR 0031](../../adr/0031-named-secrets.md)). ADR 0033 keeps the link for later.
+
 The one-time secret entry link reuses pairing's random, hashed, single-use token mechanism, with
 its own rules: requires a paired browser; bound to (secret name, owner), consumed only by a
 successful **POST** of the form (a link
@@ -145,14 +234,14 @@ credentials and cannot authorize owner actions or secret entry.
 
 ## 7. Pending owner decisions
 
-1. **Revoke gesture**: a "revoke" button in the web app that sets `revoked_at` without a card
-   (narrowing is safe); restoring a right goes through a card. (proposed)
-
-Settled: no persona shell or local persona programs in v1, HTTP MCP only, paired-browser secret
-entry, and provider keys in the vault with access only by trusted provider transport. The
-transport seam is proposed and unverified, not an open owner decision.
+None. The withdrawal of a right without a card, proposed here on 2026-12-03, is in service since
+2026-12-22 (Administration › Droits). Two points settled on 2026-12-08 were changed later: a shell and
+local MCP programs can be granted (section 3), and provider keys are not in the vault (section 6.3).
 
 ## 8. Checks
+
+This table lists what the design wanted proven. It is not a list of existing tests: rows on temporary
+rights, N2, key rotation, forwarded headers and the entry link have no code to test.
 
 | Contract | Proof |
 | --- | --- |

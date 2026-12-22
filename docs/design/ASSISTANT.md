@@ -1,5 +1,7 @@
 # Handoff: personal assistant — web app
 
+> **Historical design, December 2026; not kept up to date.** The assistant exists: see [the product specification](../architecture/assistant-engine.md) and [its README](../../crates/assistant/README.md).
+
 Design reference: `Personal Assistant.dc.html` (open it in a browser next to `support.js`). The top
 bar switches **screen**, **width** (desktop / phone), the simulated **Telegram** panel and the
 **theme**. The dashed **Simulate** bar injects outside events (a receipt, a recovery, three days

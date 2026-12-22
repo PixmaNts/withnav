@@ -16,7 +16,7 @@ revoke either the browser in front of him or all of them.
   disconnected cannot leave a link behind. A link lives no longer than the browser that minted it,
   however that browser ends; disconnecting all the others cancels every pending link. A browser's
   links never take the place of a code printed by the command.
-- **What is new lives in new tables** of `browser.db`. Release 0.11.0 inserts into the old ones
+- **What is new lives in new tables** of `browser.db`. Release 0.10.1 inserts into the old ones
   without naming columns: one more column would stop it from pairing after a rollback.
 - **A browser is named with our words**, looked up in its description, which is not stored.
 - **An open stream checks its session**, and holds its events until the answer, when it opens,

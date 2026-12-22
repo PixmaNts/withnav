@@ -4,6 +4,7 @@ date: 2026-12-20
 session_id: "ses_d6d3dc736ffeyzYIkGVv2Ljkzr"
 status: accepted
 baseline: "35c1ebf4791fc9c93ba33b4a38c72fea1415f62a"
+note: "in service since release 0.10.0; see Notes"
 scope: "WithNav Assistant: workflow discovery, invocation and delegation"
 ---
 
@@ -56,3 +57,14 @@ This decision refines the [product model](../architecture/assistant-engine.md) a
 [call semantics](../architecture/assistant-tech/01-execution-core.md). It supersedes the
 proposal to run a full agent inside a workflow. It neither removes the existing one-shot
 `agent` step nor claims that all of the above is already implemented.
+
+## Notes
+
+- 2026-12-20, owner: a persona never pins its own tools. Unpinning a workflow revokes no right, as pinning
+  grants none.
+- 2026-12-22: implemented. A persona sees its pinned workflows as tools, finds the others with
+  `workflow_search` and calls them with `workflow_call`. The Coordinator proposes `allow` and `pin`, and the
+  owner approves them on the card. The set is fixed when a conversation starts.
+- 2026-12-22: the `agent` step is no longer one-shot only. It may list tools and take up to 20 turns
+  ([zoom 1, section 6.4](../architecture/assistant-tech/01-execution-core.md#64-the-agent-step)). It is still
+  a bounded call, not a persona session.

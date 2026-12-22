@@ -65,3 +65,8 @@ with test callers only.
 - Not offered yet: choosing one of several candidates from the owner's answer card (the answer
   routes the run and closes nothing by itself), an N0 condition over tasks, a route on
   `task.update`, and `find_tasks` inside a loop body.
+
+## Notes
+
+2026-12-22. A loop body now accepts seven kinds of steps: `task`, `if`, `transform`, `decide`, `ask`, `seen` and
+`tool`. `find_tasks` is still refused there.

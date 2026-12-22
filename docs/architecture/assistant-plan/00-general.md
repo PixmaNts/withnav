@@ -1,5 +1,8 @@
 # Assistant engine: general implementation plan
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [the product specification](../assistant-engine.md) for what is in service, [the technical index](../assistant-tech/README.md) for each chapter, [ARCHITECTURE.md](../../../ARCHITECTURE.md) for the code.
+
 Status: **Proposed**, 2026-12-08. Reworked after one independent review
 ([section 12](#12-independent-review)); the reworked text was not reviewed again.
 
@@ -621,7 +624,7 @@ limit: every lane ends in the same review queue.
 | M0 | baseline | `test/withnav-baseline` | recordings and fixtures of WithNav's tests, written on `develop` |
 | M0 | landing | one branch per separated change | as each change needs; no two at once on the same files |
 | M0 | scaffold (after landing) | `feat/assistant-scaffold` | new crate manifests, `scripts/ci/`, `.github/workflows/ci.yml` |
-| M0 | spikes | none (throwaway, outside the repository) | reports under `.scratch/assistant-engine/` |
+| M0 | spikes | none (throwaway, outside the repository) | reports, not kept in the repository |
 | M0 | rig | `test/assistant-vm-rig` | `nix/vm/`, `tests/vm/` |
 | M1 | rules | `feat/assistant-core-rules` | `crates/assistant-core/src/` except `n0/`; `crates/assistant-api/src/input/` |
 | M1 | expressions | `feat/assistant-n0` | `crates/assistant-core/src/n0/` |

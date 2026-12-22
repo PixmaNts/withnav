@@ -1,10 +1,26 @@
 # Technical specification 7: inputs and APIs
 
-Status: **Proposed**, 2026-12-03. Product specification: [assistant-engine.md](../assistant-engine.md)
+Status: **mostly not built**. Written 2026-12-03 as a design; checked against the code of release 0.11.0
+on 2026-12-22. Product specification: [assistant-engine.md](../assistant-engine.md)
 (section 3). Admission: [zoom 1](01-execution-core.md) section 3. Settled with the owner in the
 technical grill of 2026-12-03.
 
+**As built, in short.** Two inputs from outside exist, and neither is the general API designed here:
+
+- the **webhook wake**: `POST /api/v1/events` accepts one data-free signal for one workflow per home;
+- **HTTP sources**: the host reads a public JSON address on a schedule
+  ([ADR 0032](../../adr/0032-http-input-sources.md)).
+
+The clock, a finished task, the owner's note and calls of workflows are admitted in-process. The mail
+connector was removed on 2026-12-22. The contract of every route is the
+[HTTP API](../../../crates/assistant/API.md).
+
 ## 1. Input API
+
+**As built.** The route takes the envelope below with fixed values: `kind` is `webhook.wake@1`, `payload` is
+empty, and `evidence` is refused. It is served on a loopback listener without a public origin; elsewhere
+it answers `404`. There is no OpenAPI document and no provider-specific webhook. The general form is
+planned.
 
 - **HTTP + JSON**, versioned path: `POST /api/v1/events`. Scripts and services that can emit
   this envelope call it directly. Generate its OpenAPI document from the code.
@@ -33,6 +49,10 @@ is an RFC 3339 event time, not the signature timestamp.
 
 ## 2. Event kinds
 
+**As built.** Event kinds are versioned definitions, installed by the engine for its own inputs and by the
+approval of an HTTP source (`source.<id>@1`). The owner cannot declare other kinds yet. A source's event
+shape cannot change: every version keeps `@1`.
+
 - A kind is a **definition** like the others ([zoom 3](03-definitions.md)): a namespaced name with a version
   (`parcel.delivered@1`) and its JSON Schema. Created with the coordinator, approved by a card.
 - A source declares the kinds it may emit. A new event of an unknown kind, of a kind the source
@@ -43,6 +63,10 @@ is an RFC 3339 event time, not the signature timestamp.
   implicit latest-version match. Internal sources use the same versioned identity.
 
 ## 3. Authentication of sources
+
+**As built.** One bearer token, 256 bits, for the one webhook source. The engine keeps its SHA-256 only. A
+replacement moves to the next generation and needs a new approval. HMAC signatures and several
+credentials are planned.
 
 Each external source has its own credential in the vault, bound to its source ID. Source
 credentials grant only event submission and confer **external** trust; they are not owner
@@ -66,6 +90,10 @@ admission writer transaction, serialized with revocation and rotation. An attemp
 the race to revocation cannot admit an event or retrieve a duplicate acknowledgement.
 
 ## 4. Acknowledgement
+
+**As built.** In service for the webhook: once per id, conflict on other content, answer after the commit. A
+workflow the owner retired, or a source not approved yet, answers `401`. The status codes are in the
+[HTTP API](../../../crates/assistant/API.md).
 
 After authentication and envelope parsing, look up `(source, id)` in the admission transaction.
 Compare a SHA-256 digest of the RFC 8785 canonical JSON of the sender fields (`id`, `kind`,
@@ -96,6 +124,10 @@ Results that depend on the admission transaction are sent **only after commit**.
 fields and ID, while the key remains in the deduplication horizon and the credential is valid.
 
 ## 5. Mail through the Thunderbird connector
+
+**Abandoned.** The connector, its filter and its list of rejected mails were removed on 2026-12-22: mail is an
+ordinary use of workflows and of the MCP servers granted to personas. A workflow reads a mailbox on a
+schedule, through an MCP tool. The text below is the design of 2026-12-03.
 
 - **Polling every 2 minutes** per account, configurable.
 - The connector **re-reads the Thunderbird connection file at each cycle**: its port and token change
@@ -157,6 +189,9 @@ sequenceDiagram
 
 ## 6. Web app API
 
+**As built.** HTTP and JSON are in service. Only conversations have a live stream; tasks, cards and runs are
+read again by the page. The change stream and the generated TypeScript types are planned.
+
 - **HTTP + JSON** for requests and **SSE** for live updates (kanban, cards, runs, source health).
   Append changes durably in the same transaction as the state they describe. Publish only
   committed changes in change-sequence order. SSE IDs encode stream identity and change
@@ -174,6 +209,9 @@ sequenceDiagram
   require pairing and CSRF protection. Source admission uses separate credentials (zoom 10).
 
 ## 7. Checks
+
+This is what the design wanted proven, not a list of existing tests. The rows on mail, HMAC, the change
+stream and generated types have no code to test.
 
 | Contract | Proof |
 | --- | --- |
@@ -193,6 +231,8 @@ sequenceDiagram
 | Generated TypeScript matches Rust wire DTOs | regenerate in CI and fail on diff; check actual serialized response and SSE shapes |
 
 ## 8. Related contracts
+
+**Historical**, 2026-12-03.
 
 - [Execution core](01-execution-core.md) owns admission order and the caller-owned writer
   transaction. Internal callers receive `admitted`, `duplicate`, `conflict` or `invalid` per

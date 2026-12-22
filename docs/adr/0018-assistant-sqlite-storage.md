@@ -2,7 +2,8 @@
 
 Date: 2026-12-03
 
-Status: Proposed. Specification: [02-data-and-storage.md](../architecture/assistant-tech/02-data-and-storage.md).
+Status: Accepted; in service. Specification:
+[02-data-and-storage.md](../architecture/assistant-tech/02-data-and-storage.md).
 
 ## Context
 
@@ -50,3 +51,14 @@ small: thousands of events and runs per month. The owner asked whether loosely s
   background threads anyway, and the existing code uses `rusqlite`.
 - **Binary JSON (SQLite JSONB)**: slightly faster queries, unreadable without conversion; not needed
   at these volumes.
+
+## Notes
+
+2026-12-22, on what `engine.db` holds today:
+
+- secrets are in a vault file, not in the database ([0033](0033-encrypted-secrets-vault.md));
+- persona definitions and most settings are files; remembered facts and permission rules are in
+  `data/withnav.db`;
+- the free-space floor is checked when an event or a call is admitted;
+- finished runs are erased after a while, and freed pages are reused without shrinking the file
+  ([0035](0035-run-retention.md)).

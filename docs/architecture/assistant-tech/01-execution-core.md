@@ -1,6 +1,7 @@
 # Technical specification 1: execution core
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews. Product specification:
+Status: **in service**, except what the « As built » paragraphs correct. Written 2026-12-03 as a design;
+checked against the code of release 0.11.0 on 2026-12-22. Product specification:
 [assistant-engine.md](../assistant-engine.md) (sections 2.3, 4, 6.5). Settled with the owner in the
 technical grill of 2026-12-03.
 
@@ -35,6 +36,11 @@ A node counts as **finished only when its result is committed**. A model that re
 reply was not yet saved is not finished: on resume it is called again.
 
 ## 3. Admission: where a run is born
+
+**As built.** In service, with two differences. A workflow the owner retired gets no run and keeps no
+event. A run is `held` only when its workflow is invalid or its persona is paused; an event for a
+paused workflow is stored with a queued run that no worker takes before the resume. There is no mail
+account batch and no extension poll.
 
 One database transaction does four things:
 
@@ -77,6 +83,13 @@ sequenceDiagram
 
 ## 4. Workers, claims and order
 
+**As built.** There is no pool of four workers. Each kind of trigger has its own loop (clock, cron, task
+finished, webhook, each HTTP source, and one for notes and persona calls), and each loop drives its runs
+one after the other. `parallel` therefore means that a run waiting for a card or a call does not hold
+back the next run of the same workflow; two runs of one workflow never execute at the same time. Claims,
+renewal, `queued` order and the release of a waiting run are as described below. A workflow
+that would call itself is refused at run time in any mode, as well as in a `queued` definition.
+
 - A fixed **worker pool**, 4 workers by default, configurable in settings.
 - A worker **claims** the oldest eligible run (lowest admission sequence) in one transaction, with
   an expiry it renews while working. A worker whose claim expired cannot write any more: its
@@ -103,6 +116,10 @@ show in the history, to validate, and readable by expressions, sandboxed code an
 How the JSON is stored is decided in zoom 2; wire formats of the APIs in zoom 7.
 
 ## 6. Effects
+
+**As built.** In service for the `tool` steps. An MCP call is always `non_idempotent`; a native reading
+tool is `read`. No effect is `idempotent` or `verifiable` today, and the assistant's own Telegram
+messages are not effects of a run: the channel sends each at most once.
 
 ### 6.1 Two commits around every effect
 
@@ -211,13 +228,13 @@ one-turn text step and keeps its meaning.
   - Synchronous: the tool call stays open until the run ends. It inherits the workflow's limits
     (section 8). It blocks only the session of that task, never the whole persona. The harness's
     default tool-call timeout must not apply to this tool.
-  - Background: the call returns a run id at once. **A background run is always attached to a
+  - Background (**planned, not built**): the call returns a run id at once. **A background run is always attached to a
     kanban task**: the task that made the call, or a new task created for it if there is none
     (e.g. a call from the owner's conversation). The result arrives as an update of that task, and
     the dispatcher wakes the persona with it.
 - **Every call carries a request id**, stored with the run it starts. If the persona's session dies
-  during a synchronous call, the run continues to its end and its result is attached to the
-  persona's task, as for a background call. If the persona asks again with the same request id, it
+  during a synchronous call, the run continues to its end; its result stays on the run and is not
+  attached to a task. If the persona asks again with the same request id, it
   gets the existing run's result instead of starting a second run (no duplicate reminder).
 - **Callable workflows reach a persona as host tools, by a pin or by a search; the grant decides,
   never the pin.** A persona's conversation is offered, when it holds at least one execute grant
@@ -257,14 +274,16 @@ one-turn text step and keeps its meaning.
 ```mermaid
 flowchart LR
     p["Persona (task session)"] -- "sync call (request id)" --> r1["Run"] -- "result = tool result" --> p
-    r1 -. "session died: result" .-> t
-    p -- "background call (request id)" --> r2["Run"]
-    r2 -- "attached to" --> t[("Kanban task<br/>(existing or created)")]
-    t --> d["Dispatcher"] --> p2["Persona session<br/>(woken with the result)"]
     wf["Workflow node"] -- "always sync, depth ≤ 5,<br/>worker released" --> child["Child run"] -- "output of the node" --> wf
 ```
 
 ## 8. Limits, failures, cancellation
+
+**As built.** In service, except:
+
+- there is **no retry and no failure branch**: a step that fails ends the run;
+- a called workflow uses its own allowance; the time of the child is not charged to its parent;
+- the owner alone cancels a run, from its page.
 
 **Time limits.** Each run has an **execution allowance** (about 3 minutes, configurable per
 workflow) that counts its own worker time only: node execution and retries. Time waiting in the
@@ -324,6 +343,10 @@ stateDiagram-v2
 
 ## 9. Run history and measurements
 
+**As built.** The history keeps each step's result, duration and known token counts, for 30 days by
+default ([ADR 0035](../../adr/0035-run-retention.md)). It keeps no cost, and no copy of a step's input.
+Nothing feeds a daily budget. No counters are exported.
+
 For each node the engine keeps: its input and output (secrets masked, contents dropped or shortened
 for workflows marked sensitive), its duration, and for model nodes the model, tokens and cost, for
 decision nodes the decision taken. Kept 30 days. This feeds the run history screen and the
@@ -334,6 +357,9 @@ database transactions, queue lengths and waiting times, exported as tracing span
 performance is measured before anyone changes the storage or scales up.
 
 ## 10. Checks (contracts this zoom must prove)
+
+This is what the design wanted proven, not a list of existing tests. The rows on mail, retries and
+effect verification have no code to test.
 
 | Contract | Proof |
 | --- | --- |
@@ -354,20 +380,10 @@ performance is measured before anyone changes the storage or scales up.
 | A verifiable mail is resent only on "confirmed not sent" | fake connector: found, not found, Sent unreadable, rewritten Message-ID |
 | A card is answered and applied at most once | double answer on Telegram and web, answer after cancel, answer after expiry across a restart |
 | A synchronous call survives the caller's session dying, and a repeated request returns the same run | kill the session mid-call, call again with the same request id |
-| The execution allowance survives a restart and covers children and retries | child exhausting its parent's allowance; restart mid-run |
+| The execution allowance survives a restart | restart mid-run |
 | Cancellation never cuts an effect; a model call without tools is cut at once | cancel during a slow fake actuator and during a long model call |
 | Three failed or timed-out runs make the workflow invalid; cancellations and outside outages do not count | interleaved runs with cancellations and connector-down failures |
 
-## Active time and child calls (proposed, pending owner review)
+## The `schedule` step
 
-This amendment is a proposed implementation of sections 7–8, not an owner-approved change.
-
-- **Charge worker time only.** Each claimed run measures elapsed monotonic time from worker acquisition through node execution and retry handling; queue time, host downtime and card waits are excluded. Reason: inactive waiting must not consume execution allowance.
-- **Persist at every checkpoint.** The worker samples its monotonic clock, subtracts elapsed active time from the saved remaining allowance with saturation at zero, and writes the result with the node result and next position in the fenced checkpoint transaction. Reason: a restart must not reset the budget or separate a result from its charge.
-- **Pause a waiting parent.** Before releasing its worker for a child, the parent charges its elapsed active interval and saves the remaining allowance. It is not charged while released; cap the child's available allowance to the lesser of its own limit and the parent's saved remaining allowance. At child completion debit the parent's allowance by the child's accumulated active work, including descendants. Reason: child execution counts without charging queue or wait time twice or exceeding the parent's budget.
-- **Atomically create and park.** One fenced writer transaction saves the parent position and allowance, marks it waiting on a uniquely identified child call, clears the parent claim, and creates the child run with depth incremented. Reason: a crash cannot leave a child without its waiting parent or strand a parent without a child.
-- **Atomically deliver the child result.** One writer transaction records child completion and output, debits the parent's remaining allowance for the child's active work, writes the calling node's result and next position, and makes the parent queued and claimable. Reason: a restart must not apply a child result or charge it twice.
-- **Respect exhaustion.** A parent with no remaining allowance cannot start another node or effect; an effect already in flight is handled as a doubt. Reason: child work must not bypass the parent's execution limit.
-- **Bound interrupted work.** At claim, atomically reserve a bounded active-time slice from remaining allowance; each checkpoint reconciles measured monotonic elapsed time and unused reservation. After a crash, charge the entire outstanding reservation rather than reconstructing a monotonic instant. Reason: repeated crashes cannot obtain free active time, and downtime is not measured as active time.
-- **Retain restart evidence.** The child persists its charged active duration, remaining allowance and outstanding reservation; the parent debit uses that persisted total exactly once. Reason: process-local monotonic instants cannot be restored after a restart.
 Schedule steps park the same run with the claim released and allowance preserved. The writer commits the deadline and waiting state together; the deadline is keyed by run, step, and loop iteration. A due sweep requeues eligible runs through a guarded state transition, including overdue waits after a restart. Paused workflows and personas defer the wake; cancellation uses the run's ordinary terminal path.

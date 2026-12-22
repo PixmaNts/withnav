@@ -1,6 +1,10 @@
 # Technical specification 10: surfaces
 
-Status: **Proposed**, 2026-12-08, revised after two independent reviews. Product specification:
+Status: **in service in another form**. Written 2026-12-08 as a design; checked against the code of
+release 0.11.0 on 2026-12-22. The contract of the web API is
+[`crates/assistant/API.md`](../../../crates/assistant/API.md); the behaviour of Telegram and of the
+settings is in the [README](../../../crates/assistant/README.md). Section 3.3 (credentials) and section
+5.3 (quiet hours) are close to the code. Product specification:
 [assistant-engine.md](../assistant-engine.md) (sections 2.3, 3.4, 3.6, 5.3, 6.3, 7.5, 10; stories 6,
 7, 8, 10, 15). Wire rules: [zoom 7](07-inputs-and-apis.md) section 6. Owner identity, cookies and
 exposure: [zoom 6](06-rights-guard-secrets.md) sections 4 and 5. Code placement:
@@ -21,7 +25,10 @@ owner; **(assumption)** is something this chapter relies on and another chapter 
 | **Secret entry** requires a paired browser (section 6) | |
 | **Pairing codes** are minted only by the local command line, never over HTTP (section 3.3) | |
 
-Provider keys are stored in the assistant vault; only trusted provider transport receives them.
+**Since then:** a right is withdrawn on the page without a card (2026-12-22); rejected mail was removed with
+the mail reader (2026-12-22); a paired browser can mint a pairing link
+([ADR 0039](../../adr/0039-paired-browser-adds-devices.md)). Provider keys are not in the vault: they are in
+`config/auth.json` ([ADR 0033](../../adr/0033-encrypted-secrets-vault.md)).
 
 ## 1. One engine, two surfaces
 
@@ -65,6 +72,10 @@ flowchart LR
 
 ## 2. Conversations
 
+**As built.** Each Telegram place has its own conversation, separate from the page's, and also listed there.
+The page has full conversations with every persona. A message sent on Telegram while a turn runs is not
+queued: the chat says so. The design of 2026-12-08 follows.
+
 - **One coordinator conversation** is shared by the web app and Telegram General **(default)**: a
   message from either surface becomes the next turn of the same harness session, labeled with its
   surface. The reply goes to the surface of the message that triggered the turn; the web thread
@@ -96,6 +107,11 @@ flowchart LR
   no budget limit (zoom 4 section 5.3).
 
 ## 3. Web app API
+
+**As built.** The reference is the [HTTP API](../../../crates/assistant/API.md). In service from this section:
+the base path, RFC 9457 errors, `If-Match` on tasks, the credentials and route classes of 3.3. **Not
+built:** `Idempotency-Key`, watermarks, the change stream (3.5), cost fields, simulations with an
+estimate, workflow drafts. Settings have no single route: each screen has its own.
 
 ### 3.1 Conventions
 
@@ -226,6 +242,9 @@ longer write or start an effect (zoom 4 section 4).
 
 ### 3.5 Snapshots and the stream
 
+**Planned, not built.** Only a conversation has a live stream
+(`GET /api/v1/personas/{persona}/conversations/{id}/events`).
+
 Definitions:
 
 - **Change log**: an append-only table in `engine.db` written in the same transaction as the state
@@ -285,6 +304,8 @@ sequenceDiagram
 
 ### 3.6 Rejected mail
 
+**Abandoned**, 2026-12-22, with the mail reader: no such route exists.
+
 A **rejected mail** is a mail the injection filter set aside, or one the connector found definitively
 unreadable (zoom 7 section 5). Both are listed by `GET /rejections`, each with: its disposition
 (`rejected` or `unreadable`), the mail reference (account, folder, message key), the sanitized
@@ -299,6 +320,11 @@ committed disposition) create **no event and no run**. A false positive is handl
 his mail client.
 
 ## 4. Cards on both surfaces
+
+**As built.** The binding, the single answer and the check of the base are in service. Telegram receives only
+the questions of `ask` steps, in the private chat, or in General without one. Workflow and source cards
+are answered on the page; approving them from Telegram is planned. After an answer the buttons go
+away; the message is not rewritten with the final state.
 
 ### 4.1 One card, one binding, two renderings
 
@@ -386,6 +412,11 @@ owner deleted the message, the topic is gone) never changes the card.
 
 ## 5. Telegram gateway
 
+**As built.** One long poller in `assistant serve`, with its state in `data/telegram-state.json`: no table, no
+outbox. A message is marked handled before it is handled, and an automatic message is sent at most once.
+The private chat with the bot is a place like the forum's topics. Not built: photos and files, topic
+creation, repair notices, retries through an outbox. The README describes the messages.
+
 The current hand-written gateway on `reqwest` is kept (prior-art verdict, 2026-12-02): long polling
 with the update offset advanced in the same transaction as the inbox row; an outbox with states
 queued / sending / sent / ambiguous / failed and unique keys; card button tokens; repair targets.
@@ -466,6 +497,9 @@ stateDiagram-v2
 
 ### 5.3 Quiet hours and the digest
 
+**As built.** Quiet hours are in service as described. The digest is not a workflow: the host builds it from its
+own data, without a model, once per local date.
+
 **Quiet hours** (default 22:00–08:00 local, settings; start included, end excluded; computed in the
 configured time zone across daylight-saving changes) never hold a message (owner, 2026-12-08):
 
@@ -530,6 +564,9 @@ poller that cannot reach Telegram reports *couldn't check* with its last success
 
 ## 6. Secret entry page
 
+**Not built.** Replaced by Administration › Secrets, in a paired browser
+([ADR 0031](../../adr/0031-named-secrets.md)). ADR 0033 keeps a one-time link for later.
+
 The page where the owner types a secret value, so that it never passes through a chat (product 7.5).
 
 - **A paired browser is required** (owner): the link is posted in General, where other group members
@@ -546,6 +583,12 @@ The page where the owner types a secret value, so that it never passes through a
 - Inside the web conversation the same form is shown inline, through the same endpoint.
 
 ## 7. Settings
+
+**As built.** Different. Most settings are files edited from the page: `config/assistant.json` (time zone,
+automatic tasks, backups), `config/telegram.json` and `config/persona-mcp.json`. The model catalogue, the role
+assignments and the retention are in `engine.db`
+([ADR 0027](../../adr/0027-administration-providers-models.md)). The listen address and the public origin
+are options of `assistant serve`. There is no `settings` command, no price and no budget.
 
 ### 7.1 Where settings live
 
@@ -613,6 +656,8 @@ in the catalogue and offer the API its role needs (WithNav's assignment check is
 
 ## 8. Cross-chapter dependencies
 
+**Historical**, 2026-12-08.
+
 | Chapter | Shared contract |
 | --- | --- |
 | [Product](../assistant-engine.md) and [execution](01-execution-core.md) | Quiet delivery is silent, not deferred. Non-urgent cards created during quiet hours expire one hour after quiet hours end. Queued outbox entry is commit 1; uncertain sends are not resent. |
@@ -624,6 +669,8 @@ in the catalogue and offer the API its role needs (WithNav's assignment check is
 | [Software architecture](09-software-architecture.md) | Host owns gateway, web and settings. Harness streams `conversation.delta`; a cut turn leaves no partial assistant message. |
 
 ## 9. Checks
+
+This is what the design wanted proven, not a list of existing tests.
 
 ### Credentials and routes (section 3.3)
 

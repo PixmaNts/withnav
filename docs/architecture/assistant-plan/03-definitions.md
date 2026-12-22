@@ -1,5 +1,8 @@
 # 03 Definitions implementation plan
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 3](../assistant-tech/03-definitions.md), [ADR 0024](../../adr/0024-workflow-modification.md) and [ADR 0026](../../adr/0026-workflow-rollback.md).
+
 ## Scope and open decisions
 
 Implements [definitions §§1–10](../assistant-tech/03-definitions.md), product §§4.2–4.9, 5, 6.3, ADR 0017;

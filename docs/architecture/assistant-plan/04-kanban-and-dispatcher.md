@@ -1,5 +1,8 @@
 # 04 Kanban and dispatcher implementation plan
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 4](../assistant-tech/04-kanban-and-dispatcher.md), [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md) and [ADR 0029](../../adr/0029-automatic-tasks.md).
+
 ## Scope and open decisions
 
 Implements [kanban and dispatcher §§1–8](../assistant-tech/04-kanban-and-dispatcher.md), product §§4.4–4.5 and

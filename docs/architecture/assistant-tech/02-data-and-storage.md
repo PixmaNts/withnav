@@ -1,6 +1,7 @@
 # Technical specification 2: data and storage
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews. Product specification:
+Status: **in service**, except what the « As built » paragraphs correct. Written 2026-12-03 as a design;
+checked against the code of release 0.11.0 on 2026-12-22. Product specification:
 [assistant-engine.md](../assistant-engine.md) (section 9). Decision record:
 [ADR 0018](../../adr/0018-assistant-sqlite-storage.md). Settled with the owner in the technical
 grill of 2026-12-03.
@@ -18,6 +19,11 @@ grill of 2026-12-03.
 | Migrations | numbered SQL files embedded in the binary, applied at startup before any worker, backup or source starts | section 6 |
 | Instrumentation | every transaction is timed (tracing spans), plus the writer's queue delay, WAL size and oldest reader age | measure before scaling (owner, 2026-12-03) |
 
+**As built.** These choices are in service, except where data lives: remembered facts and permission
+rules are in `data/withnav.db`, conversations in one database per persona, secrets in the vault file,
+persona definitions and most settings in files. The Telegram channel keeps its state in
+`data/telegram-state.json`.
+
 ### 1.1 Connection settings, asserted on every connection at startup
 
 | Setting | Value | Why |
@@ -30,6 +36,9 @@ grill of 2026-12-03.
 | `busy_timeout` | readers only | the single writer never waits on another writer |
 
 ## 2. Why no separate key-value engine
+
+**As built.** `engine.db` has a `kv_entry` table, used by the engine itself (the owner's time zone, schedule
+cursors, caps reached). Personas have no key-value space, and their memory is in `data/withnav.db`.
 
 The owner asked whether loosely structured data (persona memory, private key-value spaces,
 workflow definitions, settings) should live in a key-value database. It lives in **key-value
@@ -46,6 +55,28 @@ Definitions and secrets are not schemaless: definitions need versions and a cont
 bind to the exact change), secrets need encryption, scope and lifetime.
 
 ## 3. Data model
+
+**As built.** The schema is the list of migrations in `crates/assistant-engine/src/store/migrations/`
+(version 32 in release 0.11.0). Compared with the design below:
+
+| Table of the design | Today |
+| --- | --- |
+| `change`, `grant` | named `definition_change`, `grant_right` |
+| `schedule` | none: a cron occurrence is computed from the definition and the last admission; `run_schedule` holds the waits of `schedule` steps |
+| `rejected_event`, `mail_checkpoint` | none. The tables `mail_intake`, `mail_intake_message`, `mail_screening` and `mail_extraction` stay from the removed mail reader; nothing writes them |
+| `request_key` | none |
+| `extension_invocation`, `extension_verification` | none: N2 is not built |
+| `usage` | none; `dispatcher_usage` counts automatic starts per persona and hour |
+| `secret` | none: secrets are in the vault file ([ADR 0033](../../adr/0033-encrypted-secrets-vault.md)) |
+| Telegram tables | none: the channel's state is a file |
+
+Tables added since: `seen_key`; `waiting_task_key`, `task_dependency`, `task_auto_start`,
+`task_result_request`, `task_external_text`; `delegation_attempt`; `timer`, `timer_notice`, `mission`;
+`workflow_call`, `nested_call`, `agent_call`; `workflow_pause_control`; `run_erasure`, `run_end_seen`,
+`retention_clock`, `retention_pass`; `settings_revision`, `settings_audit`, `admin_discovery`;
+`card_withdrawal`. `persona` holds only the state enabled or paused: its definition is a file.
+
+The design of 2026-12-03 follows.
 
 ```mermaid
 erDiagram
@@ -120,6 +151,9 @@ their waiting keys; cards and grants by expiry.
 
 ## 4. Writer, contention and WAL
 
+**As built.** One writer thread, a bounded queue and measured delays are in service. The WAL is
+truncated after a purge; otherwise SQLite's own automatic checkpoints apply.
+
 - **One writer thread** owns the only write connection. Every write is a job: a closure that runs
   in one transaction; the caller waits for the acknowledgement. The queue is bounded; its delay is
   measured separately from transaction time.
@@ -132,6 +166,10 @@ their waiting keys; cards and grants by expiry.
   measured.
 
 ## 5. Retention and maintenance
+
+**As built.** [ADR 0035](../../adr/0035-run-retention.md) is the reference. One duration applies to every
+workflow, 30 days by default, set on the page. Outputs and cards have no age limit. Freed pages are
+reused; the file is not shrunk.
 
 - A daily job purges, in small batches, the **contents** of finished runs and events older than 30
   days (shorter for workflows marked sensitive): event payloads, node inputs and outputs, effect
@@ -147,6 +185,11 @@ their waiting keys; cards and grants by expiry.
 - `secure_delete` is on, so purged contents do not linger in free pages; then incremental vacuum.
 
 ## 6. Migrations, backups and restore
+
+**As built.** Migrations are in service as described. The nightly backup copies the **whole home**, into a
+folder beside it on the same disk, 7 kept by default; nothing is sent to `cloud_data`. The first start
+after a restore stops the unfinished runs, skips what came due and tells the owner once
+([ADR 0040](../../adr/0040-automatic-backups.md)).
 
 - **Migrations** run at startup before any worker, source or backup starts. Before migrating, the
   engine writes a consistent copy with `VACUUM INTO` (which includes what is still in the WAL; a
@@ -165,6 +208,9 @@ their waiting keys; cards and grants by expiry.
 
 ## 7. Disk space
 
+**As built.** The floor stops the **admission** of events and calls. It is not checked again before each
+tool call, and no Telegram message is sent for it.
+
 Below a free-space floor (the larger of 500 MB and three times the database size), the engine stops
 admitting events and dispatching effects; sources show "couldn't check" and the owner gets one
 Telegram alert. Commit 1 (zoom 1) is refused below the floor, so an effect never leaves when its
@@ -172,12 +218,16 @@ outcome could not be recorded.
 
 ## 8. Secrets
 
+**As built.** Secrets are not in the database: [ADR 0033](../../adr/0033-encrypted-secrets-vault.md).
+
 Values are encrypted with **authenticated encryption**, using the secret's name and owner as
 associated data (a blob copied to another owner's row fails to decrypt) and a key id (key rotation).
 The key lives outside the database (product spec 7.5). Engine personas never use the harness's
 plain-text workspace credential file.
 
 ## 9. Checks
+
+This is what the design wanted proven, not a list of existing tests.
 
 | Contract | Proof |
 | --- | --- |

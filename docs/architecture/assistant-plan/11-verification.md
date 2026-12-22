@@ -1,5 +1,8 @@
 # Verification: close milestones on observed results
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: the tests beside the code, `crates/assistant/tests/` and `.github/workflows/ci.yml`.
+
 ## Scope and open decisions
 
 This plan owns shared evidence, not the features. Use [general plan §§6–8](00-general.md#6-test-strategy)
@@ -9,15 +12,14 @@ milestone integrator validates the combined result; one PR author owns each focu
 
 | Investigation (2026-12-08) | Result and consequence |
 | --- | --- |
-| `S1` — `01-n0-n1-trial.md` | Trial PASS: 30/30 N0 conditions and 15/15 N1 transforms, no false accept observed in the exercised cases. Keep the checked Python subset and Monty 1.7.0. The throwaway checker used CPython AST; there is no measured Rust parser/evaluator effort, Monty parser/type-checker result, owner-written-case result or target-host runtime proof. CEL was written, not executed. Archive the synthetic inputs, pinned oracle and manifests from `/tmp/opencode/assistant-verif/n0n1/` before the runtime ADR. The engine must enforce the 1 MB serialized output cap before buffering; the production cap has not been tested. |
-| `S2` — `02-n2-isolation-prerequisites.md` | No blocking prerequisite found on pixma-nas. Not a sandbox or latency PASS. The target-host probe must still observe runtime user namespaces, Landlock compiled-in/ABI status, and delegated child-cgroup creation and limits (including freeze/thaw), plus real launcher startup. Keep N2 off until the appropriate probe passes for the current fingerprint; [zoom 8](08-n2-extensions.md) owns the probe and documents Landlock's reporting rule. |
-| `S3` — `03-harness-seams.md` | Read-only partial confirmation: actual `ask` and permission yields, no `request_secret` yield, three permission-resume branches, a separate skill resolver, and a **new** credential source. A native call pending without progress enters watchdog review with today's default; stopping happens at a boundary. The durable transcript is a per-turn snapshot, not a guarantee about live deltas. MCP supervision is a private ~120-line pattern; `rmcp` supplies its framing. [Zoom 9](09-software-architecture.md) owns the executable seam and parity proofs. |
+| `S1` | Trial PASS: 30/30 N0 conditions and 15/15 N1 transforms, no false accept observed in the exercised cases. Keep the checked Python subset and Monty 1.7.0. The throwaway checker used CPython AST; there is no measured Rust parser/evaluator effort, Monty parser/type-checker result, owner-written-case result or target-host runtime proof. CEL was written, not executed. Archive the synthetic inputs, pinned oracle and manifests before the runtime ADR. The engine must enforce the 1 MB serialized output cap before buffering; the production cap has not been tested. |
+| `S2` | No blocking prerequisite found on pixma-nas. Not a sandbox or latency PASS. The target-host probe must still observe runtime user namespaces, Landlock compiled-in/ABI status, and delegated child-cgroup creation and limits (including freeze/thaw), plus real launcher startup. Keep N2 off until the appropriate probe passes for the current fingerprint; [zoom 8](08-n2-extensions.md) owns the probe and documents Landlock's reporting rule. |
+| `S3` | Read-only partial confirmation: actual `ask` and permission yields, no `request_secret` yield, three permission-resume branches, a separate skill resolver, and a **new** credential source. A native call pending without progress enters watchdog review with today's default; stopping happens at a boundary. The durable transcript is a per-turn snapshot, not a guarantee about live deltas. MCP supervision is a private ~120-line pattern; `rmcp` supplies its framing. [Zoom 9](09-software-architecture.md) owns the executable seam and parity proofs. |
 | `S4` — VM rig | No report supplied. Prove KVM, Thunderbird extension reconnect, fixture mail, observed power cut and wall-clock jump, and pairing three times with scripted assertions. VM owner records what passed. If automation cannot drive the desktop, record a manual run separately; it does not pass the computer-use gate. |
 | `S5` — mail send | No report supplied. Follow [general plan §8.1](00-general.md#81-spikes). Without a verified negative, a missing copy is not evidence of “not sent”: no automatic retry of an unknown outcome. Mail owner resolves whether verification is supported. |
 
-Report names above refer to `.scratch/personal-assistant/verifications/` in the assistant
-specification checkout. They are dated evidence, not PR prerequisites that silently replace the
-specification. Before production, the pilot routes the general plan's M8/M9 deployment-order
+The reports of these investigations are not kept in the repository. They were dated evidence, not PR
+prerequisites that silently replace the specification. Before production, the pilot routes the general plan's M8/M9 deployment-order
 decision; this plan retains M8 without N2 and M9 for enabling it. The real host and credential
 checks cannot be closed by the VM owner.
 

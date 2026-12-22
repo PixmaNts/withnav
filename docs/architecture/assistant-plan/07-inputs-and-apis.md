@@ -1,5 +1,8 @@
 # Plan 07: inputs and APIs
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 7](../assistant-tech/07-inputs-and-apis.md), [ADR 0032](../../adr/0032-http-input-sources.md) and the [HTTP API](../../../crates/assistant/API.md).
+
 ## Scope and open decisions
 
 Implements technical specification 07 §§1–7 and its cross-chapter §8, product specification §3 and ADRs

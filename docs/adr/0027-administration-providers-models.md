@@ -89,3 +89,11 @@ its own. And a key must never leave the machine in a response, a log, an audit r
   on the model; removing something nothing names stays allowed.
 - No budget or price enforcement is added here: prices remain the separate settings section the
   specification describes, and financial budgets stay deprioritised by the owner.
+
+## Notes
+
+- 2026-12-21, owner: no suggestion of a replacement model. « Remplacer par… » opens an empty choice that the
+  owner fills.
+- 2026-12-21, owner: the search of a model's capabilities on models.dev stays simple. It proposes values, and
+  the owner accepts them or not. Nothing is proposed when the catalogue is ambiguous about the model.
+- 2026-12-21, owner: cost budgets are postponed; the model gateway handles them.

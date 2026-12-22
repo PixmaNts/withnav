@@ -1,9 +1,10 @@
 # Technical specification 5: code levels N0 and N1
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews and the owner's
-decisions. Product specification: [assistant-engine.md](../assistant-engine.md) (section 2.2).
-Definitions: [zoom 3](03-definitions.md). The language and runtime choices are confirmed by the
-trial of section 6 before an ADR is written.
+Status: **in service**. Written 2026-12-03 as a design; checked against the code of release 0.11.0 on
+2026-12-22. Section 1 (N0) is close to the code; for N1, [ADR 0021](../../adr/0021-n1-worker-monty-supervised-process.md)
+and [ADR 0022](../../adr/0022-transform-step.md) are the references. Product specification: [assistant-engine.md](../assistant-engine.md) (section 2.2).
+Definitions: [zoom 3](03-definitions.md). The language and runtime choices were confirmed by the trial of
+section 6 on 2026-12-08.
 
 | Level | Used for | Example |
 | --- | --- | --- |
@@ -14,6 +15,11 @@ trial of section 6 before an ADR is written.
 
 Chosen by the pilot (the owner left it open, 2026-12-03): one syntax for N0 and N1, the one models
 write best, made safe by a typed subset the engine checks fully before any card.
+
+**As built.** In service ([ADR 0019](../../adr/0019-n0-hand-written-subset-parser.md)). Three additions or
+differences: `is_set(x)` says whether an optional value is there; a list of literals is allowed to the right
+of `in`; the `dates` functions always read Europe/Paris, whatever the owner's time zone
+([ADR 0038](../../adr/0038-time-zones.md)).
 
 ### 1.1 Python is the contract
 
@@ -57,6 +63,10 @@ refused at validation rather than approximated. Examples of known divergences to
 
 ### 1.4 Runtime errors
 
+**As built.** The run ends at the step: there is no failure branch. A subscription has no condition; a
+workflow starts with an `if` step instead. `find_tasks` matches exact pairs, not an N0 condition
+([ADR 0028](../../adr/0028-waiting-tasks-across-runs.md)).
+
 An error during evaluation (indexing an empty list, division by zero) fails the **step**, which
 takes its failure branch (zoom 1). A subscription condition is evaluated as the **first step of the
 run**, not during admission, so admission never fails on an expression. The condition belongs to
@@ -73,6 +83,11 @@ reuses its limits and diagnostic format. A check verifies that the built-in deci
 compile.
 
 ## 2. N1 runtime
+
+**As built.** Monty 1.7.0, one new worker process per program, and no pool. The limits are applied by the
+interpreter, by the process (`setrlimit`) and by the parent, which kills the worker. A definition may
+raise them up to 10 s, 256 MB and 8 MB. The clock is absent, not frozen. A limit reached ends the run at
+the step. The CPython fallback is not built, and there is no system sandbox.
 
 **Lead: Monty** (Pydantic's interpreter for a Python subset, written in Rust), run **in a pool of
 supervised worker processes**, never inside the engine process: an interpreter abort must not take
@@ -95,6 +110,11 @@ Failed code is never retried automatically on the other runtime. The two runtime
 
 ## 3. What N1 code can see and do
 
+**As built.** There is no `transform(input, now)` function. A program reads the variable `source`, which holds
+the declared arguments, and its last expression is the result. `now` is not given: pass it as an argument.
+The engine's `dates` module is not available in N1. The result may hold lists and objects, three levels
+deep at most.
+
 - **One entry point on both runtimes**: `def transform(input, now)` returning a JSON value.
 - **A pure transformation**: the result is validated against the step's declared schema, strictly
   (`12.0` for an integer, `NaN` or infinity are refused); no checkpoint is written for an invalid
@@ -108,6 +128,10 @@ Failed code is never retried automatically on the other runtime. The two runtime
   owner's request to keep duration and end time).
 
 ## 4. Where the code lives, how it is tested and edited
+
+**As built.** The program is inside the definition, covered by the hash and shown on the card. It carries
+**no examples**: the test cases of a proposal cover the workflow with canned transform results (zoom 3,
+section 7). It is not run again before a new runtime is used, and the page does not edit it.
 
 - **Inside the definition**, as text: covered by the hash, shown on the card (zoom 3).
 - Every N1 step carries **examples**: input, `now`, expected output. Values are stored as embedded
@@ -131,12 +155,17 @@ flowchart LR
 
 ## 5. Parser and checker
 
+**As built.** A hand-written parser, checker and evaluator in `assistant-core`, without any new dependency
+([ADR 0019](../../adr/0019-n0-hand-written-subset-parser.md)).
+
 No maintained Python parser crate is in the workspace today (Ruff's parser is an internal
 component; RustPython's parser has had no release since 2024). The trial first tries **Monty's own
 parser and its bundled type checker**, fed with type stubs generated from the declared schemas,
 before writing a checker.
 
 ## 6. Trial before the choice is recorded
+
+**Historical.** The trial ran on 2026-12-08 and passed: 30 of 30 conditions and 15 of 15 transforms.
 
 Throwaway, outside the repository, on the target host:
 
@@ -157,6 +186,9 @@ Throwaway, outside the repository, on the target host:
    ADR.
 
 ## 7. Checks
+
+This is what the design wanted proven, not a list of existing tests. The rows on examples, runtime
+upgrades and owner edits have no code to test.
 
 | Contract | Proof |
 | --- | --- |

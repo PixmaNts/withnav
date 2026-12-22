@@ -1,5 +1,8 @@
 # 02 Data and storage implementation plan
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 2](../assistant-tech/02-data-and-storage.md), [ADR 0035](../../adr/0035-run-retention.md) and [ADR 0040](../../adr/0040-automatic-backups.md).
+
 ## Scope and open decisions
 
 Implements [storage §§1–9](../assistant-tech/02-data-and-storage.md), product §9 and proposed ADR 0018: one

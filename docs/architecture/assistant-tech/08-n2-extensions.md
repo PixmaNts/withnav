@@ -1,6 +1,9 @@
 # Technical specification 8: N2 extensions
 
-Status: **Draft**, revised 2026-12-08 after two independent reviews; owner decisions of
+**None of this is built.** The owner postponed N2 on 2026-12-21; `assistant-launcher` only prints that it
+is not implemented.
+
+Status: **postponed design**, revised 2026-12-08 after two independent reviews; owner decisions of
 2026-12-08 integrated (section 11). Product specification:
 [assistant-engine.md](../assistant-engine.md) (sections 2.2, 3.1, 7.4, 7.5, 8). Rights, guard and
 secrets: [zoom 6](06-rights-guard-secrets.md). Input API: [zoom 7](07-inputs-and-apis.md).

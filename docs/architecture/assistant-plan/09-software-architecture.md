@@ -1,5 +1,8 @@
 # Software architecture: land the harness without changing WithNav
 
+> **Historical plan, 2026-12-08; not kept up to date.** The branches, files and test names it gives were
+> planned, and many do not exist. Where to look now: [zoom 9](../assistant-tech/09-software-architecture.md) and [ARCHITECTURE.md](../../../ARCHITECTURE.md).
+
 ## Scope and open decisions
 
 Implement [zoom 9 §§1–9 and 11](../assistant-tech/09-software-architecture.md), preserving the three

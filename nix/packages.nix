@@ -11,9 +11,6 @@ let
   # The root package inherits its version (`version.workspace = true`).
   version = manifest.workspace.package.version;
   rustVersion = manifest.package.rust-version;
-  # What Cargo names Bosco's program. The worker's name and the variables the program reads
-  # (`<NAME>_TOKEN`) follow from it.
-  boscoProgram = "assistant";
 in
 assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   "WithNav needs Rust ${rustVersion} or later and this nixpkgs has ${pkgs.rustc.version}: do not make its nixpkgs input follow an older one.";
@@ -33,7 +30,7 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
     };
   };
 
-  # The personal assistant and the worker it looks for beside its own file. Its page is embedded from
+  # Bosco and the worker it looks for beside its own file. Its page is embedded from
   # the committed bundle. Without a release version in its environment the program knows it is not a
   # release, and never offers to replace itself: the system's configuration does that.
   bosco = rustPlatform.buildRustPackage {
@@ -59,10 +56,6 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
     ];
     # Several tests need the network or a systemd session, which the Nix sandbox has not.
     doCheck = false;
-    postInstall = lib.optionalString (boscoProgram != "bosco") ''
-      mv $out/bin/${boscoProgram} $out/bin/bosco
-    '';
-    passthru.environmentPrefix = lib.toUpper boscoProgram;
     meta = {
       description = "Self-hosted personal assistant: personas, tasks, workflows and a web page";
       homepage = "https://withnav.dev";

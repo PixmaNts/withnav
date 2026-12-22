@@ -120,7 +120,7 @@
       listening()
 
       with subtest("the worker of the workflows is beside the program"):
-          machine.succeed("test -x ${program}/bin/*-n1-worker")
+          machine.succeed("test -x ${program}/bin/bosco-n1-worker")
 
       with subtest("the state is private and the page's own file is not written"):
           t.assertEqual(machine.succeed(f"stat -c '%U %a' {HOME}").strip(), "bosco 700")

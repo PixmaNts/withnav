@@ -14,7 +14,7 @@ Dans `flake.nix` :
   inputs.withnav.url = "github:PixmaNts/withnav";
 
   outputs = { nixpkgs, withnav, ... }: {
-    nixosConfigurations.serveur = nixpkgs.lib.nixosSystem {
+    nixosConfigurations.server = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
         ./configuration.nix
@@ -168,13 +168,13 @@ Il est inutile de mettre aussi Authelia devant Bosco (`forward_auth`) : Bosco v
 
 ## Ce que les personas peuvent faire
 
-Une persona qui a le shell trouve Git, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
+Un persona qui a le shell trouve Git, ripgrep et les outils habituels. Ajoutez les autres, aussi pour vos serveurs MCP :
 
 ```nix
 services.bosco.extraPackages = [ pkgs.nodejs pkgs.uv pkgs.python3 ];
 ```
 
-Elle a le réseau et son propre dossier. Le reste du système est en lecture seule, et `/home` est caché. Pour ouvrir un autre dossier :
+Il a le réseau et son propre dossier. Le reste du système est en lecture seule, et `/home` est caché. Pour ouvrir un autre dossier :
 
 ```nix
 services.bosco.readWritePaths = [ "/srv/notes" ];
@@ -182,7 +182,7 @@ services.bosco.readWritePaths = [ "/srv/notes" ];
 
 Le dossier doit exister, et l’utilisateur `bosco` doit avoir le droit d’y écrire.
 
-Cela protège le reste du serveur. Cela ne protège pas Bosco de ses propres personas : un shell peut lire tout ce que Bosco lit, la clé du coffre comprise. Ne donnez le shell qu’à une persona à qui vous confieriez cela.
+Cela protège le reste du serveur. Cela ne protège pas Bosco de ses propres personas : un shell peut lire tout ce que Bosco lit, la clé du coffre comprise. Ne donnez le shell qu’à un persona à qui vous confieriez cela.
 
 ## Les sauvegardes
 
@@ -210,7 +210,7 @@ Sans `backupDir`, les sauvegardes sont maintenant dans `/var/lib/bosco.before/ba
 
 ```sh
 nix flake update withnav
-sudo nixos-rebuild switch --flake .#serveur
+sudo nixos-rebuild switch --flake .#server
 ```
 
 La page ne propose pas de mise à jour ici : elle dit « Version de développement », c’est normal.

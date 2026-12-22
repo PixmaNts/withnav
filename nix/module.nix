@@ -22,7 +22,6 @@ let
   cfg = config.services.bosco;
 
   user = "bosco";
-  prefix = cfg.package.environmentPrefix;
   bosco = lib.getExe cfg.package;
 
   listen = "${
@@ -66,13 +65,13 @@ let
       # vault takes only a key that belongs to its user, so it is given a copy, in memory, gone when
       # the service stops.
       install -m 0400 "$CREDENTIALS_DIRECTORY/vault-key-file" ${vaultKeyCopy}
-      export ${prefix}_VAULT_KEY_FILE=${vaultKeyCopy}
+      export BOSCO_VAULT_KEY_FILE=${vaultKeyCopy}
     ''}
     # The program wants a token for the programs that read its health. When none is configured,
     # nobody needs to know it: a new one at each start.
-    if [ -z "''${${prefix}_TOKEN-}" ]; then
-      ${prefix}_TOKEN=$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
-      export ${prefix}_TOKEN
+    if [ -z "''${BOSCO_TOKEN-}" ]; then
+      BOSCO_TOKEN=$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
+      export BOSCO_TOKEN
     fi
     ${optionalString cfg.backupBeforeUpgrade ''
       previous=$(cat ${escapeShellArg versionFile} 2>/dev/null || true)
@@ -82,7 +81,7 @@ let
         }
         echo "version $previous becomes ${cfg.package.version}: writing the backup $name first"
         mkdir -p -m 0700 ${escapeShellArg backups}
-        # Without room for a copy the assistant still starts: its own upgrade of the database keeps
+        # Without room for a copy Bosco still starts: its own upgrade of the database keeps
         # the previous file beside it.
         ${bosco} --home ${escapeShellArg cfg.stateDir} backup ${escapeShellArg backups}/"$name" ||
           echo "warning: the backup before the new version failed; starting without it" >&2
@@ -122,7 +121,7 @@ let
           "HOME=${cfg.stateDir}"
           "PATH=${lib.makeBinPath config.systemd.services.bosco.path}"
         ]
-        ++ optional (cfg.vaultKeyFile != null) "${prefix}_VAULT_KEY_FILE=${vaultKeyCopy}"
+        ++ optional (cfg.vaultKeyFile != null) "BOSCO_VAULT_KEY_FILE=${vaultKeyCopy}"
       )
     } LANG="''${LANG-}" TERM="''${TERM-}" ${bosco} --home ${escapeShellArg cfg.stateDir} "$@"
   '';

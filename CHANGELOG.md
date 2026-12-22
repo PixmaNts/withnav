@@ -70,8 +70,7 @@ requests land in `develop`.
 
 - Bosco: Nginx with its default configuration held a conversation back until its end; the
   stream now tells it to pass each event on.
-- Assistant: the log of a service or in a file no longer holds colour codes.
-- Assistant: a systemd credential given to a system service that runs as its own user was refused, because
+- Bosco: a systemd credential given to a system service that runs as its own user was refused, because
   systemd leaves the file to root and opens it with an access rule.
 - Bosco: the log of a service or in a file no longer holds colour codes.
 

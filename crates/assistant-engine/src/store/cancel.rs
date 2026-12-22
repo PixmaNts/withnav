@@ -109,6 +109,7 @@ struct Facts {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Plan {
     Finished,
+    /// Asked to stop before, and still held by a worker or with a call in doubt.
     AlreadyAsked,
     /// No worker holds it: it ends at once.
     End,
@@ -120,12 +121,14 @@ impl Facts {
     fn plan(&self) -> Plan {
         match self.state.as_str() {
             "held" | "queued" | "waiting" | "running" => {
-                if self.requested {
-                    Plan::AlreadyAsked
-                } else if self.claimed || self.in_doubt {
-                    Plan::Ask
-                } else {
+                // A request does not end a run that nobody executes: one asked to stop by an older
+                // release could still park on a question, until its answer.
+                if !(self.claimed || self.in_doubt) {
                     Plan::End
+                } else if self.requested {
+                    Plan::AlreadyAsked
+                } else {
+                    Plan::Ask
                 }
             }
             _ => Plan::Finished,
@@ -210,7 +213,7 @@ fn sentences(tx: &Transaction<'_>, run: &str, facts: &Facts) -> rusqlite::Result
     }
     out.push("Ce qu’un outil externe a déjà fait n’est pas annulé.".into());
     if facts.in_doubt {
-        out.push("Un appel externe n’a pas encore de résultat enregistré. S’il reste inconnu, un incident est ouvert et l’exécution n’est pas présentée comme annulée.".into());
+        out.push("Un appel externe n’a pas encore de résultat enregistré. S’il pouvait agir et reste inconnu, un incident est ouvert et l’exécution n’est pas présentée comme annulée.".into());
     }
     let count = |sql: &str| tx.query_row(sql, [run], |r| r.get::<_, i64>(0));
     let cards = count("SELECT count(*) FROM card WHERE run_id=?1 AND state='pending'")?;

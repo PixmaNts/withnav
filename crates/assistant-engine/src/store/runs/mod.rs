@@ -115,6 +115,10 @@ impl Store {
                 None if outcome == FinishOutcome::Cancelled => return Ok(Err(RunError::InvalidTransition)),
                 None => outcome,
             };
+            if outcome == FinishOutcome::Cancelled && let Some((_, _, _, Some(detail))) = &result {
+                // The run ends cancelled, as asked: what its last step met is said here only.
+                tracing::info!(run_id = token.run_id(), step = %expected_node, detail, "the last step of a cancelled run had failed");
+            }
             let result = if matches!(outcome, FinishOutcome::AgentEffectUnknown(_)) {
                 Some((serde_json::json!({"error":"effect_unknown"}).to_string(), 0, result.as_ref().map_or_else(|| tx.query_row("SELECT remaining_allowance_ms FROM run WHERE id=?1", [token.run_id()], |r| r.get(0)), |r| Ok(r.2))?, None))
             } else if outcome == FinishOutcome::Cancelled { None } else { result };

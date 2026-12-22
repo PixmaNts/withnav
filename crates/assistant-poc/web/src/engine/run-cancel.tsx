@@ -29,16 +29,17 @@ export function RunEnd({ run }: { run: RunItem }) {
  */
 export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onChanged: () => void; onSignedOut: () => void }) {
   const unfinished = UNFINISHED.includes(run.state)
-  const [offered, setOffered] = useState(false)
+  // Whether the host can act on it now; a run already asked to stop is offered again once nobody executes it.
+  const [offered, setOffered] = useState<"no" | "yes" | "stopping">("no")
   const [read, setRead] = useState<RunCancellation | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState("")
   useEffect(() => {
     if (!unfinished) return
     let current = true
-    getRunCancellation(run.id).then((facts) => { if (current) setOffered(facts !== null) }, () => {})
+    getRunCancellation(run.id).then((facts) => { if (current) setOffered(facts === null ? "no" : facts.cancel_requested ? "stopping" : "yes") }, () => {})
     return () => { current = false }
-  }, [run.id, unfinished])
+  }, [run, unfinished])
   const changed = useRef(onChanged)
   changed.current = onChanged
   useEffect(() => {
@@ -71,8 +72,8 @@ export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onCha
     } finally { setBusy(false); setRead(null); onChanged() }
   }
 
-  const stopping = unfinished && run.cancel_requested
-  const offer = unfinished && offered && !stopping
+  const offer = unfinished && offered === "yes"
+  const stopping = unfinished && !!run.cancel_requested && !offer
   if (!stopping && !offer && !notice) return null
   return (
     <section data-section="run-cancel" aria-label="Annulation de l’exécution" aria-busy={busy} className="flex min-w-0 flex-col gap-2">

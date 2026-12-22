@@ -33,7 +33,7 @@ beforeEach(() => {
     }
     gets.push(path)
     if (path === `/api/v1/runs/${encodeURIComponent(RUN)}/cancellation`) {
-      return route ? json({ state: run.state, cancel_requested: run.cancel_requested === true, refusal: null, sentences: ["Questions en attente : 1. Elles seront retirées."] }) : problem(404, "not_found")
+      return route ? json({ state: run.state, cancel_requested: run.state === "running" && run.cancel_requested === true, refusal: null, sentences: ["Questions en attente : 1. Elles seront retirées."] }) : problem(404, "not_found")
     }
     if (path === `/api/v1/runs/${encodeURIComponent(RUN)}`) return json({ ...run, path: [], outputs: [], effects: [], truncated: false })
     if (path.startsWith("/api/v1/runs?")) return json({ items: [run], watermark: 0 })
@@ -81,6 +81,13 @@ describe("cancelling a run", () => {
     expect(said).toContain("L’arrêt est demandé : l’étape en cours se termine d’abord")
     expect(said).toContain("n’est pas annulé")
     expect(q('[data-action="run-cancel-open"]')).toBeNull()
+  })
+
+  it("still offers to end a run asked to stop that nobody executes", async () => {
+    run = { ...run, cancel_requested: true }
+    await mount()
+    expect(q("[data-section='run-cancel']")!.textContent).not.toContain("l’étape en cours")
+    expect(q('[data-action="run-cancel-open"]')).toBeTruthy()
   })
 
   it("works from the history too", async () => {

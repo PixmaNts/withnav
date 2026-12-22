@@ -454,6 +454,29 @@ async fn a_run_asked_to_stop_never_parks_on_a_question() {
     assert_eq!(super::ask::step_cards(&engine), 0);
 }
 
+// Given a run a release without this cancellation asked to stop, which then parked on a question
+// When the owner opens its cancellation, and cancels it
+// Then the page may offer it, and it ends at once with its question withdrawn
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_parked_after_an_earlier_stop_is_ended_by_the_owner() {
+    let (_dir, clock, engine) = fresh();
+    approved(&engine, &asking()).await;
+    let run = admit(&engine, &clock, "choix", "R-1").await;
+    engine.drain_runs().await.unwrap();
+    assert_eq!(state(&engine, &run), "waiting");
+    sql(&engine, "UPDATE run SET cancel_requested=1;").await;
+    let facts = engine.run_cancellation(&run).unwrap().unwrap();
+    assert!(!facts.cancel_requested, "{facts:?}");
+    assert!(cancel_now(&engine, &run));
+    assert_eq!(state(&engine, &run), "cancelled");
+    assert_eq!(super::ask::step_cards(&engine), 1, "kept, withdrawn");
+    let pending = text(
+        &engine,
+        "SELECT CAST(count(*) AS TEXT) FROM card WHERE state='pending'",
+    );
+    assert_eq!(pending, "0");
+}
+
 // Given a queued run
 // When its claim and its cancellation race
 // Then either order ends it cancelled, and no step runs

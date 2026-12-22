@@ -560,6 +560,11 @@ fn main() -> ExitCode {
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
         .with_writer(std::io::stderr)
+        // Colour codes are noise in the journal of a service or in a file.
+        .with_ansi(
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+        )
         .init();
     let cli = Cli::parse();
     if matches!(&cli.command, Commands::Serve { .. })

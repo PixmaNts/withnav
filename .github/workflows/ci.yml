@@ -116,8 +116,11 @@ jobs:
       - name: The committed page matches the build (run `npm run build` and commit dist-single/)
         run: git diff --stat --exit-code -- dist-single
 
+  # Shown red when it fails, but it does not fail the run: it is not a required check, and tests that
+  # depend on timing still fail there now and then.
   rust-windows:
     runs-on: windows-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

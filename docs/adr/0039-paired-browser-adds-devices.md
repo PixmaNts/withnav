@@ -4,7 +4,7 @@ Status: accepted (owner, 2026-12-22: every feature must be configurable from the
 
 ## Context
 
-Only `assistant pair`, in a terminal on the machine, minted a pairing link, on purpose: no request
+Only `bosco pair`, in a terminal on the machine, minted a pairing link, on purpose: no request
 could give access to a new browser. The owner had to open a terminal to add his phone, and could
 revoke either the browser in front of him or all of them.
 

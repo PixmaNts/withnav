@@ -5,8 +5,8 @@
 //! (length-prefixed) and the key id, so a ciphertext cannot be moved to another name. A
 //! key-check value (a fixed known plaintext sealed with the key) tells a missing key from a
 //! wrong one. The key is delivered by `$CREDENTIALS_DIRECTORY/vault-key` (a systemd
-//! credential), else the file `$ASSISTANT_VAULT_KEY_FILE` names, else the user's
-//! `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file in an owner-only
+//! credential), else the file `$BOSCO_VAULT_KEY_FILE` names, else the user's
+//! `~/.config/bosco/vault.key`; it must be a regular 32-byte file in an owner-only
 //! mode (0400 or 0600: systemd credentials are 0400), owned by the user and outside the
 //! assistant home backups copy. A key file that cannot be read, has other permissions or lives
 //! in the home is refused, naming the path and never the bytes.
@@ -14,7 +14,7 @@
 //! A missing or wrong key does not stop the host: [`status`] and [`startup`] report
 //! `locked:key_missing` / `locked:key_wrong`, reads and writes of values refuse until it
 //! unlocks, and names and set times stay readable (they are not secret). The old plaintext
-//! `secrets.json` is migrated at start or by `assistant vault init`: every value is sealed
+//! `secrets.json` is migrated at start or by `bosco vault init`: every value is sealed
 //! into the vault, the vault is re-read and every value decrypted and compared, and only then
 //! is the plaintext file deleted. Any failure keeps the plaintext file and is reported.
 
@@ -29,16 +29,20 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use crate::dirs::{APP_NAME, AssistantDirs};
+
 /// The vault file name, in the assistant's configuration directory.
 pub const FILE: &str = "secrets.vault";
 /// The plaintext file migrated into the vault, then removed.
 pub const LEGACY_FILE: &str = "secrets.json";
 /// The environment variable naming a key file, after the service credential directory.
-pub const KEY_FILE_ENV: &str = "ASSISTANT_VAULT_KEY_FILE";
+pub const KEY_FILE_ENV: &str = "BOSCO_VAULT_KEY_FILE";
 /// systemd sets this to the directory holding its credentials.
 pub const CREDENTIALS_ENV: &str = crate::credentials::CREDENTIALS_ENV;
 /// The credential name looked up inside [`CREDENTIALS_ENV`].
 pub const CREDENTIAL_NAME: &str = crate::credentials::VAULT_KEY_CREDENTIAL;
+/// The key's file in the user's default folder.
+pub(crate) const DEFAULT_KEY_FILE: &str = "vault.key";
 /// The key's length in bytes.
 pub const KEY_BYTES: usize = 32;
 
@@ -99,9 +103,9 @@ impl std::fmt::Display for VaultState {
 pub enum KeySource {
     /// `$CREDENTIALS_DIRECTORY/vault-key` (a systemd credential).
     Credential,
-    /// The file named by `ASSISTANT_VAULT_KEY_FILE`.
+    /// The file named by `BOSCO_VAULT_KEY_FILE`.
     File,
-    /// The user's default `~/.config/withnav-assistant/vault.key`.
+    /// The user's default `~/.config/bosco/vault.key`.
     Default,
 }
 
@@ -141,7 +145,7 @@ pub enum VaultError {
     KeyOwner { path: PathBuf },
     #[error("the vault key file {path} is not a regular file holding 32 bytes")]
     KeyShape { path: PathBuf },
-    #[error("the vault key file {path} must be outside the assistant home that backups copy")]
+    #[error("the vault key file {path} must be outside the home that backups copy")]
     KeyInHome { path: PathBuf },
     #[error("cannot read the vault key file {path}: {source}")]
     KeyUnreadable {
@@ -203,7 +207,7 @@ pub fn key_file_path(config_dir: &Path) -> Option<PathBuf> {
 
 /// Registers (or clears) an explicit key file for one configuration directory, overriding
 /// the environment lookup. Intended for tests and embedders; production resolves the service
-/// credential, `ASSISTANT_VAULT_KEY_FILE` and the user's default path.
+/// credential, `BOSCO_VAULT_KEY_FILE` and the user's default path.
 #[doc(hidden)]
 pub fn set_key_file_for(config_dir: &Path, key_file: Option<&Path>) {
     let key = absolute(config_dir);
@@ -266,8 +270,8 @@ fn key_location(config_dir: &Path) -> Option<Location> {
             source: KeySource::File,
         });
     }
-    directories::ProjectDirs::from("", "", "withnav-assistant").map(|dirs| Location {
-        path: dirs.config_dir().join("vault.key"),
+    directories::ProjectDirs::from("", "", APP_NAME).map(|dirs| Location {
+        path: dirs.config_dir().join(DEFAULT_KEY_FILE),
         source: KeySource::Default,
     })
 }
@@ -557,18 +561,15 @@ fn key_in_home(path: &Path, config_dir: &Path) -> bool {
 
 fn protected_roots(config_dir: &Path) -> Vec<PathBuf> {
     let mut roots = vec![config_dir.to_path_buf()];
-    if config_dir.file_name().and_then(|name| name.to_str()) == Some("config") {
-        if let Some(home) = config_dir.parent() {
-            roots.push(home.to_path_buf());
-        }
-    } else {
-        if let Some(dirs) = directories::ProjectDirs::from("", "", crate::dirs::APP_NAME) {
-            roots.push(dirs.config_dir().to_path_buf());
-            roots.push(dirs.data_dir().to_path_buf());
-        }
-        if let Some(base) = directories::BaseDirs::new() {
-            roots.push(base.home_dir().join(".assistant"));
-        }
+    let user = AssistantDirs::user().ok();
+    if config_dir.file_name().is_some_and(|name| name == "config")
+        && user
+            .as_ref()
+            .is_none_or(|user| user.config_dir != config_dir)
+    {
+        roots.extend(config_dir.parent().map(Path::to_path_buf));
+    } else if let Some(user) = user {
+        roots.extend([user.config_dir, user.data_dir, user.persona_roots]);
     }
     roots
 }
@@ -891,13 +892,12 @@ fn init_target(config_dir: &Path) -> Result<(PathBuf, KeySource), VaultError> {
     if let Some(path) = env_path(KEY_FILE_ENV) {
         return Ok((path, KeySource::File));
     }
-    let dirs = directories::ProjectDirs::from("", "", "withnav-assistant").ok_or_else(|| {
+    let dirs = directories::ProjectDirs::from("", "", APP_NAME).ok_or_else(|| {
         VaultError::Store(
-            "cannot resolve the user's configuration directory; set ASSISTANT_VAULT_KEY_FILE"
-                .into(),
+            "cannot resolve the user's configuration directory; set BOSCO_VAULT_KEY_FILE".into(),
         )
     })?;
-    Ok((dirs.config_dir().join("vault.key"), KeySource::Default))
+    Ok((dirs.config_dir().join(DEFAULT_KEY_FILE), KeySource::Default))
 }
 
 fn write_key_file(path: &Path, bytes: &[u8; KEY_BYTES]) -> Result<(), VaultError> {
@@ -949,7 +949,7 @@ fn write_key_file(path: &Path, bytes: &[u8; KEY_BYTES]) -> Result<(), VaultError
     Ok(())
 }
 
-/// `assistant vault init`: creates a key file (never overwriting) and an empty vault, or
+/// `bosco vault init`: creates a key file (never overwriting) and an empty vault, or
 /// migrates `secrets.json` into it.
 pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
     let _guard = lock();
@@ -1080,7 +1080,7 @@ pub(crate) fn list_names(config_dir: &Path) -> Result<Vec<(String, String)>, Vau
 #[cfg(test)]
 pub(crate) fn install_test_key(config_dir: &Path) -> tempfile::TempDir {
     let keys = tempfile::Builder::new()
-        .prefix("assistant-vault-key-")
+        .prefix("bosco-vault-key-")
         .tempdir()
         .unwrap();
     let key = keys.path().join("vault.key");

@@ -33,8 +33,8 @@ outside the backed-up home as the fallback), never stored beside the vault.
   (`locked:key_missing`).
 - **Key delivery.** The key is 32 raw random bytes. It is read from
   `$CREDENTIALS_DIRECTORY/vault-key` when that systemd credential exists, otherwise from the
-  file named by `ASSISTANT_VAULT_KEY_FILE`, otherwise from
-  `~/.config/withnav-assistant/vault.key`. A key file must be a regular file owned by the
+  file named by `BOSCO_VAULT_KEY_FILE`, otherwise from
+  `~/.config/bosco/vault.key`. A key file must be a regular file owned by the
   service's user in an owner-only mode (0400 or 0600; systemd delivers credentials as 0400) and
   outside the assistant home that backups copy; any other permissions, owner, length or location
   is refused, naming the path and never the bytes.
@@ -46,20 +46,20 @@ outside the backed-up home as the fallback), never stored beside the vault.
   reads with one trailing newline trimmed; any other shape, permission or owner is refused,
   naming the path and never the value, and no value is logged. A credential wins over the
   environment variable of the same name, which stays as a fallback: `serve` reads `host-token`
-  before `ASSISTANT_TOKEN` (still validated), `telegram-bot-token` before
-  `ASSISTANT_TELEGRAM_BOT_TOKEN` (the vault secret `telegram_bot_token` stays the last fallback,
+  before `BOSCO_TOKEN` (still validated), `telegram-bot-token` before
+  `BOSCO_TELEGRAM_BOT_TOKEN` (the vault secret `telegram_bot_token` stays the last fallback,
   so Telegram still reaches the owner while the vault is locked). For `serve` only, and before
   the Tokio runtime or any other thread exists, each provider key credential is placed in the
   process environment under its `api_key_env` name, overriding an existing value; no other
   command loads them.
-- **install-service.** `assistant install-service` creates the private credentials folder
-  `$XDG_CONFIG_HOME/withnav-assistant/credentials` (0700) and adds one
+- **install-service.** `bosco install-service` creates the private credentials folder
+  `$XDG_CONFIG_HOME/bosco/credentials` (0700) and adds one
   `LoadCredentialEncrypted=<name>:<absolute path>` line to the unit for each known `<name>.cred`
   file already present there (vault key, host token, each provider key, Telegram bot token),
   escaped like the rest of the unit. The env file stays a commented template. For every
   credential without a `.cred` file the next steps print the exact `systemd-creds encrypt --user`
   sealing command (the vault key is sealed from its plaintext key file, which the owner deletes
-  only after `assistant vault status` under the service reports it unlocked). When the env file
+  only after `bosco vault status` under the service reports it unlocked). When the env file
   holds an uncommented secret line, `install-service` warns naming the variable and never the
   value. Sealing itself is an owner command, not a subcommand of the assistant.
 - **States and failure mode.** The vault is `unlocked`, `locked:key_missing` or
@@ -67,26 +67,26 @@ outside the backed-up home as the fallback), never stored beside the vault.
   refuse with an error saying the vault is locked, while names and set times remain listable
   (they are not secret). Administration › Secrets shows the state in French and disables
   edits; `PUT`/`DELETE /api/v1/admin/secrets/{name}` answer `409 vault_locked`;
-  `/api/v1/health/detail` and `assistant health` report the state. A consumer that names a
+  `/api/v1/health/detail` and `bosco health` report the state. A consumer that names a
   secret (an MCP `{secret:NAME}` declaration, the Telegram bot-token fallback) refuses what
   names it, naming the secret and the locked vault; a declaration with no secret reference is
   unaffected, so the host still starts and serves the screen.
-- **Migration.** At host start or `assistant vault init`, when `config/secrets.json` exists and
+- **Migration.** At host start or `bosco vault init`, when `config/secrets.json` exists and
   a valid key is available, every entry is encrypted into the vault, written atomically, the
   vault is read back and every value decrypted and compared, and only then is `secrets.json`
   deleted. Any failure keeps `secrets.json` and is reported. After migration no code path reads
   a value from the plaintext file; without a key the host starts locked and says
-  `secrets.json present; run assistant vault init`.
-- **Commands.** `assistant vault init` creates the key (never overwriting; parent directory
+  `secrets.json present; run bosco vault init`.
+- **Commands.** `bosco vault init` creates the key (never overwriting; parent directory
   0700, file 0600) and an empty or migrated vault, and refuses to create a new key for an
-  existing vault. `assistant vault status` prints the state and where the key is looked for.
+  existing vault. `bosco vault status` prints the state and where the key is looked for.
 - **Backups and restore.** A backup copies the vault ciphertext with the configuration and
   never the key file (the key file is skipped even if misplaced in the home). Restore restores
   the ciphertext with mode 0600 and its next steps tell the owner to provide the same key file
   or systemd credential; a restored vault on another machine with a different key reports
   `locked:key_wrong`.
 - **What stays plaintext until the owner seals it.** `install-service` never seals a value
-  itself: an env file an owner filled in, and the plaintext `~/.config/withnav-assistant/vault.key`
+  itself: an env file an owner filled in, and the plaintext `~/.config/bosco/vault.key`
   created by `vault init`, remain as they are (0600) until the owner runs the printed
   `systemd-creds encrypt --user` commands, installs the unit and deletes the vault key file after
   checking the service. `config/auth.json` keys stored from the Administration screen stay
@@ -106,7 +106,7 @@ outside the backed-up home as the fallback), never stored beside the vault.
   `locked:key_wrong`); restoring a backup needs the same key file or credential, which the
   backup intentionally does not carry.
 - The host remains diagnosable while locked: it starts, health reports the state, and the
-  screen disables edits; the owner can run `assistant vault init` on an uninitialised home,
+  screen disables edits; the owner can run `bosco vault init` on an uninitialised home,
   supply the right key, or read why from the error naming the key path.
 - Named secrets move out of `secrets.json`; until the provider keys and launcher files follow,
   `auth.json` remains plain-text 0600 and its compromise is still a full provider-key compromise.

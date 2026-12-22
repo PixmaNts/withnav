@@ -26,7 +26,7 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
 /// Refuse short or malformed tokens before starting a listener.
 pub fn validate_token(token: &str) -> Result<(), &'static str> {
     if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("ASSISTANT_TOKEN must contain at least 32 visible ASCII characters");
+        return Err("BOSCO_TOKEN must contain at least 32 visible ASCII characters");
     }
     Ok(())
 }

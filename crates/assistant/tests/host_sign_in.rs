@@ -678,23 +678,20 @@ async fn the_terminals_right_serves_once_and_ends_after_ten_minutes() {
 #[tokio::test(start_paused = true)]
 async fn a_direct_visit_gets_the_link_only() {
     let dir = tempfile::tempdir().unwrap();
-    let home = Home::over(
-        dir,
-        &config("0.0.0.0:8711", Some("https://assistant.example")),
-    );
+    let home = Home::over(dir, &config("0.0.0.0:8711", Some("https://bosco.example")));
     let owner = home.pair().await;
     let account = json!({"email": EMAIL, "password": PASSWORD}).to_string();
     let from = [192, 168, 1, 20];
     let as_owner = [
         ("cookie", owner.as_str()),
-        ("origin", "https://assistant.example"),
+        ("origin", "https://bosco.example"),
         ("x-assistant-request", "1"),
     ];
     let direct = [
         "192.168.1.5:8711",
         "127.0.0.1:8711",
-        "assistant.example:8711",
-        "x@assistant.example",
+        "bosco.example:8711",
+        "x@bosco.example",
         "",
     ];
     for host in direct {
@@ -704,7 +701,7 @@ async fn a_direct_visit_gets_the_link_only() {
         let refused = home.send(from, "PUT", ACCOUNT, &account, &headers).await;
         assert_code(refused, StatusCode::CONFLICT, "plain_http").await;
     }
-    for host in ["assistant.example", "Assistant.Example:443"] {
+    for host in ["bosco.example", "Bosco.Example:443"] {
         let headers = [&as_owner[..], &[("host", host)]].concat();
         let state = body(home.send(from, "GET", ADMIN, "", &headers).await).await;
         assert_eq!(state["password"]["allowed_here"], true, "{host}");
@@ -716,7 +713,7 @@ async fn a_direct_visit_gets_the_link_only() {
         let host = ("host", host);
         let ways = home.send(from, "GET", WAYS, "", &[host]).await;
         assert_eq!(body(ways).await, only_link(), "{host:?}");
-        for origin in ["http://192.168.1.5:8711", "https://assistant.example"] {
+        for origin in ["http://192.168.1.5:8711", "https://bosco.example"] {
             let headers = [host, ("origin", origin)];
             let refused = home.send(from, "POST", SIGN_IN, &account, &headers).await;
             assert_code(refused, StatusCode::NOT_FOUND, "not_found").await;
@@ -726,7 +723,7 @@ async fn a_direct_visit_gets_the_link_only() {
         let refused = home.send(from, "POST", OFF, &current, &headers).await;
         assert_code(refused, StatusCode::CONFLICT, "plain_http").await;
     }
-    let two = [("host", "assistant.example"), ("host", "192.168.1.5:8711")];
+    let two = [("host", "bosco.example"), ("host", "192.168.1.5:8711")];
     let ways = home.send(from, "GET", WAYS, "", &two).await;
     assert_eq!(body(ways).await, only_link());
     assert_eq!(home.ways().await, link_and_password());
@@ -849,7 +846,7 @@ async fn plain_http_at_a_public_address_refuses_the_password() {
         ("192.168.1.4:8711", None, true),
         ("100.64.0.10:8711", None, true),
         ("[fd7a:115c:a1e0::1]:8711", None, true),
-        ("127.0.0.1:8711", Some("https://assistant.example"), true),
+        ("127.0.0.1:8711", Some("https://bosco.example"), true),
         ("127.0.0.1:8711", Some("http://localhost:9000"), true),
         ("127.0.0.1:8711", Some("http://192.168.1.4:9000"), true),
         ("203.0.113.5:8711", None, false),
@@ -857,7 +854,7 @@ async fn plain_http_at_a_public_address_refuses_the_password() {
         ("100.128.0.1:8711", None, false),
         ("[2001:db8::1]:8711", None, false),
         ("[::ffff:203.0.113.5]:8711", None, false),
-        ("127.0.0.1:8711", Some("http://assistant.example"), false),
+        ("127.0.0.1:8711", Some("http://bosco.example"), false),
         ("127.0.0.1:8711", Some("http://10.0.0.1.example"), false),
     ] {
         let home = Home::over(tempfile::tempdir().unwrap(), &config(listen, origin));

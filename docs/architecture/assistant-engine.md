@@ -1,15 +1,15 @@
-# Assistant engine specification
+# Bosco engine specification
 
 Status: **in service** since release 0.10.0 (2026-12-21), except where a section says otherwise. First
 written 2026-12-02; checked against the code of release 0.11.0 on 2026-12-22. Decision record:
 [ADR 0017](../adr/0017-assistant-generic-engine.md).
 
-This document specifies the engine behind the personal assistant (`crates/assistant`): how
+This document specifies the engine behind Bosco, the personal assistant (`crates/assistant`): how
 outside events, workflows, personas, tools, rights and storage fit together so that any life-admin
 domain (bills, calendar, reminders, watches, homelab, journaling...) is added as configuration and
 reviewed code at the right trust level, not as new engine code. It states **what the product
 needs**; how each part works is in the [technical specification](assistant-tech/README.md). To install,
-configure and use the assistant, read its [README](../../crates/assistant/README.md).
+configure and use Bosco, read its [README](../../crates/assistant/README.md).
 
 Each section starts with one status line:
 
@@ -38,7 +38,7 @@ one-off approval is rechecked against current state. One owner, self-hosted.
   capabilities on models.dev stays simple, and the owner accepts the result or not
   ([ADR 0027](../adr/0027-administration-providers-models.md)).
 - **Postponed** (2026-12-21): cost budgets, which the model gateway handles; N2 extensions; Windows
-  for the assistant.
+  for Bosco.
 
 ## 1. Overview
 
@@ -191,7 +191,7 @@ Status: **in service**.
   IANA time zone.
 - Inside a run, a `schedule` step makes **the same run** wait for a delay or a date. It emits no event.
 - **Catch-up after downtime**: by default, all missed occurrences of one schedule produce a
-  **single** run when the assistant comes back (the 08:00 digest missed while the host was off from
+  **single** run when Bosco comes back (the 08:00 digest missed while the host was off from
   06:00 to 10:00 runs once at 10:00). A schedule may choose `all` (every occurrence, 24 at most) or
   `skip` instead.
 - **Time zone**: the owner's zone is a setting, Europe/Paris by default. A schedule keeps the zone
@@ -358,10 +358,10 @@ uses up its allowance ends `timed_out`.
 
 Status: **in service**.
 
-When the assistant restarts in the middle of a run:
+When Bosco restarts in the middle of a run:
 
 - The result of each node is saved before the next node starts.
-- A node interrupted **before** anything left the assistant (no message sent, no outside call) is
+- A node interrupted **before** anything left Bosco (no message sent, no outside call) is
   run again.
 - A node interrupted **after** an outside effect started gets the "unknown outcome" treatment
   (6.5): never resent automatically.
@@ -484,7 +484,7 @@ cost is not measured: budgets are left to the model gateway.
 
 ### 5.3 Telegram topics
 
-Status: **in service**. The assistant does not create topics: the owner links each topic to a persona.
+Status: **in service**. Bosco does not create topics: the owner links each topic to a persona.
 
 One topic belongs to one persona (a persona need not have a topic). A message in a topic goes to
 that persona; General and the private chat go to the Coordinator.
@@ -515,7 +515,7 @@ Task states and who moves them:
 | failure → running | the owner's relaunch, after a confirmation |
 | any except running → to do / waiting / done / cancelled | the owner |
 
-- **Waiting**: the task waits for something outside the assistant's control and that is expected
+- **Waiting**: the task waits for something outside Bosco's control and that is expected
   (a receipt, a date). Nothing is wrong.
 - **Blocked**: something prevents progress and someone must act (a call that needed the owner's
   approval). It always carries a reason. The owner puts it back to do.
@@ -542,8 +542,8 @@ stateDiagram-v2
     Cancelled --> [*]
 ```
 
-**No double processing.** Starting a task takes a lock that lasts longer than its turn may. If the
-assistant stops, or the turn is lost, the task becomes a **failure**. It is never started again by
+**No double processing.** Starting a task takes a lock that lasts longer than its turn may. If
+Bosco stops, or the turn is lost, the task becomes a **failure**. It is never started again by
 itself, because it may already have acted. When a call of the turn may have acted without a known
 result, one incident tells the owner what to check.
 
@@ -729,7 +729,7 @@ except its own reading tools.
 
 Status: **in service for the file tools only**. A shell and local programs are not under this floor.
 
-Whatever the rights, the file tools of a persona or a workflow cannot reach the assistant's database,
+Whatever the rights, the file tools of a persona or a workflow cannot reach Bosco's database,
 configuration (persona definitions and skills included), backups, secret store or a credential,
 whatever path or link names them; nor write in a skill or agent folder; nor leave the persona's folder,
 except in the owner's conversation with the owner's approval (5.2).
@@ -752,12 +752,12 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
   of the values declared for it.
 - **Entry**: in Administration › Secrets, in a paired browser. Never a value in a chat. No route
   returns a value.
-- **Storage**: named secrets are encrypted in a vault file, under a key kept outside the assistant's
+- **Storage**: named secrets are encrypted in a vault file, under a key kept outside Bosco's
   home and its backups. Names and dates are not secret.
 - **Provider keys are not in the vault.** Typed on the page, they are stored in clear in a private file
   (`config/auth.json`), which a backup contains. They can come from a systemd credential instead.
-- **A missing or wrong vault key** does not stop the assistant: everything that needs a named secret is
-  refused, and the page and `assistant health` say why. If the key is lost, the secrets are lost and the
+- **A missing or wrong vault key** does not stop Bosco: everything that needs a named secret is
+  refused, and the page and `bosco health` say why. If the key is lost, the secrets are lost and the
   owner enters them again; there is no recovery key (it would be a second way in).
 
 ## 8. N2 extensions
@@ -808,7 +808,7 @@ flowchart TD
 
 Status: **in service** ([ADR 0018](../adr/0018-assistant-sqlite-storage.md)).
 
-What the assistant keeps, in one SQLite file (`engine.db`) unless said otherwise:
+What Bosco keeps, in one SQLite file (`engine.db`) unless said otherwise:
 
 | Store | Holds |
 | --- | --- |
@@ -832,7 +832,7 @@ duration for one workflow is planned.
 **Backups** ([ADR 0040](../adr/0040-automatic-backups.md)): the whole home, every night, 7 kept, on the
 same disk.
 
-**Mail is not stored by the assistant.** There is no mail reader. A workflow that reads mail through an
+**Mail is not stored by Bosco.** There is no mail reader. A workflow that reads mail through an
 MCP server keeps only the fields its steps declare.
 
 ## 10. Surfaces
@@ -846,7 +846,7 @@ Status: **in service in part**. Planned: reminders, and the approval of workflow
 - **Questions** of `ask` steps, with one button per option.
 - **Notifications**, off by default: one line per problem, and the result of a task when the owner, or
   the approved workflow, asked for it.
-- **Morning summary**, built from the assistant's data without a model.
+- **Morning summary**, built from Bosco's data without a model.
 - **Quiet hours** (22:00–08:00 by default): non-urgent messages arrive without sound; urgent questions
   notify. A card gets an absolute deadline at creation: one hour later, except a non-urgent card
   created during quiet hours, which expires one hour after they end. Delivery and opening the card do
@@ -880,12 +880,12 @@ the interface grows without designing everything upfront.
 | 6 | get every new right, secret or extension as a card with the exact change | an injected instruction can never pass as my consent | in part: workflows and sources have a card; I grant the rest myself on the page |
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
-| 10 | get a morning digest with what happened and the suggestions still open, and silence at night except for urgent questions | the assistant reduces my mental load | in part: no suggestions |
+| 10 | get a morning digest with what happened and the suggestions still open, and silence at night except for urgent questions | Bosco reduces my mental load | in part: no suggestions |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
 | 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
-| 13 | ask the Coordinator for a new tool that talks to an outside API, and activate it after reading its domains and test results | the assistant grows without me writing code | postponed (N2) |
+| 13 | ask the Coordinator for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
-| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, quiet hours, time zone, Telegram, data retention) | I run the assistant without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
+| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, quiet hours, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
 
 ## 12. Out of scope (for now)
 
@@ -893,5 +893,5 @@ the interface grows without designing everything upfront.
 - More than one owner.
 - Workflow-provided web UIs (after the first version).
 - A dedicated digest persona (possible later).
-- Graphical editing of a workflow's logic, cost budgets and Windows for the assistant (see
+- Graphical editing of a workflow's logic, cost budgets and Windows for Bosco (see
   [Owner decisions](#owner-decisions-since-the-first-version)).

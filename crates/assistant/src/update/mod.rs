@@ -15,35 +15,35 @@ pub mod status;
 pub const DEV_RELEASE: &str = "dev";
 
 /// The release version this binary was built for: the tag without its `v` (`0.2.0`), which the
-/// release workflow passes as `ASSISTANT_RELEASE_VERSION` at compile time, or [`DEV_RELEASE`]
+/// release workflow passes as `BOSCO_RELEASE_VERSION` at compile time, or [`DEV_RELEASE`]
 /// for any other build.
 ///
 /// A `dev` build is never offered updates: it has no version to compare a release with, and
 /// replacing a locally built binary with a published one would silently discard the owner's
 /// local changes.
-pub const RELEASE: &str = match option_env!("ASSISTANT_RELEASE_VERSION") {
+pub const RELEASE: &str = match option_env!("BOSCO_RELEASE_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => DEV_RELEASE,
 };
 
-/// What `assistant --version` prints after the name: the release version for a release build,
+/// What `bosco --version` prints after the name: the release version for a release build,
 /// else the crate version marked `(dev)`, so two local builds can still be told apart while
 /// [`RELEASE`] (and the health route's `release`) stays `dev` for both.
-pub const DISPLAY_VERSION: &str = match option_env!("ASSISTANT_RELEASE_VERSION") {
+pub const DISPLAY_VERSION: &str = match option_env!("BOSCO_RELEASE_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => concat!(env!("CARGO_PKG_VERSION"), " (dev)"),
 };
 
 /// The target triple this binary was compiled for (`x86_64-unknown-linux-musl` for a release):
 /// the archive the updater installs is the one built for the same target.
-pub const TARGET: &str = env!("ASSISTANT_TARGET");
+pub const TARGET: &str = env!("BOSCO_TARGET");
 
 /// The GitHub Releases API of the repository the release workflow publishes to.
 pub const RELEASES_URL: &str = "https://api.github.com/repos/PixmaNts/withnav/releases";
 
 /// The release archive of `version` for `target`, as the release workflow names it.
 pub fn archive_name(version: &str, target: &str) -> String {
-    format!("assistant-{version}-{target}.tar.gz")
+    format!("bosco-{version}-{target}.tar.gz")
 }
 
 /// A stable release version `X.Y.Z` (digits only, an optional leading `v`), or `None` for

@@ -22,7 +22,7 @@ const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save
 pub const AGENT: &str = "assistant";
 
 /// The first system message of every request.
-pub const CONTRACT: &str = "You are the owner's personal assistant. You keep track of their \
+pub const CONTRACT: &str = "You are Bosco, the owner's personal assistant. You keep track of their \
 recurring follow-up (mail, bills, reminders) and propose what to do next; the owner decides. \
 You have no tool in this version: answer in text, say plainly what you do not know, and never \
 claim to have done something you could not do.";
@@ -98,9 +98,7 @@ pub fn flows() -> Arc<FlowProfile> {
                 .allowed_triggers
                 .retain(|t| !EDITOR_TRIGGERS.contains(&t.as_str()));
         }
-        catalogue
-            .validate()
-            .expect("valid assistant flow catalogue");
+        catalogue.validate().expect("valid flow catalogue");
         Arc::new(FlowProfile {
             catalogue,
             builtins: withnav_harness::flows::builtin::permission_definitions,

@@ -252,16 +252,16 @@ fn serve_prints_the_public_address_and_the_trusted_proxies() {
     let server = serve(&home, &[]);
     let printed = server.printed.join("\n");
     assert!(
-        printed.contains("public address: https://assistant.example (config/assistant.json)"),
+        printed.contains("public address: https://bosco.example (config/bosco.json)"),
         "{printed}"
     );
     assert!(
-        printed.contains("trusted proxies: 10.9.0.0/16 (config/assistant.json)"),
+        printed.contains("trusted proxies: 10.9.0.0/16 (config/bosco.json)"),
         "{printed}"
     );
     assert!(!printed.contains("warning"), "{printed}");
     assert!(
-        printed.ends_with("pair --url https://assistant.example"),
+        printed.ends_with("pair --url https://bosco.example"),
         "{printed}"
     );
     drop(server);
@@ -274,7 +274,7 @@ fn serve_prints_the_public_address_and_the_trusted_proxies() {
         "{printed}"
     );
     assert!(
-        printed.contains("trusted proxies: 10.9.0.0/16 (config/assistant.json)"),
+        printed.contains("trusted proxies: 10.9.0.0/16 (config/bosco.json)"),
         "{printed}"
     );
 
@@ -294,14 +294,14 @@ fn serve_prints_the_public_address_and_the_trusted_proxies() {
 fn wrong_values_are_refused_and_repaired_from_the_command_line() {
     let (_root, home) = home();
     for origin in [
-        "assistant.example",
-        "ftp://assistant.example",
-        "https://assistant.example/app",
-        "https://assistant.example?x=1",
-        "https://assistant.example#x",
-        "https://owner:secret@assistant.example",
+        "bosco.example",
+        "ftp://bosco.example",
+        "https://bosco.example/app",
+        "https://bosco.example?x=1",
+        "https://bosco.example#x",
+        "https://owner:secret@bosco.example",
         "https://*.example",
-        "https:assistant.example",
+        "https:bosco.example",
         "https://",
         "",
     ] {
@@ -325,7 +325,7 @@ fn wrong_values_are_refused_and_repaired_from_the_command_line() {
     }
     for (value, name, flag) in [
         (
-            json!({"public_origin": "https://assistant.example/app"}),
+            json!({"public_origin": "https://bosco.example/app"}),
             "public_access.public_origin",
             ["--public-origin", "http://127.0.0.1:8711"],
         ),
@@ -342,7 +342,7 @@ fn wrong_values_are_refused_and_repaired_from_the_command_line() {
     ] {
         settings(&home, &json!({"public_access": value}));
         let said = refused(&home, &[]);
-        assert!(said.contains("config/assistant.json"), "{said}");
+        assert!(said.contains("config/bosco.json"), "{said}");
         assert!(said.contains(name), "{said}");
         assert!(said.contains(flag[0]), "{said}");
         serve(&home, &flag);
@@ -373,7 +373,7 @@ async fn the_page_sets_the_address_and_the_proxies_for_the_next_start() {
         })
     );
     let body = json!({
-        "revision": read["revision"], "public_origin": "https://Assistant.example/",
+        "revision": read["revision"], "public_origin": "https://Bosco.example/",
         "trusted_proxies": ["127.0.0.1", "10.9.8.7/16", "2001:db8::1/32"],
     });
     let saved = server.save(&cookie, &origin, &body).await;
@@ -424,7 +424,7 @@ async fn the_page_is_told_which_value_is_wrong() {
     let cookie = server.pair(&origin).await;
     let revision = server.access(&cookie).await["revision"].clone();
     let body = json!({
-        "revision": revision, "public_origin": "https://assistant.example/app",
+        "revision": revision, "public_origin": "https://bosco.example/app",
         "trusted_proxies": ["127.0.0.1", "0.0.0.0/0", "proxy"],
     });
     let refused = server.save(&cookie, &origin, &body).await;
@@ -440,7 +440,7 @@ async fn the_page_is_told_which_value_is_wrong() {
         paths,
         ["/public_origin", "/trusted_proxies/1", "/trusted_proxies/2"]
     );
-    assert!(!home.join("config/assistant.json").exists());
+    assert!(!home.join("config/bosco.json").exists());
     // The bearer reads nothing of it.
     let bearer = format!("Bearer {TOKEN}");
     let bearer = server
@@ -510,9 +510,9 @@ async fn a_public_address_closes_the_webhook_whatever_way_an_event_comes() {
         let bearer = format!("Bearer {}", webhook_support::SOURCE_TOKEN);
         for (at, extra) in [
             &[("host", own.as_str())][..],
-            &[("host", "assistant.example")],
+            &[("host", "bosco.example")],
             &[
-                ("host", "assistant.example"),
+                ("host", "bosco.example"),
                 (FORWARDED_FOR, "203.0.113.7"),
                 ("x-forwarded-proto", "https"),
             ],
@@ -563,7 +563,7 @@ async fn the_list_of_devices_gives_the_clients_addresses() {
     );
     let at = |address: &'static str| {
         [
-            ("host", "assistant.example"),
+            ("host", "bosco.example"),
             ("origin", PUBLIC),
             ("x-assistant-request", "1"),
             ("x-forwarded-proto", "https"),
@@ -680,7 +680,7 @@ async fn a_declared_proxy_must_say_https_for_the_password() {
         let server = serve(&home, &flags);
         let cookie = server.pair(PUBLIC).await;
         let page = [
-            ("host", "assistant.example"),
+            ("host", "bosco.example"),
             ("origin", PUBLIC),
             ("x-assistant-request", "1"),
             ("cookie", &cookie),

@@ -1,12 +1,12 @@
 ---
-name: withnav-testing-assistant
-description: Acceptance self-test of an installed WithNav assistant (the `assistant` binary, its web page and Telegram), run by a coding agent with the owner at the page and on their phone. Load when the owner asks to test, validate or smoke-test the assistant after an installation or an update (short pass) or before a release (full pass).
+name: withnav-testing-bosco
+description: Acceptance self-test of an installed Bosco, WithNav's personal assistant (the `bosco` binary, its web page and Telegram), run by a coding agent with the owner at the page and on their phone. Load when the owner asks to test, validate or smoke-test Bosco after an installation or an update (short pass) or before a release (full pass).
 ---
 
-# WithNav self-test: the assistant
+# WithNav self-test: Bosco
 
-You are a coding agent (nav or another one) with a shell on the assistant's machine, or with the
-owner to type the commands there. Never run this from inside the assistant: a persona cannot test
+You are a coding agent (nav or another one) with a shell on Bosco's machine, or with the
+owner to type the commands there. Never run this from inside Bosco: a persona cannot test
 the service that hosts it.
 
 ## Protocol
@@ -26,16 +26,16 @@ Differences:
   titles, workflow ids, persona ids, files), so it can be found again.
 - Before each check, say whether it makes a **paid model call** (marked $) or sends a **Telegram
   message** (marked T).
-- The report is `withnav-selftest-assistant-<run id>-report.md` in your workspace, with the same
-  table, under `WithNav assistant self-test: <short|full>, <version>, <date>`.
+- The report is `withnav-selftest-bosco-<run id>-report.md` in your workspace, with the same
+  table, under `Bosco self-test: <short|full>, <version>, <date>`.
 
-Below, `A` stands for `assistant` or `assistant --home <dir>`. A service installed with
-`install-service` runs `<home>/bin/current/assistant`: use that binary.
+Below, `A` stands for `bosco` or `bosco --home <dir>`. A service installed with
+`install-service` runs `<home>/bin/current/bosco`: use that binary.
 
 ## Safety on a real instance
 
 - Never read or print a secret: not `config/auth.json`, the env file, the credentials folder, the
-  vault key, the Telegram token or `ASSISTANT_TOKEN`. Keys are typed by the owner, in the page.
+  vault key, the Telegram token or `BOSCO_TOKEN`. Keys are typed by the owner, in the page.
 - Never run `pair --revoke-all`, never press « Déconnecter tous les autres », and never revoke or
   replace a right, a rule, a secret, a source or a key the run did not create.
 - Restore only into a new, empty folder, and never `serve` it: it holds the real keys and the real
@@ -113,7 +113,7 @@ window or another profile, or it replaces the owner's session.
   `ls <home>/bin` when the home has them, and the backup's date and folder (Administration ›
   Réglages shows it). PASS when an earlier release folder or archive and a backup are both named.
   An older release cannot open a newer schema: going back after a migration means restoring the
-  backup (`assistant restore <backup-dir> --home <new-empty-home>`).
+  backup (`bosco restore <backup-dir> --home <new-empty-home>`).
 
 ## Full pass (before a release)
 
@@ -121,8 +121,8 @@ Run the short pass first, then these in order. F2 to F11 share one conversation 
 throwaway home, except what needs Telegram.
 
 - **F1 First start ($).** On a throwaway home, without printing the token:
-  `ASSISTANT_TOKEN=$(openssl rand -hex 32) assistant --home <new-tmp>/home serve --listen
-  127.0.0.1:<free port>` in its own terminal, then `assistant --home <new-tmp>/home pair --url
+  `BOSCO_TOKEN=$(openssl rand -hex 32) bosco --home <new-tmp>/home serve --listen
+  127.0.0.1:<free port>` in its own terminal, then `bosco --home <new-tmp>/home pair --url
   http://127.0.0.1:<port>`, opened in a private window. PASS when « Connectez un fournisseur »
   shows; the owner types a key, « Tester la connexion » gives « Connexion réussie », « Continuer »,
   « Choisissez un modèle », « Parler au Coordinateur », and one message gets an answer. Stop it and
@@ -182,8 +182,8 @@ throwaway home, except what needs Telegram.
   The folder goes at the next restart (ask first), with whatever was added to it meanwhile. PASS when
   the persona and its folder are gone after it.
 - **F15 Backup and restore.** `A backup <private>/backup` (PASS on the `backup:`, `databases:` and
-  `files:` lines), then `assistant restore <private>/backup --home <private>/restored` and
-  `assistant --home <private>/restored health`. PASS when both exit 0. Do not serve it. Remove
+  `files:` lines), then `bosco restore <private>/backup --home <private>/restored` and
+  `bosco --home <private>/restored health`. PASS when both exit 0. Do not serve it. Remove
   `<private>` at once (ask first): it holds the keys in clear.
 - **F16 360 px.** Viewport 360 px (browser tool, or the owner's narrowest phone): the six tabs, one
   conversation, one workflow page and one Administration screen. PASS when nothing scrolls sideways

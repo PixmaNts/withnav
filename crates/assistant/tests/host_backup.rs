@@ -1,4 +1,4 @@
-//! `assistant backup <dir>`: a consistent, private copy of a home, with its manifest.
+//! `bosco backup <dir>`: a consistent, private copy of a home, with its manifest.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -8,11 +8,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
-    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     // Keep key lookup away from the user's real configuration directory.
     let xdg = home
         .parent()
@@ -311,12 +311,12 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
 }
 
 #[test]
-fn backup_follows_persona_roots_from_assistant_json() {
+fn backup_follows_persona_roots_from_bosco_json() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let external = root.path().join("external-roots");
     write_file(
-        &home.join("config/assistant.json"),
+        &home.join("config/bosco.json"),
         json!({"persona_roots": external}).to_string().as_bytes(),
         0o644,
     );
@@ -333,7 +333,7 @@ fn backup_follows_persona_roots_from_assistant_json() {
         String::from_utf8_lossy(&output.stderr)
     );
     let files = verify_manifest(&target, None);
-    assert!(files.contains_key("config/assistant.json"));
+    assert!(files.contains_key("config/bosco.json"));
     assert!(files.contains_key("personas/budget/notes.md"));
     assert_eq!(
         std::fs::read(target.join("personas/budget/notes.md")).unwrap(),

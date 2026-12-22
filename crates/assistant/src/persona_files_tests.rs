@@ -40,7 +40,7 @@ fn configure(dirs: &AssistantDirs, base: &str, judge: bool, scratch: &Path) {
     let mut models = json!({
         "providers": {"mock": {
             "base_url": format!("{base}/v1"),
-            "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+            "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
             "headers": {},
             "connect_timeout_ms": 2000,
             "request_timeout_ms": 20000

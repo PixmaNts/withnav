@@ -72,7 +72,7 @@ pub(crate) fn origin(headers: &HeaderMap) -> Response {
             step_id: None,
             message: format!(
                 "received {received}, which is not the address this host accepts changes from: \
-                 set public_access.public_origin in config/assistant.json, or start serve with \
+                 set public_access.public_origin in config/bosco.json, or start serve with \
                  --public-origin"
             ),
         }],

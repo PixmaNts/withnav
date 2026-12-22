@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Sign an assistant release archive locally with the owner's minisign key.
+# Sign a Bosco release archive locally with the owner's minisign key.
 #
-#   scripts/sign-assistant-release.sh <version> <target> <archive> [secret key]
+#   scripts/sign-bosco-release.sh <version> <target> <archive> [secret key]
 #
 # Writes <archive>.minisig next to the archive, with the same trusted comment the release
-# workflow uses: "version:<version> target:<target> file:<archive name>". The assistant's
+# workflow uses: "version:<version> target:<target> file:<archive name>". Bosco's
 # updater reads the version and target from that comment, which the global signature covers.
 #
 # Generating the key pair, once:

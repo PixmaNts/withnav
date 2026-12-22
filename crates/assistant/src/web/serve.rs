@@ -1,4 +1,4 @@
-//! `assistant serve`: the engine host and the personas' conversations on one listener, until
+//! `bosco serve`: the engine host and the personas' conversations on one listener, until
 //! SIGINT or SIGTERM.
 
 use std::net::SocketAddr;
@@ -13,11 +13,11 @@ use crate::public_access::{self, PublicAccess};
 
 /// Open engine.db (creating or upgrading it), start one session service per conversational
 /// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
-/// systemd credential `host-token` or, when it is absent, `ASSISTANT_TOKEN`. On a signal, the
+/// systemd credential `host-token` or, when it is absent, `BOSCO_TOKEN`. On a signal, the
 /// personas' sessions are closed first (each ends its event stream), then the listener drains.
-/// `home` is the explicit `--home` (or `ASSISTANT_HOME`) the host runs on: only such a host, under
+/// `home` is the explicit `--home` (or `BOSCO_HOME`) the host runs on: only such a host, under
 /// the systemd unit `install-service` wrote for it, may update itself. `flags` holds the public
-/// address and the trusted proxies given on the command line: each wins over `assistant.json`.
+/// address and the trusted proxies given on the command line: each wins over `bosco.json`.
 pub async fn serve(
     dirs: AssistantDirs,
     home: Option<std::path::PathBuf>,
@@ -26,10 +26,10 @@ pub async fn serve(
 ) -> anyhow::Result<()> {
     let token = crate::credentials::credential_or_env(
         crate::credentials::HOST_TOKEN_CREDENTIAL,
-        "ASSISTANT_TOKEN",
+        crate::service::BEARER_ENV,
     )?
     .ok_or_else(|| {
-        anyhow::anyhow!("the host-token credential or ASSISTANT_TOKEN must be set before serving")
+        anyhow::anyhow!("the host-token credential or BOSCO_TOKEN must be set before serving")
     })?;
     crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
     dirs.check_apart_from_withnav()?;
@@ -55,7 +55,7 @@ pub async fn serve(
         if vault_start.status.state == crate::vault::VaultState::LockedKeyMissing
             && vault_start.status.legacy_present
         {
-            eprintln!("secrets.json present; run assistant vault init");
+            eprintln!("secrets.json present; run bosco vault init");
         }
     }
     // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
@@ -63,7 +63,7 @@ pub async fn serve(
     let quiet =
         crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
-    // assistant.json is what the owner chose; engine.db follows it before anything reads a day.
+    // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
     let (zone, _) =
         crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     engine.set_owner_zone(zone).await?;
@@ -157,14 +157,14 @@ pub async fn serve(
     ));
     // Held as long as this host lets everybody in, for `health` in another process.
     let _open_mark = if dirs.authentication_off {
-        // Two copies on purpose: the block cannot be missed on a terminal, and `ASSISTANT_LOG`
+        // Two copies on purpose: the block cannot be missed on a terminal, and `BOSCO_LOG`
         // cannot silence it; the log's own line has a level and a date.
         eprintln!(
             "{}",
             super::no_authentication::warning(Some(&config), &dirs.config_dir)
         );
         tracing::warn!(
-            "authentication is off: whoever can reach {} controls this assistant, its tools, its \
+            "authentication is off: whoever can reach {} controls Bosco, its tools, its \
              files and its secrets",
             super::no_authentication::address(&config)
         );
@@ -276,12 +276,12 @@ pub async fn serve(
         .public_origin
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.listen));
-    eprintln!("assistant listening on http://{}", config.listen);
+    eprintln!("Bosco listening on http://{}", config.listen);
     print_public_access(&access, &flags);
     if dirs.authentication_off {
         eprintln!("open {url}");
     } else {
-        eprintln!("pair a browser: assistant pair --url {url}");
+        eprintln!("pair a browser: bosco pair --url {url}");
     }
     axum::serve(
         listener,
@@ -322,11 +322,7 @@ pub async fn serve(
 /// host reached at its own address.
 fn print_public_access(access: &PublicAccess, flags: &PublicAccess) {
     let from = |given: bool, option: &'static str| {
-        if given {
-            option
-        } else {
-            "config/assistant.json"
-        }
+        if given { option } else { "config/bosco.json" }
     };
     if let Some(origin) = &access.public_origin {
         let source = from(flags.public_origin.is_some(), "--public-origin");
@@ -335,7 +331,7 @@ fn print_public_access(access: &PublicAccess, flags: &PublicAccess) {
             eprintln!(
                 "warning: a public address is set without a trusted proxy: all browsers count as \
                  one client, the proxy; give its address with --trusted-proxy or \
-                 public_access.trusted_proxies in config/assistant.json"
+                 public_access.trusted_proxies in config/bosco.json"
             );
         }
     }

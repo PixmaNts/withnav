@@ -459,10 +459,10 @@ pub struct Definition {
     /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
     /// The persona's own concurrent automatic-task limit, from `auto_tasks_concurrent`; `None`
-    /// inherits the shared default from `assistant.json`.
+    /// inherits the shared default from `bosco.json`.
     pub auto_tasks_concurrent: Option<usize>,
     /// The persona's own UTC-hour automatic-start limit, from `auto_tasks_per_hour`; `None`
-    /// inherits the shared default from `assistant.json`.
+    /// inherits the shared default from `bosco.json`.
     pub auto_tasks_per_hour: Option<usize>,
 }
 
@@ -715,7 +715,7 @@ impl Roster {
                 let explicit = self.definitions[*persona].root.is_some();
                 let refused = |reason: String| {
                     // An explicit root is its definition's; a default one is set, whether or
-                    // not the file exists yet, by assistant.json's persona_roots.
+                    // not the file exists yet, by bosco.json's persona_roots.
                     if explicit {
                         DefinitionError::new(
                             &definition_file(&dirs.personas_dir, *persona),
@@ -1645,7 +1645,7 @@ mod tests {
             assert_eq!(error.file, budget);
             assert_eq!(error.field.as_deref(), Some("root"));
         }
-        // A refused default root names assistant.json's persona_roots, whether or not the file
+        // A refused default root names bosco.json's persona_roots, whether or not the file
         // exists, with both remedies.
         let mut inside = dirs.clone();
         inside.persona_roots = dirs.config_dir.join("work");

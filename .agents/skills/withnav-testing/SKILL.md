@@ -1,6 +1,6 @@
 ---
 name: withnav-testing
-description: Acceptance self-test of an installed WithNav build, run by the agent with the Captain at the client. Load when the Captain asks to test, validate or smoke-test WithNav itself, a release or a pre-release; then load the client skill (withnav-testing-tui, withnav-testing-extension or withnav-testing-web). For the personal assistant (the `assistant` binary, its web page and Telegram), load withnav-testing-assistant instead.
+description: Acceptance self-test of an installed WithNav build, run by the agent with the Captain at the client. Load when the Captain asks to test, validate or smoke-test WithNav itself, a release or a pre-release; then load the client skill (withnav-testing-tui, withnav-testing-extension or withnav-testing-web). For Bosco, the personal assistant (the `bosco` binary, its web page and Telegram), load withnav-testing-bosco instead.
 ---
 
 # WithNav self-test
@@ -11,8 +11,8 @@ answers prompts, and hands you images. Every check ends with a verdict backed by
 
 ## Protocol
 
-1. When the Captain wants to test the **assistant** (the `assistant` binary, its web page and
-   Telegram), load `withnav-testing-assistant` instead: it keeps this protocol and replaces the
+1. When the Captain wants to test **Bosco**, the personal assistant (the `bosco` binary, its web page and
+   Telegram), load `withnav-testing-bosco` instead: it keeps this protocol and replaces the
    scenarios. Otherwise, ask the Captain which client this is (terminal, VS Code, browser) if they
    did not say, then load the matching skill: `withnav-testing-tui`, `withnav-testing-extension` or `withnav-testing-web`.
    Its **hooks** run inside the shared scenario they name; its **client checks** run after the

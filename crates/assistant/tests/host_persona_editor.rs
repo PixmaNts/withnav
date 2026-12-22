@@ -429,7 +429,7 @@ fn configure(dirs: &AssistantDirs, base: &str) {
     let models = json!({
         "providers": {"mock": {
             "base_url": format!("{base}/v1"),
-            "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+            "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
             "headers": {},
             "connect_timeout_ms": 2000,
             "request_timeout_ms": 20000
@@ -2928,7 +2928,7 @@ async fn a_drafted_persona_keeps_an_explicit_model() {
 const SENTINEL_TOKEN: &str = "sentinel-token-never-shown-0001";
 const SENTINEL_KEY: &str = "sentinel-key-never-shown-0002";
 /// Set in the child process this file's credential test starts.
-const CREDENTIAL_CHILD: &str = "ASSISTANT_TEST_CREDENTIAL_CHILD";
+const CREDENTIAL_CHILD: &str = "BOSCO_TEST_CREDENTIAL_CHILD";
 
 impl Host {
     /// Grants Budget the shell, fetch and skill from Personas.
@@ -3136,22 +3136,19 @@ async fn a_shell_command_never_sees_the_hosts_credentials() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
-            .env("ASSISTANT_OMNIROUTE_KEY", SENTINEL_KEY)
+            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_OMNIROUTE_KEY", SENTINEL_KEY)
             .status()
             .unwrap();
         assert!(status.success(), "the child test failed");
         return;
     }
-    assert_eq!(
-        std::env::var("ASSISTANT_TOKEN").as_deref(),
-        Ok(SENTINEL_TOKEN)
-    );
+    assert_eq!(std::env::var("BOSCO_TOKEN").as_deref(), Ok(SENTINEL_TOKEN));
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_outside().await;
     let id = host.create("budget").await;
-    let python = r#"call bash python3 -c 'import os; print(os.environ.get("ASSISTANT_TOKEN", "absent"), os.environ.get("ASSISTANT_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
+    let python = r#"call bash python3 -c 'import os; print(os.environ.get("BOSCO_TOKEN", "absent"), os.environ.get("BOSCO_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
     let requests = host.turn_all("budget", &id, python).await;
     let result = tool_result(requests.last().unwrap());
     assert!(result.contains("absent absent True"), "{result}");
@@ -3189,7 +3186,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
             .env("UNKNOWN_TO_THE_ASSISTANT", SENTINEL_KEY)
             .status()
             .unwrap();
@@ -3236,7 +3233,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
         "{printed}"
     );
     for name in [
-        "ASSISTANT_TOKEN",
+        "BOSCO_TOKEN",
         "UNKNOWN_TO_THE_ASSISTANT",
         CREDENTIAL_CHILD,
         "CARGO_MANIFEST_DIR",
@@ -4132,7 +4129,7 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
 mod python;
 
 /// Set in the child process the wrapped-MCP test starts, with the values below.
-const MCP_CHILD: &str = "ASSISTANT_TEST_MCP_CHILD";
+const MCP_CHILD: &str = "BOSCO_TEST_MCP_CHILD";
 const MCP_TOKEN: &str = "mcp-token-never-shown-0003";
 
 // Given this test's own process started with a fake assistant token, an MCP token and the
@@ -4156,9 +4153,9 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
                 "--nocapture",
             ])
             .env(MCP_CHILD, "1")
-            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
-            .env("ASSISTANT_TEST_MCP_TOKEN", MCP_TOKEN)
-            .env("ASSISTANT_TEST_MCP_TOOLS", r#"["echo","environ"]"#)
+            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TEST_MCP_TOKEN", MCP_TOKEN)
+            .env("BOSCO_TEST_MCP_TOOLS", r#"["echo","environ"]"#)
             .status()
             .unwrap();
         assert!(status.success(), "the child test failed");
@@ -4171,9 +4168,9 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     let http = support::mcp_server_changing(&[support::SEARCH, support::SIBLING], None).await;
     let declarations = json!({
         "tbird": {"withnav": {"type": "stdio", "command": [python::python(), script],
-                              "env": {"TOOL_NAMES": "{env:ASSISTANT_TEST_MCP_TOOLS}"}}},
+                              "env": {"TOOL_NAMES": "{env:BOSCO_TEST_MCP_TOOLS}"}}},
         "camofox": {"withnav": {"type": "http", "url": format!("{}/mcp", http.uri()),
-                                "headers": {"Authorization": "Bearer {env:ASSISTANT_TEST_MCP_TOKEN}"}}}
+                                "headers": {"Authorization": "Bearer {env:BOSCO_TEST_MCP_TOKEN}"}}}
     });
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(declarations)).await;
@@ -4187,7 +4184,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     host.save("shopper", &edit).await;
     let view = host.definition_of("shopper").await;
     let text = view.to_string();
-    for hidden in [MCP_TOKEN, script, &http.uri(), "ASSISTANT_TEST_MCP"] {
+    for hidden in [MCP_TOKEN, script, &http.uri(), "BOSCO_TEST_MCP"] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
     let servers = view["mcp"]["servers"].as_array().unwrap();
@@ -4217,7 +4214,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
         .turn_all(
             "shopper",
             &id,
-            r#"call mcp__tbird__environ {"text": "ASSISTANT_TOKEN"}"#,
+            r#"call mcp__tbird__environ {"text": "BOSCO_TOKEN"}"#,
         )
         .await;
     let mut mcp: Vec<String> = support::offered(&requests[0])
@@ -4239,7 +4236,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
         .turn_all(
             "shopper",
             &id,
-            r#"call mcp__tbird__environ {"text": "ASSISTANT_TEST_MCP_TOKEN"}"#,
+            r#"call mcp__tbird__environ {"text": "BOSCO_TEST_MCP_TOKEN"}"#,
         )
         .await;
     let result = tool_result(requests.last().unwrap());
@@ -4803,10 +4800,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
         .personas
         .telegram_at(None, &bot.server.uri(), Duration::ZERO)
         .unwrap_err();
-    assert!(
-        refused.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"),
-        "{refused}"
-    );
+    assert!(refused.contains("BOSCO_TELEGRAM_BOT_TOKEN"), "{refused}");
     assert!(refused.contains("telegram_bot_token"), "{refused}");
     for bad in [
         json!({"owner_user_id": OWNER_ID}),
@@ -4852,7 +4846,7 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
     host.personas.close().await;
 }
 
-// Given telegram.json opting the owner in, a token, and a refused ASSISTANT_TELEGRAM_API value
+// Given telegram.json opting the owner in, a token, and a refused BOSCO_TELEGRAM_API value
 // When the host builds its Telegram channel
 // Then it refuses to start naming the variable and saying only a loopback http address is
 //   accepted, without echoing the token; a loopback override is accepted with nothing requested
@@ -4871,10 +4865,7 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
             .personas
             .telegram(Some(BOT_TOKEN.into()), Some(bad.into()))
             .unwrap_err();
-        assert!(
-            refused.contains("ASSISTANT_TELEGRAM_API"),
-            "{bad}: {refused}"
-        );
+        assert!(refused.contains("BOSCO_TELEGRAM_API"), "{bad}: {refused}");
         assert!(
             refused.contains("loopback http address"),
             "{bad}: {refused}"
@@ -4890,7 +4881,7 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
                 Some(std::ffi::OsString::from_vec(vec![0xff])),
             )
             .unwrap_err();
-        assert!(refused.contains("ASSISTANT_TELEGRAM_API"), "{refused}");
+        assert!(refused.contains("BOSCO_TELEGRAM_API"), "{refused}");
         assert!(refused.contains("loopback http address"), "{refused}");
         assert!(!refused.contains(BOT_TOKEN), "{refused}");
     }
@@ -6322,7 +6313,7 @@ async fn the_disabled_line_links_to_the_incident_page_when_web_url_is_set() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "web_url": "https://assistant.example/",
+                               "web_url": "https://bosco.example/",
                                "notify": {"enabled": true, "max_per_hour": 5}}));
     host.activate(&dividing_workflow()).await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -6349,7 +6340,7 @@ async fn the_disabled_line_links_to_the_incident_page_when_web_url_is_set() {
     assert_eq!(
         disabled,
         format!(
-            "tri désactivé après trois échecs ; https://assistant.example/#taches/{}",
+            "tri désactivé après trois échecs ; https://bosco.example/#taches/{}",
             incident.replace(':', "%3A")
         )
     );
@@ -6858,7 +6849,7 @@ async fn an_unknown_effect_line_links_to_the_oldest_incident_when_web_url_is_set
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "web_url": "https://assistant.example/",
+                               "web_url": "https://bosco.example/",
                                "notify": {"enabled": true, "max_per_hour": 5}}));
     host.activate(&dividing_workflow_named("veille")).await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
@@ -6873,7 +6864,7 @@ async fn an_unknown_effect_line_links_to_the_oldest_incident_when_web_url_is_set
     assert_eq!(
         sent[0],
         format!(
-            "veille : 2 appel(s) d'outil à l'issue inconnue depuis {} ; https://assistant.example/#taches/{}",
+            "veille : 2 appel(s) d'outil à l'issue inconnue depuis {} ; https://bosco.example/#taches/{}",
             paris_minute(since),
             oldest.replace(':', "%3A")
         )
@@ -7057,7 +7048,7 @@ async fn an_automatic_task_line_links_the_web_app_when_configured() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "web_url": "https://assistant.example/",
+                               "web_url": "https://bosco.example/",
                                "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let (id, lock, generation) = host.board_started_task("Pay the invoice").await;
@@ -7066,7 +7057,7 @@ async fn an_automatic_task_line_links_the_web_app_when_configured() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let sent = bot.sent().await;
     let expected =
-        format!("budget finished: Pay the invoice (done); https://assistant.example/#taches/{id}");
+        format!("budget finished: Pay the invoice (done); https://bosco.example/#taches/{id}");
     assert_eq!(sent, [expected.as_str()]);
     assert!(!sent[0].contains("SECRET"), "{sent:?}");
     host.personas.close().await;
@@ -7110,7 +7101,7 @@ async fn an_automatic_task_result_links_the_web_app_when_configured() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
-                               "web_url": "https://assistant.example/",
+                               "web_url": "https://bosco.example/",
                                "notify": {"enabled": true, "max_per_hour": 5}}));
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let (id, lock, generation) = host.board_started_marked_task("Pay the invoice").await;
@@ -7121,7 +7112,7 @@ async fn an_automatic_task_result_links_the_web_app_when_configured() {
     assert_eq!(
         sent,
         [format!(
-            "budget — Pay the invoice\n\nfirst line\nsecond line\n\nhttps://assistant.example/#taches/{id}"
+            "budget — Pay the invoice\n\nfirst line\nsecond line\n\nhttps://bosco.example/#taches/{id}"
         )]
     );
     assert!(!sent[0].contains("voir la fiche"), "{sent:?}");

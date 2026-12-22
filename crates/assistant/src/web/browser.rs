@@ -16,7 +16,7 @@ pub(crate) async fn browser_operation<T: Send + 'static>(
     match tokio::task::spawn_blocking(move || operation(&mut PairingStore::open(&path)?)).await {
         Ok(Ok(value)) => Ok(value),
         _ => {
-            tracing::error!("assistant browser credential operation failed");
+            tracing::error!("browser credential operation failed");
             Err(BrowserError)
         }
     }

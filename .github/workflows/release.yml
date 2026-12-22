@@ -147,12 +147,12 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # The personal assistant and its N1 worker, one archive per architecture. Only a pushed tag
+  # Bosco, the personal assistant, and its N1 worker, one archive per architecture. Only a pushed tag
   # stamps the release version into the binary and signs the archive: an unsigned or `dev`
-  # archive is never installed by the assistant's updater, so a manual or pull-request build can
+  # archive is never installed by Bosco's updater, so a manual or pull-request build can
   # never be mistaken for a release.
-  assistant:
-    name: assistant ${{ matrix.target }}
+  bosco:
+    name: bosco ${{ matrix.target }}
     needs: verify
     runs-on: ubuntu-latest
     strategy:
@@ -169,17 +169,17 @@ jobs:
           TARGET: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: assistant-${{ matrix.target }}
+          key: bosco-${{ matrix.target }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-zigbuild@0.23.4
-      - name: Build assistant and assistant-n1-worker
+      - name: Build bosco and bosco-n1-worker
         env:
           TARGET: ${{ matrix.target }}
-          ASSISTANT_RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.version || '' }}
+          BOSCO_RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.version || '' }}
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: cargo zigbuild --release --locked -p assistant -p assistant-n1-worker --target "$TARGET"
       - name: Tar the binaries
@@ -187,9 +187,9 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          dir="assistant-$VERSION-$TARGET"
+          dir="bosco-$VERSION-$TARGET"
           mkdir -p "dist/$dir"
-          cp "target/$TARGET/release/assistant" "target/$TARGET/release/assistant-n1-worker" \
+          cp "target/$TARGET/release/bosco" "target/$TARGET/release/bosco-n1-worker" \
             LICENSE-MIT LICENSE-APACHE "dist/$dir/"
           tar -C dist -czf "dist/$dir.tar.gz" "$dir"
           rm -rf "dist/$dir"
@@ -210,8 +210,8 @@ jobs:
             echo "ASSISTANT_MINISIGN_KEY is not set: a tagged release must be signed" >&2
             exit 1
           fi
-          archive="assistant-$VERSION-$TARGET.tar.gz"
-          key="$RUNNER_TEMP/assistant-minisign.key"
+          archive="bosco-$VERSION-$TARGET.tar.gz"
+          key="$RUNNER_TEMP/bosco-minisign.key"
           # The trap comes first: a failed write must not leave part of the secret key behind.
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$MINISIGN_KEY" > "$key")
@@ -219,11 +219,11 @@ jobs:
             -t "version:$VERSION target:$TARGET file:$archive"
           # Binaries embed crates/assistant/release.pub: a signature that key does not verify (a
           # secret of another key pair, or the committed placeholder) would publish a release
-          # every installed assistant refuses, so the tag fails here instead.
+          # every installed copy refuses, so the tag fails here instead.
           minisign -Vm "dist/$archive" -p crates/assistant/release.pub
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-assistant-${{ matrix.target }}
+          name: release-bosco-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -250,7 +250,7 @@ jobs:
 
   checksums:
     name: validate release checksums
-    needs: [binary, assistant, windows, universal]
+    needs: [binary, bosco, windows, universal]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -260,7 +260,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: assets
-        # The assistant's .minisig files exist only for a tagged release.
+        # Bosco's .minisig files exist only for a tagged release.
         run: |
           # shellcheck disable=SC2046 # release file names hold no spaces
           sha256sum -- *.vsix *.tar.gz *.zip $(compgen -G '*.minisig' || true) > SHA256SUMS
@@ -272,8 +272,8 @@ jobs:
 
   # The journeys of acceptance/ on the very binary the archive ships.
   acceptance:
-    name: assistant acceptance journeys
-    needs: [verify, assistant]
+    name: bosco acceptance journeys
+    needs: [verify, bosco]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -285,16 +285,16 @@ jobs:
           node-version: "24"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assistant-x86_64-unknown-linux-musl
+          name: release-bosco-x86_64-unknown-linux-musl
           path: assets
       - name: Run every journey
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           mkdir built
-          tar -xzf "assets/assistant-$VERSION-x86_64-unknown-linux-musl.tar.gz" -C built --strip-components=1
+          tar -xzf "assets/bosco-$VERSION-x86_64-unknown-linux-musl.tar.gz" -C built --strip-components=1
           (cd acceptance && npm ci)
-          python3 acceptance/run.py --assistant built/assistant --no-skip
+          python3 acceptance/run.py --assistant built/bosco --no-skip
 
   # CI runs on the tagged commit when it reaches main. Nothing is published before its jobs pass.
   # rust-windows is not in the list: it is not required to merge either. When a job of CI failed for
@@ -312,7 +312,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          required=(rust webui assistant-web "extension (ubuntu-latest)" "extension (windows-latest)")
+          required=(rust webui bosco-web "extension (ubuntu-latest)" "extension (windows-latest)")
           api="repos/$GITHUB_REPOSITORY/actions"
           for attempt in $(seq 80); do
             # Only the run of main counts: the same commit may also have passed on develop.
@@ -344,7 +344,7 @@ jobs:
 
   publish:
     name: publish release
-    needs: [verify, binary, assistant, windows, universal, checksums, acceptance, tests]
+    needs: [verify, binary, bosco, windows, universal, checksums, acceptance, tests]
     # Only a pushed tag publishes. A manual run, even one started on a tag, stops after the build
     # jobs: its artifacts are the result.
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -362,7 +362,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: assets
-        # The assistant's .minisig files exist only for a tagged release.
+        # Bosco's .minisig files exist only for a tagged release.
         run: |
           # shellcheck disable=SC2046 # release file names hold no spaces
           sha256sum -- *.vsix *.tar.gz *.zip $(compgen -G '*.minisig' || true) > SHA256SUMS

@@ -186,7 +186,7 @@ impl Store {
         let metrics = Arc::new(Metrics::default());
         let thread_metrics = Arc::clone(&metrics);
         let writer = std::thread::Builder::new()
-            .name("assistant-sqlite-writer".into())
+            .name("bosco-sqlite-writer".into())
             .spawn(move || {
                 let mut held = held;
                 while let Some(job) = receiver.blocking_recv() {

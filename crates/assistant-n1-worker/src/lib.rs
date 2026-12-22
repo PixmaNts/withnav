@@ -2,7 +2,7 @@
 //!
 //! The crate has two halves that never share a process:
 //!
-//! * the **worker binary** (`assistant-n1-worker`), which reads one JSON task on
+//! * the **worker binary** (`bosco-n1-worker`), which reads one JSON task on
 //!   stdin, runs the program with Monty under OS resource limits, and writes one
 //!   JSON reply on stdout;
 //! * the **supervisor** ([`supervisor`]), which spawns the worker, bounds how

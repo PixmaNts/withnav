@@ -10,7 +10,7 @@ from harness.world import BEARER, Assistant, write_config
 def run(report, world):
     refused = Assistant(world, "home")
     code, out, err = world.run("--home", refused.home, "serve", "--listen", "127.0.0.1:0")
-    said = "error: the host-token credential or ASSISTANT_TOKEN must be set before serving\n"
+    said = "error: the host-token credential or BOSCO_TOKEN must be set before serving\n"
     report.equal("serve without a token is refused with its reason", (code, out, err), (1, "", said))
 
     assistant = Assistant(world, "home").start()

@@ -1,27 +1,30 @@
-# assistant
+# Bosco
 
-The personal assistant: a second product on the WithNav session harness (`withnav-harness`),
-with its own executable, configuration, data and session composition.
+Bosco, the personal assistant: a second product on the WithNav session harness (`withnav-harness`),
+with its own executable, `bosco`, configuration, data and session composition. The crates keep the
+name they were written under, `assistant`.
 
-`assistant serve` is the engine host: it serves the web app and the owner's API over
+`bosco serve` is the engine host: it serves the web app and the owner's API over
 `data/engine.db` (tasks, cards, workflows, runs), owned by `assistant-engine`. Browsers pair from
 the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
 invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
 
 ## What it keeps where
 
-`--home <dir>` (or `ASSISTANT_HOME`) puts everything under one folder (`config/`, `data/`,
-`personas/`); without it the user's directories are used (`~/.config/assistant`,
-`~/.local/share/assistant` on Linux), and the personas work in `~/.assistant/<persona>`.
+`--home <dir>` (or `BOSCO_HOME`) puts everything under one folder (`config/`, `data/`,
+`personas/`); without it the user's directories are used (`~/.config/bosco/config`,
+`~/.local/share/bosco` on Linux), and the personas work in `~/.bosco/<persona>`. `~/.config/bosco`
+itself holds the service's variables and credentials and the vault's key, whatever the home: backups
+copy the configuration whole, so the key is beside it and never in it.
 
 | Path | Holds |
 | --- | --- |
-| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
-| `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
+| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
+| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
-| `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
+| `personas/<persona>/` (`~/.bosco/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas) and the failure notifications (see Telegram). |
 | `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and announced failures; never the bot token. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
@@ -32,7 +35,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
 
-The assistant refuses to start when one of its directories equals, contains or is inside one of
+Bosco refuses to start when one of its directories equals, contains or is inside one of
 WithNav's, compared both as written and after resolving symlinks in the existing part of the
 path. A path containing `..`, or whose existing part cannot be resolved, is refused as
 ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
@@ -41,30 +44,30 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 ## Commands
 
 ```sh
-assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+bosco --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://bosco.example]
       [--trusted-proxy <address or CIDR>]... [--dangerously-disable-authentication]
-assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
-assistant --home <fresh-dir> seed-demo
-assistant --home <dir> health
-assistant --home <dir> backup <new-dir>
-assistant restore <backup-dir> --home <new-empty-home>
-assistant --home <dir> vault init
-assistant --home <dir> vault status
-assistant --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+bosco --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
+bosco --home <fresh-dir> seed-demo
+bosco --home <dir> health
+bosco --home <dir> backup <new-dir>
+bosco restore <backup-dir> --home <new-empty-home>
+bosco --home <dir> vault init
+bosco --home <dir> vault status
+bosco --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin https://bosco.example]
       [--trusted-proxy <address or CIDR>]... [--from-settings] [--force]
-assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
+bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
 - `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
-  systemd credential `host-token` or, when that credential is absent, from `ASSISTANT_TOKEN`;
+  systemd credential `host-token` or, when that credential is absent, from `BOSCO_TOKEN`;
   the credential wins. It serves the web app and the engine API on `data/engine.db`, creating or
   upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
   startup and wakes approved clock workflows while it serves. `--public-origin` and
   `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). See [`API.md`](API.md) for the
-  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives the
-  assistant to whoever reaches it, for that run (see Turn authentication off).
+  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives
+  Bosco to whoever reaches it, for that run (see Turn authentication off).
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
   Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
@@ -93,8 +96,8 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
-- `vault init` creates a private 32-byte key file (`ASSISTANT_VAULT_KEY_FILE`, or the user's
-  `~/.config/withnav-assistant/vault.key`; parent directory 0700, file 0600, never overwriting)
+- `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
+  `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
   and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
   has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
@@ -115,7 +118,7 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the
-  files back with their modes (persona folders moved elsewhere by `assistant.json` come back under
+  files back with their modes (persona folders moved elsewhere by `bosco.json` come back under
   the new home's defaults), points permission rules written for a persona's folder in the old
   home at the same folder in the new one, and prints the environment the host needs, including
   that the secrets vault key must be provided again (the same key file or systemd credential).
@@ -157,22 +160,22 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
   Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
-  (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
+  (`$XDG_CONFIG_HOME/systemd/user/bosco.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`), creates the private credentials folder
-  (`$XDG_CONFIG_HOME/withnav-assistant/credentials`, 0700) and, if absent, an environment file
-  (`$XDG_CONFIG_HOME/withnav-assistant/env`, 0600; the unit names its absolute path) with
+  (`$XDG_CONFIG_HOME/bosco/credentials`, 0700) and, if absent, an environment file
+  (`$XDG_CONFIG_HOME/bosco/env`, 0600; the unit names its absolute path) with
   commented placeholders for the variables the host reads, never a value. For every
   `<name>.cred` already in the credentials folder (the vault key, the host token, the provider
   keys named in `config/models.json`, the Telegram bot token) the unit gains one
   `LoadCredentialEncrypted=<name>:<path>` line; the env placeholders stay commented. It never
   seals a value: the next steps print the exact `systemd-creds encrypt --user` command for each
-  missing credential (the vault key from `vault.key`, deleted only after `assistant vault
+  missing credential (the vault key from `vault.key`, deleted only after `bosco vault
   status` under the service reports it unlocked), and warn, naming only the variable, when the
   env file holds an uncommented secret line. It refuses to write through a symbolic link out of
   `$XDG_CONFIG_HOME`, and never runs `systemctl`; it also prints
-  `systemctl --user daemon-reload`, `systemctl --user enable --now withnav-assistant`,
+  `systemctl --user daemon-reload`, `systemctl --user enable --now bosco`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
-  withnav-assistant` for its logs. An existing unit is replaced only with `--force`.
+  bosco` for its logs. An existing unit is replaced only with `--force`.
   The unit passes `--listen`, `--public-origin` and `--trusted-proxy` to `serve`; those left out are
   kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
   the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
@@ -183,13 +186,13 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Use it from a browser
 
 ```sh
-assistant --home ~/demo-assistant seed-demo            # optional: demonstration data
-ASSISTANT_TOKEN=<32+ visible characters> assistant --home ~/demo-assistant serve
-assistant --home ~/demo-assistant pair --url http://127.0.0.1:8711
+bosco --home ~/demo-assistant seed-demo            # optional: demonstration data
+BOSCO_TOKEN=<32+ visible characters> bosco --home ~/demo-assistant serve
+bosco --home ~/demo-assistant pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without
-giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. The page has six screens:
+giving it `BOSCO_TOKEN`; the page removes the code from the address bar. The page has six screens:
 Aujourd'hui, Travail, Workflows, Conversation, Personas and Administration. Travail says who created
 each task and can mark an open one done (Terminer). Workflows shows each workflow's sentence and graph
 from its active version, and opens its own run history (path, outputs, effects). The Conversation tab talks to one persona at a time, the
@@ -197,8 +200,8 @@ Coordinator by default: the persona picker beside New conversation switches to a
 persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
 Tools shows what that persona is granted. Only a persona's own root conversations exist under
 it: another persona's, one in another workspace, and the child conversations of delegated
-tasks, answer `404` and are not listed. nav web shows children under their parent; the
-assistant hides them on purpose until it has a read-only view for them.
+tasks, answer `404` and are not listed. nav web shows children under their parent;
+Bosco hides them on purpose until it has a read-only view for them.
 
 Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
 a link of the same kind once, with a QR code drawn in the page. The link gives full access to
@@ -210,7 +213,7 @@ so it reaches a phone only if that address does.
 
 Administration › Connexion turns on an optional second way in, off by default: one e-mail and one
 password (12 characters at least). The link keeps working. Changing the password asks for the current
-one, except once in the ten minutes after a link of `assistant pair` opened the browser, disconnects the other browsers and
+one, except once in the ten minutes after a link of `bosco pair` opened the browser, disconnects the other browsers and
 cancels the pending links; turning it off erases it and disconnects nobody. Failed tries slow down the
 next ones of the same address, up to four seconds, and nothing locks the account. The password can be
 neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, link-local, unique-local)
@@ -228,17 +231,17 @@ presses the button, so the link, the password and the start never wait for it. T
 [ADR 0045](../../docs/adr/0045-oidc-login.md).
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
-`assistant pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP
+`bosco pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
 
 ### Behind a proxy
 
 Two settings, in Administration › Réglages › Adresse publique, read at the next start
 ([ADR 0043](../../docs/adr/0043-behind-a-trusted-proxy.md); configurations for Caddy, Nginx and
-Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
+Traefik in [the guide](../../book-bosco/en/src/behind-a-proxy.md)):
 
 ```json
-{"public_access": {"public_origin": "https://assistant.example", "trusted_proxies": ["127.0.0.1", "172.18.0.0/16"]}}
+{"public_access": {"public_origin": "https://bosco.example", "trusted_proxies": ["127.0.0.1", "172.18.0.0/16"]}}
 ```
 
 - `public_origin` is the address browsers open, `https://` or `http://` and a host, without a path.
@@ -263,11 +266,11 @@ Traefik in [the guide](../../book-assistant/en/src/behind-a-proxy.md)):
 
 ### Turn authentication off (dangerous)
 
-**Whoever can reach the address then controls the assistant, its tools, its files and its secrets.** No
+**Whoever can reach the address then controls Bosco, its tools, its files and its secrets.** No
 link and no password is asked for. The only sensible case is when something in front already asks for a
 login, such as a proxy with its own, or on a private network of one person.
 
-- For every run: `"authentication": "off-anyone-can-take-control"` in `config/assistant.json`, then a
+- For every run: `"authentication": "off-anyone-can-take-control"` in `config/bosco.json`, then a
   restart. Any other value refuses to start. The page keeps the key when it saves and cannot change it.
 - For one run: `serve --dangerously-disable-authentication`.
 
@@ -282,7 +285,7 @@ token keep their rules.
 listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
 although a browser is served only on the machine itself, or at the public address when one is set. Listen on the one address to use instead.
 
-`assistant pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
+`bosco pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
 every browser out as usual. `serve` refuses to start when it cannot make `data/authentication-off.lock`,
 by which `health` and `pair` know of a run opened with the flag.
 
@@ -511,7 +514,7 @@ target, running under the target conversation while the turn runs, then `done` w
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
 `result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
 turn started. A task already on the board is never started by it; a delegation left running by a
-stopped assistant is failed when `assistant serve` next starts (`result: {"error": "the assistant
+stopped assistant is failed when `bosco serve` next starts (`result: {"error": "Bosco
 stopped before the delegated turn ended"}`), never run again. The tool's result is
 `{"task_id", "state", "persona", "conversation_id", "model", "tools_used", "delegated_from",
 "answer"|"reason"}`, an error (`delegation_blocked`, `delegation_failed`) unless done; a missing,
@@ -522,7 +525,7 @@ The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `rem
 Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
 passive timer, once or repeating, recorded as set by the persona in the conversation it was
 called from; the writes reach only the owner's conversations of a persona with full access, and a
-persona reads and cancels only its own timers. `assistant serve` fires timers while it runs,
+persona reads and cancels only its own timers. `bosco serve` fires timers while it runs,
 whether or not a browser is open: each firing leaves a notice in `engine.db` that the web app
 reads (`GET /api/v1/notices`) and the owner acknowledges. Nothing runs, no message is sent and no
 model is called when a timer fires. A timer due while the host was off fires once when it starts
@@ -530,7 +533,7 @@ again; a notice not yet read counts the further occurrences instead of adding ne
 
 Scheduled missions are the owner's alone (`POST /api/v1/missions`, no persona tool): a persona,
 a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
-firing spends a model turn. While `assistant serve` runs, browser open or not, each deadline
+firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live, memory and folder; the goal comes as the
@@ -551,9 +554,9 @@ persona whose definition says `auto_tasks: true` (the switch « Tâches automati
 persona editor, off by default): an ordinary `todo` task assigned to that persona, without
 required rights, created by the owner or by a persona (the Coordinator's `task_create`), or by a
 workflow step that says `"start": "auto"` (recorded with the task when it is created; any other
-workflow task is started by hand). A loop of `assistant serve` takes the oldest such task
+workflow task is started by hand). A loop of `bosco serve` takes the oldest such task
 when the board changes and at least every 30 seconds, under three bounds read from
-`assistant.json` (`"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}`, each 1 to 100,
+`bosco.json` (`"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}`, each 1 to 100,
 those defaults when absent): automatic tasks running per persona, in total, and automatic starts
 per persona per UTC hour; a committed start counts even if its conversation then fails to open.
 
@@ -613,16 +616,16 @@ active mission or a Telegram topic names it. Once the owner typed its id, it is 
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
 remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
-assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills the
-assistant installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
-is never erased: any other `root`, a `persona_roots` moved in `assistant.json`, a symbolic link, a
+assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
+Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
+is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
 folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
 or put in the place of the confirmed one; links inside the folder are removed without being
 followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
 left in place.
 
 `config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
-holds the confirmation of that same deletion: after `assistant restore`, or for a file written by
+holds the confirmation of that same deletion: after `bosco restore`, or for a file written by
 hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
 deletion cut short is finished at the next start, and for a built-in persona the file stays so it
 does not come back until restored from the page. Earlier backups and technical logs keep what they
@@ -673,12 +676,12 @@ declaration in `"withnav"`, nothing beside it:
 Inside `"withnav"`: `type` (`"stdio"` or `"http"`, required), `command` (stdio: an argv array
 whose program is an absolute path, no `{env:}`), `env` (stdio), `url` (http: no user, password or
 `{env:}`), `headers` (http, not a transport header), `enabled`, `startup_timeout_ms`,
-`call_timeout_ms`. Every `env` and `headers` value names the variable of the assistant's
+`call_timeout_ms`. Every `env` and `headers` value names the variable of Bosco's
 environment its value comes from (`{env:NAME}`, resolved when the server is connected and
 redacted from its outputs); a value written in the file, a stdio field on an HTTP server or the
 reverse, a `tools` filter or any other field refuses the start, naming the server and never a
 value. A stdio server's process gets only the base environment (`PATH`, `HOME`, `LANG`,
-`TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
+`TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never Bosco's token or provider keys.
 The program runs with the owner's account: declare only one you trust. Its id, tools and grants
 work as a plain server's; neither its command, URL, headers nor environment is shown to a
 persona or a model. Nothing reads nav's `config.json` to fill this file.
@@ -795,14 +798,14 @@ shows the token once and can replace or stop it while the server runs, or provis
 while no server holds that home:
 
 ```sh
-assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
+bosco --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
 ```
 
 The command mints a 256-bit token and writes it to that new file, readable by its user alone
-(`0600`), in an existing folder outside the assistant's own folders, every persona's root and any
+(`0600`), in an existing folder outside Bosco's own folders, every persona's root and any
 Git checkout; an existing file and those folders are refused. `engine.db` keeps only the token's
 SHA-256, with the generation and the target. That file is the one handoff to the sending service:
-it stays out of the conversation and the logs, and nothing in the assistant shows the token again,
+it stays out of the conversation and the logs, and nothing in Bosco shows the token again,
 so a lost one is replaced with `--replace`, which moves to the next generation and mints a new
 token. The target must be an id no workflow has yet: an existing workflow is never modified, so it
 could never be approved again. The command holds the engine's writer lock, so it is refused while
@@ -882,7 +885,7 @@ or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` a
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
 (`request_secret`, `project_group_add`, `project_group_remove`, `session_attach`,
 `session_detach`), or a root that equals, contains or is
-inside the assistant's configuration, data or definitions folder, one of WithNav's, another
+inside Bosco's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
 
@@ -974,7 +977,7 @@ flow unchanged (rules, the Instinct layer's judgement, the owner's card when it 
 for them is answered Allow once or Reject (Always is refused from the web app); read-only access
 removes `bash`. An `agent` step of an approved workflow may list them too, without a question at run time
 (see above). In a conversation, a command gets the host's `PATH`, `HOME`,
-`LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
+`LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of Bosco's environment (its
 token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
@@ -992,9 +995,9 @@ Shopper can also use the search tool described above.
 Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edit`, which work in
 its root ("Dossier de travail" in the Tools panel). Each call is bound to the file or folder its
 path resolves to before it is decided, and refused (a tool error, never a card) when that target
-is a credential, lies in the assistant's configuration, definitions or data folders, in one of
-WithNav's, or in a folder of the assistant's earlier names (`withnav-assistant`,
-`withnav-assistant-poc`), when a search would reach one of them, when a glob pattern climbs out
+is a credential, lies in Bosco's configuration, definitions or data folders, in one of
+WithNav's, or in the per-user folders of Bosco and of its earlier names (`assistant`,
+`withnav-assistant`, `withnav-assistant-poc`), when a search would reach one of them, when a glob pattern climbs out
 with `..` or an absolute path, when a write lands in a skill or agent folder (`.agents`,
 `.claude`, `.opencode`, `.skills`), when a link in the path leads nowhere, or when the path
 names another file by the time the call runs. Skills are read through `skill` only. In the
@@ -1043,15 +1046,15 @@ Telegram routing were removed with it.
 
 ## Releases and their signature
 
-`assistant --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
-version for a binary built by the release workflow from a tag (`ASSISTANT_RELEASE_VERSION`, set at
-compile time), `dev` for any other build, which `--version` prints as `assistant <crate version>
+`bosco --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
+version for a binary built by the release workflow from a tag (`BOSCO_RELEASE_VERSION`, set at
+compile time), `dev` for any other build, which `--version` prints as `bosco <crate version>
 (dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
-`crates/assistant/release.pub` right after signing, so a tag signed with another key fails instead of publishing archives every assistant would
+`crates/assistant/release.pub` right after signing, so a tag signed with another key fails instead of publishing archives every installed copy would
 refuse.
 
-A tag `vX.Y.Z` publishes `assistant-X.Y.Z-<target>.tar.gz` (the `assistant` and
-`assistant-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
+A tag `vX.Y.Z` publishes `bosco-X.Y.Z-<target>.tar.gz` (the `bosco` and
+`bosco-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
 each with a minisign signature `.minisig` whose trusted comment is
 `version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
 verifies against the public key embedded at build time from `crates/assistant/release.pub`.
@@ -1059,7 +1062,7 @@ verifies against the public key embedded at build time from `crates/assistant/re
 - **The public key** is `crates/assistant/release.pub` (the `minisign.pub` that `minisign -G` writes). A
   build whose file holds no key reports « no release key configured » and keeps updates disabled.
 - **The secret key never enters the repository.** The owner keeps it, signs locally with
-  `scripts/sign-assistant-release.sh`, and gives the release workflow its content and password as
+  `scripts/sign-bosco-release.sh`, and gives the release workflow its content and password as
   the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
   release without them fails rather than publish an unsigned archive; manual and pull-request
   runs build unsigned archives and never publish.
@@ -1071,24 +1074,24 @@ Administration › **Mises à jour** shows the release offered, its changelog (t
 are offered only when all of these hold; otherwise the screen says which one does not:
 
 - a release build (never `dev`) with the owner's key in `release.pub`;
-- `serve` runs under `withnav-assistant.service` (its cgroup), not from a terminal or tmux, where
+- `serve` runs under `bosco.service` (its cgroup), not from a terminal or tmux, where
   a release is installed and restarted by hand;
-- the unit starts `<home>/bin/current/assistant`. `install-service` writes it that way and creates
+- the unit starts `<home>/bin/current/bosco`. `install-service` writes it that way and creates
   the launch pointer `<home>/bin/current` once, pointing at the folder of the binary that ran it;
   an older unit is reported with the exact `install-service --force` command to run once.
 
 The host checks the GitHub Releases API of PixmaNts/withnav once a day and when the screen opens
 (answers cached six hours): stable releases only, strictly newer, never a downgrade. Installing
-starts `assistant update-apply` in a transient user unit (`systemd-run --user
---unit=withnav-assistant-update`), because a process of the assistant's own unit dies with it at
+starts `bosco update-apply` in a transient user unit (`systemd-run --user
+--unit=bosco-update`), because a process of Bosco's own unit dies with it at
 the restart. The helper writes each step to `data/update/status.json`, which the page follows:
 
 1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
 2. verifies the signature before extracting anything, and requires the signed trusted comment to
    name this version, this target and this archive;
-3. extracts only `assistant` and `assistant-n1-worker` into `<home>/bin/<version>/` (an existing
+3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (an existing
    folder is never overwritten) and switches `bin/current` to it in one rename;
-4. `systemctl --user restart withnav-assistant`, then waits up to 60 s for the health route to
+4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
 
 The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
@@ -1132,22 +1135,22 @@ Administration › Réglages also holds:
     a failure, and its remains go at the next attempt.
   - The page gives the last success, the next one, the last failure with its reason and the space
     used. Two failures in a row, or three days without a success, are told once on Telegram
-    (`notify` on), until the next success. `health/detail` and `assistant health` give
+    (`notify` on), until the next success. `health/detail` and `bosco health` give
     `last_automatic_backup`.
   - **They are on the same disk as the home and do not survive it**: copy the folder elsewhere by
     your own means, and the vault key apart from it.
-  - `assistant.json` holds a `backups` key (`{"enabled", "at", "keep"}`) only while a value differs
+  - `bosco.json` holds a `backups` key (`{"enabled", "at", "keep"}`) only while a value differs
     from its default. A release older than this one refuses to start on that key: before going back
     to it, put back 03:00, 7 and on in the page, or remove the key by hand. It lists the automatic
     backups among the others and deletes none on its own.
-- **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
+- **Sauvegarde**: writes a backup like `bosco backup`, one at a time, into `<home>/backups`
   (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
   restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
   the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
   Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
   file tool may touch that folder. A copy on the same disk does not survive the disk.
 - **Fuseau horaire**: the owner's zone, `Europe/Paris` until one is chosen, stored as `timezone`
-  in `config/assistant.json` and applied at once from the page (a hand edit applies at the next
+  in `config/bosco.json` and applied at once from the page (a hand edit applies at the next
   start). It governs quiet hours, the morning summary, "today" and due dates of tasks, the daily
   run cap, the times written on Telegram, and the zone the Coordinator proposes new schedules in.
   An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
@@ -1155,7 +1158,7 @@ Administration › Réglages also holds:
   summary goes at most once per local date: after a move west, a date already served is not served
   again; after a move east, a date already past the hour is served at once.
 
-The screen **Administration** (web app, owner only) configures the assistant without editing a file
+The screen **Administration** (web app, owner only) configures Bosco without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model
 each role runs on.
 
@@ -1163,7 +1166,7 @@ each role runs on.
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
   sessions already read. The database is the source of truth: an edit made by hand to one of those
   files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
-  silently kept. The assistant's keys in `config.json` are replaced; every other key of that shared
+  silently kept. Bosco's keys in `config.json` are replaced; every other key of that shared
   file is written back untouched.
 - **First start adopts what exists.** A home configured by hand keeps every connection and every
   alias: the first `serve` reads both files, converts them, and stores them as the first revision.
@@ -1200,7 +1203,7 @@ each role runs on.
   the owner's confirmation.
 
 ```
-assistant serve                 # adopts the files on the first start, then serves the screen
+bosco serve                 # adopts the files on the first start, then serves the screen
 ```
 
 - **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
@@ -1210,21 +1213,21 @@ assistant serve                 # adopts the files on the first start, then serv
   encryption and associated data binding the length-prefixed name and key id, plus a sealed
   key-check value that tells a missing key (`locked:key_missing`) from a wrong one
   (`locked:key_wrong`). The key is read from `$CREDENTIALS_DIRECTORY/vault-key` when present
-  (systemd encrypted credential), else the file named by `ASSISTANT_VAULT_KEY_FILE`, else
-  `~/.config/withnav-assistant/vault.key`; it must be a regular 32-byte file in an owner-only mode
-  (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside the
-  assistant home backups copy (any other permission, owner or an in-home path is refused, naming
-  the path, never the bytes). `assistant vault init` creates
+  (systemd encrypted credential), else the file named by `BOSCO_VAULT_KEY_FILE`, else
+  `~/.config/bosco/vault.key`; it must be a regular 32-byte file in an owner-only mode
+  (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside
+  Bosco home backups copy (any other permission, owner or an in-home path is refused, naming
+  the path, never the bytes). `bosco vault init` creates
   that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
   each value is encrypted, the vault is written atomically, re-read and every value decrypted and
   compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
-  `assistant vault status` prints the state and key path. While the vault is locked the host
+  `bosco vault status` prints the state and key path. While the vault is locked the host
   still starts, reads and writes of values refuse, names and set times stay listed, the screen
   shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
   disables edits, and storing or deleting a secret answers `409 vault_locked`. A configuration
   names a secret instead of holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts
   `{env:NAME}`, and the Telegram bot token is read from the credential `telegram-bot-token`,
-  then `ASSISTANT_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
+  then `BOSCO_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
   unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
   a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
   `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
@@ -1234,7 +1237,7 @@ assistant serve                 # adopts the files on the first start, then serv
   screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
-  (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
+  (on/off and per hour), `web_url` and digest time, and `config/bosco.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
   change applies at the next start, and the screen says so. Without `telegram.json` these fields
   wait for the channel to be set up, on the same screen.
@@ -1274,7 +1277,7 @@ screen itself never adds or widens a right; deny and ask rules are therefore not
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram, and with
+Off by default: without `config/telegram.json`, `bosco serve` never contacts Telegram, and with
 `"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
 apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
 only the connection test and detection of that screen call Telegram without the channel. It
@@ -1290,7 +1293,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
     "topics": {"3": "budget", "5": "ops", "7": "shopper"}
   },
   "notify": {"enabled": true, "max_per_hour": 6},
-  "web_url": "https://assistant.example",
+  "web_url": "https://bosco.example",
   "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
   "enabled": true
 }
@@ -1323,7 +1326,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   engine's question deadline uses the same hours (a non-urgent question asked during quiet hours
   expires one hour after they end).
 - `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per local date, in the owner's time zone, at that time the
-  private chat gets a digest built from the assistant's data, without a model: tasks done and
+  private chat gets a digest built from Bosco's data, without a model: tasks done and
   blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
   problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
   automatic tasks started, or « Rien à signaler depuis hier. ». The first digest after notifications
@@ -1337,12 +1340,12 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 
 Nothing else may be in the file. With the file and no token `serve` starts without the channel and
 says so, and the bot
-token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
+token comes from the systemd credential `telegram-bot-token`, then `BOSCO_TELEGRAM_BOT_TOKEN`,
 then the named secret `telegram_bot_token` (Administration › Réglages or Secrets), never from
 `telegram.json`.
 Keeping the token outside the vault lets the channel still tell the owner while the vault is
 locked. For a test's local fake Bot API,
-`ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
+`BOSCO_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
 (`http://127.0.0.1[:<port>]` or `http://[::1][:<port>]`, port 80 when omitted) is accepted,
 anything else refuses to start. While `serve` runs, it
 long-polls the Bot API and answers only the owner: a message counts when it comes from that
@@ -1413,8 +1416,8 @@ beyond its scan window (the last 50 board-started tasks) may be missed.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is
 handled twice, a restart included; a message older than 10 minutes when read is not answered (and
-gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
-assistant: its first start (no state file yet) confirms the whole pending queue through its latest
+gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to
+Bosco: its first start (no state file yet) confirms the whole pending queue through its latest
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
 before is dropped, never replayed. The state records which bot its offset counts for (the number
 before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The

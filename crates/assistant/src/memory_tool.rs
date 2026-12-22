@@ -81,10 +81,7 @@ impl Tool for Remember {
                 Err(error) => return Ok(ToolResult::error("invalid_arguments", error.to_string())),
             };
             let Some(host) = self.host.get().and_then(Weak::upgrade) else {
-                return Ok(ToolResult::error(
-                    "unavailable",
-                    "the assistant is stopping",
-                ));
+                return Ok(ToolResult::error("unavailable", "Bosco is stopping"));
             };
             let memory = PersonaMemory::new(host);
             // The switch as the owner left it now, not as the session started.

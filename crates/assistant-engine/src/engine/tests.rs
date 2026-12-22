@@ -250,7 +250,7 @@ fn an_open_engine_holds_its_file_against_seeding_and_a_second_open() {
         refused
             .unwrap_err()
             .to_string()
-            .contains("stop `assistant serve`")
+            .contains("stop `bosco serve`")
     );
     assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
     assert_eq!(counts(&engine), (0, 0));

@@ -105,17 +105,25 @@ impl Store {
              AND {SCHEDULE_ENABLED}"), [], |r| r.get(0)))
     }
 
-    /// The sources of the runs no worker of theirs may come back to: queued continuations of a
-    /// schedule, even if the host stopped after the wake committed, and runs asked to stop that
-    /// are queued or whose claim expired.
-    pub(crate) fn scheduled_sources(&self, now: i64) -> Result<Vec<String>, StoreError> {
+    /// The sources of the runs to go on with now: those already started and queued again (by an
+    /// answer, the end of a called workflow, a due instant or a resume), even if the host stopped
+    /// after that wake committed; those asked to stop that are queued or whose claim expired; and
+    /// every run of an HTTP source that is queued or whose claim expired, since its own loop
+    /// drives them only after it reads an event, so never again once the source is stopped. A run
+    /// of another source that never started, or whose claim expired, is its own driver's.
+    pub(crate) fn resumable_sources(&self, now: i64) -> Result<Vec<String>, StoreError> {
         self.read(move |tx| {
             let mut query = tx.prepare(&format!(
                 "SELECT DISTINCT e.source_id FROM run r JOIN event e ON e.admission_id=r.event_admission_id
-                 WHERE (r.state='queued' AND (r.cancel_requested<>0 OR (({SCHEDULE_DUE})<=?1 AND {SCHEDULE_ENABLED})))
-                 OR (r.state='running' AND r.cancel_requested<>0 AND r.claim_expiry<=?1) ORDER BY e.source_id"
+                 LEFT JOIN source s ON s.id=e.source_id
+                 WHERE (r.state='queued' AND (r.cancel_requested<>0
+                     OR ((s.kind=?2 OR r.next_node IS NOT NULL) AND {SCHEDULE_ENABLED})))
+                 OR (r.state='running' AND (r.cancel_requested<>0 OR s.kind=?2) AND r.claim_expiry<=?1)
+                 ORDER BY e.source_id"
             ))?;
-            query.query_map([now], |row| row.get(0))?.collect()
+            query
+                .query_map(params![now, crate::source::SOURCE_KIND], |row| row.get(0))?
+                .collect()
         })
     }
 }

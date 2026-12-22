@@ -867,3 +867,59 @@ async fn a_resume_preview_lists_only_the_cron_runs_the_daily_cap_allows() {
         occurrences(&engine, "daily")
     );
 }
+
+// Given a cron run that asks the owner, then calls a workflow, its driver and the event worker
+//   both asleep
+// When the owner answers from Telegram and the clock does not move
+// Then the run goes on at once, through the called workflow, to its end, without a new occurrence
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:01:00Z");
+    let mut child = super::callable::callable_definition("child", &["budget"], &[]);
+    child["steps"] = json!([{"id": "reply", "output": {"echo": "event.payload.reference"}}]);
+    approved(&engine, &child).await;
+    let mut asking = cron_workflow("choix", "*/5 * * * *", "UTC", None);
+    let said = |id: &str| json!([{"id": id, "output": {"seen": "True"}}]);
+    asking["steps"] = json!([
+        {"id": "which", "ask": {"context": "'Garder ?'", "options": ["keep", "drop"],
+            "on_answer": {"keep": said("kept"), "drop": said("dropped")},
+            "on_refused": said("refused")}},
+        {"id": "invoke", "call": {"workflow": "child", "arguments": {"reference": "'R'"}}}
+    ]);
+    approved(&engine, &asking).await;
+    clock.set_wall(at("2026-12-09T09:05:00Z"));
+    engine.wake_due_crons().await.unwrap();
+    let [(run, state)] = <[_; 1]>::try_from(runs_of(&engine, "choix")).unwrap();
+    assert_eq!(state, "waiting");
+
+    let cron = tokio::spawn(engine.clone().run_cron());
+    let events = tokio::spawn(engine.clone().run_event_runs());
+    // The cron's admission loop, its driver and the event worker.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while clock.pending_waits() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    })
+    .await
+    .unwrap();
+    let card = super::ask::pending_card(&engine, &run).await;
+    engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Telegram)
+        .await
+        .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while runs_of(&engine, "choix")[0].1 != "succeeded" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    cron.abort();
+    events.abort();
+    assert!(ended.is_ok(), "{:?}", runs_of(&engine, "choix"));
+    assert_eq!(runs_of(&engine, "choix").len(), 1);
+    assert_eq!(runs_of(&engine, "child")[0].1, "succeeded");
+    let path: Vec<_> = engine.run(&run).unwrap().unwrap().path;
+    let nodes: Vec<_> = path.iter().map(|step| step.node_id.as_str()).collect();
+    assert_eq!(nodes, ["which", "kept", "invoke"]);
+}

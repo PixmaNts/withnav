@@ -609,8 +609,9 @@ terms are sent to the configured adapter.
 `limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per day in the owner's time zone, counted
 by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
 instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
-missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
-still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
+missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's other
+workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
+duplicate is still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
 per day that it was reached.
 
 ## Pausing a workflow
@@ -678,7 +679,8 @@ dropped); its `id_field` value is the event's id, and an id already admitted is 
 Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
 `request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
 there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
-restarts, and a fetch in flight is not admitted; only a new approved version starts it again.
+restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
+its events already started go on without it: after an answer, a called workflow's end or a restart.
 
 The host performs the fixed GET independently; user code receives data and has no network
 capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
@@ -872,7 +874,7 @@ flow unchanged (rules, the Instinct layer's judgement, the owner's card when it 
 for them is answered Allow once or Reject (Always is refused from the web app); read-only access
 removes `bash`. A command gets the host's `PATH`, `HOME`,
 `LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
-token, its provider keys).
+token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`assistant` records the validation in

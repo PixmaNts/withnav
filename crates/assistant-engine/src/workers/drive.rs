@@ -287,12 +287,13 @@ async fn drain_ids(
     Ok(finished)
 }
 
-/// When the last claim on a run this driver drives expires (Unix milliseconds), if one is
-/// held: a drain before then leaves that run alone.
+/// When the last claim on a run this driver drives, those of the installed HTTP sources
+/// included, expires (Unix milliseconds), if one is held: a drain before then leaves that run alone.
 pub(crate) fn claims_expire_at(store: &Store) -> Result<Option<i64>, EngineError> {
     let mut latest = None;
-    for source in SOURCES {
-        let expiry = store.latest_claim_expiry(source.to_owned())?;
+    let installed = store.http_sources()?.into_iter().map(|source| source.id);
+    for source in SOURCES.into_iter().map(str::to_owned).chain(installed) {
+        let expiry = store.latest_claim_expiry(source)?;
         latest = latest.max(expiry);
     }
     Ok(latest)

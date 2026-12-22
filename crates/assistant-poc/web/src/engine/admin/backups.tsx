@@ -195,23 +195,6 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
   return (
     <Group title="Sauvegarde" help="Écrite à côté des données pendant que l’assistant fonctionne." data-section="admin-backups">
       <div className="flex flex-col gap-3 px-4 py-3">
-        <p className="m-0 text-sm">
-          Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
-          fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de l’assistant. Ne contient pas la clé du coffre
-          {state?.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
-          {state?.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle
-          les secrets du coffre sont illisibles : conservez-la à part. Les identifiants fournis par systemd ou par des variables
-          d’environnement n’y sont pas non plus.
-        </p>
-        <p className="m-0 text-meta text-muted-foreground">
-          Chaque base de données est copiée dans un état cohérent ; l’ensemble n’est pas un instantané unique. Les dossiers de personas
-          placés ailleurs et les liens ne sont pas copiés : ils sont nommés ici.
-        </p>
-        <p className="m-0 text-meta text-muted-foreground">
-          Ces sauvegardes sont sur le même disque que l’assistant : elles ne protègent pas contre la perte de ce disque.{" "}
-          {state && <span className="[overflow-wrap:anywhere]">Recopiez ailleurs le dossier {state.directory}, par vos propres moyens. </span>}
-          Elles ne se téléchargent pas depuis cette page.
-        </p>
         {!state && !note && <Loading rows={2} label="Sauvegardes" />}
         {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
         {state && (
@@ -223,6 +206,10 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
             {state.backups.length > 0 && (
               <p className="m-0 text-meta text-muted-foreground">Espace utilisé : {sizeLabel(state.backups.reduce((sum, backup) => sum + backup.size_bytes, 0))}</p>
             )}
+            <p className="m-0 text-warn">
+              Ces sauvegardes sont sur le même disque que l’assistant : elles ne protègent pas contre la perte de ce disque.{" "}
+              <span className="[overflow-wrap:anywhere]">Recopiez ailleurs le dossier {state.directory}, par vos propres moyens.</span>
+            </p>
             <LeftOut entries={state.not_included} when="next" />
             <div>
               <Button size="sm" disabled={busy} onClick={() => void run(createBackup, "Sauvegarde écrite.",
@@ -230,6 +217,24 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
                 {busy ? "En cours…" : "Sauvegarder maintenant"}
               </Button>
             </div>
+            <p className="m-0 text-meta text-muted-foreground">Une sauvegarde contient les clés des fournisseurs en clair, jamais la clé du coffre : gardez-la comme un secret.</p>
+            <details data-section="backup-contents">
+              <FoldSummary>Ce qu’une sauvegarde contient</FoldSummary>
+              <div className="mt-2 flex flex-col gap-2">
+                <p className="m-0 text-sm">
+                  Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
+                  fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de l’assistant. Ne contient pas la clé du coffre
+                  {state.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
+                  {state.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle
+                  les secrets du coffre sont illisibles : conservez-la à part. Les identifiants fournis par systemd ou par des variables
+                  d’environnement n’y sont pas non plus.
+                </p>
+                <p className="m-0 text-meta text-muted-foreground">
+                  Chaque base de données est copiée dans un état cohérent ; l’ensemble n’est pas un instantané unique. Les dossiers de personas
+                  placés ailleurs et les liens ne sont pas copiés : ils sont nommés ici. Rien ne se télécharge depuis cette page.
+                </p>
+              </div>
+            </details>
             {state.backups.length === 0 && <p className="m-0 text-meta">Aucune sauvegarde pour le moment.</p>}
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
               {state.backups.map((backup) => (

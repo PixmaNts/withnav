@@ -67,6 +67,7 @@
               )
           )
           machine.wait_until_succeeds(f"curl -sf {URL}/api/v1/health", timeout=60)
+          machine.wait_until_succeeds("bosco pair", timeout=30)
           (back,) = [b for b in blocks if "mv -n" in b]
           machine.succeed(back, "rm -r /var/lib/bosco.before")
           t.assertEqual(machine.succeed(f"cd {backups} && sha256sum */manifest.json"), before)

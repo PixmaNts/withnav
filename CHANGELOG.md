@@ -16,6 +16,9 @@ requests land in `develop`.
   No persona file tool may touch the page's backup folder. The administration now writes
   `config.json` under the same lock as its other writers, and a rolled-back save keeps the
   settings written meanwhile.
+  A backup names what it leaves out (persona folders outside `persona_roots`, links) in its
+  manifest, on the page and in the output of `backup` and `restore`; a temporary file that
+  vanishes during the copy no longer fails it.
 - Assistant, Administration: the MCP servers personas can be granted (`config/persona-mcp.json`) are
   managed from the page: HTTP servers and programs run on the host, their headers, variables and
   timeouts. A reference is never shown back. Adding, changing or enabling a program asks to confirm

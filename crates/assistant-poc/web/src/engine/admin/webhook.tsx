@@ -10,7 +10,7 @@ import { describe } from "./shared"
 
 const STATE: Record<string, string> = {
   unprovisioned: "Aucune source : aucun événement webhook n’est reçu.",
-  stopped: "Source arrêtée : aucun événement n’est accepté. Un nouveau jeton la remet en service.",
+  stopped: "Source arrêtée : aucun événement n’est accepté. Pour la remettre en service : un nouveau jeton, rattaché à un nouveau workflow que vous devrez approuver.",
   awaiting_approval: "En attente : le workflow n’est pas encore approuvé, les événements sont refusés.",
   listener_ineligible: "Source créée, mais ce serveur ne reçoit pas les événements.",
   accepting: "Source active : les événements sont acceptés.",
@@ -73,14 +73,19 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => { void read() }, [read])
 
   const source = state?.webhook
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, lost: string) => {
     setBusy(true)
     setFailure(null)
     try {
       await action()
       await read()
     } catch (error) {
-      failed(error, "Rien n’a été fait")
+      // A lost reply proves nothing either way: say so, and read what the server holds now.
+      if (error instanceof EngineError && error.unknown) {
+        setFailure(lost)
+        setConfirmed(false)
+        await read()
+      } else failed(error, "Rien n’a été fait")
     } finally {
       setBusy(false)
     }
@@ -89,10 +94,10 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
     setCreated(await createWebhookSource(workflow.trim(), source ? source.generation : null))
     setWorkflow("")
     setConfirmed(false)
-  })
+  }, "Issue inconnue : la réponse s’est perdue, le jeton a peut-être été créé sans avoir été affiché. L’état vient d’être relu ; si la génération a changé, remplacez le jeton pour en obtenir un nouveau.")
   const stop = () => {
     if (!source || !window.confirm("Arrêter cette source webhook ? Les exécutions déjà admises pourront se terminer.")) return
-    void run(() => stopWebhook(source.generation))
+    void run(() => stopWebhook(source.generation), "Issue inconnue : la réponse s’est perdue, la source est peut-être arrêtée. L’état vient d’être relu.")
   }
 
   return (

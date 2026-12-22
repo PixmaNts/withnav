@@ -131,6 +131,12 @@ pub fn write(
 /// conversations opened or resumed afterwards, without a restart.
 const APPLIES_NEW_CONVERSATIONS: &str = "new_conversations";
 
+/// The lowest summary chunk the page writes, in tokens (bytes / 4). A chunk must hold at least
+/// one call with its whole result, and one tool result is bounded at 64 KiB, so 16 384 tokens,
+/// before its JSON escaping and the call itself; below that a long conversation holding one can
+/// no longer be compacted. A hand-written file keeps what the harness accepts.
+pub const CHUNK_TOKENS_FLOOR: u64 = 20_000;
+
 /// The dotted key of each conversation setting, under its wire name.
 const CONVERSATION_KEYS: [(&str, &str); 3] = [
     ("review", "permissions.review"),
@@ -195,6 +201,7 @@ fn conversation_state(settings: &Settings, revision: String) -> AdminConversatio
         revision,
         values,
         defaults: conversation_values(&Settings::default()).0,
+        chunk_tokens_min: CHUNK_TOKENS_FLOOR,
         set: CONVERSATION_KEYS
             .iter()
             .filter(|(_, key)| settings.get_dotted(key).is_some())
@@ -222,7 +229,18 @@ pub fn write_conversations(
         if request.revision != revision {
             return Err(ConversationWriteError::Stale(revision.to_owned()));
         }
-        let before = conversation_values(settings).0.review;
+        let held = conversation_values(settings).0;
+        let before = held.review;
+        // A lower value already in the file is carried over unchanged by a save of the others.
+        if let Some(chunk) = request.chunk_tokens
+            && chunk < CHUNK_TOKENS_FLOOR
+            && !(chunk == held.chunk_tokens && chunk > 0)
+        {
+            return Err(ConversationWriteError::Refused(vec![diagnostic(
+                "/chunk_tokens",
+                format!("compaction.chunk_tokens must be at least {CHUNK_TOKENS_FLOOR}"),
+            )]));
+        }
         for (name, key) in CONVERSATION_KEYS {
             let value = match name {
                 "review" => serde_json::json!(request.review),

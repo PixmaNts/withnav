@@ -81,6 +81,10 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
 
   const review = draft.review || state.defaults.review
   const needsConfirm = review !== state.review && review !== "shadow"
+  // A value under the floor is only kept when the file already holds it.
+  const chunk = draft.chunk_tokens.trim() ? Number(draft.chunk_tokens) : null
+  const heldChunk = draftOf(state).chunk_tokens
+  const tooSmall = chunk !== null && chunk < state.chunk_tokens_min && draft.chunk_tokens !== heldChunk
   const update = (patch: Partial<Draft>) => {
     setErrors({})
     setNote(null)
@@ -95,7 +99,7 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
         revision: state.revision,
         review: draft.review || null,
         compaction_writer: draft.compaction_writer || null,
-        chunk_tokens: draft.chunk_tokens.trim() ? Number(draft.chunk_tokens) : null,
+        chunk_tokens: chunk,
         confirm_review: needsConfirm && confirmed,
       }))
       setNote({ bad: false, text: "Enregistré. S’applique aux conversations ouvertes ou reprises à partir de maintenant." })
@@ -104,7 +108,10 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
         onSignedOut()
         return
       }
-      if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
+      if (error instanceof EngineError && error.unknown) {
+        setMoved(true)
+        setNote({ bad: true, text: "Issue inconnue : la réponse s’est perdue, l’enregistrement a peut-être eu lieu. Rechargez pour voir la valeur en place." })
+      } else if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
         setMoved(true)
         setNote({ bad: true, text: "Rien n’a été enregistré : la configuration a changé depuis votre lecture." })
       } else {
@@ -150,9 +157,15 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
       </Field>
       <Field className="px-4 py-3">
         <FieldLabel htmlFor="conversation-chunk_tokens">Taille des morceaux à résumer (tokens)</FieldLabel>
-        <Input id="conversation-chunk_tokens" type="number" min={1} value={draft.chunk_tokens} placeholder={String(state.defaults.chunk_tokens)}
+        <Input id="conversation-chunk_tokens" type="number" min={state.chunk_tokens_min} aria-invalid={tooSmall || undefined} value={draft.chunk_tokens} placeholder={String(state.defaults.chunk_tokens)}
           onChange={(event: { target: { value: string } }) => update({ chunk_tokens: event.target.value })} />
-        {help(`Taille maximale de chaque morceau d’une longue conversation donné au résumé ; plus petit, plus d’appels au modèle. Vide : valeur par défaut, ${state.defaults.chunk_tokens}.`)}
+        {help(`Taille maximale de chaque morceau d’une longue conversation donné au résumé ; plus petit, plus d’appels au modèle. Au moins ${state.chunk_tokens_min}, pour contenir un résultat d’outil entier. Vide : valeur par défaut, ${state.defaults.chunk_tokens}.`)}
+        {tooSmall && <FieldError id="conversation-chunk_tokens-floor">Au moins {state.chunk_tokens_min}.</FieldError>}
+        {state.chunk_tokens < state.chunk_tokens_min && (
+          <p data-chunk-warning className="m-0 text-meta text-warn">
+            Le fichier indique {state.chunk_tokens}, sous le minimum : les longues conversations peuvent ne plus pouvoir être résumées.
+          </p>
+        )}
         {problem("chunk_tokens")}
         {draft.chunk_tokens && <div><Button size="sm" variant="outline" onClick={() => update({ chunk_tokens: "" })}>Revenir à {state.defaults.chunk_tokens}</Button></div>}
       </Field>
@@ -165,7 +178,7 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
         )}
         {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={!dirty || busy || (needsConfirm && !confirmed)} onClick={() => void save()}>Enregistrer les conversations</Button>
+          <Button size="sm" disabled={!dirty || busy || tooSmall || (needsConfirm && !confirmed)} onClick={() => void save()}>Enregistrer les conversations</Button>
           {moved && <Button size="sm" variant="outline" onClick={() => void read()}>Recharger (abandonne la saisie)</Button>}
         </div>
       </div>

@@ -993,6 +993,7 @@ export type ConversationValues = { review: string; compaction_writer: string; ch
 export type ConversationSettingsState = ConversationValues & {
   revision: string
   defaults: ConversationValues
+  chunk_tokens_min: number
   set: string[]
   problems: { path: string; message: string }[]
   metacognition_assigned: boolean
@@ -1010,7 +1011,7 @@ export type ConversationSettingsWrite = {
 function conversationState(v: unknown): ConversationSettingsState {
   const o = objectValue(v)
   if (o && typeof o.revision === "string" && typeof o.review === "string" && typeof o.compaction_writer === "string"
-    && typeof o.chunk_tokens === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
+    && typeof o.chunk_tokens === "number" && typeof o.chunk_tokens_min === "number" && objectValue(o.defaults) && Array.isArray(o.set) && Array.isArray(o.problems)) {
     return o as unknown as ConversationSettingsState
   }
   throw new EngineError(200, "réponse illisible")
@@ -1032,7 +1033,8 @@ async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string
   }
   const body: unknown = await response.json().catch(() => null)
   if (response.ok) return body
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) : undefined
+  // `null`, not `undefined`: a gateway status without a problem body is a reply that was lost.
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) ?? null : null
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
@@ -1054,15 +1056,25 @@ export async function createWebhookSource(workflow: string, generation: number |
   if (o && typeof o.token === "string" && typeof o.generation === "number" && typeof o.workflow === "string" && typeof o.path === "string") {
     return o as unknown as WebhookCreated
   }
-  throw new EngineError(201, "réponse illisible")
+  // The source was written and its token is gone with this reply: the outcome is not a refusal.
+  const lost = new EngineError(201, "réponse illisible")
+  lost.unknown = true
+  throw lost
 }
 
-export type AdminBackup = { name: string; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
-export type AdminBackups = { directory: string; vault_key_file: string | null; backups: AdminBackup[] }
+export type NotIncluded = { kind: string; path: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackups = {
+  directory: string
+  vault_key_file: string | null
+  vault_key_credential: string | null
+  not_included: NotIncluded[]
+  backups: AdminBackup[]
+}
 
 export async function listBackups(): Promise<AdminBackups> {
   const o = objectValue(await callAdmin("GET", "/api/v1/admin/backups"))
-  if (o && typeof o.directory === "string" && Array.isArray(o.backups)) return o as unknown as AdminBackups
+  if (o && typeof o.directory === "string" && Array.isArray(o.backups) && Array.isArray(o.not_included)) return o as unknown as AdminBackups
   throw new EngineError(200, "réponse illisible")
 }
 

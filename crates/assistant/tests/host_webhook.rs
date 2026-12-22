@@ -1148,3 +1148,47 @@ async fn only_the_owner_page_creates_a_source_with_a_valid_workflow_id() {
     assert_eq!(code(response, StatusCode::BAD_REQUEST).await, "invalid");
     assert_eq!(host.status().await["status"], "unprovisioned");
 }
+
+// Given an approved source receiving events
+// When the owner stops it, or replaces its token, while they arrive
+// Then each event is either stored or unauthorized, every stored one is counted, and none sent
+//   with the old token after the answer is admitted
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_or_replacing_the_source_races_no_admission_past_its_answer() {
+    for replace in [false, true] {
+        let host = std::sync::Arc::new(Host::new(loopback()).await);
+        let created = body(host.create(&json!({"workflow": "relance"})).await).await;
+        let token = created["token"].as_str().unwrap().to_owned();
+        host.approve("relance", 1).await;
+        let senders: Vec<_> = (0..24)
+            .map(|n| {
+                let (host, token) = (host.clone(), token.clone());
+                tokio::spawn(async move {
+                    host.post_event(&token, &event(&format!("e-{n}")))
+                        .await
+                        .status()
+                })
+            })
+            .collect();
+        let answered = if replace {
+            host.create(&json!({"workflow": "autre", "replace": true, "generation": 1}))
+                .await
+                .status()
+        } else {
+            host.stop(1).await.status()
+        };
+        assert!(answered.is_success(), "{answered}");
+        assert_eq!(
+            host.post_event(&token, &event("late")).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut admitted = 0;
+        for sender in senders {
+            match sender.await.unwrap() {
+                StatusCode::ACCEPTED => admitted += 1,
+                status => assert_eq!(status, StatusCode::UNAUTHORIZED),
+            }
+        }
+        assert_eq!(host.status().await["webhook"]["events"], admitted);
+    }
+}

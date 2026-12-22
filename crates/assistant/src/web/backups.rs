@@ -2,7 +2,7 @@
 //! Owner routes. A backup is written by the same code as `assistant backup`, beside the data,
 //! one at a time; no route sends an archive to the browser.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use assistant_api::admin::{AdminBackup, AdminBackups};
@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use super::{HostState, problem};
 use crate::AssistantDirs;
 use crate::backup::{PageBackup, PageBackupError};
+use crate::vault::KeySource;
 
 fn unavailable() -> Response {
     problem::problem(
@@ -46,6 +47,32 @@ fn wire(backup: PageBackup) -> AdminBackup {
         created_at: backup.created_at,
         size_bytes: backup.size_bytes,
         complete: backup.complete,
+        not_included: backup.not_included,
+    }
+}
+
+/// Where the owner finds the vault key to keep: the systemd credential by its name, since its
+/// runtime path is gone once the service stops, else the file.
+fn vault_key(source: Option<KeySource>, path: Option<PathBuf>) -> (Option<String>, Option<String>) {
+    match source {
+        Some(KeySource::Credential) => (None, Some(crate::vault::CREDENTIAL_NAME.to_owned())),
+        _ => (path.map(|path| path.to_string_lossy().into_owned()), None),
+    }
+}
+
+/// `409 backup_location` for a backup folder that may not be used, else `500`.
+fn refused(error: PageBackupError) -> Response {
+    match error {
+        PageBackupError::Space { .. } => problem::problem(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "insufficient_space",
+            vec![],
+        ),
+        PageBackupError::Location(_) => {
+            tracing::warn!(%error, "the backup folder is not used");
+            problem::problem(StatusCode::CONFLICT, "backup_location", vec![])
+        }
+        error => failed(error),
     }
 }
 
@@ -63,19 +90,26 @@ pub(super) async fn list(State(state): State<HostState>) -> Response {
         return unavailable();
     };
     let listed = blocking(dirs, |dirs| {
-        crate::backup::list_page_backups(dirs).map(|backups| AdminBackups {
+        let backups = crate::backup::list_page_backups(dirs)?;
+        let source = crate::vault::status(&dirs.config_dir)
+            .ok()
+            .and_then(|status| status.key_source);
+        let (vault_key_file, vault_key_credential) =
+            vault_key(source, crate::vault::key_file_path(&dirs.config_dir));
+        Ok::<_, PageBackupError>(AdminBackups {
             directory: crate::backup::page_backups_dir(dirs)
                 .to_string_lossy()
                 .into_owned(),
-            vault_key_file: crate::vault::key_file_path(&dirs.config_dir)
-                .map(|path| path.to_string_lossy().into_owned()),
+            vault_key_file,
+            vault_key_credential,
+            not_included: crate::backup::not_included(dirs),
             backups: backups.into_iter().map(wire).collect(),
         })
     })
     .await;
     match listed {
         Ok(Ok(listed)) => Json(listed).into_response(),
-        Ok(Err(error)) => failed(format!("{error:#}")),
+        Ok(Err(error)) => refused(error),
         Err(error) => failed(error),
     }
 }
@@ -98,16 +132,7 @@ pub(super) async fn create(State(state): State<HostState>) -> Response {
     .await;
     match written {
         Ok(Ok(backup)) => (StatusCode::CREATED, Json(wire(backup))).into_response(),
-        Ok(Err(PageBackupError::Space { .. })) => problem::problem(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "insufficient_space",
-            vec![],
-        ),
-        Ok(Err(error @ PageBackupError::Location(_))) => {
-            tracing::warn!(%error, "no backup written");
-            problem::problem(StatusCode::CONFLICT, "backup_location", vec![])
-        }
-        Ok(Err(error)) => failed(error),
+        Ok(Err(error)) => refused(error),
         Err(error) => failed(error),
     }
 }
@@ -136,7 +161,28 @@ pub(super) async fn delete(
     match deleted {
         Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(false)) => problem::not_found(),
-        Ok(Err(error)) => failed(format!("{error:#}")),
+        Ok(Err(error)) => refused(error),
         Err(error) => failed(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a vault key given by a systemd credential, then one read from a file
+    // When the page says where the key is
+    // Then the credential is named, never its runtime path, and the file by its path
+    #[test]
+    fn a_credential_key_is_named_and_a_file_key_shown_by_its_path() {
+        let path = Some(PathBuf::from("/run/credentials/x.service/vault-key"));
+        assert_eq!(
+            vault_key(Some(KeySource::Credential), path),
+            (None, Some("vault-key".to_owned()))
+        );
+        assert_eq!(
+            vault_key(Some(KeySource::Default), Some(PathBuf::from("/k"))),
+            (Some("/k".to_owned()), None)
+        );
     }
 }

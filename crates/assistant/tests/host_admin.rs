@@ -2215,7 +2215,7 @@ async fn a_saved_conversation_setting_keeps_every_other_key_and_null_restores_th
         &cookie,
         json!("shadow"),
         json!("session"),
-        json!(8000),
+        json!(32000),
         false,
     )
     .await;
@@ -2228,7 +2228,7 @@ async fn a_saved_conversation_setting_keeps_every_other_key_and_null_restores_th
     let file = config_json(&home);
     assert_eq!(file["permissions"]["review"], "shadow");
     assert_eq!(file["compaction"]["writer"], "session");
-    assert_eq!(file["compaction"]["chunk_tokens"], 8000);
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
     assert_eq!(file["agents"], before["agents"]);
     assert_eq!(file["tui"], before["tui"]);
     let response =
@@ -2318,7 +2318,7 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
         &cookie,
         json!("shadow"),
         Value::Null,
-        json!(8000),
+        json!(32000),
         false,
     )
     .await;
@@ -2339,7 +2339,7 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
     assert_eq!(response.status(), StatusCode::OK);
     let file = config_json(&home);
     assert_eq!(file["permissions"]["review"], "shadow");
-    assert_eq!(file["compaction"]["chunk_tokens"], 8000);
+    assert_eq!(file["compaction"]["chunk_tokens"], 32000);
 }
 
 // Given another writer holding the settings lock
@@ -2557,4 +2557,55 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     assert_eq!(status, StatusCode::OK);
     assert_eq!(resumed["suspended"], json!(null));
     assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
+}
+
+// Given a chunk size too small to hold one full tool result
+// When the page saves it, then when a hand-written file already holds one
+// Then a new low value is refused, and the existing one is shown and kept by other saves
+#[tokio::test]
+async fn a_chunk_size_below_the_floor_is_refused_unless_the_file_already_holds_it() {
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    let save = |chunk: u64| {
+        put_conversations(
+            &home,
+            &cookie,
+            Value::Null,
+            Value::Null,
+            json!(chunk),
+            false,
+        )
+    };
+    let response = save(19_999).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["errors"][0]["path"], "/chunk_tokens");
+    assert!(config_json(&home).get("compaction").is_none());
+    assert_eq!(save(20_000).await.status(), StatusCode::OK);
+    let path = home.dirs().config_dir.join("config.json");
+    std::fs::write(&path, r#"{"compaction":{"chunk_tokens":1}}"#).unwrap();
+    let state = body(home.read(&cookie, CONVERSATIONS).await).await;
+    assert_eq!(
+        (&state["chunk_tokens"], &state["chunk_tokens_min"]),
+        (&json!(1), &json!(20_000))
+    );
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(1),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = put_conversations(
+        &home,
+        &cookie,
+        json!("shadow"),
+        Value::Null,
+        json!(2),
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

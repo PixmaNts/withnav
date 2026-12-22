@@ -26,6 +26,7 @@ function serve(state: () => unknown, route: (call: Call) => Reply | undefined = 
     calls.push(call)
     const reply = route(call) ?? (call.method === "GET" ? { status: 200, body: state() } : { status: 404, body: { code: "not_found" } })
     const ok = reply.status < 300
+    if (reply.status === 502) throw new TypeError("connection lost")
     return {
       ok, status: reply.status,
       headers: new Headers({ "content-type": ok ? "application/json" : "application/problem+json" }),
@@ -95,6 +96,29 @@ describe("webhook source", () => {
     const text = document.body.textContent!
     expect(text).toContain("n’est pas servie")
     expect(text).toContain("--public-origin")
+  })
+
+  it("after a lost reply says the token may exist, reads the state again and offers a replacement", async () => {
+    let state: unknown = NONE
+    serve(() => state, (call) => {
+      if (call.method !== "POST") return undefined
+      state = ACTIVE
+      return { status: 502 }
+    })
+    await open(/Aucune source/)
+    workflow("relance")
+    click(/Créer la source/)
+    expect((await screen.findByRole("alert")).textContent).toContain("Issue inconnue")
+    expect(await screen.findByText(/génération 2/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Remplacer le jeton/ })).toBeTruthy()
+    expect((screen.getByLabelText(/nouveau workflow/) as HTMLInputElement).value).toBe("relance")
+    expect(document.body.textContent).not.toContain("Rien n’a été fait")
+  })
+
+  it("says a stopped source comes back only with a new workflow and its approval", async () => {
+    serve(() => ({ ...ACTIVE, status: "stopped", accepting: false, webhook: { ...ACTIVE.webhook, state: "stopped" } }))
+    await open(/Source arrêtée/)
+    expect(document.querySelector("[data-webhook-status]")!.textContent).toMatch(/nouveau workflow.*approu/)
   })
 
   it.each([["workflow_exists", /existe déjà/], ["generation_changed", /changé/]])("explains %s and keeps the entry", async (code, said) => {

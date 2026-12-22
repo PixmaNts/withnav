@@ -498,6 +498,8 @@ pub struct AdminConversationSettings {
     #[serde(flatten)]
     pub values: AdminConversationValues,
     pub defaults: AdminConversationValues,
+    /// The lowest `chunk_tokens` this route accepts; a file may hold a lower one.
+    pub chunk_tokens_min: u64,
     /// The names of the values the file sets; the others are at their default.
     pub set: Vec<String>,
     /// A value of the file the harness refuses, at its field.
@@ -522,12 +524,25 @@ pub struct AdminConversationWrite {
     pub confirm_review: bool,
 }
 
+/// Something a backup does not copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotIncluded {
+    /// `persona_root` (a persona's folder outside `persona_roots`), `link` (a symbolic link) or
+    /// `definition` (a persona definition that could not be read, so its folder is unknown).
+    pub kind: String,
+    pub path: String,
+}
+
 /// `GET /api/v1/admin/backups`: where the page's backups are, and each of them.
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminBackups {
     pub directory: String,
     /// Where the vault key is looked for; no backup carries it.
     pub vault_key_file: Option<String>,
+    /// The systemd credential giving the vault key, instead of a file.
+    pub vault_key_credential: Option<String>,
+    /// What a backup written now would leave out.
+    pub not_included: Vec<NotIncluded>,
     pub backups: Vec<AdminBackup>,
 }
 
@@ -540,6 +555,8 @@ pub struct AdminBackup {
     /// False for a backup cut off before its manifest: it cannot be restored.
     pub complete: bool,
     pub restore_command: String,
+    /// What this backup left out, from its manifest.
+    pub not_included: Vec<NotIncluded>,
 }
 
 /// How long the detail of finished runs is kept, and what the last purge did.

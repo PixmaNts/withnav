@@ -880,7 +880,9 @@ Administration › Réglages also holds:
   effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
 - **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
   (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
-  restore command. The vault key is never in it, and no archive is sent to the browser. No persona
+  restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
+  the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
+  Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
   file tool may touch that folder. A copy on the same disk does not survive the disk.
 - **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
   Telegram times; each schedule names Europe/Paris or UTC.

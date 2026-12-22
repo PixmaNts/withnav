@@ -8,7 +8,7 @@ type Reply = { status: number; body?: unknown }
 let calls: Call[] = []
 
 const DEFAULTS = { review: "on", compaction_writer: "metacognition", chunk_tokens: 64000 }
-const STATE = { revision: "absent", ...DEFAULTS, defaults: DEFAULTS, set: [], problems: [], metacognition_assigned: true, applies: "new_conversations" }
+const STATE = { revision: "absent", ...DEFAULTS, defaults: DEFAULTS, set: [], problems: [], chunk_tokens_min: 20000, metacognition_assigned: true, applies: "new_conversations" }
 
 function serve(state: unknown, route: (call: Call) => Reply | undefined = () => undefined) {
   calls = []
@@ -43,17 +43,44 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("conversation settings", () => {
   it("shows each default, says when a save applies and sends null for a setting left at its default", async () => {
-    serve(STATE, (call) => (call.method === "PUT" ? { status: 200, body: { ...STATE, revision: "fnv:1", chunk_tokens: 8000, set: ["chunk_tokens"] } } : undefined))
+    serve(STATE, (call) => (call.method === "PUT" ? { status: 200, body: { ...STATE, revision: "fnv:1", chunk_tokens: 32000, set: ["chunk_tokens"] } } : undefined))
     await open()
     expect(document.body.textContent).toContain("conversations ouvertes ou reprises après l’enregistrement")
     expect(document.body.textContent).toContain("64000")
     expect(save().disabled).toBe(true)
-    change(/Taille des morceaux/, "8000")
+    change(/Taille des morceaux/, "32000")
     fireEvent.click(save())
     await waitFor(() => expect(writes()).toHaveLength(1))
-    expect(writes()[0].body).toEqual({ revision: "absent", review: null, compaction_writer: null, chunk_tokens: 8000, confirm_review: false })
+    expect(writes()[0].body).toEqual({ revision: "absent", review: null, compaction_writer: null, chunk_tokens: 32000, confirm_review: false })
     expect(writes()[0].headers["x-assistant-request"]).toBe("1")
     expect(await screen.findByText(/Enregistré\./)).toBeTruthy()
+  })
+
+  it("refuses to save a chunk size under the floor", async () => {
+    serve(STATE)
+    await open()
+    change(/Taille des morceaux/, "19999")
+    expect(field(/Taille des morceaux/).min).toBe("20000")
+    expect(save().disabled).toBe(true)
+    expect((await screen.findByRole("alert")).textContent).toContain("Au moins 20000")
+  })
+
+  it("warns about a lower value the file holds and still saves the other settings", async () => {
+    serve({ ...STATE, chunk_tokens: 1, set: ["chunk_tokens"] }, (call) => (call.method === "PUT" ? { status: 200, body: STATE } : undefined))
+    await open()
+    expect(document.querySelector("[data-chunk-warning]")!.textContent).toContain("ne plus pouvoir être résumées")
+    change(/Rédaction des résumés/, "session")
+    fireEvent.click(save())
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    expect(writes()[0].body).toMatchObject({ compaction_writer: "session", chunk_tokens: 1 })
+  })
+
+  it("after a lost reply does not claim nothing was saved", async () => {
+    serve(STATE, (call) => { if (call.method === "PUT") throw new TypeError("connection lost"); return undefined })
+    await open()
+    change(/Taille des morceaux/, "32000")
+    fireEvent.click(save())
+    expect((await screen.findByRole("alert")).textContent).toContain("Issue inconnue")
   })
 
   it("returns a set value to its default", async () => {
@@ -90,10 +117,10 @@ describe("conversation settings", () => {
   it("on a moved revision keeps the edit and offers to reload", async () => {
     serve(STATE, (call) => (call.method === "PUT" ? { status: 409, body: { code: "settings_changed" } } : undefined))
     await open()
-    change(/Taille des morceaux/, "8000")
+    change(/Taille des morceaux/, "32000")
     fireEvent.click(save())
     expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()
-    expect(field(/Taille des morceaux/).value).toBe("8000")
+    expect(field(/Taille des morceaux/).value).toBe("32000")
   })
 })
 

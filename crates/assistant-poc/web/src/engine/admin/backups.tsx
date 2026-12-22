@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Loading } from "../../ui"
 import { EngineError } from "../api"
-import { createBackup, deleteBackup, listBackups, type AdminBackups } from "../admin-api"
+import { createBackup, deleteBackup, listBackups, type AdminBackups, type NotIncluded } from "../admin-api"
 import { FoldSummary, Group } from "./parts"
 import { dateLabel, describe } from "./shared"
 
@@ -15,6 +15,26 @@ const REFUSED: Record<string, string> = {
 const sizeLabel = (bytes: number) => bytes >= 1e9
   ? `${(bytes / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`
   : `${(bytes / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`
+
+const WHY: Record<string, string> = {
+  persona_root: "dossier de persona placé ailleurs",
+  link: "lien",
+  definition: "définition illisible, son dossier est inconnu",
+}
+
+/** What a backup leaves out, one line per path. */
+function LeftOut({ entries, when }: { entries: NotIncluded[]; when: "next" | "made" }) {
+  if (entries.length === 0) return null
+  return (
+    <ul data-not-included={when} className="m-0 flex max-h-40 list-none flex-col gap-1 overflow-y-auto p-0 text-meta">
+      {entries.map((entry) => (
+        <li key={`${entry.kind}:${entry.path}`} className="[overflow-wrap:anywhere]">
+          Non inclus : <code className="font-mono">{entry.path}</code> ({WHY[entry.kind] ?? entry.kind})
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 /**
  * Backups written beside the assistant's data by the same code as `assistant backup`. The page
@@ -41,14 +61,15 @@ export function BackupList({ onSignedOut }: { onSignedOut: () => void }) {
 
   useEffect(() => { void read() }, [read])
 
-  const run = async (action: () => Promise<void>, done: string) => {
+  const run = async (action: () => Promise<void>, done: string, lost: string) => {
     setBusy(true)
     setNote(null)
     try {
       await action()
       setNote({ bad: false, text: done })
     } catch (error) {
-      failed(error, "Rien n’a été fait")
+      if (error instanceof EngineError && error.unknown) setNote({ bad: true, text: lost })
+      else failed(error, "Rien n’a été fait")
     }
     setAsked(null)
     await read()
@@ -56,14 +77,19 @@ export function BackupList({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   return (
-    <Group title="Sauvegarde" help="Copie cohérente, écrite à côté des données pendant que l’assistant fonctionne." data-section="admin-backups">
+    <Group title="Sauvegarde" help="Écrite à côté des données pendant que l’assistant fonctionne." data-section="admin-backups">
       <div className="flex flex-col gap-3 px-4 py-3">
         <p className="m-0 text-sm">
           Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
           fournisseurs enregistrées : gardez-la comme un secret. Ne contient pas la clé du coffre
-          {state?.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}, sans laquelle
+          {state?.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
+          {state?.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle
           les secrets du coffre sont illisibles : conservez-la à part. Les identifiants fournis par systemd ou par des variables
           d’environnement n’y sont pas non plus.
+        </p>
+        <p className="m-0 text-meta text-muted-foreground">
+          Chaque base de données est copiée dans un état cohérent ; l’ensemble n’est pas un instantané unique. Les dossiers de personas
+          placés ailleurs et les liens ne sont pas copiés : ils sont nommés ici.
         </p>
         <p className="m-0 text-meta text-muted-foreground">
           Un disque perdu emporte aussi ces copies : recopiez-les ailleurs. Elles ne se téléchargent pas depuis cette page.
@@ -73,8 +99,10 @@ export function BackupList({ onSignedOut }: { onSignedOut: () => void }) {
         {state && (
           <>
             <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Dossier : {state.directory}</p>
+            <LeftOut entries={state.not_included} when="next" />
             <div>
-              <Button size="sm" disabled={busy} onClick={() => void run(createBackup, "Sauvegarde écrite.")}>
+              <Button size="sm" disabled={busy} onClick={() => void run(createBackup, "Sauvegarde écrite.",
+                "Issue inconnue : la réponse s’est perdue, la sauvegarde est peut-être encore en cours ou déjà écrite. La liste vient d’être relue ; rechargez la page dans un moment.")}>
                 {busy ? "En cours…" : "Sauvegarder maintenant"}
               </Button>
             </div>
@@ -87,6 +115,7 @@ export function BackupList({ onSignedOut }: { onSignedOut: () => void }) {
                     {!backup.complete && " : incomplète, ne peut pas être restaurée"}
                     <span className="block font-mono text-meta text-muted-foreground">{backup.name}</span>
                   </p>
+                  <LeftOut entries={backup.not_included} when="made" />
                   {backup.complete && (
                     <details>
                       <FoldSummary>Restaurer</FoldSummary>
@@ -100,7 +129,8 @@ export function BackupList({ onSignedOut }: { onSignedOut: () => void }) {
                     {asked === backup.name ? (
                       <>
                         <span className="text-meta">Cette copie sera effacée pour de bon.</span>
-                        <Button size="sm" disabled={busy} onClick={() => void run(() => deleteBackup(backup.name), "Sauvegarde supprimée.")}>
+                        <Button size="sm" disabled={busy} onClick={() => void run(() => deleteBackup(backup.name), "Sauvegarde supprimée.",
+                          "Issue inconnue : la réponse s’est perdue, la suppression a peut-être eu lieu. La liste vient d’être relue.")}>
                           Supprimer définitivement
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => setAsked(null)}>Garder</Button>

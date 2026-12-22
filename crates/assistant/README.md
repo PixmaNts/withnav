@@ -186,9 +186,9 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Use it from a browser
 
 ```sh
-bosco --home ~/demo-assistant seed-demo            # optional: demonstration data
-BOSCO_TOKEN=<32+ visible characters> bosco --home ~/demo-assistant serve
-bosco --home ~/demo-assistant pair --url http://127.0.0.1:8711
+bosco --home ~/bosco-demo seed-demo            # optional: demonstration data
+BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-demo serve
+bosco --home ~/bosco-demo pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without

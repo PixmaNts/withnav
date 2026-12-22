@@ -42,6 +42,7 @@ export const CHAT_WORDS_FR: ChatWords = {
   picker: {
     title: "Modèle de cette conversation",
     search: "Chercher un modèle",
+    close: "Fermer",
     list: "Modèles disponibles",
     noMatch: "Aucun modèle ne correspond.",
     noModels: "Le serveur ne propose aucun modèle.",

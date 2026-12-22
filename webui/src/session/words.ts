@@ -50,6 +50,7 @@ export const NAV_WORDS = {
   picker: {
     title: "Model for this session",
     search: "Search models",
+    close: "Close",
     list: "Chat models",
     noMatch: "No model matches this search.",
     noModels: "The server lists no chat models.",

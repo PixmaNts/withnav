@@ -1,5 +1,5 @@
 import { Crew } from "./Crew";
-import { CaretDown, CaretRight, MagnifyingGlass, Plugs } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, ModelEntry } from "../api/types";
 import { windowSize } from "../lib/format";
@@ -41,6 +41,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const [cursor, setCursor] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const primaries = (chat.agents?.agents ?? []).filter((a) => a.mode === "primary" || a.mode === "all");
   const tabs = primaries.length ? primaries : [{ id: chat.agentId } as AgentEntry];
   const editing = tab === chat.agentId;
@@ -61,7 +62,9 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const variants = shownModel?.variants ?? [];
 
   useEffect(() => {
-    search.current?.focus();
+    // On a touch screen, focusing the search opens the keyboard over the list: only the owner's tap does.
+    if (window.matchMedia?.("(pointer: coarse)").matches) dialog.current?.focus({ preventScroll: true });
+    else search.current?.focus();
   }, []);
   useEffect(() => {
     // Start on the model in use; while searching, on the best match.
@@ -135,7 +138,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
 
   return (
     <div className="layer" onMouseDown={onClose}>
-      <div className="picker" role="dialog" aria-label={words.title} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
+      <div className="picker" ref={dialog} tabIndex={-1} role="dialog" aria-label={words.title} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <div className="picker-tabs" role="tablist">
           {tabs.map((a) => {
             const c = current(a);
@@ -168,6 +171,9 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
               aria-activedescendant={rows[cursor]?.type === "model" ? `model-${cursor}` : undefined}
             />
           </label>
+          <button type="button" className="picker-close" aria-label={words.close} onClick={onClose}>
+            <X size={16} aria-hidden />
+          </button>
         </div>
         <div className="picker-list" id="model-list" role="listbox" aria-label={words.list} ref={listRef}>
           {!rows.length && <div className="picker-empty">{chat.chatModels.length ? words.noMatch : words.noModels}</div>}

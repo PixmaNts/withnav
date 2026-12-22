@@ -142,6 +142,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Chat on a phone: the model picker no longer opens the keyboard by itself, uses the height available,
+  has a close button, and keeps its results visible while you search.
 - Assistant, workflows: a task an update gives a result read outside the workflow is marked as
   outside text too. Bringing a workflow back is refused, with its name, while one it calls is not in
   service. Removing a `fetch` rule names the workflows whose agent step needs it.

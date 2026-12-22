@@ -13,7 +13,7 @@ use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
 use assistant::personas::Roster;
 use assistant::profile;
-use assistant::web::{Conversations, HostConfig, HostState, router};
+use assistant::web::{ConversationLimits, Conversations, HostConfig, HostState, router};
 use assistant_engine::{DelegationEnd, Engine, demo};
 use axum::Router;
 use axum::body::Body;
@@ -4369,6 +4369,10 @@ async fn uploads_need_the_owner_as_any_write() {
         ] {
             let refused = host.send("POST", &path, "text", &headers).await;
             assert_problem(refused, StatusCode::FORBIDDEN, code).await;
+            let refused = host.send("DELETE", &path, "", &headers).await;
+            if rest.starts_with("/files") {
+                assert_problem(refused, StatusCode::FORBIDDEN, code).await;
+            }
         }
     }
     let search = host
@@ -4463,6 +4467,243 @@ async fn an_attached_file_is_stored_in_the_personas_folder_as_it_came() {
     .await;
     assert_eq!(files_below(root).len(), 3);
     assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+// Given files attached to a conversation
+// When the owner removes one no message names, one a message names, one the persona rewrote, one
+//   of another conversation, and paths this host never gave
+// Then the first alone is deleted; every other is refused and stays, whatever the path
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_attached_file_no_message_names_is_removed() {
+    let host = Host::new().await;
+    let (id, other) = (host.create(json!({})).await, host.create(json!({})).await);
+    let root = host.personas.workspace(Persona::Coordinator).to_path_buf();
+    let attach = async |name: &str| {
+        let path = below("coordinator", &id, &format!("/files?name={name}"));
+        let stored = json_body(host.upload(&path, b"text".to_vec()).await).await;
+        stored["path"].as_str().unwrap().to_owned()
+    };
+    let remove = async |id: &str, path: &str| {
+        let path = path
+            .replace('%', "%25")
+            .replace('\0', "%00")
+            .replace(' ', "%20");
+        let route = below("coordinator", id, &format!("/files?path={path}"));
+        host.owner("DELETE", &route, json!({})).await
+    };
+    let unsent = attach("brouillon%20un.txt").await;
+    let named = attach("nomme.txt").await;
+    let rewritten = attach("repris.txt").await;
+    std::fs::write(root.join(&rewritten), "the persona's own words").unwrap();
+    std::fs::write(root.join("pieces-jointes/notes.txt"), "kept").unwrap();
+    // Named in another conversation with the same persona: a message all the same.
+    host.turn("coordinator", &other, &format!("Lis `{named}`"))
+        .await;
+
+    assert_problem(
+        remove(&id, &named).await,
+        StatusCode::CONFLICT,
+        "file_in_message",
+    )
+    .await;
+    assert_problem(
+        remove(&id, &rewritten).await,
+        StatusCode::CONFLICT,
+        "file_changed",
+    )
+    .await;
+    for (from, path) in [
+        (&other, unsent.as_str()),
+        (&id, "pieces-jointes/notes.txt"),
+        (&id, "pieces-jointes/../pieces-jointes/notes.txt"),
+        (&id, "../../config/config.json"),
+        (&id, "/etc/passwd"),
+        (&id, ""),
+        (&id, "a\0b"),
+        (&id, &format!("./{unsent}")),
+    ] {
+        assert_problem(remove(from, path).await, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    let bodied = host
+        .owner(
+            "DELETE",
+            &below("coordinator", &id, &format!("/files?path={named}")),
+            json!({"force": true}),
+        )
+        .await;
+    assert_problem(bodied, StatusCode::BAD_REQUEST, "malformed").await;
+    assert_eq!(files_below(&root).len(), 4);
+
+    assert_eq!(remove(&id, &unsent).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(files_below(&root).len(), 3);
+    assert_problem(
+        remove(&id, &unsent).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+
+    // Deleting the conversation leaves what it attached.
+    let deleted = host
+        .owner("DELETE", &below("coordinator", &id, ""), json!({}))
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(files_below(&root).len(), 3);
+    host.personas.close().await;
+}
+
+/// The Coordinator's host with other limits on what it runs and stores at once.
+impl Host {
+    fn limited(mut self, limits: ConversationLimits) -> Self {
+        let conversations = Conversations::from_host(&self.personas).with_limits(limits);
+        self.state = self.state.clone().with_conversations(conversations);
+        self.app = router(self.state.clone());
+        self
+    }
+
+    /// An upload whose bytes arrive as `body` gives them.
+    async fn stream(&self, path: &str, body: Body) -> Response {
+        let request = Request::post(path)
+            .header("cookie", &self.cookie)
+            .header("x-assistant-request", "1")
+            .header("origin", ORIGIN)
+            .body(body)
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+// Given a host that receives one upload at a time, and one whose bytes are still arriving
+// When another file or image is sent
+// Then it waits, then is refused as busy with nothing stored; the first still completes, and the
+//   place is free again
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_wait_for_a_place_before_their_bytes_are_read() {
+    let host = Host::new().await.limited(ConversationLimits {
+        uploads: 1,
+        wait: Duration::from_millis(200),
+        ..ConversationLimits::default()
+    });
+    let id = host.create(json!({})).await;
+    let files = below("coordinator", &id, "/files?name=a.txt");
+    let (send, end) = tokio::sync::oneshot::channel::<()>();
+    let receive = futures_util::stream::once(async move {
+        let _ = end.await;
+        Ok::<_, std::io::Error>("late")
+    });
+    let slow = host.stream(&files, Body::from_stream(receive));
+    let others = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for path in [
+            &files,
+            &below("coordinator", &id, "/attachments?name=a.png"),
+        ] {
+            assert_problem(
+                host.upload(path, png()).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "uploads_busy",
+            )
+            .await;
+        }
+        drop(send);
+    };
+    let (first, ()) = tokio::join!(slow, others);
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let next = host.upload(&files, b"text".to_vec()).await;
+    assert_eq!(next.status(), StatusCode::CREATED);
+    let root = host.personas.workspace(Persona::Coordinator);
+    assert_eq!(files_below(root).len(), 2);
+    host.personas.close().await;
+}
+
+// Given a disk with less free space than the host keeps
+// When a file or an image is attached
+// Then it is refused as such and nothing is stored
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_attached_when_the_disk_is_nearly_full() {
+    let host = Host::new().await.limited(ConversationLimits {
+        keep_free: u64::MAX,
+        ..ConversationLimits::default()
+    });
+    let id = host.create(json!({})).await;
+    for rest in ["/files?name=a.txt", "/attachments?name=a.png"] {
+        assert_problem(
+            host.upload(&below("coordinator", &id, rest), png()).await,
+            StatusCode::INSUFFICIENT_STORAGE,
+            "disk_full",
+        )
+        .await;
+    }
+    let root = host.personas.workspace(Persona::Coordinator);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    host.personas.close().await;
+}
+
+// Given no place left for another search
+// Then one more is refused as busy after a short wait
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn searches_beyond_the_hosts_places_are_refused() {
+    let host = Host::new().await.limited(ConversationLimits {
+        searches: 0,
+        wait: Duration::from_millis(20),
+        ..ConversationLimits::default()
+    });
+    assert_problem(
+        host.read("/api/v1/conversations/search?q=bonjour").await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "search_busy",
+    )
+    .await;
+    host.personas.close().await;
+}
+
+// Given files attached to a persona, and a link in their folder to a larger one elsewhere
+// When the owner asks what they take
+// Then the size counts the files, never what the link leads to
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_size_of_a_personas_attached_files_is_shown() {
+    let host = Host::new().await;
+    let used = async || {
+        let answer = host.read("/api/v1/personas/coordinator/files").await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        json_body(answer).await
+    };
+    let empty = json!({"folder": "pieces-jointes", "files": 0, "bytes": 0, "complete": true});
+    assert_eq!(used().await, empty);
+    let id = host.create(json!({})).await;
+    for size in [1_000, 234] {
+        host.upload(
+            &below("coordinator", &id, "/files?name=a.bin"),
+            vec![1; size],
+        )
+        .await;
+    }
+    let large = host.dirs.data_dir.join("large.bin");
+    std::fs::write(&large, vec![0; 50_000]).unwrap();
+    let folder = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .join("pieces-jointes");
+    std::os::unix::fs::symlink(&large, folder.join("link.bin")).unwrap();
+    std::os::unix::fs::symlink(&host.dirs.data_dir, folder.join("link")).unwrap();
+    assert_eq!(
+        used().await,
+        json!({"folder": "pieces-jointes", "files": 2, "bytes": 1_234, "complete": true})
+    );
+    std::fs::rename(&folder, folder.with_file_name("moved")).unwrap();
+    std::os::unix::fs::symlink(&host.dirs.data_dir, &folder).unwrap();
+    assert_eq!(used().await, empty);
+    assert_problem(
+        host.read("/api/v1/personas/nobody/files").await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
     host.personas.close().await;
 }
 

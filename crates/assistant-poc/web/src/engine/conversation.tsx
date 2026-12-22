@@ -15,7 +15,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { goThread, threadNow, useThread, type Thread } from "./chat-route"
-import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion } from "./conversation-attachments"
+import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
@@ -68,15 +68,18 @@ export function EngineConversation({ onSignedOut, work, reread, docked = false, 
   return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} docked={docked} workflow={workflow} query={query} onQuery={setQuery} onWaitingChange={onWaitingChange} />
 }
 
-type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; docked: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; onWaitingChange?: Props["onWaitingChange"] }
+type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; docked: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; composer: RefObject<ComposerHandle | null>; stored: ReturnType<typeof useStoredFiles>; onWaitingChange?: Props["onWaitingChange"] }
 
 /**
  * One persona's conversations: its own transport and its own query cache, both dropped with their streams when another
  * persona is picked, so nothing of one persona's lists, transcripts or events reaches another's.
  */
-function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion">) {
-  const folder = useFolderQuestion(persona)
-  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask), [persona, onUnauthorized, folder.ask])
+function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "composer" | "stored">) {
+  const { id } = useThread(rest.docked)
+  const folder = useFolderQuestion(persona, id)
+  const composer = useRef<ComposerHandle>(null)
+  const stored = useStoredFiles(persona, composer, onUnauthorized)
+  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored), [persona, onUnauthorized, folder.ask, stored.onStored])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -86,7 +89,7 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ChatLabelsContext.Provider value={labels}>
-          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={folder.question} onUnauthorized={onUnauthorized} {...rest} />
+          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={folder.question} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
         </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -139,15 +142,19 @@ type SheetSide = null | "threads" | "context"
 /** The events after which the open conversation's offer may differ (besides an `mcp_tools` command result). */
 const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
 
-function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, query, onQuery, folderQuestion, onWaitingChange }: ChatProps) {
+function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, query, onQuery, folderQuestion, composer, stored, onWaitingChange }: ChatProps) {
   const qc = useQueryClient()
   const { id, message } = useThread(docked)
   const go = useCallback((p: string, to: string | null, replace = false) => goThread({ persona: p, id: to }, { docked, replace }), [docked])
   const host = useRef<HTMLDivElement>(null)
-  const composer = useRef<ComposerHandle>(null)
   const [overlay, setOverlay] = useState<Overlay>(null)
   // What the message being written carries besides text, and the image shown full size.
   const [files, setFiles] = useState<File[]>([])
+  const images = usePreparedImages()
+  // What a draft carries belongs to one conversation. One not created yet has a name of its own, which the
+  // conversation its first message creates keeps; the next new conversation starts under another.
+  const draftKeys = useRef({ next: 1, of: new Map<string, string>() })
+  const draft = id ? draftKeys.current.of.get(id) ?? id : `draft:${draftKeys.current.next}`
   const [image, setImage] = useState<ShownImage | null>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
@@ -163,6 +170,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const inDock = useRef(docked)
   inDock.current = docked
   const onCreated = useCallback((created: string) => {
+    draftKeys.current.of.set(created, `draft:${draftKeys.current.next++}`)
     if (!current.current) return
     const docked = inDock.current
     const thread = threadNow(docked)
@@ -182,7 +190,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, labels.untitled) : "Nouvelle conversation"
   const tools = usePersonaTools(persona, id, `${toolsRevision}:${live}`, onUnauthorized)
   useEffect(() => { setSheet(null); setOverlay(null); setImage(null) }, [id, message, docked])
-  const attachments = useAttachmentNotice({ persona, files, model: chat.selection.model, models: chat.chatModels, tools: tools.body, onChooseModel: () => setOverlay("models"), onUnauthorized })
+  const attachments = useAttachmentNotice({ persona, conversation: id, draft, images, stored, composer, files, model: chat.selection.model, models: chat.chatModels, tools: tools.body, onChooseModel: () => setOverlay("models"), onUnauthorized })
 
   const close = useCallback(() => {
     setOverlay(null)
@@ -217,6 +225,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     await client.remove(row.id)
     qc.removeQueries({ queryKey: keys.session(row.id), exact: true })
     await qc.invalidateQueries({ queryKey: keys.sessions(client.scope) })
+    stored.forget((s) => s.conversation === row.id)
     if (row.id === id) go(persona, null, true)
   }
 
@@ -338,11 +347,17 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 capabilities={CAPABILITIES}
                 notice={attachments.notice}
                 blocked={attachments.blocked}
+                scope={draft}
+                prepareFiles={images.prepare}
                 onAttachments={setFiles}
                 error={chat.error}
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={() => {}}
-                onSend={chat.send}
+                onSend={async (content, carried = []) => {
+                  const ok = await chat.send(content, carried)
+                  stored.sent(carried, ok)
+                  return ok
+                }}
                 onServerCommand={async (name, args) => { if (name === "model") await chat.pickModel(args) }}
                 onClientCommand={clientCommand}
                 onStop={() => void chat.stop()}
@@ -353,7 +368,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             {overlay && typeof overlay === "object" && <CommandPalette root={overlay.palette} onClose={close} />}
             {folderQuestion}
             {image && <ImageDialog shown={image} onClose={() => setImage(null)} />}
-            {deleting && <DeleteConversation row={deleting} untitled={labels.untitled} onDelete={remove} onClose={() => setDeleting(null)} />}
+            {deleting && <DeleteConversation row={deleting} root={tools.body?.root ?? null} untitled={labels.untitled} onDelete={remove} onClose={() => setDeleting(null)} />}
           </div>
         </ShadowScope>
       </section>
@@ -726,7 +741,7 @@ function Empty({ id, persona, loading }: { id: string | null; persona: string; l
   )
 }
 
-function DeleteConversation({ row, untitled, onDelete, onClose }: { row: SessionListEntry; untitled: string; onDelete: (row: SessionListEntry) => Promise<void>; onClose: () => void }) {
+function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: SessionListEntry; root: string | null; untitled: string; onDelete: (row: SessionListEntry) => Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const confirm = async () => {
@@ -742,7 +757,8 @@ function DeleteConversation({ row, untitled, onDelete, onClose }: { row: Session
   }
   return (
     <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
-      <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. C’est définitif.</div>
+      <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. Ses images le sont avec elle. C’est définitif.</div>
+      <div>Les fichiers que vous y avez joints ne sont pas supprimés : ils restent dans {root ? <code>{root.replace(/\/$/, "")}/pieces-jointes/</code> : <>le dossier du persona, sous <code>pieces-jointes/</code></>}.</div>
     </ConfirmDialog>
   )
 }

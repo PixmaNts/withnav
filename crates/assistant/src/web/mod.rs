@@ -40,7 +40,8 @@ mod timers;
 mod update;
 mod webhook;
 
-pub use conversations::Conversations;
+use conversation_attachments::ConfirmedFolders;
+pub use conversations::{ConversationLimits, Conversations};
 pub use serve::serve;
 
 use std::net::{IpAddr, SocketAddr};
@@ -91,6 +92,7 @@ const MESSAGES: &str = "/api/v1/personas/{persona}/conversations/{id}/messages";
 const ATTACHMENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments";
 const ATTACHMENT: &str = "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}";
 const FILES: &str = "/api/v1/personas/{persona}/conversations/{id}/files";
+const PERSONA_FILES: &str = "/api/v1/personas/{persona}/files";
 const SEARCH: &str = "/api/v1/conversations/search";
 const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
 const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
@@ -239,6 +241,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
+    route("GET", PERSONA_FILES, Class::Owner),
     route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
     route("POST", CONVERSATIONS, Class::Owner),
@@ -248,6 +251,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", ATTACHMENTS, Class::Owner),
     route("GET", ATTACHMENT, Class::Owner),
     route("POST", FILES, Class::Owner),
+    route("DELETE", FILES, Class::Owner),
     route("POST", STOP, Class::Owner),
     route("POST", MODEL, Class::Owner),
     route("POST", PERMISSION, Class::Owner),
@@ -529,6 +533,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", FILES) => {
             post(conversation_attachments::attach_file).layer(DefaultBodyLimit::max(MAX_FILE_BYTES))
         }
+        ("DELETE", FILES) => delete(conversation_attachments::remove_file),
+        ("GET", PERSONA_FILES) => get(conversation_attachments::used),
         ("GET", SEARCH) => get(conversation_search::search),
         ("POST", STOP) => post(conversations::stop),
         ("POST", MODEL) => post(conversations::select_model),

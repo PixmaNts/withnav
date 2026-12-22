@@ -10,7 +10,7 @@ import { isRasterImage } from "../session/uploads";
 /** Most images one message carries; the server refuses more. Files count with them. */
 const MAX_IMAGES = 8;
 /** Largest image the server stores (`MAX_IMAGE_BYTES` in `src/session/attachments.rs`): it refuses a bigger upload. */
-const MAX_IMAGE_BYTES = 3_932_160;
+export const MAX_IMAGE_BYTES = 3_932_160;
 
 /** Largest file the server stores beside images (`MAX_FILE_BYTES` in `crates/assistant/src/persona_files.rs`). */
 const MAX_FILE_BYTES = 20_000_000;
@@ -51,7 +51,14 @@ export interface ComposerHandle {
   focus: () => void;
   fill: (text: string) => void;
   toggleDelegate: () => void;
+  /** Adds files to the message as they are, past `prepareFiles`. */
+  attach: (files: File[]) => void;
+  /** Takes a file out of whichever draft carries it. */
+  detach: (file: File) => void;
 }
+
+/** A draft without attachments: one array, so effects on it settle. */
+const NO_FILES: File[] = [];
 
 interface Props {
   agent: string;
@@ -70,6 +77,13 @@ interface Props {
   notice?: ReactNode;
   /** Send is held back; `notice` says why. */
   blocked?: boolean;
+  /**
+   * The conversation the draft's attachments belong to: another one shows its own, and these come
+   * back with theirs. The text being written is not concerned. Absent: one draft for all.
+   */
+  scope?: string;
+  /** Turns the files just chosen into those to attach, to the draft of `scope`, before any is refused. */
+  prepareFiles?: (files: File[], scope: string) => Promise<File[]>;
   /** What the message would carry now. */
   onAttachments?: (files: File[]) => void;
   onOpenModels: () => void;
@@ -125,13 +139,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const picker = useRef<HTMLInputElement>(null);
   const documents = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
-  const [files, setFiles] = useState<File[]>([]);
+  const scope = props.scope ?? "";
+  const [drafts, setDrafts] = useState<Record<string, File[]>>({});
+  const files = drafts[scope] ?? NO_FILES;
+  const change = (of: string, next: (current: File[]) => File[]) => setDrafts((all) => ({ ...all, [of]: next(all[of] ?? NO_FILES) }));
   const [dragging, setDragging] = useState(false);
   const { onAttachments } = props;
   useEffect(() => onAttachments?.(files), [files, onAttachments]);
   const taken = (list: Iterable<File>) => (caps.files ? [...list] : pictures(list));
   const asImage = (f: File) => !caps.files || isRasterImage(f);
-  const addFiles = (incoming: File[]) => {
+  const add = (to: string, incoming: File[]) => {
     // Refused before the upload: the server would answer 413 only once the message is sent.
     const names = (list: File[]) => list.map((f) => f.name || "image").join(", ");
     const tooLarge = incoming.filter((f) => asImage(f) && f.size > MAX_IMAGE_BYTES);
@@ -144,10 +161,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     if (tooLarge.length) notices.push(words.imageTooLarge(names(tooLarge)));
     if (tooLong.length) notices.push(words.fileTooLarge(names(tooLong)));
     if (empty.length) notices.push(words.emptyFile(names(empty)));
-    if (files.length + accepted.length > MAX_IMAGES) notices.push(words.tooMany(MAX_IMAGES));
+    if ((drafts[to] ?? NO_FILES).length + accepted.length > MAX_IMAGES) notices.push(words.tooMany(MAX_IMAGES));
     if (notices.length) props.onError(notices.join(" "));
     if (!accepted.length) return;
-    setFiles((current) => [...current, ...accepted].slice(0, MAX_IMAGES));
+    change(to, (current) => [...current, ...accepted].slice(0, MAX_IMAGES));
+  };
+  // Prepared files arrive later: they are counted against the draft as it is then.
+  const latestAdd = useRef(add);
+  latestAdd.current = add;
+  const addFiles = (incoming: File[]) => {
+    if (!props.prepareFiles) return add(scope, incoming);
+    void props.prepareFiles(incoming, scope).then((ready) => ready.length && latestAdd.current(scope, ready));
   };
 
   useImperativeHandle(ref, () => ({
@@ -160,6 +184,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       });
     },
     toggleDelegate: () => caps.delegate && setDelegate((d) => !d),
+    attach: (more: File[]) => add(scope, more),
+    detach: (file: File) => setDrafts((all) => Object.fromEntries(Object.entries(all).map(([of, held]) => [of, held.filter((f) => f !== file)]))),
   }));
 
   // Grows with its content up to the CSS max-height.
@@ -207,7 +233,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
         if (await props.onSend(content, files)) {
           setText("");
-          setFiles([]);
+          change(scope, () => []);
           setDelegate(false);
         }
       }
@@ -312,7 +338,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               <li key={`${file.name}:${i}`} className="chip">
                 {caps.previews && asImage(file) ? <Preview file={file} /> : asImage(file) ? <ImageIcon size={13} aria-hidden /> : <FileIcon size={13} aria-hidden />}{" "}
                 <span className="chip-name">{file.name || "image"} · {words.size(file.size)}</span>
-                <button type="button" className="chip-x" aria-label={words.remove(file.name || "image")} onClick={() => setFiles((f) => f.filter((_, j) => j !== i))}>
+                <button type="button" className="chip-x" aria-label={words.remove(file.name || "image")} onClick={() => change(scope, (f) => f.filter((_, j) => j !== i))}>
                   <X size={11} />
                 </button>
               </li>

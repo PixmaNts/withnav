@@ -48,10 +48,44 @@ pub struct Conversations {
     pub(super) chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
     memory: crate::persona_memory::PersonaMemory,
-    /// The conversations in which the owner agreed to write attached files in a folder outside
-    /// the assistant's own.
-    pub(super) outside_confirmed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<Ulid>>>,
+    /// The files each conversation stored since this host started, by their path: the only ones
+    /// the page may remove. Held while one is removed and while a message that names one is
+    /// accepted, so a file is never removed under a message.
+    pub(super) attached: std::sync::Arc<tokio::sync::Mutex<AttachedFiles>>,
+    /// Where the owner agreed to write attached files outside the assistant's own folders.
+    pub(super) outside_confirmed: std::sync::Arc<std::sync::Mutex<super::ConfirmedFolders>>,
+    pub(super) limits: ConversationLimits,
+    pub(super) searches: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(super) uploads: std::sync::Arc<tokio::sync::Semaphore>,
 }
+
+/// What this host does at once for the owner's conversations, and the space it leaves on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationLimits {
+    /// Searches reading the conversation databases.
+    pub searches: usize,
+    /// Images and files being received, each held in memory until it is stored.
+    pub uploads: usize,
+    /// How long one more of either waits for a place before it is refused.
+    pub wait: std::time::Duration,
+    /// Free bytes an image or a file must leave on the disk it goes to.
+    pub keep_free: u64,
+}
+
+impl Default for ConversationLimits {
+    fn default() -> Self {
+        Self {
+            searches: 2,
+            uploads: 2,
+            wait: std::time::Duration::from_secs(10),
+            // The engine stops admitting work below this much.
+            keep_free: 500_000_000,
+        }
+    }
+}
+
+pub(super) type AttachedFiles =
+    std::collections::HashMap<(Ulid, String), crate::persona_files::Stored>;
 
 /// One persona's conversations.
 #[derive(Clone)]
@@ -83,8 +117,33 @@ impl Conversations {
             chats,
             editor: host.editor(),
             memory: host.memory(),
+            attached: Default::default(),
             outside_confirmed: Default::default(),
+            limits: ConversationLimits::default(),
+            searches: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+            uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
         }
+        .with_limits(ConversationLimits::default())
+    }
+
+    /// These conversations under other limits.
+    pub fn with_limits(mut self, limits: ConversationLimits) -> Self {
+        self.limits = limits;
+        self.searches = std::sync::Arc::new(tokio::sync::Semaphore::new(limits.searches));
+        self.uploads = std::sync::Arc::new(tokio::sync::Semaphore::new(limits.uploads));
+        self
+    }
+
+    /// A place among `places`, waited for as long as the limits say; `None` when none came free.
+    pub(super) async fn place(
+        &self,
+        places: &std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let place = std::sync::Arc::clone(places).acquire_owned();
+        tokio::time::timeout(self.limits.wait, place)
+            .await
+            .ok()?
+            .ok()
     }
 
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
@@ -635,6 +694,13 @@ pub(super) async fn send(
     if let Err(refused) = known_images(chat, id, &content).await {
         return *refused;
     }
+    let names_a_file = content.iter().any(|block| {
+        matches!(block, ContentBlock::Text { text } if text.contains(crate::persona_files::FOLDER))
+    });
+    let _files = match (names_a_file, conversations(&state)) {
+        (true, Ok(served)) => Some(served.attached.lock().await),
+        _ => None,
+    };
     let command = build_command(
         id,
         PostMessageRequest {

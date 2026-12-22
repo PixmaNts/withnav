@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ConfirmDialog, ImageView, isRasterImage, type AttachmentLabels, type ModelEntry, type ShownImage } from "@withnav/chat"
-import { getDefinition, type PersonaTools } from "./conversation-client"
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { ConfirmDialog, HttpError, ImageView, MAX_IMAGE_BYTES, isRasterImage, type AttachmentLabels, type ComposerHandle, type ModelEntry, type ShownImage } from "@withnav/chat"
+import { folderUse, getDefinition, removeStoredFile, type DefinitionView, type FolderUse, type PersonaTools, type StoredFile } from "./conversation-client"
+import { otherReaders, readsAsIs } from "./file-reading"
+import { looksLikeImage, redraw, type Redrawn } from "./image-reduce"
 import { nameOf } from "./persona"
 
 /** 1 000 octets to the kilo-octet, as file managers show sizes. */
@@ -29,40 +31,152 @@ export const ATTACHMENTS_FR: AttachmentLabels = {
   gone: "Cette image n’est plus disponible.",
 }
 
-/**
- * The model a new conversation gets while the owner picks none: the persona's own. `undefined` while it is read,
- * `null` when it is not known. Read only once `needed`.
- */
-function useOwnModel(persona: string, needed: boolean, onUnauthorized: () => void): string | null | undefined {
-  const [model, setModel] = useState<string | null | undefined>(undefined)
+/** The persona's definition, read once `needed`: `undefined` meanwhile, `null` when it cannot be. */
+function useDefinition(persona: string, needed: boolean, onUnauthorized: () => void): DefinitionView | null | undefined {
+  const [definition, setDefinition] = useState<DefinitionView | null | undefined>(undefined)
   useEffect(() => {
     if (!needed) return
     let live = true
-    getDefinition(persona, onUnauthorized).then(
-      (d) => { if (live) setModel(d.model?.effective ?? null) },
-      () => { if (live) setModel(null) },
-    )
+    getDefinition(persona, onUnauthorized).then((d) => { if (live) setDefinition(d) }, () => { if (live) setDefinition(null) })
     return () => { live = false }
   }, [persona, needed, onUnauthorized])
-  return model
+  return definition
+}
+
+/** What the attached files already take in the persona's folder, read each time a first file is attached. */
+function useFolderUse(persona: string, needed: boolean, onUnauthorized: () => void): FolderUse | null {
+  const [use, setUse] = useState<FolderUse | null>(null)
+  useEffect(() => {
+    if (!needed) return
+    let live = true
+    folderUse(persona, onUnauthorized).then((u) => { if (live) setUse(u) }, () => { if (live) setUse(null) })
+    return () => { live = false }
+  }, [persona, needed, onUnauthorized])
+  return needed ? use : null
+}
+
+/** The files among `files` that `read` would show as gibberish, once their first bytes were looked at. */
+function useUnreadable(files: File[]): File[] {
+  const [seen, setSeen] = useState(() => new Map<File, boolean>())
+  useEffect(() => {
+    let live = true
+    for (const file of files) {
+      if (seen.has(file)) continue
+      void readsAsIs(file).then((plain) => { if (live) setSeen((all) => new Map(all).set(file, plain === false)) })
+    }
+    return () => { live = false }
+  }, [files, seen])
+  return files.filter((f) => seen.get(f))
+}
+
+/** What redrawing did to each image this page made. */
+const redrawn = new WeakMap<File, Redrawn>()
+
+/** An image this browser could not read or bring under the limit, and the draft it was chosen for. */
+type Unread = { file: File; draft: string }
+
+/**
+ * The images just chosen, made fit to send: one under the limit is left untouched, a heavier one or one in a format no
+ * model takes is redrawn, and one this browser cannot read is set aside for the owner to decide.
+ */
+export function usePreparedImages() {
+  const [working, setWorking] = useState<Record<string, number>>({})
+  const [unread, setUnread] = useState<Unread[]>([])
+  const prepare = useCallback(async (files: File[], draft: string): Promise<File[]> => {
+    const heavy = files.filter((f) => f.size > 0 && looksLikeImage(f) && (!isRasterImage(f) || f.size > MAX_IMAGE_BYTES))
+    if (heavy.length === 0) return files
+    const count = (by: number) => setWorking((all) => ({ ...all, [draft]: (all[draft] ?? 0) + by }))
+    count(1)
+    const ready: File[] = []
+    // One at a time: each holds a whole decoded photo.
+    for (const file of files) {
+      if (!heavy.includes(file)) { ready.push(file); continue }
+      const made = await redraw(file, MAX_IMAGE_BYTES)
+      if (made) { redrawn.set(made.file, made.how); ready.push(made.file) } else setUnread((all) => [...all, { file, draft }])
+    }
+    count(-1)
+    return ready
+  }, [])
+  const settle = useCallback((file: File) => setUnread((all) => all.filter((u) => u.file !== file)), [])
+  return { working, unread, prepare, settle }
+}
+
+type Stored = StoredFile & { problem?: string }
+
+/**
+ * The files stored for messages that did not go. `onStored` hears of each file as it reaches the folder; `sent` says
+ * how the message that carried some ended: the ones it named are forgotten, the others stay listed until the owner
+ * deletes or keeps them.
+ */
+export function useStoredFiles(persona: string, composer: RefObject<ComposerHandle | null>, onUnauthorized: () => void) {
+  const reached = useRef<StoredFile[]>([])
+  const [stored, setStored] = useState<Stored[]>([])
+  const onStored = useCallback((file: StoredFile) => { reached.current.push(file) }, [])
+  const sent = useCallback((files: File[], ok: boolean) => {
+    const mine = reached.current.filter((s) => files.includes(s.file))
+    reached.current = reached.current.filter((s) => !files.includes(s.file))
+    setStored((all) => (ok ? all.filter((s) => !files.includes(s.file)) : [...all, ...mine]))
+  }, [])
+  const forget = useCallback((gone: (s: StoredFile) => boolean) => setStored((all) => all.filter((s) => !gone(s))), [])
+  const remove = useCallback(async (of: Stored) => {
+    try {
+      await removeStoredFile(persona, of, onUnauthorized)
+      composer.current?.detach(of.file)
+      forget((s) => s.path === of.path)
+    } catch (e) {
+      const code = e instanceof HttpError ? e.reason : undefined
+      const problem = code === "file_in_message" ? "Il reste dans le dossier : un message le nomme déjà."
+        : code === "file_changed" ? "Il reste dans le dossier : il a été modifié depuis."
+        : code === "not_found" ? "L’assistant ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
+        : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
+      setStored((all) => all.map((s) => (s.path === of.path ? { ...s, problem } : s)))
+    }
+  }, [persona, composer, forget, onUnauthorized])
+  return { stored, onStored, sent, forget, remove }
 }
 
 /**
- * Why what the owner attached cannot go, said above the message before anything is sent: a model that does not
- * declare images would be given a mention in place of the picture, and a persona without `read` could never open a
- * file. `blocked` holds Send back meanwhile.
+ * What the owner should know about what the draft carries, above the message. Send is held back (`blocked`) while an
+ * image is being redrawn, and for what could not work at all: a model that does not declare images would be given a
+ * mention in place of the picture, and a persona without `read` could never open a file.
  */
-export function useAttachmentNotice({ persona, files, model, models, tools, onChooseModel, onUnauthorized }: {
-  persona: string; files: File[]; model: string | null; models: ModelEntry[]; tools: PersonaTools | null; onChooseModel: () => void; onUnauthorized: () => void
+export function useAttachmentNotice({ persona, conversation, draft, files, model, models, tools, images: prepared, stored: kept, composer, onChooseModel, onUnauthorized }: {
+  persona: string; conversation: string | null; draft: string; files: File[]; model: string | null; models: ModelEntry[]; tools: PersonaTools | null
+  images: ReturnType<typeof usePreparedImages>; stored: ReturnType<typeof useStoredFiles>; composer: RefObject<ComposerHandle | null>
+  onChooseModel: () => void; onUnauthorized: () => void
 }): { notice: ReactNode; blocked: boolean } {
-  const images = files.some(isRasterImage)
-  const documents = files.some((f) => !isRasterImage(f))
-  const own = useOwnModel(persona, images && !model, onUnauthorized)
+  const images = files.filter(isRasterImage)
+  const documents = files.filter((f) => !isRasterImage(f))
+  const canRead = !tools || tools.tools.some((t) => t.name === "read")
+  const unreadable = useUnreadable(files).filter((f) => documents.includes(f))
+  const definition = useDefinition(persona, (images.length > 0 && !model) || unreadable.length > 0, onUnauthorized)
+  const use = useFolderUse(persona, documents.length > 0 && canRead, onUnauthorized)
+  const own = definition === undefined ? undefined : definition?.model?.effective ?? null
   const used = model ?? own
   const notices: ReactNode[] = []
   let blocked = false
-  if (images && used === undefined) blocked = true
-  else if (images && models.find((m) => m.name === used)?.images !== true) {
+
+  if ((prepared.working[draft] ?? 0) > 0) {
+    blocked = true
+    notices.push(<div key="working" role="status" className="attach-note"><p>Réduction de l’image en cours…</p></div>)
+  }
+  for (const { file } of prepared.unread.filter((u) => u.draft === draft)) {
+    const format = /hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name) ? "une photo HEIC, un format que votre navigateur ne sait pas lire" : "une image que votre navigateur ne sait pas lire ou réduire"
+    notices.push(
+      <div key={`unread:${file.name}`} role="group" aria-label={`${file.name}, illisible ici`} className="attach-notice">
+        <p>{file.name} est {format} : elle ne peut pas être montrée au modèle. Vous pouvez l’enregistrer en JPEG ou en PNG et la joindre à nouveau, ou la joindre telle quelle comme fichier.</p>
+        <button type="button" className="btn" onClick={() => {
+          prepared.settle(file)
+          // Under a type that is no image's, it goes to the persona's folder whatever its name.
+          composer.current?.attach([new File([file], file.name, { type: "application/octet-stream", lastModified: file.lastModified })])
+        }}>Joindre comme fichier</button>
+        <button type="button" className="btn ghost" onClick={() => prepared.settle(file)}>Ne pas joindre</button>
+      </div>,
+    )
+  }
+
+  if (images.length > 0 && used === undefined) blocked = true
+  else if (images.length > 0 && models.find((m) => m.name === used)?.images !== true) {
     blocked = true
     const able = models.filter((m) => m.images === true).map((m) => m.name)
     notices.push(
@@ -77,41 +191,95 @@ export function useAttachmentNotice({ persona, files, model, models, tools, onCh
       </div>,
     )
   }
-  if (documents && tools && !tools.tools.some((t) => t.name === "read")) {
+  if (images.length > 0) {
+    const untouched = images.some((f) => !redrawn.has(f))
+    notices.push(
+      <div key="sizes" role="status" aria-label="Images à envoyer" className="attach-note">
+        {images.map((f, i) => {
+          const how = redrawn.get(f)
+          return how && (
+            <p key={`${f.name}:${i}`}>
+              {f.name} : image {f.size < how.from ? "réduite" : "convertie"} de {sizeFr(how.from)} à {sizeFr(f.size)}, sans ses métadonnées (lieu, date, appareil).
+              {how.lostTransparency && " Sa transparence n’a pas pu être gardée."}{how.mayLoseMotion && " Si elle était animée, seule une image en est gardée."}
+            </p>
+          )
+        })}
+        {untouched && <p>Une image envoyée telle quelle garde ses métadonnées, dont le lieu de la prise de vue si l’appareil l’a noté.</p>}
+      </div>,
+    )
+  }
+
+  if (documents.length > 0 && !canRead) {
     blocked = true
     notices.push(
       <div key="files" role="alert" className="attach-notice">
         <p>{nameOf(persona)} n’a pas le droit de lire des fichiers : retirez-les, ou <a href={`#personas/${encodeURIComponent(persona)}/outils`}>modifiez ses droits</a>.</p>
       </div>,
     )
+  } else if (tools && unreadable.length > 0) {
+    const other = otherReaders(tools, definition === undefined ? undefined : definition?.access ?? null)
+    if (other) notices.push(
+      <div key="reading" role="status" aria-label="Lecture du fichier" className="attach-note">
+        <p>
+          {unreadable.map((f) => f.name).join(", ")} : ce n’est pas du texte simple, l’outil <code>read</code> n’en montrera rien de lisible.{" "}
+          {other.shell
+            ? <>Avec <code>bash</code>, ce persona peut essayer de l’ouvrir avec les programmes installés sur la machine de l’assistant ; cette page ne sait pas lesquels le sont.</>
+            : <>Ce persona n’a pas d’outil connu pour lire ce type de fichier.</>}
+          {other.servers.length > 0 && <> Il a aussi accès à {other.servers.length > 1 ? "des serveurs MCP" : "un serveur MCP"} ({other.servers.join(", ")}) : cette page ne sait pas si l’un d’eux lit ce fichier.</>}
+        </p>
+      </div>,
+    )
   }
-  return { notice: notices.length ? notices : null, blocked }
+  if (use) notices.push(
+    <div key="use" className="attach-note">
+      <p>{use.files === 0 && use.complete ? "Aucun fichier joint n’est encore gardé" : `Fichiers joints déjà gardés : ${use.complete ? "" : "au moins "}${use.files}, soit ${sizeFr(use.bytes)}`} dans <code>{use.folder}/</code> du dossier de {nameOf(persona)}.</p>
+    </div>,
+  )
+
+  for (const s of kept.stored.filter((s) => s.conversation === conversation)) {
+    const attached = files.includes(s.file)
+    notices.push(
+      <div key={`stored:${s.path}`} role="group" aria-label={`${s.file.name}, déjà enregistré`} className="attach-notice">
+        <p>
+          {s.problem ? <>{s.file.name} (<code>{s.path}</code>). {s.problem}</>
+            : attached ? <>{s.file.name} est déjà enregistré dans le dossier de {nameOf(persona)}, sous <code>{s.path}</code> : renvoyez le message, il ne sera pas transmis une seconde fois.</>
+            : <>{s.file.name} n’est plus dans le message mais reste dans le dossier de {nameOf(persona)}, sous <code>{s.path}</code>.</>}
+        </p>
+        {!s.problem && <button type="button" className="btn" onClick={() => void kept.remove(s)}>Supprimer du dossier</button>}
+        {(s.problem || !attached) && <button type="button" className="btn ghost" onClick={() => kept.forget((x) => x.path === s.path)}>{s.problem ? "Fermer" : "Le garder"}</button>}
+      </div>,
+    )
+  }
+  return { notice: notices.length ? <div className="attach-notices">{notices}</div> : null, blocked }
 }
 
 /**
  * The question before a file is written in a folder that is not the assistant's own: `ask` resolves to the owner's
- * answer, and `question` is the dialog to show meanwhile. Leaving the conversation answers no.
+ * answer, and `question` is the dialog to show meanwhile. It belongs to the conversation the file is for: opening
+ * another one answers no.
  */
-export function useFolderQuestion(persona: string): { ask: (folder: string) => Promise<boolean>; question: ReactNode } {
-  const [folder, setFolder] = useState<string | null>(null)
+export function useFolderQuestion(persona: string, shown: string | null): { ask: (folder: string, conversation: string) => Promise<boolean>; question: ReactNode } {
+  const [asked, setAsked] = useState<{ folder: string; conversation: string } | null>(null)
   const answer = useRef<((yes: boolean) => void) | null>(null)
   const settle = useCallback((yes: boolean) => {
     answer.current?.(yes)
     answer.current = null
-    setFolder(null)
+    setAsked(null)
   }, [])
   useEffect(() => () => answer.current?.(false), [])
-  const ask = useCallback((asked: string) => new Promise<boolean>((resolve) => {
+  const elsewhere = asked !== null && asked.conversation !== shown
+  useEffect(() => { if (elsewhere) settle(false) }, [elsewhere, settle])
+  const ask = useCallback((folder: string, conversation: string) => new Promise<boolean>((resolve) => {
     answer.current?.(false)
     answer.current = resolve
-    setFolder(asked)
+    setAsked({ folder, conversation })
   }), [])
   // As a destructive choice, focus starts on « Annuler »: the Enter that sent the message must not answer too.
-  const question = folder === null ? null : (
+  const question = asked === null || elsewhere ? null : (
     <ConfirmDialog title="Écrire dans votre dossier ?" icon={null} danger error={null} busy={false} confirmLabel="Écrire dans ce dossier" cancelLabel="Annuler"
       onConfirm={() => settle(true)} onDismiss={() => settle(false)}>
       <div>
-        {nameOf(persona)} travaille dans <code>{folder}</code>, un dossier que vous avez choisi hors de ceux de l’assistant. Vos fichiers y seront
+        {nameOf(persona)} travaille dans <code>{asked.folder}</code>, un dossier que vous avez choisi hors de ceux de l’assistant. Vos fichiers y seront
         enregistrés sous <code>pieces-jointes/</code>, sans rien remplacer. La question n’est posée qu’une fois par conversation.
       </div>
     </ConfirmDialog>

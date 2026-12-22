@@ -7,7 +7,7 @@ export { HttpError, permissionAnswerError } from "./api/errors";
 export { keys } from "./api/keys";
 export type { CommandOutcome, ContentBlock, ContextSnapshot, Envelope, ModelEntry, SessionListEntry, SessionSummary, SkillsBody } from "./api/types";
 export { CommandPalette, type PaletteCommand, type PalettePage } from "./components/CommandPalette";
-export { Composer, type ComposerCapabilities, type ComposerHandle } from "./components/Composer";
+export { Composer, MAX_IMAGE_BYTES, type ComposerCapabilities, type ComposerHandle } from "./components/Composer";
 export { ConfirmDialog } from "./components/ConfirmDialog";
 export { ImageProvider, ImageView, type ShownImage } from "./components/ImageScope";
 export { Markdown } from "./components/Markdown";

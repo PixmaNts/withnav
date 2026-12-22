@@ -2,7 +2,7 @@
 // What a product other than nav may turn on in the shared chat: files beside images, previews, the
 // camera, a notice that holds the message back, its own words, and opening at one message. nav's
 // own composer shows none of it.
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import type { SessionClient } from "../session/client";
 import { ChatLabelsContext, NAV_ATTACHMENTS, NAV_LABELS } from "../session/labels";
 import { emptyView, reduce, type SessionView } from "../session/reducer";
 import { useSessionChat, type SessionChat } from "../session/useSessionChat";
-import { Composer } from "./Composer";
+import { Composer, type ComposerHandle } from "./Composer";
 import { Transcript } from "./Transcript";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -38,13 +38,13 @@ function render(node: ReactNode): HTMLElement {
 type Overrides = Partial<ComponentProps<typeof Composer>>;
 const WORDS = { ...NAV_LABELS, attachments: { ...NAV_ATTACHMENTS, attachFiles: "Joindre un fichier", takePhoto: "Prendre une photo", remove: (name: string) => `Retirer ${name}` } };
 
-function composer(overrides: Overrides = {}) {
+function composer(overrides: Overrides = {}, handle?: RefObject<ComposerHandle | null>) {
   const props: ComponentProps<typeof Composer> = {
     agent: "a", modelLabel: "m", pickerOpen: false, running: false, context: null, serverCommands: [], error: null,
     onOpenModels: vi.fn(), onToggleAgent: vi.fn(), onSend: vi.fn(async () => true), onServerCommand: vi.fn(async () => undefined),
     onClientCommand: vi.fn(), onStop: vi.fn(), onError: vi.fn(), ...overrides,
   };
-  const element = (more: Overrides = {}) => <ChatLabelsContext.Provider value={WORDS}><Composer {...props} {...more} /></ChatLabelsContext.Provider>;
+  const element = (more: Overrides = {}) => <ChatLabelsContext.Provider value={WORDS}><Composer ref={handle} {...props} {...more} /></ChatLabelsContext.Provider>;
   const host = render(element());
   const update = (more: Overrides) => act(() => root!.render(element(more)));
   const send = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Send"))!;
@@ -180,4 +180,45 @@ it("marks the message a transcript is opened at, once it has arrived, and only t
   expect([...host.querySelectorAll("[data-found]")].map((e) => e.textContent)).toEqual([expect.stringContaining("first")]);
   act(() => root!.render(transcript(view, null)));
   expect(host.querySelector("[data-found]")).toBeNull();
+});
+
+it("keeps what each conversation's draft carries apart, and the text as it was", async () => {
+  const { host, pending, props, send, update } = composer({ capabilities: ALL, scope: "a" });
+  drop(host, [file("secret.pdf", "application/pdf")]);
+  const area = host.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "hello");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  update({ scope: "b" });
+  expect(pending()).toHaveLength(0);
+  expect(area.value).toBe("hello");
+  await act(async () => send().click());
+  expect((props.onSend as ReturnType<typeof vi.fn>).mock.calls[0]![1]).toEqual([]);
+  update({ scope: "a" });
+  expect(pending().map((li) => li.textContent)).toEqual([expect.stringContaining("secret.pdf")]);
+});
+
+it("attaches what the product made of the chosen files, to the conversation they were chosen in", async () => {
+  let ready!: (files: File[]) => void;
+  const prepareFiles = vi.fn(() => new Promise<File[]>((resolve) => { ready = resolve; }));
+  const { host, pending, props, update } = composer({ capabilities: ALL, scope: "a", prepareFiles });
+  drop(host, [file("big.png", "image/png", 9_000_000)]);
+  expect(prepareFiles.mock.calls[0]!.slice(1)).toEqual(["a"]);
+  update({ scope: "b", prepareFiles });
+  await act(async () => ready([file("big.jpg", "image/jpeg", 1_000)]));
+  expect(pending()).toHaveLength(0);
+  update({ scope: "a", prepareFiles });
+  expect(pending().map((li) => li.textContent)).toEqual([expect.stringContaining("big.jpg")]);
+  expect(props.onError).not.toHaveBeenCalled();
+});
+
+it("lets the product attach and take back a file itself", () => {
+  const handle: { current: ComposerHandle | null } = { current: null };
+  const kept = file("a.pdf", "application/pdf");
+  const { pending } = composer({ capabilities: ALL }, handle);
+  act(() => handle.current!.attach([kept, file("b.pdf", "application/pdf")]));
+  expect(pending()).toHaveLength(2);
+  act(() => handle.current!.detach(kept));
+  expect(pending().map((li) => li.textContent)).toEqual([expect.stringContaining("b.pdf")]);
 });

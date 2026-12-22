@@ -25,7 +25,8 @@ function useSearch(query: string, onUnauthorized: () => void): Read {
         (answer) => { if (!abort.signal.aborted) setRead({ answer, error: null, busy: false }) },
         (e) => {
           if (abort.signal.aborted) return
-          const error = e instanceof HttpError && e.reason === "malformed" ? "Une recherche compte au plus 8 mots." : `La recherche n’a pas abouti : ${e instanceof Error ? e.message : String(e)}`
+          const error = e instanceof HttpError && e.reason === "malformed" ? "Une recherche compte au plus 8 mots."
+            : e instanceof HttpError && e.reason === "search_busy" ? "D’autres recherches sont en cours : réessayez dans un instant." : `La recherche n’a pas abouti : ${e instanceof Error ? e.message : String(e)}`
           setRead({ answer: null, error, busy: false })
         },
       )

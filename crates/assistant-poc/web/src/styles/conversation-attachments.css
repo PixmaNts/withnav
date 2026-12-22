@@ -7,6 +7,10 @@
 .chip.model {
   max-width: 100%;
 }
+.pending-images {
+  max-height: 116px;
+  overflow: auto;
+}
 .pending-images .chip {
   max-width: 100%;
   min-height: 32px;
@@ -30,12 +34,27 @@
 .chip-camera {
   display: none;
 }
+/* The notices and the attachments scroll on their own rather than push the message and Send out of a phone's view. */
+.attach-notices {
+  display: grid;
+  gap: 8px;
+  max-height: min(38vh, 190px);
+  margin-bottom: 8px;
+  overflow: auto;
+}
+.attach-note {
+  color: var(--mu);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.attach-note p {
+  margin: 0 0 2px;
+}
 .attach-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  margin-bottom: 8px;
   padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--or) 55%, var(--bd));
   border-radius: 10px;

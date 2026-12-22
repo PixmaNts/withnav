@@ -669,8 +669,11 @@ The owner can attach images and files to a message. An image is kept with the co
 shown to the model, which must declare `images`. Any other file (text, PDF, spreadsheet) is written
 in the persona's root under `pieces-jointes/<UTC date>/`, 20 MB at most, never replacing one, and
 the message names its path: the persona reads it with its own file tools, so it needs `read`, and
-opens only what those tools can read. When the root is outside `persona_roots`, the page asks once
-per conversation before writing there. The files stay when the conversation is deleted.
+opens only what those tools can read: `read` shows plain text and images, and the page says when a
+file is neither and which granted tool might open it. When the root is outside `persona_roots`, the page asks once
+per conversation before writing there. The files stay when the conversation is deleted. A file stored
+for a message that did not go can be deleted from the page. An image over 3.9 MB is reduced in the
+browser, which drops its metadata; a lighter one is sent as it is, metadata included.
 
 The field above the conversation list searches the titles and the messages of every persona's
 conversations, without case or accents.

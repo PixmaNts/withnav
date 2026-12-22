@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,7 @@ impl Found {
 
 /// `GET /api/v1/conversations/search?q=`: the conversations, of every persona, whose title or
 /// words hold every word of `q` whatever their case and accents, one result each, latest first.
+/// `503 search_busy` when the host already runs as many searches as it allows.
 pub(super) async fn search(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -109,23 +111,40 @@ pub(super) async fn search(
     let Some(terms) = SearchTerms::parse(q) else {
         return problem::malformed();
     };
-    let deadline = Instant::now() + BUDGET;
-    let pages = futures_util::future::join_all(served.chats.iter().map(|chat| {
-        let terms = terms.clone();
-        async move {
-            let page = match chat.workspace_text() {
-                Ok(workspace) => {
-                    let history = chat.service.history();
-                    history
-                        .search(workspace, terms, MAX_RESULTS, deadline)
-                        .await
-                }
-                Err(error) => Err(error.to_string()),
-            };
-            (chat.persona.id(), page)
-        }
-    }))
+    let Some(place) = served.place(&served.searches).await else {
+        return problem::problem(StatusCode::SERVICE_UNAVAILABLE, "search_busy", vec![]);
+    };
+    // In a task of its own: a page that gives up on its request does not stop the databases being
+    // read, so the place is held until they are.
+    let chats = std::sync::Arc::clone(&served.chats);
+    let pages = tokio::spawn(async move {
+        let _place = place;
+        let deadline = Instant::now() + BUDGET;
+        futures_util::future::join_all(chats.iter().map(|chat| {
+            let terms = terms.clone();
+            async move {
+                let page = match chat.workspace_text() {
+                    Ok(workspace) => {
+                        let history = chat.service.history();
+                        history
+                            .search(workspace, terms, MAX_RESULTS, deadline)
+                            .await
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+                (chat.persona.id().to_owned(), page)
+            }
+        }))
+        .await
+    })
     .await;
+    let pages = match pages {
+        Ok(pages) => pages,
+        Err(error) => {
+            tracing::error!(%error, "the conversation search stopped");
+            return problem::internal();
+        }
+    };
 
     let mut answer = Answer {
         results: Vec::new(),
@@ -137,12 +156,12 @@ pub(super) async fn search(
         match page {
             Ok(page) => {
                 cuts.extend(page.cut);
-                let found = page.hits.into_iter().map(|hit| Found::new(persona, hit));
+                let found = page.hits.into_iter().map(|hit| Found::new(&persona, hit));
                 answer.results.extend(found);
             }
             Err(error) => {
                 tracing::error!(%error, persona, "conversations could not be searched");
-                answer.unreadable.push(persona.to_owned());
+                answer.unreadable.push(persona);
             }
         }
     }

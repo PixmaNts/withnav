@@ -11,10 +11,16 @@ requests land in `develop`.
 - Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
   previewed and removed before sending, and seen again in the history. The page says so before
   sending when the conversation's model does not declare images, and leads to the model choice.
+  A photo over 3.9 MB is reduced in the browser (2,048 px at most, the right way up, without its
+  metadata) and the page gives both sizes; one the browser cannot read, HEIC for example, can be
+  attached as a file.
 - Assistant, Conversation: any other file can be attached, 20 MB at most. It is stored as it came in
   the persona's own folder, under `pieces-jointes/<date>/`, and the message names its path. The page
   says when the persona may not read files, and asks once per conversation before writing in a
-  folder outside the assistant's own.
+  folder outside the assistant's own. It also says what the persona's granted tools can do with a
+  file that is not plain text, how much its attached files take, and offers to delete a file stored
+  for a message that did not go. The host receives two uploads at once and refuses them when the
+  disk is nearly full.
 - Assistant, Conversation: a search field over the conversations of every persona, titles and
   messages alike, without case or accents, which opens the conversation at the message found
   (`GET /api/v1/conversations/search`).

@@ -6,7 +6,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use withnav_harness::session::attachments::files::create_new;
+use withnav_harness::session::attachments::files::{FileMark, create_new, remove_exact};
 
 /// The folder of a persona's root that holds what the owner attached.
 pub(crate) const FOLDER: &str = "pieces-jointes";
@@ -26,14 +26,85 @@ const UNNAMED: &str = "fichier";
 /// Numbered names tried before one that cannot be taken.
 const NUMBERED: u32 = 99;
 
+/// A file just stored.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    /// Relative to the root, with `/` separators.
+    pub(crate) path: String,
+    /// What tells it from a file that took its place or was written to since.
+    pub(crate) mark: FileMark,
+}
+
+/// Entries counted before [`used`] gives up on being complete.
+const MAX_COUNTED: usize = 20_000;
+
+/// What the owner's attached files take in a persona's folder.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Used {
+    pub(crate) files: usize,
+    pub(crate) bytes: u64,
+    /// Everything was counted; otherwise there is at least this much.
+    pub(crate) complete: bool,
+}
+
+/// What [`FOLDER`] holds in `root`, by the size each entry declares: no file is opened and no
+/// link followed. A missing folder holds nothing.
+pub(crate) fn used(root: &Path) -> Used {
+    let mut used = Used {
+        complete: true,
+        ..Used::default()
+    };
+    let mut seen = 0;
+    let mut folders = vec![root.join(FOLDER)];
+    while let Some(folder) = folders.pop() {
+        match std::fs::symlink_metadata(&folder) {
+            Ok(entry) if entry.is_dir() => {}
+            _ => continue,
+        }
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            used.complete = false;
+            continue;
+        };
+        for entry in entries {
+            seen += 1;
+            if seen > MAX_COUNTED {
+                used.complete = false;
+                return used;
+            }
+            let Some((entry, meta)) = entry
+                .ok()
+                .and_then(|e| Some((e.path(), e.metadata().ok()?)))
+            else {
+                used.complete = false;
+                continue;
+            };
+            if meta.is_dir() {
+                folders.push(entry);
+            } else if meta.is_file() {
+                used.files += 1;
+                used.bytes += meta.len();
+            }
+        }
+    }
+    used
+}
+
+/// Removes the file `stored` describes from `root`; `false`, and nothing removed, when another
+/// file or other content is there now.
+pub(crate) fn remove(root: &Path, stored: &Stored) -> std::io::Result<bool> {
+    let mut parts: Vec<&str> = stored.path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    remove_exact(root, &parts, name, &stored.mark)
+}
+
 /// Stores `bytes` under a new name made from `name` in today's folder (`day`, UTC) of `root`, a
-/// resolved path; returns the path relative to `root`, with `/` separators.
+/// resolved path.
 pub(crate) fn store(
     root: &Path,
     day: time::Date,
     name: &str,
     bytes: &[u8],
-) -> std::io::Result<String> {
+) -> std::io::Result<Stored> {
     let day = day.to_string();
     let name = safe_name(name);
     let (stem, extension) = match name.rfind('.') {
@@ -44,7 +115,10 @@ pub(crate) fn store(
     let unique = std::iter::once_with(|| format!("{stem}-{}{extension}", ulid::Ulid::generate()));
     for name in std::iter::once(name.clone()).chain(numbered).chain(unique) {
         match create_new(root, &[FOLDER, &day], &name, bytes) {
-            Ok(()) => return Ok(format!("{FOLDER}/{day}/{name}")),
+            Ok(mark) => {
+                let path = format!("{FOLDER}/{day}/{name}");
+                return Ok(Stored { path, mark });
+            }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -161,7 +235,11 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let mut stored = Vec::new();
         for n in 0..102 {
-            stored.push(store(&root, day(), "a.tar.gz", n.to_string().as_bytes()).unwrap());
+            stored.push(
+                store(&root, day(), "a.tar.gz", n.to_string().as_bytes())
+                    .unwrap()
+                    .path,
+            );
         }
         assert_eq!(stored[0], "pieces-jointes/2026-12-05/a.tar.gz");
         assert_eq!(stored[1], "pieces-jointes/2026-12-05/a.tar-2.gz");

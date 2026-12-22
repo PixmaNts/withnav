@@ -5,7 +5,7 @@
 //! The words are compared without case or accents. SQLite compares neither here (its `LIKE` folds
 //! ASCII case only, and this build has no user functions), so SQL selects the events that hold
 //! words, newest first, and Rust compares them. A search is bounded in results and in time and says
-//! when it stopped early.
+//! when it left something out.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -120,7 +120,8 @@ pub struct SearchPage {
 
 impl HistoryStore {
     /// The root conversations of `workspace` (compared exactly) whose words hold every one of
-    /// `terms`, latest activity first, at most `limit`, reading until `deadline`.
+    /// `terms`, by their newest matching message: the `limit` newest matches, newest first, among
+    /// what was read until `deadline`. The database itself is interrupted then, whatever it reads.
     pub async fn search(
         &self,
         workspace: &str,
@@ -130,10 +131,106 @@ impl HistoryStore {
     ) -> Result<SearchPage, String> {
         let path = Arc::clone(&self.path);
         let workspace = workspace.to_owned();
+        let (give, handle) = tokio::sync::oneshot::channel();
+        let reading = blocking(move || {
+            with_read_tx(&path, |tx| {
+                let _ = give.send(tx.get_interrupt_handle());
+                let mut kept = Newest::new(limit);
+                let ended = search_tx(tx, &workspace, &terms, deadline, &mut kept);
+                let interrupted = match ended {
+                    Ok(ended) => ended == Ended::Deadline,
+                    Err(error)
+                        if error.sqlite_error_code()
+                            == Some(rusqlite::ErrorCode::OperationInterrupted) =>
+                    {
+                        true
+                    }
+                    Err(error) => return Err(format!("search: {error}")),
+                };
+                Ok(kept.page(interrupted))
+            })
+        });
+        tokio::pin!(reading);
+        tokio::select! {
+            page = &mut reading => return page,
+            () = tokio::time::sleep_until(deadline.into()) => {}
+        }
+        // A statement started after this sees the deadline itself, before its first row.
+        if let Ok(handle) = handle.await {
+            handle.interrupt();
+        }
+        reading.await
+    }
+}
+
+/// The newest matches met so far.
+struct Newest {
+    limit: usize,
+    /// Newest first; the stamps are RFC 3339 in UTC with milliseconds, so they sort as text.
+    hits: Vec<SearchHit>,
+    left_out: bool,
+}
+
+impl Newest {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            hits: Vec::new(),
+            left_out: false,
+        }
+    }
+
+    fn push(&mut self, hit: SearchHit) {
+        let at = self.hits.partition_point(|kept| kept.at >= hit.at);
+        self.hits.insert(at, hit);
+        if self.hits.len() > self.limit {
+            self.hits.pop();
+            self.left_out = true;
+        }
+    }
+
+    /// Whether nothing last active at `updated_at` can change the answer any more: it is full,
+    /// known to leave a match out, and every match it holds is newer.
+    fn settled(&self, updated_at: &str) -> bool {
+        self.left_out
+            && self
+                .hits
+                .last()
+                .is_none_or(|oldest| oldest.at.as_str() > updated_at)
+    }
+
+    fn page(self, interrupted: bool) -> SearchPage {
+        SearchPage {
+            hits: self.hits,
+            cut: match (interrupted, self.left_out) {
+                (true, _) => Some(Cut::Time),
+                (false, true) => Some(Cut::Count),
+                (false, false) => None,
+            },
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Ended {
+    Complete,
+    Deadline,
+}
+
+impl HistoryStore {
+    /// Whether a message received by any session of this database holds `text`, exactly.
+    pub async fn message_holds(&self, text: &str) -> Result<bool, String> {
+        // Compared as the events are stored: JSON, where a quote or a backslash is escaped.
+        let quoted = serde_json::Value::from(text).to_string();
+        let needle = quoted[1..quoted.len() - 1].to_owned();
+        let path = Arc::clone(&self.path);
         blocking(move || {
             with_read_tx(&path, |tx| {
-                search_tx(tx, &workspace, &terms, limit, deadline)
-                    .map_err(|error| format!("search: {error}"))
+                tx.prepare(
+                    "SELECT 1 FROM events WHERE kind = 'message.received' AND instr(envelope, ?1)",
+                )
+                .and_then(|mut held| held.exists([needle]))
+                .map_err(|error| format!("message lookup: {error}"))
             })
         })
         .await
@@ -168,44 +265,44 @@ fn search_tx(
     tx: &Transaction<'_>,
     workspace: &str,
     terms: &SearchTerms,
-    limit: usize,
     deadline: Instant,
-) -> rusqlite::Result<SearchPage> {
-    let sessions = tx
-        .prepare(
-            "SELECT s.id, s.title, s.updated_at FROM sessions s
-             WHERE s.workspace = ?1
-               AND NOT EXISTS (SELECT 1 FROM child_links c WHERE c.child_id = s.id)
-             ORDER BY s.updated_at DESC, s.id DESC",
-        )?
-        .query_map([workspace], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    kept: &mut Newest,
+) -> rusqlite::Result<Ended> {
+    let late = || Instant::now() >= deadline;
+    let mut sessions = tx.prepare(
+        "SELECT s.id, s.title, s.updated_at FROM sessions s
+         WHERE s.workspace = ?1
+           AND NOT EXISTS (SELECT 1 FROM child_links c WHERE c.child_id = s.id)
+         ORDER BY s.updated_at DESC, s.id DESC",
+    )?;
     let mut events = tx.prepare(
         "SELECT seq, envelope FROM events
          WHERE session_id = ?1 AND kind IN ('message.received', 'llm.response', 'agent.yield')
          ORDER BY seq DESC",
     )?;
-    let mut hits = Vec::new();
-    for (id, title, updated_at) in sessions {
+    if late() {
+        return Ok(Ended::Deadline);
+    }
+    let mut sessions = sessions.query([workspace])?;
+    while let Some(row) = sessions.next()? {
+        if late() {
+            return Ok(Ended::Deadline);
+        }
+        let (id, title, updated_at): (String, Option<String>, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        // A conversation is active at its newest message or later, and they come latest first.
+        if kept.settled(&updated_at) {
+            break;
+        }
         let Ok(session_id) = id.parse::<Ulid>() else {
             continue;
         };
         let mut found = None;
         let mut rows = events.query(params![id])?;
-        loop {
-            if Instant::now() >= deadline {
-                return Ok(SearchPage {
-                    hits,
-                    cut: Some(Cut::Time),
-                });
+        while let Some(row) = rows.next()? {
+            if late() {
+                return Ok(Ended::Deadline);
             }
-            let Some(row) = rows.next()? else { break };
             // An event another version wrote differently holds no words this one can show.
             let Ok(stored) = serde_json::from_str::<Stored>(row.get_ref(1)?.as_str()?) else {
                 continue;
@@ -223,24 +320,17 @@ fn search_tx(
             let excerpt = terms.excerpt(title.as_deref()?)?;
             Some((updated_at, MatchedIn::Title, excerpt))
         });
-        let Some((at, matched_in, excerpt)) = found else {
-            continue;
-        };
-        if hits.len() == limit {
-            return Ok(SearchPage {
-                hits,
-                cut: Some(Cut::Count),
+        if let Some((at, matched_in, excerpt)) = found {
+            kept.push(SearchHit {
+                session_id,
+                title,
+                at,
+                matched_in,
+                excerpt,
             });
         }
-        hits.push(SearchHit {
-            session_id,
-            title,
-            at,
-            matched_in,
-            excerpt,
-        });
     }
-    Ok(SearchPage { hits, cut: None })
+    Ok(Ended::Complete)
 }
 
 /// What an event says and who said it; `None` for a note of another sender, the host's answer to
@@ -576,6 +666,91 @@ mod tests {
         assert_eq!(two.unwrap().cut, Some(Cut::Count));
         let late = store.history.search("/w", terms, 3, Instant::now()).await;
         assert_eq!(late.unwrap().cut, Some(Cut::Time));
+    }
+
+    #[tokio::test]
+    async fn a_text_is_found_in_any_received_message_of_the_database() {
+        let store = Store::new();
+        let (a, b) = (store.session("/w").await, store.session("/w2").await);
+        store.captain(b, 1, "Voir `d/é_%.pdf`").await;
+        store.agent(a, 1, "d/autre.pdf", "").await;
+        let held = async |text: &str| store.history.message_holds(text).await.unwrap();
+        assert!(held("d/é_%.pdf").await);
+        assert!(!held("d/éxx.pdf").await);
+        assert!(!held("d/autre.pdf").await);
+    }
+
+    // Given a conversation active a moment ago whose match is old, and one quiet since whose
+    //   match is recent
+    // When only one result is asked for
+    // Then it is the recent match, and the search says another conversation matches
+    #[tokio::test]
+    async fn the_newest_matches_are_kept_not_the_most_active_conversations() {
+        let store = Store::new();
+        let (busy, quiet) = (store.session("/w").await, store.session("/w").await);
+        let pause = || tokio::time::sleep(Duration::from_millis(5));
+        store.captain(busy, 1, "needle").await;
+        pause().await;
+        store.captain(quiet, 1, "needle").await;
+        pause().await;
+        store.captain(busy, 2, "something else").await;
+        let terms = SearchTerms::parse("needle").unwrap();
+        let page = store.history.search("/w", terms.clone(), 1, soon()).await;
+        let page = page.unwrap();
+        assert_eq!(page.hits[0].session_id, quiet);
+        assert_eq!((page.hits.len(), page.cut), (1, Some(Cut::Count)));
+        let both = store.history.search("/w", terms, 2, soon()).await.unwrap();
+        let order: Vec<_> = both.hits.iter().map(|hit| hit.session_id).collect();
+        assert_eq!((order, both.cut), (vec![quiet, busy], None));
+    }
+
+    // Given so many conversations, or so many events without words in one, that reading them takes
+    //   far longer than the time allowed
+    // Then the search ends at its deadline and says so, whatever it was reading
+    #[tokio::test]
+    async fn the_deadline_holds_while_conversations_and_events_are_only_walked() {
+        for (sessions, events) in [(150_000, 0), (1, 600_000)] {
+            let store = Store::new();
+            {
+                let mut connection = rusqlite::Connection::open(&store.path).unwrap();
+                let tx = connection.transaction().unwrap();
+                let title = "un titre ordinaire ".repeat(8);
+                for n in 0..sessions {
+                    tx.prepare_cached(
+                        "INSERT INTO sessions (id, workspace, model, title, created_at, updated_at)
+                         VALUES (?1, '/w', 'm', ?2, 't', ?3)",
+                    )
+                    .unwrap()
+                    .execute(params![
+                        Ulid::from(n as u128).to_string(),
+                        title,
+                        n.to_string()
+                    ])
+                    .unwrap();
+                }
+                for seq in 0..events {
+                    tx.prepare_cached("INSERT INTO events VALUES (?1, ?2, 'tool.post_call', '{}')")
+                        .unwrap()
+                        .execute(params![Ulid::from(0u128).to_string(), seq])
+                        .unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            let terms = SearchTerms::parse("introuvable").unwrap();
+            let started = Instant::now();
+            let whole = store.history.search("/w", terms.clone(), 50, soon()).await;
+            assert_eq!(whole.unwrap().cut, None);
+            let whole = started.elapsed();
+            let started = Instant::now();
+            let deadline = started + whole / 20;
+            let page = store.history.search("/w", terms, 50, deadline).await;
+            let took = started.elapsed();
+            assert_eq!(page.unwrap().cut, Some(Cut::Time));
+            assert!(
+                took < whole / 3,
+                "{took:?} of {whole:?}, {sessions} sessions"
+            );
+        }
     }
 
     #[test]

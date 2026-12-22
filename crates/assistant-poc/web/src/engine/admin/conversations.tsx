@@ -185,15 +185,3 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
     </Group>
   )
 }
-
-/** Which time zone the assistant uses, and where. No choice exists: the build knows two zones. */
-export function TimeZoneNote() {
-  return (
-    <Group title="Fuseau horaire" help="Non réglable." data-section="admin-time-zone">
-      <ul className="m-0 flex flex-col gap-1 px-4 py-3 pl-8 text-sm">
-        <li>Europe/Paris : heures calmes, résumé du matin et heures écrites dans les messages Telegram.</li>
-        <li>Workflows et sources planifiés : chacun indique son fuseau, Europe/Paris ou UTC.</li>
-      </ul>
-    </Group>
-  )
-}

@@ -7,6 +7,7 @@ import { EngineError } from "../api"
 import { getAdminTimeZone, writeAdminTimeZone, type AdminTimeZone, type AdminZone } from "../admin-api"
 import { Banner, FieldError, Group, ReadError, type Notify } from "./parts"
 import { describe, explain } from "./shared"
+import { setOwnerZone } from "../owner-zone"
 
 /** « UTC+05:30 » for an offset in minutes, as the zone has it now. */
 function offsetText(minutes: number) {
@@ -72,6 +73,7 @@ export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
       setDraft(next.timezone)
       setError(null)
       notify({ tone: "ok", text: "Fuseau horaire enregistré, appliqué immédiatement." })
+      setOwnerZone(next.timezone)
       onSaved()
     } catch (failure) {
       if (failure instanceof EngineError && failure.status === 401) {

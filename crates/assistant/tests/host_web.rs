@@ -1472,6 +1472,7 @@ async fn a_paired_browser_reads_tasks_and_cards() {
     assert_eq!(session.status(), StatusCode::OK);
     let session = json_body(session).await;
     assert_eq!(session["via"], "cookie");
+    assert_eq!(session["timezone"], "Europe/Paris");
     assert!(session["expires_at"].as_str().unwrap().ends_with('Z'));
 
     let tasks = host.get("/api/v1/tasks", &with).await;

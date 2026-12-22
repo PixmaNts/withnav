@@ -1492,8 +1492,12 @@ pub struct RunQuery {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Session {
-    /// A paired browser, until `expires_at`.
-    Cookie { expires_at: String },
+    /// A paired browser, until `expires_at`. `timezone` is the owner's zone, in which the page dates
+    /// tasks and reminders as the host does.
+    Cookie {
+        expires_at: String,
+        timezone: String,
+    },
     /// The service's read-only bearer token.
     Bearer,
 }

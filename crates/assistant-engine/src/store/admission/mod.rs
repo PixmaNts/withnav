@@ -49,6 +49,11 @@ pub(super) trait Policy: Send + Sync {
     fn routes(&self, _workflow: &str) -> bool {
         true
     }
+    /// Whether `workflow` alone gets no run of this event, which is still stored for the others:
+    /// no by default, for the sources that check their one workflow before admitting.
+    fn withholds(&self, _: &Transaction<'_>, _workflow: &str, _now: i64) -> rusqlite::Result<bool> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +118,9 @@ pub(super) fn persist_new(
         let state: String = row.get(1)?;
         // Retired by its owner: no run, and nothing kept to be replayed for it.
         if state == "disabled" {
+            continue;
+        }
+        if policy.withholds(tx, &workflow, now)? {
             continue;
         }
         let version: Option<i64> = row.get(2)?;

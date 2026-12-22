@@ -62,6 +62,8 @@ Si vous avez déjà un proxy HTTPS de confiance, laissez l’assistant sur `127.
 3. Redémarrez avec `systemctl --user restart withnav-assistant`.
 4. Donnez cette même adresse à `pair`, avec `--url`.
 
+Avec cette option, l’assistant ne reçoit plus les [appels webhook](triggers.md#un-programme-de-la-machine).
+
 ## Déconnecter un appareil
 
 1. Ouvrez « Administration », puis « Appareils ».

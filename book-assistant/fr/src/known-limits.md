@@ -4,17 +4,11 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 
 ## Workflows
 
-**Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin.\
+**Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin, sauf si le workflow a marqué sa question comme urgente. Un workflow prévu à une date précise doit être approuvé avant cette date.\
 → Demandez un workflow quand vous êtes disponible pour l’approuver. Pour une question posée par un workflow, faites prévoir une suite sans danger en cas de refus.
 
 **Un serveur injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. Trois échecs de suite le mettent hors service.\
 → Ne vous en servez pas pour surveiller un service qui peut tomber. Séparez en plusieurs workflows ce qui ne doit pas s’arrêter ensemble. Pour réparer : [après trois échecs](control-workflows.md#réparer-un-workflow-arrêté-après-trois-échecs).
-
-**Un workflow lancé par une source HTTP reprend tard après une question.** Votre réponse est enregistrée, mais l’exécution ne reprend qu’à la prochaine lecture réussie de la source. Si la source est arrêtée ou en panne, elle reste bloquée. L’attente du résultat d’un autre workflow a le même défaut.\
-→ Ne mettez pas de question dans ces workflows. Faites-leur créer une tâche pour vous.
-
-**La limite d’exécutions par jour ignore les sources HTTP.** La carte l’affiche, mais elle ne s’applique pas à ces départs.\
-→ Espacez plutôt les lectures de la source.
 
 **Une source HTTP en panne ne vous prévient pas.**\
 → Regardez « Sources HTTP », dans « Workflows », de temps en temps.
@@ -28,7 +22,7 @@ Ce qui peut surprendre dans la version 0.11.0, et quoi faire à la place.
 **Un workflow qui utilise un outil MCP échoue sans règle enregistrée.** Personne ne peut répondre à une demande d’autorisation pendant une exécution.\
 → Avant de l’activer, faites utiliser cet outil par le même persona dans une conversation, et acceptez avec le bouton qui commence par `Always`.
 
-**Rien ne lance un workflow tout de suite.**\
+**Aucun bouton ne lance un workflow tout de suite.** Seul un workflow [lancé par une note](triggers.md#une-note-de-vous) part à la demande.\
 → Demandez un départ dans quelques minutes, puis faites corriger l’horaire.
 
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\

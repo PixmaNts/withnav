@@ -23,9 +23,10 @@ Gardez deux choses en tête :
 
    ```sh
    systemctl --user stop withnav-assistant
-   mv ~/assistant-home ~/assistant-before
-   ls ~/assistant-before/backups
+   mv -T ~/assistant-home ~/assistant-before && ls ~/assistant-before/backups
    ```
+
+   Si `mv` répond que le dossier n’est pas vide, il reste une restauration précédente. Arrêtez-vous, donnez un autre nom à `~/assistant-before`, puis recommencez.
 
 2. Restaurez la copie choisie. Remplacez `NOM` par un nom de la liste :
 
@@ -47,14 +48,27 @@ Gardez deux choses en tête :
 
    **Ne sautez pas cette étape.** La sauvegarde contient aussi la liste des navigateurs. Un appareil déconnecté depuis serait accepté à nouveau.
 
-5. Démarrez, puis appairez votre navigateur :
+5. Débranchez les serveurs MCP de la sauvegarde, le temps de vérifier les droits. Si `mv` répond que le fichier n’existe pas, continuez.
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.json ~/assistant-home/config/persona-mcp.off
+   ```
+
+   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle, les sources HTTP et les outils `bash` et `fetch` restent actifs.
+
+6. Démarrez, puis appairez votre navigateur :
 
    ```sh
    systemctl --user start withnav-assistant
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair
    ```
 
-6. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus.
+7. Dans « Administration », « Droits », retirez de nouveau les droits que vous aviez retirés depuis la sauvegarde. Ils sont revenus. Ne modifiez pas « Serveurs MCP » pour l’instant.
+8. Rebranchez les serveurs MCP. Si `mv` répond que le fichier n’existe pas, la sauvegarde n’en avait aucun :
+
+   ```sh
+   mv ~/assistant-home/config/persona-mcp.off ~/assistant-home/config/persona-mcp.json && systemctl --user restart withnav-assistant
+   ```
 
 L’assistant ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
@@ -64,7 +78,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
 
 ## Restaurer sur une nouvelle machine
 
-1. Téléchargez et vérifiez l’archive, étapes 1 et 2 de l’[installation](install.md).
+1. Arrêtez l’assistant de l’ancienne machine, si elle marche encore : les deux répondraient au même bot Telegram. Puis téléchargez et vérifiez l’archive, étapes 1 et 2 de l’[installation](install.md).
 2. Décompressez-la dans un dossier provisoire et restaurez. Remplacez `CHEMIN` par le dossier de la sauvegarde :
 
    ```sh
@@ -80,11 +94,14 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/withnav-assistant/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs :
+5. Avant l’étape 7, qui démarre l’assistant, déconnectez les anciens navigateurs, puis débranchez les serveurs MCP comme à l’étape 5 [ci-dessus](#restaurer-sur-la-même-machine) :
 
    ```sh
    ~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all
    ```
+
+6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur).
+7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 7 et 8 ci-dessus.
 
 ## Mettre à jour
 

@@ -1854,14 +1854,6 @@ impl Inner {
             CardAnswered::Answered(_) => {
                 self.answer_callback(&query_id, None).await;
                 self.clear_keyboard(message).await;
-                // The answer requeued the run; drive it now so it does not wait for the next
-                // periodic tick. Best effort: a later drain would do it all the same.
-                let resume = engine.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = resume.drive_event_runs().await {
-                        tracing::warn!(%error, "resuming a run after its Telegram answer failed");
-                    }
-                });
             }
             CardAnswered::NotPending(_) => {
                 self.clear_keyboard(message).await;

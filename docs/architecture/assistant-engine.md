@@ -432,7 +432,8 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
   cut.
 - **Daily cap** (`limits.runs_per_day`, optional). Once reached, and until midnight in the owner's time
   zone, a schedule's occurrence is skipped, and a note, a webhook event or a call is refused. A task
-  the owner finishes does not start the workflow.
+  the owner finishes, or an HTTP source's event, does not start the workflow; the other workflows of
+  that source still run.
 
 ## 5. Personas
 

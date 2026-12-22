@@ -69,10 +69,10 @@ pub enum UnattendedRefusal {
     Unavailable,
 }
 
-/// The permission flows of an unattended call: none answers, so only the rules decide and
-/// whatever they do not allow goes to a question, which [`Service::call_mcp_unattended`]
-/// refuses.
-struct NoFlows;
+/// The permission flows of a call made outside a turn: none answers, so only the rules decide
+/// and whatever they do not allow goes to a question, which [`Service::call_mcp_unattended`]
+/// refuses and [`Service::call_mcp_from_app`] sends to the client.
+pub(super) struct NoFlows;
 
 impl PermissionFlows for NoFlows {
     fn flow<'a>(&'a self, _query: &'a FlowQuery<'a>) -> BoxFuture<'a, FlowAnswer> {

@@ -507,7 +507,7 @@ async fn launcher_exit_does_not_shortcut_descendant_sigterm_grace() {
 // The session service's MCP wrappers: unknown server, ready → disconnected,
 // and the forwarding positive controls. The manager-level tests above prove
 // what McpManager does; these prove Service::mcp_read_resource and
-// Service::mcp_call_tool surface the same outcomes to clients.
+// Service::call_mcp_from_app surface the same outcomes to clients.
 // ---------------------------------------------------------------------------
 
 // Given a Service whose saved settings start one MCP fixture server
@@ -565,8 +565,19 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
     assert_eq!(resource["mime_type"], "text/html;profile=mcp-app");
     let mut arguments = serde_json::Map::new();
     arguments.insert("text".into(), json!("hi"));
+    let session = service
+        .create_session(tmp.path(), None, false)
+        .await
+        .expect("session");
+    let approved = |server, arguments| withnav::session::McpAppCall {
+        session,
+        server,
+        tool: "echo",
+        arguments,
+        approval: Some(withnav_client_api::protocol::McpAppApproval::Once),
+    };
     let tool = service
-        .mcp_call_tool("fixture", "echo", arguments)
+        .call_mcp_from_app(approved("fixture", arguments))
         .await
         .expect("tool call");
     // The fixture echoes the arguments back as JSON text (its own spacing).
@@ -577,13 +588,16 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
     );
 
     // Unknown servers are refused before any process exists.
-    use withnav::mcp::McpUiError;
+    use withnav::{error::ServerError, mcp::McpUiError};
     let unknown = service.mcp_read_resource("nosuch", "ui://x").await;
     assert_eq!(unknown.unwrap_err(), McpUiError::UnknownServer);
     let unknown = service
-        .mcp_call_tool("nosuch", "echo", serde_json::Map::new())
+        .call_mcp_from_app(approved("nosuch", serde_json::Map::new()))
         .await;
-    assert_eq!(unknown.unwrap_err(), McpUiError::UnknownServer);
+    assert!(matches!(
+        unknown.unwrap_err(),
+        ServerError::Mcp(McpUiError::UnknownServer)
+    ));
 
     // Ready → disconnected: close_all shuts the manager down and awaits it,
     // so the fixture's status is failed with zero tools before we ask again.
@@ -601,7 +615,10 @@ async fn service_mcp_paths_report_unknown_disconnected_and_unknown_servers() {
         .await;
     assert_eq!(read.unwrap_err(), McpUiError::Unavailable);
     let call = service
-        .mcp_call_tool("fixture", "echo", serde_json::Map::new())
+        .call_mcp_from_app(approved("fixture", serde_json::Map::new()))
         .await;
-    assert_eq!(call.unwrap_err(), McpUiError::Unavailable);
+    assert!(matches!(
+        call.unwrap_err(),
+        ServerError::Mcp(McpUiError::Unavailable)
+    ));
 }

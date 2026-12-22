@@ -4,17 +4,11 @@ What may surprise you in version 0.11.0, and what to do instead.
 
 ## Workflows
 
-**A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end.\
+**A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end, unless the workflow marked its question as urgent. A workflow set for a precise date must be approved before that date.\
 → Ask for a workflow when you are free to approve it. For a question asked by a workflow, have it plan a harmless next step in case of refusal.
 
 **An unreachable server stops the run.** A workflow cannot go on after a step fails. Three failures in a row put it out of service.\
 → Do not use it to watch a service that may go down. Split into several workflows what must not stop together. To repair: [after three failures](control-workflows.md#repair-a-workflow-stopped-after-three-failures).
-
-**A workflow started by an HTTP source resumes late after a question.** Your answer is saved, but the run resumes only at the next successful read of the source. If the source is stopped or broken, the run stays stuck. Waiting for the result of another workflow has the same flaw.\
-→ Do not put questions in these workflows. Have them create a task for you.
-
-**The daily run limit ignores HTTP sources.** The card shows it, but it does not apply to these starts.\
-→ Space out the reads of the source instead.
 
 **A broken HTTP source does not warn you.**\
 → Look at **« Sources HTTP »** (HTTP sources), in **« Workflows »** (workflows), from time to time.
@@ -28,7 +22,7 @@ What may surprise you in version 0.11.0, and what to do instead.
 **A workflow that uses an MCP tool fails without a saved rule.** Nobody can answer a permission request during a run.\
 → Before you activate it, have the same persona use this tool in a conversation, and accept with the button that starts with `Always`.
 
-**Nothing starts a workflow right away.**\
+**No button starts a workflow right away.** Only a workflow [started by a note](triggers.md#a-note-from-you) starts on request.\
 → Ask for a start in a few minutes, then have the schedule fixed.
 
 **A decision step needs a special model.** Without a model of type **« Décision »** (decision) in **« Rôles »** (roles), the proposal is refused.\

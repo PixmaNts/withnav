@@ -92,6 +92,30 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  # The assistant's web page. It imports nav web's chat from webui/src and resolves every package from
+  # its own lockfile. The binary embeds the committed dist-single/, so that file must match the sources.
+  assistant-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/assistant-poc/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/assistant-poc/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      # The default 5 s per test is too short on a busy machine.
+      - run: npm test -- --testTimeout=30000
+      - run: npm run build
+      - name: The committed page matches the build (run `npm run build` and commit dist-single/)
+        run: git diff --stat --exit-code -- dist-single
+
   rust-windows:
     runs-on: windows-latest
     steps:

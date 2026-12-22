@@ -40,6 +40,8 @@ for path in sorted(root.rglob("*.html")):
     page.feed(path.read_text(encoding="utf-8"))
     pages[path] = page
 
+if not pages:
+    sys.exit(f"no page under {root}")
 errors = []
 for path, page in pages.items():
     for link in page.links:

@@ -1,6 +1,6 @@
 # Installer l’assistant
 
-À la fin de cette page, l’assistant tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.11.0 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
+À la fin de cette page, l’assistant tourne en permanence sur votre machine. Les commandes ci-dessous sont pour la version 0.11.1 sur `x86_64`. Sur `aarch64`, remplacez ce mot dans les noms de fichiers.
 
 Tout tient dans un seul dossier, `~/assistant-home`. Toutes les commandes de ce guide le nomment avec `--home`. **N’oubliez jamais cette option** : sans elle, le programme cherche ses données ailleurs et ne les trouve pas.
 
@@ -10,8 +10,8 @@ Prenez l’archive dont le nom commence par `assistant-`, et sa signature, sur l
 
 ```sh
 cd ~
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.11.0/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.11.0/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz.minisig
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.11.1/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.11.1/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz.minisig
 ```
 
 ## 2. Vérifier la signature
@@ -19,7 +19,7 @@ curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.11.0/assistant
 Installez `minisign` avec le gestionnaire de paquets de votre système, puis :
 
 ```sh
-minisign -Vm assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+minisign -Vm assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
 ```
 
 Si la vérification échoue, n’installez pas cette archive.
@@ -28,9 +28,9 @@ Si la vérification échoue, n’installez pas cette archive.
 
 ```sh
 mkdir -m 700 ~/assistant-home
-mkdir -p ~/assistant-home/bin/0.11.0
-tar -xzf assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-home/bin/0.11.0 --strip-components=1
-ln -s 0.11.0 ~/assistant-home/bin/current
+mkdir -p ~/assistant-home/bin/0.11.1
+tar -xzf assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-home/bin/0.11.1 --strip-components=1
+ln -s 0.11.1 ~/assistant-home/bin/current
 ```
 
 L’archive contient deux programmes, `assistant` et `assistant-n1-worker`. Gardez-les ensemble. Le lien `bin/current` désigne la version utilisée : une mise à jour le changera, vos commandes resteront les mêmes.

@@ -178,11 +178,10 @@ def run(report, world):
         "its keyboard is removed", lambda: question["message_id"] in bot.cleared_keyboards
     )
     report.check("the stranger gets no reply", not bot.answered(stranger), bot.callback_answers)
-    report.known_failure(
+    report.wait(
         "the answered run goes on within 10 s",
-        "a run started by a schedule goes on only at its worker's next tick, up to a minute after"
-        " the answer; an answer wakes only the runs of notes",
         lambda: tasks().get(BRASS["title"]),
+        seconds=10,
     )
     done = report.wait(
         "« oui » creates a task that Shopper does by itself",

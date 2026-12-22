@@ -642,6 +642,14 @@ declared, and a `sandbox` directive makes it an opaque origin even outside a cli
 `vscode-withnav/src/mcpAppPanel.ts` embeds that URL with `sandbox="allow-scripts allow-forms"` and
 allows only its origin as `frame-src`; the bridge stays `postMessage` between frame and panel.
 
+**MCP app tool calls.** An app asks its client over that bridge, and the client asks
+`POST /v1/mcp/{server}/call` with the session the app was opened from. `session/mcp_app.rs` in the
+harness checks the call against the Captain's permission rules as an agent's call of the same tool,
+without the permission flow, which judges a call against a request an app does not have. When no rule
+settles it, the route answers 409 `mcp_approval_required` with the question; the client asks outside the
+app's frame (`webui/src/components/McpAppQuestion.tsx`, `vscode-withnav/src/mcpAppCalls.ts`) and calls again
+with the answer. A written `deny` wins over that answer.
+
 MCP declarations live only in the global `config.json` under `mcp`. Connections, restart
 counters, tool inventories and bounded stderr tails are memory-only. Environment references
 are resolved only for child launch, never saved to configuration, history or events; declared

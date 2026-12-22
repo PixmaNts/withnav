@@ -83,7 +83,7 @@ Gardez `~/assistant-before` jusqu’à ce que tout marche. Ne faites jamais tour
 
    ```sh
    mkdir ~/assistant-restore
-   tar -xzf ~/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
+   tar -xzf ~/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
    ~/assistant-restore/assistant restore CHEMIN --home ~/assistant-home
    ```
 

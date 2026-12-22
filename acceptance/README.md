@@ -34,7 +34,7 @@ the screenshots. Folders go under `TMPDIR`. Exit code 2: the binary or its worke
 | `two_mornings` (6 to 7 min) | a workflow approved on its card runs on schedule, calls an MCP tool, shapes and judges what it got, asks on Telegram, obeys the owner's button and no one else's; a persona does the resulting task and its answer is sent; after a restart only the new offer is asked about; a task stops at a tool the owner did not allow; nothing is sent twice | real Telegram, a real model's judgement, days between runs (each morning is one minute), a question left unanswered until its deadline |
 | `backup_restore` (about 2 min) | a backup taken while the assistant runs restores into a new home that `health` finds sound; the run waiting for an answer and the schedule passed since are not done again; the owner is told once; new work runs | automatic nightly backups, the secrets vault and its key, a restore on another machine or release |
 
-`two_mornings` is slow because a cron fires once a minute at most and an answer waits for the next tick.
+`two_mornings` is slow because a cron fires once a minute at most.
 
 ## Add one
 

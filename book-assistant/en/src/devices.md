@@ -62,6 +62,8 @@ If you already have a trusted HTTPS proxy, leave the assistant on `127.0.0.1`.
 3. Restart with `systemctl --user restart withnav-assistant`.
 4. Give this same address to `pair`, with `--url`.
 
+With this option, the assistant no longer receives [webhook calls](triggers.md#a-program-on-the-machine).
+
 ## Disconnect a device
 
 1. Open **« Administration »**, then **« Appareils »**.

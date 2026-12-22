@@ -27,7 +27,7 @@ Write to your bot: the Coordinator answers. What you sent it before this first s
 2. Tick **« Notifications activées »** (notifications enabled).
 3. Click **« Enregistrer les réglages »** (save the settings), then restart the assistant.
 
-You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. At most six messages leave per hour.
+You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. At most six alerts leave per hour; **« Notifications par heure (1 à 60) »** (notifications per hour) changes that number.
 
 - **Quiet hours**: from 22:00 to 8:00, automatic messages arrive without sound.
 - **Morning summary**: at 8:00, a message lists what is done, blocked or to decide. The very first one only serves as a starting point. **« Pas de résumé du matin »** (no morning summary) turns it off.

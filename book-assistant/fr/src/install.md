@@ -41,7 +41,7 @@ L’archive contient deux programmes, `assistant` et `assistant-n1-worker`. Gard
 ~/assistant-home/bin/current/assistant --home ~/assistant-home install-service
 ```
 
-La commande écrit un service `systemd` et un fichier de réglages, sans rien démarrer. Elle affiche ensuite une liste d’étapes en anglais. Celles qui commencent par `systemd-creds` sont facultatives : elles servent à chiffrer les clés pour `systemd`.
+La commande écrit un service `systemd` et un fichier de réglages, sans rien démarrer. Elle affiche ensuite une liste d’étapes en anglais. Si vous avez défini `XDG_CONFIG_HOME`, remplacez `~/.config` par sa valeur dans tout ce guide. Celles qui commencent par `systemd-creds` sont facultatives : elles servent à chiffrer les clés pour `systemd`.
 
 ## 5. Créer le jeton du serveur
 

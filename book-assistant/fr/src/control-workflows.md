@@ -7,7 +7,7 @@ Un workflow peut s’arrêter pour vous demander un choix. La carte « Étape �
 1. Lisez les données affichées.
 2. Cliquez sur la réponse voulue, ou sur « Refuser ».
 
-L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes.
+L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes, sauf pour une question que le workflow a marquée comme urgente.
 
 ## Choisir la bonne commande
 

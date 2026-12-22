@@ -24,12 +24,14 @@ requests land in `develop`.
 ### Fixed
 
 - A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
-  does: a `deny` rule stops it before it reaches the MCP server, an `allow` rule, bypass or yolo lets
-  it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
+  does: a `deny` rule stops it before it reaches the MCP server, unless yolo is on; an `allow` rule,
+  bypass or yolo lets it run. Otherwise the browser client and the VS Code extension ask you, outside the app's frame,
   with the server, the tool and its arguments: once, for this tool while the app stays open, or
   reject. Until now these calls ran without any check. Each decision is in `nav permissions history`,
   marked `from an MCP App`. An app opened from a stopped conversation can call tools again once you
-  resume it. An app opened from a web address is offered once or reject only.
+  resume it. An app opened from a web address is offered once or reject only. **Update `nav` as well as
+  the extension**: with the universal package, or a `withnav.serverPath` that points to an older `nav`,
+  the calls still run without any check. A client older than 0.11.1 can no longer call tools from an app.
 - Browser client: an MCP App given as HTML can no longer leave its own document or embed a page from
   another address, so no other page can call tools in its place. A link in it shows a blocked frame;
   **Reload** brings the app back, and `ui/open-link` still opens your browser.

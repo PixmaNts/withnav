@@ -1,10 +1,12 @@
 //! The nightly backups the host writes on its own, into the page's folder and by the page's code
 //! (docs/adr/0040-automatic-backups.md).
 //!
-//! One is due once per date of the owner's calendar, from the hour he chose. The dates served are
+//! One is due once per date of the owner's calendar, from the hour he chose, and also as soon as
+//! the last hour has passed while the backups were on without a success since: a host that is
+//! always off at that hour still makes one a day. The dates served are
 //! remembered as a set, never as a latest one: a clock that jumped ahead then came back, or a
 //! change of zone, neither repeats a date nor silences the following ones. A failed attempt is
-//! made again an hour later.
+//! made again an hour later, then every six hours and at the next chosen hour.
 //!
 //! What the last attempts came to is kept in `data/automatic-backups.json`, which no backup
 //! copies: a restored home has no backup of its own yet and starts its own series.
@@ -32,8 +34,10 @@ pub(crate) const STATE_FILE: &str = "automatic-backups.json";
 /// clock is followed within this time.
 const LOOK: Duration = Duration::from_secs(60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
-/// How long after a failed attempt the next one is made.
+/// How long after a first failed attempt the next one is made.
 const RETRY_MS: i64 = HOUR_MS;
+/// How long after the following ones: a full copy that keeps failing is not worth one an hour.
+const LATER_RETRY_MS: i64 = 6 * HOUR_MS;
 /// How many failures in a row are told to the owner.
 const TOLD_FAILURES: u32 = 2;
 /// How long without a success is told to the owner.
@@ -58,6 +62,9 @@ struct Stored {
     running: Option<Attempt>,
     /// Since when the host has known the backups to be on.
     enabled_since: Option<i64>,
+    /// The chosen hour this host saw pass on a date that already had its backup, made up for
+    /// earlier that day: given up, or every following backup would be made at midnight.
+    passed_over: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,9 +120,29 @@ impl Stored {
     }
 }
 
+/// The schedule of the chosen hour. An hour that does not exist one day is when the clocks change,
+/// one that exists twice is the first.
+fn schedule(settings: &BackupSettings) -> Option<Daily> {
+    let minutes = crate::telegram::hh_mm_minutes(&settings.at)?;
+    let (hour, minute) = (
+        u8::try_from(minutes / 60).ok()?,
+        u8::try_from(minutes % 60).ok()?,
+    );
+    Some(Daily {
+        at: Time::from_hms(hour, minute, 0).ok()?,
+    })
+}
+
+/// Whether a backup succeeded between `hour` and `now`; one dated ahead by a wrong clock did not.
+fn succeeded_since(stored: &Stored, hour: OffsetDateTime, now: OffsetDateTime) -> bool {
+    stored
+        .last_success
+        .is_some_and(|at| (unix_ms(hour)..=unix_ms(now)).contains(&at))
+}
+
 /// When the next attempt is made, `now` when one is due: at the hour of the first local date
-/// without a backup, today included, and an hour after a failure. An hour that does not exist
-/// that day is when the clocks change, one that exists twice is the first.
+/// without a backup, today included; before it, when today has none, if yesterday's hour passed
+/// while the backups were on and nothing succeeded since. A failure puts it off.
 fn next_attempt(
     settings: &BackupSettings,
     stored: &Stored,
@@ -125,31 +152,64 @@ fn next_attempt(
     if !settings.enabled {
         return None;
     }
-    let minutes = crate::telegram::hh_mm_minutes(&settings.at)?;
-    let (hour, minute) = (
-        u8::try_from(minutes / 60).ok()?,
-        u8::try_from(minutes % 60).ok()?,
-    );
-    let schedule = Daily {
-        at: Time::from_hms(hour, minute, 0).ok()?,
-    };
+    let schedule = schedule(settings)?;
     let retry = stored
         .last_failure
         .as_ref()
         // A failure dated ahead comes from a wrong clock and delays nothing.
         .filter(|failure| stored.failures > 0 && failure.at <= unix_ms(now))
-        .and_then(|failure| instant(failure.at.saturating_add(RETRY_MS)))
+        .and_then(|failure| {
+            let wait = if stored.failures == 1 {
+                RETRY_MS
+            } else {
+                LATER_RETRY_MS
+            };
+            let after_wait = instant(failure.at.saturating_add(wait))?;
+            let next_hour = schedule.next_after(instant(failure.at)?, zone).ok();
+            Some(next_hour.map_or(after_wait, |hour| after_wait.min(hour)))
+        })
         .unwrap_or(now);
-    let mut day = to_local(now, zone).ok()?.date();
+    let today = to_local(now, zone).ok()?.date();
+    let missed = || {
+        let hour = schedule.on(today.previous_day()?, zone).ok()?;
+        let was_on = stored
+            .enabled_since
+            .is_some_and(|since| since <= unix_ms(hour) || since > unix_ms(now));
+        (was_on && stored.passed_over != Some(unix_ms(hour)) && !succeeded_since(stored, hour, now))
+            .then_some(())
+    };
+    let mut day = today;
     for _ in 0..=DAYS_KEPT {
         if !stored.days.contains(&day.to_string())
             && let Ok(at) = schedule.on(day, zone)
         {
-            return Some(at.max(now).max(retry));
+            let at = if day == today && missed().is_some() {
+                now
+            } else {
+                at.max(now)
+            };
+            return Some(at.max(retry));
         }
         day = day.next_day()?;
     }
     None
+}
+
+/// The hour of today to give up ([`Stored::passed_over`]): passed now, on a date served before it.
+fn hour_to_pass_over(
+    settings: &BackupSettings,
+    stored: &Stored,
+    now: OffsetDateTime,
+    zone: &dyn Zone,
+) -> Option<i64> {
+    let today = to_local(now, zone).ok()?.date();
+    let hour = schedule(settings)?.on(today, zone).ok()?;
+    (settings.enabled
+        && hour <= now
+        && stored.days.contains(&today.to_string())
+        && !succeeded_since(stored, hour, now)
+        && stored.passed_over != Some(unix_ms(hour)))
+    .then(|| unix_ms(hour))
 }
 
 fn unix_ms(at: OffsetDateTime) -> i64 {
@@ -247,7 +307,8 @@ impl AutoBackups {
         *self.lock() = Some(stored);
     }
 
-    /// Whether an attempt is due now; takes note on the way of backups turned on or off.
+    /// Whether an attempt is due now; takes note on the way of backups turned on or off, and of an
+    /// hour given up.
     fn due(&self) -> bool {
         let settings = match read_backups(&self.dirs.config_dir) {
             Ok((settings, _)) => settings,
@@ -263,8 +324,11 @@ impl AutoBackups {
                 stored.failures = 0;
             });
         }
-        next_attempt(&settings, &self.stored(), now, self.engine.owner_zone().1)
-            .is_some_and(|next| next <= now)
+        let zone = self.engine.owner_zone().1;
+        if let Some(hour) = hour_to_pass_over(&settings, &self.stored(), now, zone) {
+            self.change(|stored| stored.passed_over = Some(hour));
+        }
+        next_attempt(&settings, &self.stored(), now, zone).is_some_and(|next| next <= now)
     }
 
     /// Writes the backup due now, if one still is, then deletes the oldest automatic ones.

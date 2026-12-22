@@ -298,6 +298,11 @@ impl Copy {
 
 /// Restores `<root>/backup` into `<root>/restored`; what is printed under `next:`.
 fn restore(root: &Path) -> String {
+    // The command dated the backup by the machine's clock; the homes here live by the tests' one.
+    let manifest = root.join("backup/manifest.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    value["created_at"] = json!("2026-12-09T07:00:00Z");
+    std::fs::write(&manifest, value.to_string()).unwrap();
     let printed = run_bin(
         Command::new(BIN)
             .arg("restore")
@@ -379,9 +384,17 @@ async fn a_restored_home_stops_its_unfinished_runs_and_sends_nothing_again() {
         "{}",
         incident.title
     );
-    for said in ["asked", "direct", "signal", "Rien n’a été renvoyé"] {
+    for said in [
+        "asked",
+        "direct",
+        "signal",
+        "Rien n’a été renvoyé",
+        "à son prochain événement ou à son prochain horaire",
+        "Ce qui est urgent est à faire à la main",
+    ] {
         assert!(text.contains(said), "{said}: {text}");
     }
+    assert!(!text.contains("déclenchez"), "{text}");
 
     engine.drain_at_startup().await.unwrap();
     engine.drive_webhook().await.unwrap();
@@ -416,7 +429,17 @@ async fn a_first_start_cut_off_is_taken_up_again() {
     .unwrap();
     let engine = copy.open();
     let dirs = AssistantDirs::under(&copy.home()).unwrap();
-    assert!(restored::settle(&dirs, &engine).await.is_err());
+    let error = restored::settle(&dirs, &engine).await.unwrap_err();
+    let error = format!("{error:#}");
+    for said in [
+        mark.to_str().unwrap(),
+        "removing it",
+        "unfinished runs",
+        "may repeat a call",
+        "cut",
+    ] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
     assert!(mark.exists());
     let before = pairs([
         ("asked", "waiting"),
@@ -884,4 +907,116 @@ async fn the_mark_is_not_carried_by_a_backup() {
         .arg(&home));
     let mark = |home: &Path| std::fs::read(home.join("data/restored.mark")).unwrap();
     assert_ne!(mark(&home), mark(&copy.home()));
+}
+
+// Given a restored home first served by an older release, which does not read the mark: its
+//   queued run went on and a new one waits for the owner
+// When this release starts on it weeks later
+// Then nothing is stopped, skipped or blocked, the Telegram position is kept, the mark is gone
+//   and one incident says that nothing was stopped; the next start says nothing more
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_home_already_in_use_is_left_alone() {
+    let copy = Copy::new().await;
+    let mark = copy.home().join("data/restored.mark");
+    let state = copy.home().join("data/telegram-state.json");
+    std::fs::write(&state, r#"{"offset": 50}"#).unwrap();
+    let engine = copy.open();
+    engine.drain_at_startup().await.unwrap();
+    engine.drive_webhook().await.unwrap();
+    assert_eq!(note(&engine, "asked", "weeks").await, "waiting");
+    let before = states(&engine);
+    copy.clock.advance(Duration::from_secs(20 * 24 * 3600));
+    for _ in 0..2 {
+        settle(&copy.home(), &engine).await;
+        assert!(!mark.exists());
+        assert_eq!(states(&engine), before);
+        assert_eq!(
+            std::fs::read_to_string(&state).unwrap(),
+            r#"{"offset": 50}"#
+        );
+        let (incident, text) = summary(&engine);
+        assert!(
+            incident.title.contains("rien n’a été arrêté"),
+            "{}",
+            incident.title
+        );
+        assert!(text.contains("déjà servi"), "{text}");
+    }
+    engine.close();
+}
+
+// Given a backup made by an older release of a home whose mark was never removed
+// When it is restored
+// Then the copy has its own mark, not that one, and settles as any restored home
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_found_in_a_backup_is_not_restored() {
+    use sha2::Digest;
+    let copy = Copy::new().await;
+    let backup = copy.root.path().join("backup");
+    std::fs::write(backup.join("data/restored.mark"), "old").unwrap();
+    let manifest = backup.join("manifest.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    value["files"].as_array_mut().unwrap().push(json!({
+        "path": "data/restored.mark", "size": 3, "sha256": hex::encode(sha2::Sha256::digest(b"old"))
+    }));
+    std::fs::write(&manifest, value.to_string()).unwrap();
+    std::fs::remove_dir_all(copy.home()).unwrap();
+    restore(copy.root.path());
+    let mark = std::fs::read_to_string(copy.home().join("data/restored.mark")).unwrap();
+    assert_ne!(mark, "old");
+    let engine = copy.open();
+    // What the owner may do offline between the restore and the first start is not a use.
+    engine
+        .provision_webhook("fresh", &"b".repeat(64), true)
+        .await
+        .unwrap();
+    settle(&copy.home(), &engine).await;
+    assert_eq!(states(&engine), pairs(STOPPED));
+    engine.close();
+}
+
+// Given a schedule due at 10:00 and 11:00, a backup made at 07:00, and a machine whose clock says
+//   it is the day before
+// When the copy first starts, then again once the clock is right, at 12:30
+// Then the first start is refused, saying both dates and what to do, with nothing changed; the
+//   second one skips what was missed
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_behind_the_backup_refuses_the_first_start() {
+    let (home, source) = Quiet::new();
+    let hourly = json!({"event": "clock.cron@1", "expression": "0 * * * *", "timezone": "UTC",
+        "catch_up": "once"});
+    let steps = json!([send_step("'hourly'"), {"id": "out", "output": {"sent": "send.ok"}}]);
+    approve(&source, workflow("hourly", hourly, steps)).await;
+    run_bin(
+        Command::new(BIN)
+            .arg("--home")
+            .arg(home.root.path().join("source"))
+            .arg("backup")
+            .arg(home.root.path().join("backup")),
+    );
+    source.close();
+    restore(home.root.path());
+    home.clock.set(at("2026-12-08T12:00:00Z"));
+    let copy = open(&home.home(), &home.clock, &home.outside);
+    let dirs = AssistantDirs::under(&home.home()).unwrap();
+    let error = restored::settle(&dirs, &copy).await.unwrap_err();
+    let error = format!("{error:#}");
+    for said in [
+        "2026-12-08T12:00:00Z",
+        "2026-12-09T07:00:00Z",
+        "set the clock",
+        "start again",
+    ] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+    assert!(home.home().join("data/restored.mark").exists());
+    assert!(tasks(&copy, "home_restored").is_empty());
+    home.clock.set(at("2026-12-09T12:30:00Z"));
+    settle(&home.home(), &copy).await;
+    copy.wake_due_crons().await.unwrap();
+    assert!(home.outside.received().is_empty());
+    home.clock.set(at("2026-12-09T13:00:00Z"));
+    copy.wake_due_crons().await.unwrap();
+    assert_eq!(home.outside.received(), ["hourly"]);
+    copy.close();
 }

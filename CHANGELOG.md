@@ -25,7 +25,7 @@ requests land in `develop`.
 - Assistant, Administration › Réglages › Sauvegardes: a backup is now written on its own every
   night, **on by default, also on an existing home**: 03:00 in your time zone, the 7 most recent
   kept, all adjustable without a restart. A night missed while the machine was off is made after the
-  next start. Only automatic backups are ever deleted, once a new one is complete. The page shows the
+  next start, even if the machine is never on at that hour. Only automatic backups are ever deleted, once a new one is complete. The page shows the
   last success, the next one, the last failure and the space used; two failures in a row or three
   days without a success are told once on Telegram, and health gives `last_automatic_backup`. They
   are on the same disk as the assistant: copy the folder elsewhere. Before going back to an older

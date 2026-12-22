@@ -140,7 +140,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
       )}
       {done && <p role="status" className="m-0 text-sm">Réglage enregistré, appliqué sans redémarrage.</p>}
       <p className="m-0 text-meta text-muted-foreground">
-        L’heure est celle de votre fuseau. Si l’assistant était éteint à cette heure, la sauvegarde se fait peu après son retour. Une
+        L’heure est celle de votre fuseau. Si l’assistant était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date. Une
         nouvelle sauvegarde réussie efface les automatiques les plus anciennes, jamais celles que vous avez faites.
       </p>
     </div>
@@ -197,7 +197,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
       <div className="flex flex-col gap-3 px-4 py-3">
         <p className="m-0 text-sm">
           Contient la configuration, les conversations, les tâches, les workflows, la mémoire, les dossiers des personas et les clés des
-          fournisseurs enregistrées : gardez-la comme un secret. Ne contient pas la clé du coffre
+          fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de l’assistant. Ne contient pas la clé du coffre
           {state?.vault_key_file && <> (<code className="font-mono [overflow-wrap:anywhere]">{state.vault_key_file}</code>)</>}
           {state?.vault_key_credential && <> (identifiant systemd « {state.vault_key_credential} »)</>}, sans laquelle
           les secrets du coffre sont illisibles : conservez-la à part. Les identifiants fournis par systemd ou par des variables

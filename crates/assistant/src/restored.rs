@@ -2,61 +2,125 @@
 //! anything (docs/adr/0040-automatic-backups.md): the source home may have gone on after the
 //! backup, so nothing it may have done is done a second time.
 //!
-//! The mark is a file of the data directory holding the restore's id. It is written before any
-//! restored file and removed once everything is settled, so a start cut off at any point is taken
-//! up again by the next one. An older release does not read it. No backup copies it.
+//! The mark is a file of the data directory holding the restore's id, the backup's date and how far
+//! its engine database had been used. It is written before any restored file and removed once
+//! everything is settled, so a start cut off at any point is taken up again by the next one. An
+//! older release does not read it: a home it served first is in use, and is left alone. No backup
+//! copies the mark, and none is restored from one.
 
 use std::path::Path;
 
-use anyhow::Context;
-use assistant_engine::Engine;
+use anyhow::{Context, bail};
+use assistant_engine::{Engine, RestoreSettled, RestoredHome};
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::AssistantDirs;
 use crate::personas::Roster;
 
 pub(crate) const MARK_FILE: &str = "restored.mark";
 
-/// Marks the home whose data directory is `data_dir` as restored just now.
-pub(crate) fn mark(data_dir: &Path) -> anyhow::Result<()> {
+/// The mark in a backup, as a manifest names it: another home's, never restored.
+pub(crate) const MARK_IN_BACKUP: &str = "data/restored.mark";
+
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    id: String,
+    /// The backup's `created_at`.
+    backup_created_at: String,
+    /// [`assistant_engine::restored_position`] of the backup's engine database.
+    position: String,
+}
+
+/// Marks the home whose data directory is `data_dir` as restored just now from `backup_dir`, made
+/// at `created_at`.
+pub(crate) fn mark(data_dir: &Path, backup_dir: &Path, created_at: &str) -> anyhow::Result<()> {
+    OffsetDateTime::parse(created_at, &Rfc3339)
+        .with_context(|| format!("the backup's date {created_at:?} is not a date"))?;
+    let mark = Mark {
+        id: ulid::Ulid::generate().to_string(),
+        backup_created_at: created_at.to_owned(),
+        position: assistant_engine::restored_position(&backup_dir.join("data/engine.db"))
+            .context("read the backup's engine database")?,
+    };
     crate::dirs::create_private(data_dir)?;
-    let id = ulid::Ulid::generate().to_string();
-    crate::settings::write_private(&data_dir.join(MARK_FILE), id.as_bytes())
+    crate::settings::write_private(&data_dir.join(MARK_FILE), &serde_json::to_vec(&mark)?)
         .map_err(anyhow::Error::msg)
 }
 
-/// Settles a home restored and not started since; nothing without the mark. An error leaves the
+/// Settles a home restored and not used since; nothing without the mark. An error leaves the
 /// mark, and the host must not start: its workers would do again what the backup held.
 pub async fn settle(dirs: &AssistantDirs, engine: &Engine) -> anyhow::Result<()> {
     let path = dirs.data_dir.join(MARK_FILE);
-    let id = match std::fs::read_to_string(&path) {
-        Ok(id) => id,
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+        Err(error) => return Err(error).with_context(|| advice(&path)),
     };
+    settle_marked(dirs, engine, &path, &bytes)
+        .await
+        .with_context(|| advice(&path))
+}
+
+fn advice(path: &Path) -> String {
+    format!(
+        "this home was restored from a backup and its first start could not be settled, so \
+         nothing was started; fix the cause and start again. The mark {} asks for it: removing it \
+         starts the host without settling, and the unfinished runs of the backup would then \
+         continue and may repeat a call the original home already made",
+        path.display()
+    )
+}
+
+async fn settle_marked(
+    dirs: &AssistantDirs,
+    engine: &Engine,
+    path: &Path,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
+    let mark: Mark = serde_json::from_slice(bytes).context("the mark is unreadable")?;
+    let backup_at = OffsetDateTime::parse(&mark.backup_created_at, &Rfc3339)
+        .context("the mark's date is unreadable")?;
     let roster = Roster::load(&dirs.personas_dir)?;
     let automatic = roster
         .personas()
         .filter(|persona| roster.definition(*persona).is_some_and(|d| d.auto_tasks))
         .map(|persona| persona.id().to_owned())
         .collect();
-    let now = OffsetDateTime::from_unix_timestamp_nanos(
-        i128::from(engine.current_time_ms()) * 1_000_000,
-    )?;
-    if let Err(error) = crate::telegram::skip_replayed(dirs, now, engine.owner_zone().1) {
-        // The channel refuses a state it cannot read or write, so it replays nothing either.
-        tracing::warn!(%error, "the Telegram channel's state is left as restored");
+    let home = RestoredHome {
+        id: mark.id,
+        backup_ms: i64::try_from(backup_at.unix_timestamp_nanos() / 1_000_000)?,
+        position: mark.position,
+    };
+    let at = |ms: i64| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
+    match engine.settle_restored(home, automatic).await? {
+        RestoreSettled::ClockBehind { now_ms } => bail!(
+            "the machine's clock says {}, but the backup was made at {}: set the clock, then \
+             start again",
+            at(now_ms)?.format(&Rfc3339)?,
+            mark.backup_created_at
+        ),
+        RestoreSettled::InUse => {
+            tracing::warn!("the restored home was already in use: nothing is stopped");
+            eprintln!("restored home: already in use, nothing was stopped; see the incident");
+        }
+        settled @ (RestoreSettled::Stopped(_) | RestoreSettled::Already) => {
+            // After the commit, which alone tells that the home was not in use; a start cut off
+            // in between comes back here, the mark being still there.
+            let now = at(engine.current_time_ms())?;
+            if let Err(error) = crate::telegram::skip_replayed(dirs, now, engine.owner_zone().1) {
+                // The channel refuses a state it cannot read or write, so it replays nothing.
+                tracing::warn!(%error, "the Telegram channel's state is left as restored");
+            }
+            if let RestoreSettled::Stopped(stopped) = settled {
+                eprintln!(
+                    "restored home: stopped {stopped} unfinished runs, nothing is sent again; see the incident"
+                );
+            }
+        }
     }
-    if let Some(stopped) = engine
-        .settle_restored(id.trim(), automatic)
-        .await
-        .context("settling the restored home")?
-    {
-        eprintln!(
-            "restored home: stopped {stopped} unfinished runs, nothing is sent again; see the incident"
-        );
-    }
-    std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+    std::fs::remove_file(path).context("the mark cannot be removed")?;
     std::fs::File::open(&dirs.data_dir)?.sync_all()?;
     Ok(())
 }

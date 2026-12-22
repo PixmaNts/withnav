@@ -295,6 +295,92 @@ async fn a_night_missed_while_off_is_made_after_the_next_start_once() {
     assert_eq!(home.automatic().await["next"], "2026-12-05T02:00:00Z");
 }
 
+// Given an hour of 23:30 and a host on from 09:00 to 22:00 only
+// When seven days pass
+// Then each day after the first gives one backup, a minute after the start, and only one
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_hour_the_host_is_never_on_still_gives_a_backup_a_day() {
+    let mut home = Home::new("2026-12-01T08:00:00Z").await;
+    home.save(true, "23:30", 30).await;
+    for day in 1..=7 {
+        if day > 1 {
+            home = home.restart(&format!("2026-12-{day:02}T08:00:00Z")).await;
+        }
+        for time in ["08:01", "08:02", "14:00", "20:59"] {
+            home.look(&format!("2026-12-{day:02}T{time}:00Z")).await;
+            assert_eq!(home.names().len(), day - 1, "day {day} at {time}");
+        }
+    }
+}
+
+// Given a host off at 23:30 one evening, on all the time afterwards
+// When it makes up for it at 09:00 and the next days pass, looked at every half hour
+// Then no date has two; the evening of that day is passed over once, and every following date has
+//   its backup at 23:30 again, not at midnight
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_made_up_for_does_not_move_the_following_ones() {
+    let home = Home::new("2026-12-01T12:00:00Z").await;
+    home.save(true, "23:30", 30).await;
+    home.look("2026-12-01T12:00:00Z").await;
+    let home = home.restart("2026-12-02T08:00:00Z").await;
+    home.look("2026-12-02T08:01:00Z").await;
+    assert_eq!(home.names().len(), 1);
+    assert_eq!(home.automatic().await["next"], "2026-12-03T22:30:00Z");
+    for day in 2..=5 {
+        for half in 17..48 {
+            let (hour, minute) = (half / 2, if half % 2 == 0 { "00" } else { "30" });
+            home.look(&format!("2026-12-{day:02}T{hour:02}:{minute}:00Z"))
+                .await;
+        }
+        for hour in 0..8 {
+            home.look(&format!("2026-12-{:02}T{hour:02}:00:00Z", day + 1))
+                .await;
+        }
+    }
+    let stamps: Vec<String> = home
+        .names()
+        .iter()
+        .map(|name| name["backup-auto-".len()..][..13].to_owned())
+        .collect();
+    assert_eq!(
+        stamps,
+        [
+            "20261202-0801",
+            "20261203-2230",
+            "20261204-2230",
+            "20261205-2230"
+        ]
+    );
+}
+
+// Given a cause that makes every attempt fail
+// When a day passes, looked at every half hour
+// Then attempts are made at the hour, one hour later, then every six hours, and at the next
+//   night's hour whatever the last wait
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_failures_are_retried_less_often() {
+    let home = Home::new("2026-12-01T02:00:00Z").await;
+    home.break_copy();
+    let mut attempts = Vec::new();
+    for half in 4..=52 {
+        let (day, half) = (1 + half / 48, half % 48);
+        let now = format!(
+            "2026-12-{day:02}T{:02}:{}:00Z",
+            half / 2,
+            if half % 2 == 0 { "00" } else { "30" }
+        );
+        home.look(&now).await;
+        if home.automatic().await["last_failure"]["at"] == now.as_str() {
+            attempts.push(now[8..13].to_owned());
+        }
+    }
+    assert_eq!(
+        attempts,
+        ["01T02", "01T03", "01T09", "01T15", "01T21", "02T02"]
+    );
+}
+
 // Given two good automatic backups with one kept at most, and a file whose copy fails
 // When the night comes, then half an hour, an hour and the next hours pass
 // Then the failure leaves no partial folder and deletes nothing older, is tried again an hour

@@ -2202,10 +2202,7 @@ fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError
         };
         found.lines.push(Alert {
             key: format!("home-restored:{}", task.id),
-            line: format!(
-                "{} ; rien n’a été renvoyé ; {reference}",
-                clip(&task.title, 80)
-            ),
+            line: format!("{} ; {reference}", clip(&task.title, 120)),
         });
     }
     let page = engine

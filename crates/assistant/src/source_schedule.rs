@@ -304,7 +304,12 @@ mod tests {
             None
         );
         clock.set("2026-12-15T10:17:00Z");
-        engine.settle_restored("mark", vec![]).await.unwrap();
+        let home = assistant_engine::RestoredHome {
+            id: "mark".into(),
+            backup_ms: 0,
+            position: assistant_engine::restored_position(engine.database_path()).unwrap(),
+        };
+        engine.settle_restored(home, vec![]).await.unwrap();
         assert_eq!(
             engine
                 .claim_source_occurrence("source.prices")

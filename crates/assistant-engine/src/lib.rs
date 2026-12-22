@@ -35,10 +35,10 @@ pub use engine::{
     PersonaRetired, PersonaUse, Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport,
     ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
     ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits,
-    RetentionSaved, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
-    UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
-    WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
-    WorkflowRetirementOutcome, local_today,
+    RestoreSettled, RestoredHome, RetentionSaved, RunCancelOutcome, StopMission, TaskEdit,
+    TestCasesOutcome, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
+    WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome,
+    WorkflowRetirementAction, WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};

@@ -57,6 +57,7 @@ describe("backups", () => {
     for (const word of ["conversations", "clés des fournisseurs", "clé du coffre", "vault.key", "3,5 Mo", "2026"]) expect(text).toContain(word)
     expect(text).toContain(ENTRY.restore_command)
     expect(text).toContain("les exécutions non terminées sont arrêtées et rien n’est renvoyé")
+    expect(text).toContain("les clés des fournisseurs en clair (auth.json) : elle est aussi privée que le dossier de l’assistant")
     expect(document.querySelector("a[href*='backup']")).toBeNull()
   })
 
@@ -138,6 +139,7 @@ describe("backups", () => {
     await open()
     const text = document.querySelector("[data-section=automatic-backups]")!.textContent!
     expect(text).toMatch(/Dernière réussie : 22 déc\. 2026.*03:00/)
+    expect(text).toContain("Si l’assistant était éteint à l’heure prévue, la sauvegarde se fait environ une minute après son retour, une seule par date")
     expect(text).toMatch(/Prochaine : 23 déc\. 2026.*03:00/)
     expect(text).toMatch(/Dernier échec : 21 déc\. 2026.*03:00.*espace disque insuffisant/i)
     expect(text).not.toContain("not enough free space")

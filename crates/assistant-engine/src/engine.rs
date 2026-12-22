@@ -69,6 +69,7 @@ pub use delegation::{
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
+pub use restored::{RestoreSettled, RestoredHome, restored_position};
 pub use retention::{ClockConfirmed, RetentionSaved};
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};

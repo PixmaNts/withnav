@@ -4,13 +4,19 @@
 //! automatic persona would start wait for the owner, and one incident tells him. All of it is one
 //! transaction: a start cut off has written nothing, and the incident, whose id comes from the
 //! restore, tells a second pass that the first one committed.
+//!
+//! It is only for a home nobody has used since the restore. An older release does not know about
+//! any of this: when it served the home first, its workers went on with everything, and stopping
+//! runs weeks later would cut work the owner relies on. [`position`] tells the two apart.
 #![allow(clippy::disallowed_macros)]
 
+use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, OpenFlags, Transaction, params};
 
 use super::{Store, StoreError};
+use crate::engine::{RestoreSettled, RestoredHome};
 use crate::ports::clock::Clock;
 
 /// The `failure_cause` of a run stopped because its home was restored.
@@ -21,6 +27,67 @@ const CATEGORY: &str = "home_restored";
 const NAMED: usize = 10;
 const NAME_CHARS: usize = 120;
 const BLOCKED: &str = "L’assistant a été restauré depuis une sauvegarde : ce persona a peut-être déjà fait cette tâche. Remettez-la à faire pour qu’il la prenne.";
+
+/// What was used of an engine database, as counters every worker or owner's action moves: compared
+/// between the backup and the first start. It leaves out what a start or an offline command writes
+/// before any worker (the owner's zone, a provisioned webhook), and a table an older schema lacks
+/// counts as empty, since a migration creates it so. The text is stored in the home's mark, which
+/// another release may compare: a changed formula would read an unused home as a used one, and its
+/// runs would go on. Never change it.
+pub(super) fn position(connection: &Connection) -> rusqlite::Result<String> {
+    const TABLES: [(&str, &str); 12] = [
+        ("event", "max(admission_id)"),
+        ("run", "count(*)+sum(claim_generation)"),
+        ("run", "sum(state IN ('held','queued','running','waiting'))"),
+        ("effect", "count(*)"),
+        ("card", "count(*)+sum(state<>'pending')"),
+        ("task", "count(*)+sum(revision)"),
+        ("change_log", "max(sequence)"),
+        ("mission", "count(*)+sum(coalesce(next_due,0))"),
+        ("timer", "count(*)+sum(coalesce(next_due,0))"),
+        (
+            "source",
+            "sum(coalesce(last_success,0)+coalesce(unixepoch(cursor),0))",
+        ),
+        (
+            "kv_entry",
+            "sum(CASE WHEN owner_kind='cron.skip' THEN CAST(value AS INTEGER) ELSE 0 END)",
+        ),
+        ("retention_pass", "max(finished_at)"),
+    ];
+    let mut out = "1".to_owned();
+    for (table, counter) in TABLES {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |r| r.get(0),
+        )?;
+        let value: i64 = if exists {
+            connection.query_row(
+                &format!("SELECT coalesce({counter},0) FROM {table}"),
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        out.push_str(&format!(":{value}"));
+    }
+    Ok(out)
+}
+
+/// [`position`] of the database file at `path`, as an unused one when there is none.
+pub(crate) fn position_of(path: &Path) -> Result<String, StoreError> {
+    let connection = if path.is_file() {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?
+    } else {
+        Connection::open_in_memory()?
+    };
+    Ok(position(&connection)?)
+}
 
 /// Records what a run's calls without an outcome came to. One that may have acted keeps the
 /// incident a crash would have opened; a read is simply over.
@@ -144,33 +211,53 @@ fn paragraph(out: &mut String, heading: &str, items: &[String]) {
 
 fn title(runs: usize) -> String {
     match runs {
-        0 => "Assistant restauré : aucune exécution à arrêter".to_owned(),
-        1 => "Assistant restauré : 1 exécution arrêtée".to_owned(),
-        _ => format!("Assistant restauré : {runs} exécutions arrêtées"),
+        0 => "Assistant restauré : aucune exécution à arrêter, rien n’a été renvoyé".to_owned(),
+        1 => "Assistant restauré : 1 exécution arrêtée, rien n’a été renvoyé".to_owned(),
+        _ => format!("Assistant restauré : {runs} exécutions arrêtées, rien n’a été renvoyé"),
     }
 }
 
 impl Store {
-    /// Settles the home restored as `restore` ([`super::restored`]); how many runs were stopped,
-    /// `None` when an earlier pass had committed and nothing was written.
+    /// Settles the restored home `home` ([`super::restored`]).
     pub(crate) async fn settle_restored(
         &self,
-        restore: String,
+        home: RestoredHome,
         auto_personas: Vec<String>,
         coordinator: &'static str,
         clock: Arc<dyn Clock>,
-    ) -> Result<Option<usize>, StoreError> {
+    ) -> Result<RestoreSettled, StoreError> {
         self.write(move |tx| {
-            let incident = format!("home-restored:{restore}");
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task WHERE id=?1)",
-                [&incident],
-                |r| r.get(0),
-            )? {
-                return Ok(None);
+            let written = |id: &str| {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM task WHERE id=?1)", [id], |r| {
+                    r.get::<_, bool>(0)
+                })
+            };
+            let incident = format!("home-restored:{}", home.id);
+            if written(&incident)? {
+                return Ok(RestoreSettled::Already);
+            }
+            let in_use = format!("home-restored-in-use:{}", home.id);
+            if written(&in_use)? {
+                return Ok(RestoreSettled::InUse);
+            }
+            if position(tx)? != home.position {
+                let text = "Cet assistant a été restauré depuis une sauvegarde, et il a déjà servi depuis, avec une version plus ancienne qui n’arrête rien au premier démarrage. Cette version n’a donc rien arrêté, rien sauté et rien bloqué.\n\nCe qui était en cours dans la sauvegarde a pu continuer dès ce premier démarrage, et refaire ce que l’assistant d’origine avait déjà fait. Vérifiez-le si l’assistant d’origine a fonctionné après la sauvegarde.";
+                super::kanban::insert_owner_incident(
+                    tx,
+                    &in_use,
+                    CATEGORY,
+                    "Assistant restauré : rien n’a été arrêté",
+                    text,
+                )?;
+                return Ok(RestoreSettled::InUse);
             }
             let now =
                 crate::run::clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            // Everything below is skipped up to `now`: earlier than the backup, it would skip
+            // nothing and the clock, once right, would catch all of it up.
+            if now < home.backup_ms {
+                return Ok(RestoreSettled::ClockBehind { now_ms: now });
+            }
             let runs = stop_runs(tx, coordinator, now)?;
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;
@@ -190,10 +277,10 @@ impl Store {
             if running > 0 {
                 text.push_str(&format!("\n\nTâches en cours d’un persona, mises en échec sans être reprises : {running}."));
             }
-            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que l’assistant d’origine ne l’a pas fait. Une exécution ne se reprend pas : déclenchez de nouveau son workflow. Une tâche bloquée se remet à faire depuis sa fiche. Une mission d’une seule fois se recrée. Les prochains horaires partent normalement.");
+            text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que l’assistant d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une mission d’une seule fois se recrée. Les prochains horaires partent normalement.");
             text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de cet assistant : un workflow qui le relit le traitera comme nouveau.");
             super::kanban::insert_owner_incident(tx, &incident, CATEGORY, &title(runs.len()), &text)?;
-            Ok(Some(runs.len()))
+            Ok(RestoreSettled::Stopped(runs.len()))
         })
         .await
     }

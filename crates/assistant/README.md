@@ -102,8 +102,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   example) may miss its last seconds. For one instant of the whole home, stop the host before
   backing up. Locks, migration markers and pre-migration copies are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
-  key file is skipped even if one was misplaced in the home). Keep backups as private as the home:
-  they hold its encrypted secrets, which the matching key opens.
+  key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
+  clear** (`config/auth.json`), and a `secrets.json` not moved into the vault yet: it is as private
+  as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
   symbolic link in the backup, puts the
@@ -114,7 +115,15 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   A restored home knows what was done up to its backup, and nothing after it, so **nothing the
   source home may have done since is done a second time**. `restore` leaves a mark
   (`data/restored.mark`); the first `serve` settles it before it starts anything, in one
-  transaction, and refuses to start if it cannot. Cut off, it is taken up again by the next start.
+  transaction, and refuses to start if it cannot, naming the mark. Removing the mark by hand starts
+  the host without settling: the unfinished runs then continue and may repeat a call. Cut off, a
+  first start is taken up again by the next one.
+  - While the machine's clock is earlier than the backup, the first start is refused: set the clock
+    and start again. The skips below count up to the present, so a clock behind would skip nothing.
+  - A home an older release served first is already in use, since that release does not read the
+    mark: its unfinished runs went on at that start. This release then stops, skips and blocks
+    nothing, removes the mark, logs it and leaves one incident saying so. It knows from counters of
+    `engine.db` recorded at the restore (events, runs, tasks, cards, schedules).
   - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
     call caught without an outcome keeps its own incident. None of it counts as a failure of the
     workflow, which runs normally at its next event.
@@ -128,7 +137,7 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
     summary of the day if its hour has passed. Reminders do fire: they only leave a notice.
   - One incident for you, in Travail and once on Telegram when `notify` is on, gives the counts and
     the first names of each kind, and how to run again what still matters. A run is not resumed:
-    trigger its workflow again.
+    its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
   - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
     mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
     it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
@@ -1006,15 +1015,19 @@ Administration › Réglages also holds:
   sets the hour, the number (1 to 30) and the switch, followed within a minute without a restart.
   Same code, folder, format and lock as « Sauvegarder maintenant »; their names start with
   `backup-auto-` and the page says « automatique ».
-  - At most one per local date. If the host was off at that hour, or the backups are turned on
-    after it, it is made about a minute after. A date already served is never served again, whatever
-    the clock or the zone do; a clock that jumped ahead and came back silences nothing. An hour
+  - The rule: at most one per local date, at the chosen hour. When that hour has passed without a
+    success since, because the host was off or the backups were turned on after it the same day, one
+    is due now, about a minute after the start. So a host always off at 23:30 makes one each
+    morning. A host on at 23:30 on a day that already made up for the evening before passes that
+    hour over, and is back at 23:30 the next day. A date already served is never served again,
+    whatever the clock or the zone do; a clock that jumped ahead and came back silences nothing. An hour
     that does not exist when the clocks change is when they change, one that exists twice is the
     first.
   - Once a new one is complete and its manifest read back, the oldest automatic ones beyond the
     number kept are deleted, in the order they were written. Nothing else in the folder ever is: to
     keep an automatic one for good, rename its folder (`backup-garde-1`). A failed one leaves
-    no partial folder, deletes no older backup and is tried again an hour later. One cut off by a stop counts as
+    no partial folder, deletes no older backup and is tried again an hour later, then every six hours while it keeps
+    failing, and at the next chosen hour in any case. One cut off by a stop counts as
     a failure, and its remains go at the next attempt.
   - The page gives the last success, the next one, the last failure with its reason and the space
     used. Two failures in a row, or three days without a success, are told once on Telegram

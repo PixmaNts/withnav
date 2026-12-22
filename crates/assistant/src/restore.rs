@@ -72,7 +72,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     let count = files.len();
     ensure_home(home, home_existed)?;
     // Marked first: a home that holds restored data is never without its mark.
-    let rules = crate::restored::mark(&home.join("data"))
+    let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
         .and_then(|()| write_files(home, files))
         .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
@@ -322,6 +322,10 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
         } else {
             backup_mode(&backup_path)?
         };
+        // Another home's mark, left there by a release that copied it.
+        if entry.path == crate::restored::MARK_IN_BACKUP {
+            continue;
+        }
         verified.push(VerifiedFile {
             relative: entry.path.clone(),
             relative_path,

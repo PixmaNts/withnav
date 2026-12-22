@@ -734,8 +734,18 @@ async fn a_restored_home_stops_nested_runs_and_settles_their_calls() {
            WHERE workflow_id='simple' ORDER BY id DESC LIMIT 1;",
     )
     .await;
-    assert_eq!(engine.settle_restored("r1", vec![]).await.unwrap(), Some(4));
-    assert_eq!(engine.settle_restored("r1", vec![]).await.unwrap(), None);
+    let home = crate::RestoredHome {
+        id: "r1".into(),
+        backup_ms: 0,
+        position: crate::restored_position(engine.database_path()).unwrap(),
+    };
+    for expected in [
+        crate::RestoreSettled::Stopped(4),
+        crate::RestoreSettled::Already,
+    ] {
+        let settled = engine.settle_restored(home.clone(), vec![]).await;
+        assert_eq!(settled.unwrap(), expected);
+    }
     for run in [&parent, &child] {
         assert_eq!(state(&engine, run), "stopped");
         assert_eq!(

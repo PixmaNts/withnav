@@ -6,7 +6,7 @@ extension, which can bring its own `nav`.
 ## Requirements
 
 - Linux x64 or arm64, or native Windows x64. On macOS, build from source and use the universal VSIX.
-- VS Code 1.91 or later, if you use the extension.
+- VS Code 1.106 or later, if you use the extension.
 - The extension is not on the VS Code Marketplace yet. Install it from a file.
 
 ## VS Code extension

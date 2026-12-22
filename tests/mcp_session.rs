@@ -301,11 +301,17 @@ async fn the_mcp_app_call_route_refuses_oversized_and_deep_arguments() {
     )
     .unwrap();
     ready(&state).await;
+    let session = state.create_session(&env.ws, None, false).await.unwrap();
     let router = withnav::server::app(state.clone());
     let call = |arguments: Value| {
         let router = router.clone();
         async move {
-            let body = json!({"name": "echo", "arguments": arguments});
+            let body = json!({
+                "session_id": session.to_string(),
+                "name": "echo",
+                "arguments": arguments,
+                "approval": "once",
+            });
             common::server::request_json(&router, "POST", "/v1/mcp/fake/call", Some(&body)).await
         }
     };
@@ -556,9 +562,12 @@ async fn mcp_app_routes_map_each_failure_class_and_bound_server_errors() {
     })
     .await;
     let router = withnav::server::app(state.clone());
-    let call = |server: &str, body: Value| {
+    let session = state.create_session(&env.ws, None, false).await.unwrap();
+    let call = |server: &str, mut body: Value| {
         let router = router.clone();
         let path = format!("/v1/mcp/{server}/call");
+        body["session_id"] = json!(session.to_string());
+        body["approval"] = json!("once");
         async move { raw(&router, "POST", &path, &body.to_string()).await }
     };
     let resource = |server: &str, uri: &str| {

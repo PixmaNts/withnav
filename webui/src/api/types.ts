@@ -172,6 +172,22 @@ export interface McpAppDescriptor {
   metadata?: any;
 }
 
+/** An app on screen, with the session it was opened from: that session's rules decide its calls. */
+export interface OpenMcpApp extends McpAppDescriptor {
+  sessionId: string;
+}
+
+/** The Captain's answer to a tool call an MCP App asks for. */
+export type McpAppApproval = "once" | "while_open" | "refused";
+
+/** The `question` of a 409 `mcp_approval_required`; `permission` is the tool's name in the rules. */
+export interface McpAppQuestion {
+  server: string;
+  tool: string;
+  permission: string;
+  why: string;
+}
+
 export interface McpResourceBody {
   uri: string;
   mime_type: string;
@@ -225,7 +241,7 @@ export type ContentBlock =
   | { type: "skill"; name: string }
   | { type: "image"; attachment_id: string };
 
-// Settings (`.scratch/settings/contract.md`): config.json fields and the gateways of models.json.
+// Settings (bodies: `crates/withnav-client-api/src/settings.rs`): config.json fields and the gateways of models.json.
 export type SettingApplies = "new_sessions" | "restart" | "live";
 
 export interface SettingField {

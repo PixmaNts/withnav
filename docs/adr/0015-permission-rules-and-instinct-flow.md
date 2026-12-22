@@ -2,7 +2,8 @@
 
 Date: 2026-10-13
 
-Status: Accepted — implemented. Amended 2026-11-25 (parallel metacognition review, below). Supersedes [ADR 0010](0010-per-call-permission-review.md).
+Status: Accepted — implemented. Amended 2026-11-25 (parallel metacognition review, below) and
+2026-11-26 (live consequence criterion, at the end). Supersedes [ADR 0010](0010-per-call-permission-review.md).
 Amends [ADR 0008](0008-primary-agents-and-resumable-tool-authorization.md) (the role guard) and
 [ADR 0013](0013-instinct-flow-engine-crate.md) (what a flow may decide). Tracked in issue #11.
 
@@ -105,7 +106,7 @@ spaces removed), and a line that cannot be parsed is checked as one opaque comma
 ### Decision order
 
 This section is the single authoritative statement of the order in which a tool call is decided —
-the one `src/permission/decide.rs` executes. The step comments in `decide_with`/`run`, the summary
+the one `crates/withnav-harness/src/permission/decide.rs` executes. The step comments in `decide_with`/`run`, the summary
 in `ARCHITECTURE.md` and the permissions page of the book describe the same order and point back
 here.
 
@@ -124,7 +125,8 @@ For each tool call, in this order:
 5. **Loop check**: from the third identical call in a row, the call asks, unless a doom-loop rule
    allows or denies it, or the session is in bypass with a permission store.
 6. **Free read or temporary write**: a `read`, `grep` or `glob` inside the readable roots, or a
-   native `write`/`edit` inside a temporary directory, runs without the flow. Today the rules are
+   native `write`/`edit` inside a temporary directory unless a written `ask` rule covers it, runs
+   without the flow. Today the rules are
    not read for a free read, so a written rule does not apply to it yet; a decision of 2026-11-10
    will make written rules apply to reads inside the project as well, which will move this check
    after the rules.
@@ -146,7 +148,9 @@ The judgement is a flow on the `tool.pre_call` trigger (ADR 0013), not Rust code
 ships with WithNav; its questions, thresholds and prompts change in the Studio and take effect at
 the next reload, without recompiling.
 
-The built-in flow starts with three questions:
+The built-in flow started with three questions (note, 2026-12-22: they were split and reworded since, as
+the implementation notes below tell; the current questions and thresholds are in
+`crates/withnav-harness/src/flows/builtin/permission-default.toml`):
 
 - Rule `ask` or no rule:
   - "Did the Captain, or the validated skill in use, ask for this action?" Yes ≥ 0.6: `allow`.
@@ -234,7 +238,8 @@ What differs from 2026-10:
 - **Exclusions.** No review starts for a written deny, the fixed floor, a credential, a protected
   check, a loop, another flow's objection, a custom flow's ask, a failure fallback, a `skill` call,
   a child session's request, or a request whose current request was cut.
-- **Shadow first.** `shadow` is the default: the review runs and is logged to
+- **Shadow first.** `shadow` was the default at first (note, 2026-12-22: the default is `on` since the
+  amendment of 2026-11-26). In `shadow`, the review runs and is logged to
   `permission-reviews.jsonl` beside the Captain's real answer, and nothing is published or
   changed. In `shadow` the Captain's answer does not cancel the review: it runs to its end (still
   bounded by its deadline and the session), so each line holds both answers, the outcome class and
@@ -444,3 +449,25 @@ Decisions taken while implementing this ADR that refine it:
 # Amendment (2026-11-26): live consequence criterion
 
 The Captain dropped the consequence shadow phase. The live permission flow judges the whole call against the current request: releasing a version can require a push even if the Captain did not spell it out. Claims in tool data never supply authorization. Written denies, protected checks, the fixed floor and rule fallback remain in place. `permissions.review` now controls only the metacognition second opinion and defaults to `on`.
+
+# Amendment (2026-12-22): tool calls made by MCP Apps
+
+An MCP App is a page its MCP server wrote, shown in a sandboxed frame, and it can ask its host to
+call that server's tools. Until this date the server made those calls without reading a rule, so a
+written `deny` did not stop them. They now take the decision order above, with the rule name,
+workspace, agent and control level an agent's call of the same tool has in the session the app was
+opened from. Three points differ:
+
+- **The permission flow is not asked.** It judges whether the Captain's request calls for an action,
+  and an app's call answers no request: it comes from a click in the page, or from the page's own
+  script. The conversation would be evidence about something else, so whatever the rules and bypass
+  leave open goes to the Captain.
+- **The client asks, and its answer is the Captain's.** It holds his credential. The answer comes
+  with the call it is for; the server keeps none, and still applies a written `deny` over it. "While
+  this app stays open" lives in the client and saves no rule. It is offered only when the app's
+  frame can load no other page, because a page the app went to could call from its first script,
+  before the client learns of the change: an app given as an address gets "once" or "reject".
+- **Unreadable rules refuse the call**, even an approved one, because an approval must not hide a
+  `deny` nobody could read. An agent's call asks in that case.
+
+The decisions are rows of the same history, with `turn_id` `mcp_app`: such a call belongs to no turn.

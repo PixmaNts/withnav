@@ -1,7 +1,7 @@
 import { Crew } from "./Crew";
 import { Fragment } from "react";
 import { useIntent, useMcp, useSkills } from "../api/queries";
-import type { AgentEntry, McpAppDescriptor } from "../api/types";
+import type { AgentEntry, OpenMcpApp } from "../api/types";
 import type { Child } from "../session/reducer";
 import type { Chat } from "../session/useChat";
 import { McpAppHost } from "./McpAppHost";
@@ -34,7 +34,7 @@ export function RightPanel({
   workspace: string | null;
   chat: Chat;
   onOpenChild: (id: string) => void;
-  mcpApp?: McpAppDescriptor | null;
+  mcpApp?: OpenMcpApp | null;
   appExpanded?: boolean;
   onToggleAppExpand?: () => void;
   onCloseApp?: () => void;

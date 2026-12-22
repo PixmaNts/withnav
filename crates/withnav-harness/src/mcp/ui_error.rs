@@ -1,4 +1,5 @@
-//! Failures of the MCP App bridge (`read_ui_resource`, `call_ui_tool`): one variant per failure
+//! Failures of the MCP App bridge (`read_ui_resource`, `call_ui_tool`, and the permission decision
+//! of [`crate::session::Service::call_mcp_from_app`]): one variant per failure
 //! class, so the HTTP layer can give each its own status. The public text is static, except a
 //! server's own JSON-RPC error message, which is redacted, stripped of control characters and
 //! bounded before it reaches the app. The longer redacted diagnostic goes to the log.
@@ -41,6 +42,17 @@ pub enum McpUiError {
     ResponseTooLarge { limit_mib: usize },
     #[error("MCP {method} timed out")]
     Timeout { method: &'static str },
+    /// A written `deny` rule or the host refuses the call; nothing was sent.
+    #[error("{0}")]
+    PermissionDenied(String),
+    #[error("the Captain refused this tool call")]
+    Refused,
+    /// Nothing settles the call but the Captain; the client shows him the question.
+    #[error("this MCP App tool call needs the Captain's approval")]
+    ApprovalRequired(Box<withnav_client_api::protocol::McpAppQuestion>),
+    /// A written `deny` could be missed, so the call is refused even when it was approved.
+    #[error("the permission rules could not be read, so the MCP App tool call was refused")]
+    RulesUnavailable,
 }
 
 /// The class of an rmcp request failure, with the server's message made safe for the app and

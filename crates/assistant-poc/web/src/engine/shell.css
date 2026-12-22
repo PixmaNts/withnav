@@ -1,4 +1,4 @@
-/* The engine page's frame, after design v4 (docs/design/v4/Main.dc.html, « Layout »): a grid whose areas follow the
+/* The engine page's frame: a grid whose areas follow the
    nav's position, with the conversation docked opposite the nav (400 px, 680 px on an ultrawide screen). Below 761 px
    the frame is a column: the narrow header, the screen, the bottom tabs; no dock. */
 .wn-shell {

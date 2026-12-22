@@ -47,7 +47,7 @@ export function FieldError({ message }: { message: string }) {
   );
 }
 
-/** A choice button: accent border and tint when on (the design's "pill"). */
+/** A choice button: accent border and tint when on. */
 export function Pill({ on, onClick, disabled, title, mono, children }: { on: boolean; onClick?: () => void; disabled?: boolean; title?: string; mono?: boolean; children: ReactNode }) {
   return (
     <button type="button" className={`st-pillbtn${mono ? " mono" : ""}`} aria-pressed={on} onClick={onClick} disabled={disabled} title={title}>

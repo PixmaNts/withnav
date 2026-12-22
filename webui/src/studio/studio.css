@@ -1,4 +1,4 @@
-/* InstinctFlow Studio. Values follow docs/design/WithNav InstinctFlow.dc.html: 220px flow list,
+/* InstinctFlow Studio. Sizes: 220px flow list,
    340px inspector, card anatomy 30/60/24/22px, accent ring on the selected card. Colours are the
    theme tokens of theme/theme.css; React Flow is themed through its --xy-* variables. */
 
@@ -123,7 +123,7 @@
 .sf-head-title .sf-unloaded { border: 1px dashed currentColor; border-radius: 10px; padding: 0 7px; font-size: 11px; }
 .sf-dirty { color: var(--at); font-size: 11px; border: 1px solid var(--ac); border-radius: 10px; padding: 0 7px; }
 
-/* the switch of the design: 30×17 track, 13px knob */
+/* the switch: 30×17 track, 13px knob */
 .sf-toggle {
   width: 30px;
   height: 17px;

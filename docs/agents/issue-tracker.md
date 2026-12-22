@@ -1,10 +1,21 @@
-# Issue tracker: Local Markdown
+# Issue tracker: GitHub issues, and local notes for drafts
 
-Issues and specs for this repo live as markdown files in `.scratch/`. The directory is local to
-the maintainer's machine and ignored by git: it is a working tracker, not part of the published
-repository. Public bug reports and feature requests go through GitHub issues.
+Two places, two purposes:
 
-## Conventions
+| Place | What goes there |
+| --- | --- |
+| [GitHub issues](https://github.com/PixmaNts/withnav/issues) | What must be followed and published: a bug, a feature, work that stays open after the session. Public reports arrive here too. |
+| `.scratch/` | Drafts: a spec being written, the tickets of a piece of work in progress, research notes. |
+
+`.scratch/` is local to the maintainer's machine and ignored by git: nobody else sees it, and it can
+disappear. So:
+
+- **A decision never stays only in local notes.** It goes to an ADR in `docs/adr/`, or to the
+  specification it changes (for the assistant, `docs/architecture/assistant-engine.md`).
+- Work that must outlive the session becomes a GitHub issue.
+- A tracked file never sends its reader to a file of `.scratch/`.
+
+## Conventions of the local notes
 
 - One feature per directory: `.scratch/<feature-slug>/`
 - The spec is `.scratch/<feature-slug>/spec.md`
@@ -14,11 +25,13 @@ repository. Public bug reports and feature requests go through GitHub issues.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
+Write a draft: a new file under `.scratch/<feature-slug>/` (creating the directory if needed). When it
+must be followed or published, open a GitHub issue. Publishing is public: ask the maintainer first
+unless he asked for it.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+A path is a local note: read that file. A number alone is a GitHub issue: `gh issue view <number>`.
 
 ## Wayfinding operations
 

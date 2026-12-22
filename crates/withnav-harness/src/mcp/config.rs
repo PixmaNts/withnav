@@ -1,6 +1,7 @@
 //! Global stdio and Streamable HTTP configuration; resolved environment values never enter
 //! settings.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use reqwest::header::{HeaderName, HeaderValue};
@@ -305,19 +306,23 @@ fn sorted_secrets(mut secrets: Vec<String>) -> Vec<String> {
 /// temporary folders are and the locale, never anything else (a credential the host was given
 /// by its environment stays with it).
 pub fn base_env() -> BTreeMap<String, String> {
-    #[cfg(unix)]
-    let env: BTreeMap<_, _> = std::env::vars()
-        .filter(|(key, _)| {
-            matches!(key.as_str(), "PATH" | "HOME" | "LANG" | "TMPDIR")
-                || key.starts_with("LC_")
-                || key.starts_with("XDG_")
-        })
-        .collect();
-    #[cfg(windows)]
-    let env: BTreeMap<_, _> = std::env::vars()
-        .filter(|(key, _)| windows_child_variable(key))
-        .collect();
-    env
+    inherited(std::env::vars_os())
+}
+
+/// What a child inherits of `variables`. One that is not UTF-8 is left out: `std::env::vars`
+/// panics on it, and any program that started the host may have set one.
+fn inherited(variables: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<String, String> {
+    variables
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(key, _)| child_variable(key))
+        .collect()
+}
+
+#[cfg(unix)]
+fn child_variable(key: &str) -> bool {
+    matches!(key, "PATH" | "HOME" | "LANG" | "TMPDIR")
+        || key.starts_with("LC_")
+        || key.starts_with("XDG_")
 }
 
 pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
@@ -345,7 +350,7 @@ pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec
 }
 
 #[cfg(windows)]
-fn windows_child_variable(key: &str) -> bool {
+fn child_variable(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     matches!(
         key.as_str(),
@@ -378,6 +383,26 @@ fn windows_child_variable(key: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    // Given a variable whose name and one whose value are not UTF-8, beside an ordinary one
+    // When the environment of a child is prepared
+    // Then both are left out and the ordinary one is kept
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_utf8_is_left_out_of_a_childs_environment() {
+        use std::os::unix::ffi::OsStringExt;
+        let latin1 = || OsString::from_vec(b"XDG_\xe9t\xe9".to_vec());
+        let env = inherited(
+            [
+                (latin1(), "/a".into()),
+                ("XDG_DATA_HOME".into(), latin1()),
+                ("HOME".into(), "/home/me".into()),
+                ("API_KEY".into(), "secret".into()),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(env, BTreeMap::from([("HOME".into(), "/home/me".into())]));
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_environment_names_are_case_insensitive_and_secrets_are_excluded() {
@@ -392,10 +417,10 @@ mod tests {
             "lc_messages",
             "xdg_cache_home",
         ] {
-            assert!(windows_child_variable(key), "{key}");
+            assert!(child_variable(key), "{key}");
         }
         for key in ["OMNIROUTE_API_KEY", "TOKEN", "SECRET", "SYSTEMROOT_SECRET"] {
-            assert!(!windows_child_variable(key), "{key}");
+            assert!(!child_variable(key), "{key}");
         }
     }
     #[cfg(windows)]

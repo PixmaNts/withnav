@@ -16,6 +16,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::admission::{Policy, SourceProof, admit_within};
 use super::demo::pinned_allowance_ms;
+use super::webhook::pause::{cap_reached, record_cap_hit};
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
@@ -111,7 +112,7 @@ pub(crate) fn active_source(
 }
 
 /// One source admission's policy: the source must still be active at the claimed generation, and
-/// subscribers get their pinned allowance.
+/// subscribers get their pinned allowance, except those at their daily cap, which get no run.
 struct SourcePolicy {
     source_id: String,
     generation: i64,
@@ -144,6 +145,16 @@ impl Policy for SourcePolicy {
 
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
         pinned_allowance_ms(tx, workflow)
+    }
+
+    /// A subscriber at its daily cap misses the event, whose id is admitted all the same: a later
+    /// read of it is a duplicate, so nothing is replayed after midnight.
+    fn withholds(&self, tx: &Transaction<'_>, workflow: &str, now: i64) -> rusqlite::Result<bool> {
+        let reached = cap_reached(tx, workflow, now)?;
+        if reached {
+            record_cap_hit(tx, workflow, now)?;
+        }
+        Ok(reached)
     }
 }
 

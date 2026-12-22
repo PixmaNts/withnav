@@ -2,8 +2,9 @@
 
 Date: 2026-12-09
 
-Status: Proposed. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
-§§1, 5, 6. Implemented in `crates/assistant-core/src/n0/` on branch `assistant/n0`: commit
+Status: Accepted; in service. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
+§1. The « §5 » and « §6 » quoted below are sections of its first version: §5 asked to try Monty's parser and
+type checker first, §6 set the trial of 2026-12-08 and its thresholds. Implemented in `crates/assistant-core/src/n0/` on branch `assistant/n0`: commit
 `0d93fd04`, written before this record and kept unchanged, then commit `4a6cab7c`, which adds
 literal lists after `in` (see Consequences).
 
@@ -188,3 +189,10 @@ After the list-literal addition (`4a6cab7c`), the same runs give:
 - **The trial's own fixtures are not archived yet.** They live under
   `/tmp/o‍pencode/assistant-verif/n0n1/` and in a git-ignored report. Archiving them with the N1
   runtime record is still owed. This record's measurements are archived in [`0019/`](0019/).
+
+## Notes
+
+2026-12-22. The type and guard checker and the evaluator are written, in `crates/assistant-core/src/n0/`, and a
+test compares the evaluator with recorded CPython results. N0 also has `is_set(x)`. The workspace now
+declares Rust 1.98, and Monty is in it through `assistant-n1-worker`; the parser stayed. The
+specification describes N0 with literal lists after `in`.

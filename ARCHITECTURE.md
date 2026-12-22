@@ -5,13 +5,26 @@ goes. Vocabulary is defined in [`CONTEXT.md`](CONTEXT.md); the decisions behind 
 [`docs/adr/`](docs/adr/). Read this before adding a module or a helper: most past duplication came
 from agents who did not know the piece already existed.
 
-The same code as diagrams, with what hurts and the modular workspace it is moving towards:
-[`docs/architecture/current.md`](docs/architecture/current.md) and
-[`docs/architecture/v1/`](docs/architecture/v1/README.md).
+This file is the one map of the code, kept with it. The other documents are listed in
+[`docs/README.md`](docs/README.md). One of them does not describe the code: the target design of
+November 2026 ([`docs/architecture/v1/`](docs/architecture/v1/README.md)), whose future is not decided.
 
-The runtime map below describes the implementation prepared for **0.5**, not which binaries
-are installed on the Captain's machine. See
-[ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md) and the contract section below.
+Layers, models and agents follow [ADR 0011](docs/adr/0011-layers-models-and-agent-overrides.md);
+their contract is in [Selection and wire ownership](#selection-and-wire-ownership).
+
+## Principles
+
+- **Judgement lives in prompts, agents, skills and flows; code keeps the invariants**: protocol
+  validation, permission boundaries, process lifecycle, cancellation, durable order, bounds and path
+  checks.
+- **A proxy is never taken for success.** `task.done` says that the agent finished answering, not that
+  the work is right. Nothing forces an agent to continue because a list is not empty or tokens remain,
+  and it can always stop honestly: a final answer, or a question (`ask`).
+- **An agent never blocks on another.** A subagent runs in the background and its result is delivered
+  later (ADR 0009). A message is accepted while a turn runs.
+- **The loop and the model client are written here**, on `reqwest`, not on an agent framework: streaming,
+  cancellation, the assembly of tool calls and the points where a turn may pause are what this project
+  must control, and a framework would have to be wrapped to give them back.
 
 ## What runs
 
@@ -20,8 +33,8 @@ VS Code ── vscode-withnav (TypeScript)
    │   ├─ LSP over stdio ── nav lsp (a bridge) ── GET /v1/lsp upgraded ─┐  edits, remarks, completion
    │   └─ HTTP + SSE, owner token (from withnav/serverInfo) ───────────┐ │  the conversation
    ▼                                                                   ▼ ▼
-nav serve   (the one owner of withnav.db, started in the background by the first client; ADR 0006's
-             two channels now meet in this process, one LSP connection per editor)
+nav serve   (the one owner of withnav.db, started in the background by the first client, ADR 0041;
+             the LSP and HTTP channels meet in this process, one LSP connection per editor)
    ├─ navigator/   Language Server, the four layers, editor flows, log, replay
    ├─ server/      session HTTP/SSE API, SQLite conversation history
    │  ── below: the shared harness, crates/withnav-harness, re-exported at the same paths ──
@@ -33,7 +46,7 @@ nav serve   (the one owner of withnav.db, started in the background by the first
    └─ provider/    model access, re-exported from withnav-provider (config, auth, one HTTP client, chat SSE, FIM, System One) plus the assignments and layers that read `config.json`
 
 assistant  (the personal assistant: a second product on the same harness, its own directories,
-            no editor, no tool; `crates/assistant`)
+            no editor; its own engine tools, `crates/assistant/src/engine_tools.rs`; `crates/assistant`)
    └─ withnav-harness (Service::with_composition with the assistant's HostComposition)
 
 nav tui, nav web, nav run, nav permissions, nav doctor
@@ -66,6 +79,12 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
 | `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
 | `assistant` | the personal assistant host: `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant-poc/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, the assistant's configuration, definitions or data, WithNav's directories or the earlier `withnav-assistant` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
+| `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
+| `assistant-api` | the wire contracts shared by the assistant's processes | no crate of this workspace |
+| `assistant-core` | the assistant's pure rules: definitions, N0 expressions, kanban, guard; no I/O | `assistant-api` |
+| `assistant-engine` | the assistant's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
+| `assistant-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
+| `assistant-launcher` | a stub for isolated extensions, which are not built: it prints an error and exits | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -93,7 +112,7 @@ tests need is gated on `any(test, feature = "test-support")` and `#[doc(hidden)]
 
 | Module | Owns | Does not own |
 | --- | --- | --- |
-| `mcp/` | global stdio and Streamable HTTP MCP servers: configuration under `mcp` in `config.json` (`config.rs`), the shared `McpManager`, bounded discovery and tool-list refresh, process-group supervision and the HTTP connection (`connection.rs`), provider-safe `mcp__<server>__<tool>` names and schemas, cancellable bounded calls (`tool.rs`), the `list_resources`/`read_resource` tools of a server that offers resources (`resource.rs`), its prompts as `/<server>:<prompt>` commands: discovery, argument checks, the bounded prompt block (`prompt.rs`), output redaction (`redaction.rs`), the clients' redacted status snapshot and its change `watch` | permission policy (an MCP tool is decided like any other), session persistence, OAuth, publishing to sessions (`session/mcp.rs`), applying an idle session's registry refresh (`bus/runtime/mcp_tools.rs`) |
+| `mcp/` | global stdio and Streamable HTTP MCP servers: configuration under `mcp` in `config.json` (`config.rs`), the shared `McpManager`, bounded discovery and tool-list refresh, process-group supervision and the HTTP connection (`connection.rs`), provider-safe `mcp__<server>__<tool>` names and schemas, cancellable bounded calls (`tool.rs`), the `list_resources`/`read_resource` tools of a server that offers resources (`resource.rs`), its prompts as `/<server>:<prompt>` commands: discovery, argument checks, the bounded prompt block (`prompt.rs`), output redaction (`redaction.rs`), the clients' redacted status snapshot and its change `watch` | permission policy (an MCP tool called by an agent is decided like any other), session persistence, OAuth, publishing to sessions (`session/mcp.rs`), applying an idle session's registry refresh (`bus/runtime/mcp_tools.rs`) |
 | `permission/` | the permission model of ADR 0015, shared by the agent loop and `nav permissions`: the SQLite tables in `withnav.db` (`store.rs`), rules and their matching (`rules.rs`), the decision history (`decisions.rs`), skill and flow validations (`validation.rs`), shell splitting and arity prefixes (`shell.rs`), the fixed floor (`floor.rs`) and the decision order (`decide.rs`: a pure `decide` over a `PermissionFlows` trait, plus `DoomTracker`) | running tools, flows, events |
 | `memory/` | the memory register in `withnav.db` (`MemoryStore`, `store.rs`: its own connection, WAL, 5 s busy timeout, immediate write transactions): memory items and their append-only versions with expected-version writes, widening checks and current-only search (`items.rs`); projects identified by their git common directory or folder (`projects::identity`, git bounded by a 2 s deadline), groups, the one active project of a session, proposed/applied/rejected membership changes and their history (`projects.rs`) | permissions, flows and the agent: it imports none of them and its text never enters the permission input, so memory can never authorize a tool call; commands, routes and tools; redacting secrets (its callers do, before storing) |
 | `flows/` | the flow store (built-in, global and workspace definitions, validation-gated loading, reload marker; `store.rs`), the runtime that evaluates a trigger, aggregates the permission verdicts and runs the compiled-in protected check (`runtime.rs`), the host's flow profile (`profile.rs`: the catalogue, built-ins, inputs read from workspace files and the legacy pipeline conversion a store and runtime load with; `FlowProfile::withnav` keeps WithNav's, another host passes its own through `HostComposition::flows`), the built-in flows (`builtin/`), run records, redaction, the decision client to Instinct | the decision order, which lives in `permission/`; the navigator's intent reader and editor evaluator |
@@ -101,7 +120,7 @@ tests need is gated on `any(test, feature = "test-support")` and `#[doc(hidden)]
 | `settings.rs` | the user settings file `<config_dir>/config.json`: `load`, atomic `save` that keeps keys it does not know; each client reads its own key (`tui.theme`) | what a setting means |
 | `provider/` | `crates/withnav-harness/src/provider/mod.rs` re-exports the `withnav-provider` crate (the `models.json` catalogue in `config.rs`/`load_models`, `model_name.rs`, keys in `auth.rs`, `ModelClient` in `client.rs`, the chat SSE decoder, the FIM and System One clients, the provider errors) at its old paths, and adds `provider::assignments` and `provider::layers`, which live in `crates/withnav-harness/src/assignments.rs` and `crates/withnav-harness/src/layers.rs` because they read `config.json`: pure assignment resolution and the lower-layer clients built from it | the wire clients themselves, which are in `crates/withnav-provider/` |
 | `secrets/` | the Captain's secrets (`SecretStore`: session-scoped in memory, workspace-scoped also in `<data dir>/credentials/secrets.json`, 0600, plain text, with expiry), reserved names, the per-tree `SecretAccess` a `ToolContext` carries (the `bash` environment, `[secret NAME]` redaction of exact values of 8+ characters), the metadata texts the model reads (`file.rs`: the atomic private file) | the answer route (`session/secrets.rs`), the tool (`tools/secret.rs`) |
-| `tools/` | the tool trait, registry, path validation (`validate_path`), and eight registry tools; `glob.rs` provides bounded file search, `fetch.rs` provides bounded HTTP(S) GET, `task.rs` starts a background subagent, `win_path.rs` (Windows only) normalizes paths and refuses UNC, device and alternate-stream targets; file tools use `ToolContext`'s writable and read-only roots (`read`/`grep`/`glob` accept both, `write`/`edit` only the writable roots); `bash` starts in the workspace but is not confined to these roots | which tools a session gets; the per-session `skill` tool is installed by `agent/` |
+| `tools/` | the tool trait, registry, path validation (`validate_path`), and the nine registry tools; `glob.rs` provides bounded file search, `fetch.rs` provides bounded HTTP(S) GET, `task.rs` starts a background subagent, `win_path.rs` (Windows only) normalizes paths and refuses UNC, device and alternate-stream targets; file tools use `ToolContext`'s writable and read-only roots (`read`/`grep`/`glob` accept both, `write`/`edit` only the writable roots); `bash` starts in the workspace but is not confined to these roots | which tools a session gets; the per-session `skill` tool is installed by `agent/` |
 | `agent/` | `AgentActor` (transcript, the pending interaction (an `ask` or a permission request), the permission store, optional role prompt, the rules and skills snapshots), `run_agent` and `resolve_permission` with one `AgentEvent` observer, the permission decision of each tool call (`authorize.rs`: the input of `permission::decide`, the session's permission flows, the decision table and the `PermissionRequest`; the rules, floor and shell splitting live in `crates/withnav-harness/src/permission/`), the wire types of a question (`permissions.rs`: `PermissionRequest`, `PermissionDecision`, `Scope`), request building, the context budget (`context.rs`: the estimate by category, `Budget::compute`, `ContextTracker`), compaction (`compaction.rs`: plan, checkpoint, effective history; `compaction/summary.rs`: the summary request and `prepare`), the local instructions (`instructions.rs`: `AGENTS.md`/`CLAUDE.md`/`rules.md` discovery, caps, diagnostics), the skills (`skills.rs`: `SKILL.md` discovery and precedence; `skills/`: frontmatter, the bounded catalog message, the `skill` tool), the agent definitions (`definitions.rs`: built-in `build`/`plan`/`vigie`/`lux` and the `.md` loader with its precedence and reserved names; `selection.rs`: the agent a session runs as, switchable only between turns), the host composition (`host.rs`: the request contract, the tool ceiling checked wherever a tool is advertised or dispatched, an optional tool gate the loop consults before every dispatch, skill read, yield, question and saved rule (WithNav has none), a fixed agent roster or discovery, local instructions on or off, the flow profile, the compaction summary instructions; WithNav's by default, another host passes its own through `Service::with_composition`) | events, persistence |
 | `bus/` | ordering: the sequencer gives every event its `seq`; envelopes and the event catalog (`event.rs`); commands and inboxes; the runtime task that drives `run_agent` and publishes events; `runtime/bypass.rs`: the `Control::Bypass` handler (durable `session.bypass` commit, then the live state, then the eligible pending request) | HTTP, storage |
 | `session/` | the `Service` (registry/router, `service.rs`; `set_bypass` sets a root and then its live children under the root's bypass gate, which child creation also takes, and a resume appends `session.bypass` off before its runtime starts), child creation and parent policy snapshot, result delivery callbacks and owner permission routing, tree teardown (`lifecycle.rs`), actor construction (`actor.rs`), the SQLite history (`store.rs`, including `child_links`, terminal CAS and completion outbox), the shared permission store, the session's permission flows and the parent's Captain evidence for a child, primary agent selection, per-agent model/variant overrides and editor context, the session ledger (`ledger.rs`: `fold` over the stored events, `digest`, `Service::ledger`), the `/goal` command (`goal.rs`), the shadow completion check of the goal's criteria (`goal_check.rs`) | HTTP, SSE, lower-layer assignment ownership |
@@ -223,6 +242,55 @@ exist skipped), each with its git branch and change count; `GET /v1/intent?works
 parsed `.withnav/intent.md`.
 
 ## Data flows
+
+**A message, from the client to the model and back.**
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as server/routes.rs
+  participant V as session Service
+  participant Q as bus sequencer
+  participant R as bus runtime
+  participant A as run_agent
+  participant M as ModelClient
+  C->>S: POST /v1/sessions/{id}/messages
+  S->>V: send (skill, images, secrets hidden)
+  V->>Q: accept_command
+  Q->>Q: give it a seq, store it
+  Q-->>C: SSE message.received
+  Q->>R: inbox
+  R->>A: start the turn
+  loop each step
+    A->>A: safe boundary, budget, image plan
+    A->>M: chat_turn
+    M-->>A: text, reasoning and tool-call deltas
+    A->>A: decide, then run each tool call in turn
+    A-->>R: AgentEvent
+    R->>Q: publish
+    Q-->>C: SSE llm.*, tool.*
+  end
+  R->>Q: turn.end
+  Q-->>C: SSE turn.end
+```
+
+A step that finds the request over its budget goes back to the runtime, which compacts and carries the
+same turn on. A tool call that needs the Captain ends the turn as yielded. The request and response
+bodies are listed at the top of `src/server/routes.rs`, the event payloads in
+`crates/withnav-client-api/src/event.rs`.
+
+**Two records of one conversation.** `withnav.db` keeps the events, which clients replay, and the
+transcript, which is what the model sees. Neither is rebuilt from the other. A resume loads the
+transcript and its checkpoint, continues the event numbering, and restores a pending `ask`. A tool call
+that had no result when the process stopped is settled as interrupted: it is never run again.
+
+**What a request contains.** In this order: the agent contract, the role prompt of the primary agent,
+the rules message, the skills catalog, then the history. Rules never override the contract or the role.
+Rules, skills and agent files are read once, when a session is created or resumed, and no file watcher
+exists: an edit takes effect at the next session or resume. The bounds are constants of the module that
+reads: 16 KiB per rules file and 64 KiB in all (`instructions.rs`); 200 agent files per folder, 64 KiB
+each (`definitions.rs`); for skills, 8 folder levels, 20,000 folder entries, about 8,192 tokens of
+catalog and 256 characters per description (`skills.rs`, `skills/catalog.rs`).
 
 Scratch roots default to private `$XDG_RUNTIME_DIR/withnav` (fallback `~/.cache/withnav/scratch`) and
 shared `<temp_dir>/withnav`, snapshotted in `permissions.scratch_dirs`. Each is created with mode
@@ -472,9 +540,8 @@ dispatches the call with `approved_by: yolo` (nothing is decided, so `permission
 row), and no Instinct request is made. Skill validation is skipped too. The role's write scope
 (`validate_write_scope`, Cartographe) is authorization and is not checked either. At dispatch the
 host sets `DispatchBinding::yolo` (never from arguments) and a `ToolContext` whose writable root is
-`/`: file tools are not confined to the session's roots, no scratch identity (inode, mode) is
-attached, and `grep`/`glob` do not refuse a sensitive search root, while still filtering sensitive
-entries below it and bounding output. What stays is `preflight` (reserved and malformed arguments,
+`/`: file tools are not confined to the session's roots, and `grep`/`glob` do not refuse a sensitive
+search root, while still filtering sensitive entries below it and bounding output. What stays is `preflight` (reserved and malformed arguments,
 tool availability for the session and role) and cancellation; a call `preflight` refuses still
 carries the `approved_by: yolo` evidence, with an error status.
 
@@ -482,16 +549,43 @@ carries the `approved_by: yolo` evidence, with an error status.
 WithNav seeds none. Tool availability per agent (`tool_allowed_for_role`) and the
 Cartographe write scope (`validate_write_scope`) still apply before the decision.
 
-**Keystroke to suggestion (reflex).** The extension asks `withnav/inlineCompletion` after 150 ms
-of pause. `runtime/inline.rs` reads the document and the reflex context, `reflex.rs` builds the FIM
-request, `withnav-provider`'s `fim.rs` calls Mercury, the answer goes back as ghost text. A newer request
-supersedes an older one; a stale version is dropped.
+**Keystroke to suggestion (reflex).** The extension asks `withnav/inlineCompletion` without a delay
+of its own. `runtime/inline.rs` reads the document and the reflex context, `reflex.rs` waits 150 ms
+(`DEBOUNCE_MS`, the only wait) and builds the FIM request, `withnav-provider`'s `fim.rs` calls
+Mercury, the answer goes back as ghost text. A newer request supersedes an older one; a stale version is dropped.
 
 **Pause or save to remark or wake (instinct, metacognition).** An idle timer or `didSave` calls
 `runtime::evaluate`. Enabled editor flows exclusively handle the document snapshot, prefilters,
 instinct questions and ordered decisions. Built-ins preserve the original state and prompts.
 Remarks use anchored metacognition; wakes use typed flow notes to the conversation. No enabled
 flow means nothing runs. The decision log retains delivery records; flow records own run traces.
+
+**Flow definitions, reload and records.** `flows/host.rs` keeps one store, one runtime and one record
+writer per workspace.
+
+- *Reload.* Saving or editing a flow file changes nothing by itself. An explicit reload (the Studio's
+  route, or `Host::reload_all` when a validation is revoked) loads the validated definitions and
+  raises a private generation number, `<data dir>/flows/reload/<workspace hash>`. Another process
+  with the same data directory sees the number before its next evaluation and reloads too. A
+  definition not validated at its current content is left out. When a reload fails, the store keeps
+  only the built-in flows and reports why.
+- *No usable Instinct client.* The runtime still starts: expressions run, a decision fails like a
+  provider error and takes the flow's fallback, and the Studio shows a fixed message without provider
+  details.
+- *Saving.* The Studio validates the definition and its templates before it writes any file. It
+  refuses a stale revision, a template name ending in `.toml`, and a change to a template another
+  flow uses. Writers of a flow directory take `.flows.lock`; an outside editor does not. Deleting a
+  flow removes its `.toml` file and leaves its templates.
+- *File access.* On Unix the store and the records open every path component without following links
+  and check the owner; the record and reload directories must also be private (0700). The intent
+  record is an input only as a regular file of at most 32 KiB.
+- *Records.* A background thread writes the captures, scores and health of live runs, so an
+  evaluation never waits for that disk write. Its queue holds 32 records: beyond that, a record is
+  dropped and counted in `capture_drops`, a counter of the running process only. Shutdown waits at
+  most two seconds for the queue. Health covers the last 24 clock hours, not a rolling day.
+- *Effects.* The outcomes of several flows on one event are ordered by flow name before their effects
+  apply. A note a flow leaves in a conversation keeps its provenance (`source: "flow"`, flow name, run
+  id), is never a Captain message, and is labelled untrusted when a compaction summarizes it.
 
 **Chat to cognition.** The extension posts Captain messages to the session server. The bus
 sequences them, the runtime task runs `run_agent` with the chosen agent's effective chat model, events stream back over
@@ -549,6 +643,14 @@ declared, and a `sandbox` directive makes it an opaque origin even outside a cli
 `vscode-withnav/src/mcpAppPanel.ts` embeds that URL with `sandbox="allow-scripts allow-forms"` and
 allows only its origin as `frame-src`; the bridge stays `postMessage` between frame and panel.
 
+**MCP app tool calls.** An app asks its client over that bridge, and the client asks
+`POST /v1/mcp/{server}/call` with the session the app was opened from. `session/mcp_app.rs` in the
+harness checks the call against the Captain's permission rules as an agent's call of the same tool,
+without the permission flow, which judges a call against a request an app does not have. When no rule
+settles it, the route answers 409 `mcp_approval_required` with the question; the client asks outside the
+app's frame (`webui/src/components/McpAppQuestion.tsx`, `vscode-withnav/src/mcpAppCalls.ts`) and calls again
+with the answer. A written `deny` wins over that answer.
+
 MCP declarations live only in the global `config.json` under `mcp`. Connections, restart
 counters, tool inventories and bounded stderr tails are memory-only. Environment references
 are resolved only for child launch, never saved to configuration, history or events; declared
@@ -573,11 +675,11 @@ sent once, as the latest snapshot. The event is not replayed, so a client reads 
 its stream connects and keeps the higher revision of one incarnation, whichever arrives first. The
 status is the service's; the same change asks root runtimes to reconcile their tools when idle.
 
-WithNav writes the new paths below. During 0.7, absent `.withnav/` directories
-fall back to `.navai/` then `.navigator/`; old config/data paths and `navai.db` /
-`navai.jsonl` migrate without overwriting new files. `NAVAI_*` remains a warned
-fallback for `WITHNAV_*`. The LSP accepts legacy `navigator/*` requests but emits
-`withnav/*`; wire readers accept `driver` and writers emit `captain`.
+WithNav writes the paths below. Some former names are still read, never written: when a workspace
+has no `.withnav/`, `.navai/` then `.navigator/` is used in its place, and `NAVAI_*` is a warned
+fallback for `WITHNAV_*` (both in `paths.rs`). Nothing moves the per-user configuration and data
+files of the former names: the start-up migration was removed on 2026-10-09. The LSP accepts
+legacy `navigator/*` requests but emits `withnav/*`; wire readers accept `driver` and writers emit `captain`.
 See [ADR 0014](docs/adr/0014-rebrand-withnav.md). Internal names such as
 `requires_driver` and `driver_selected_skill` remain technical identifiers, not
 user-facing roles.
@@ -732,20 +834,14 @@ kind it does not know.
 | `~/.local/share/withnav/server/owner.json`, `server.log` | the owner's protocol, build, instance, pid, loopback port, token, config dir and models path, mode 0600 (directory 0700, owner-checked, refused not repaired); written after the listener is bound and removed at clean exit, only by the lock holder; the detached owner's log | `server/owner.rs` (`Record`), `app/serve.rs` |
 | `~/.local/share/withnav/credentials/secrets.json` | workspace-scoped secrets with a timed availability, in plain text, mode 0600 (directory 0700), each with its expiry; removed when empty | `secrets/` (`Service::submit_secret`, expiry, revocation) |
 
-Data and config paths come from `paths.rs` and `withnav-provider`'s `dirs.rs` (`config_dir`, `data_dir`, with `auth::default_config_dir`). On every start `paths::migrate_legacy`
-(`paths/migrate.rs`) moves what the former names left behind to the WithNav dirs: `~/.local/share/navigator/*`
-and `~/.local/share/rust-agent/*` (`navigator.db` or `navigator/sessions.db`, with their `-wal` and `-shm`,
-`navigator.jsonl`, `tui.log`) to `~/.local/share/withnav/`, and `~/.config/rust-agent/*` (`auth.json`,
-`models.json`, `navigator/pipeline.toml`) to `~/.config/withnav/`. A file is never overwritten, a second
-start does nothing, and a database moves only when no other process holds it: otherwise it stays where
-it is and that run keeps using it.
+Data and config paths come from `paths.rs` and `withnav-provider`'s `dirs.rs` (`config_dir`,
+`data_dir`, with `auth::default_config_dir`).
 
 The permission redesign (ADR 0015) replaced `grants.json`, `skill-grants.json` and `flows-trust.json`
 with the tables above. Their content is not imported, and nothing reads or writes those files any more.
 
-That existing path relocation is not automatic 0.5 configuration conversion. Catalogue and
-assignment migration is manual. History without provable saved model identity remains readable
-but read-only, with resume disabled; it is never silently rebound. Existing session ids are preserved.
+A catalogue or assignments written before 0.5 are not converted: that migration is manual.
+History without provable saved model identity remains readable but read-only, with resume disabled; it is never silently rebound. Existing session ids are preserved.
 
 ## Selection and wire ownership
 
@@ -810,8 +906,8 @@ role on the live actor. Compaction for a selection change is staged, not indepen
 the checkpoint and selection succeed or fail together.
 
 Clients consume these server choices, group models by gateway then upstream `provider_group`, and show layer and agent
-sources rather than deriving assignments themselves. Configuration editors and flows belong to
-the later 0.6 scope, not this contract.
+sources rather than deriving assignments themselves. The settings screens and the flow Studio have
+their own routes (`server/settings.rs`, `server/flows.rs`), outside this contract.
 
 ## Where new code goes
 
@@ -1193,8 +1289,8 @@ the later 0.6 scope, not this contract.
   the session.
 - A new wire family (another provider API, such as a native Anthropic client) goes in
   `crates/withnav-provider/`, next to `fim.rs` and `systemone.rs`, with its wire-golden test in that
-  crate's `tests/`; it never imports the root. Which layer or agent uses it is decided in the root
-  (`assignments.rs`, `layers.rs`), not in the crate.
+  crate's `tests/`; it never imports the root. Which layer or agent uses it is decided in the
+  harness (`assignments.rs`, `layers.rs`), not in the crate.
 - Reasoning a provider wants back unchanged (signed thinking, encrypted reasoning) goes in the
   assistant message's `opaque` field (`withnav-provider`'s `opaque.rs`, ADR 0016): the adapter
   returns it in `ChatTurn.opaque`, `agent/prompt.rs::assistant_history_message` stamps the
@@ -1218,7 +1314,8 @@ the later 0.6 scope, not this contract.
   and writes nothing), a new table or query in `store.rs`, `rules.rs`, `decisions.rs` or
   `validation.rs`. The agent loop reaches it only through `agent/authorize.rs`. A judgement a
   Captain may want to tune goes in the permission flow (`crates/withnav-harness/src/flows/builtin/permission-default.toml`),
-  not in Rust. Never add a per-tool bypass: an unknown tool, MCP included, is decided like any other.
+  not in Rust. Never add a per-tool bypass: an unknown tool called by an agent, MCP included, is
+  decided like any other.
 - What a session remembers goes through `crates/withnav-harness/src/memory/` (`MemoryStore`): a change to an item is a
   new version written with the expected current version, never an `UPDATE` of its text; a move
   that lets more projects read something returns `WideningRequiresConfirmation` unless the
@@ -1235,7 +1332,8 @@ the later 0.6 scope, not this contract.
   or starts a server of its own: it calls `app/connect.rs` (`ensure_server` starts the owner
   detached and waits; `find_server` only looks), which checks the record, proves the owner with
   `GET /v1/hello` (HMAC of a fresh nonce with the token, `owner::hello_proof`) before sending the
-  token, and refuses a different protocol, config dir or `--models`. Anything the CLI reads or
+  token, and refuses a different protocol, build, config dir or `--models`
+  ([ADR 0041](docs/adr/0041-one-server-per-data-directory.md)). Anything the CLI reads or
   changes in the database is a route (`server/permissions.rs` for `nav permissions`).
 - Route policy is one middleware in `server/routes.rs`: exact loopback `Host`, no foreign or
   `null` `Origin`, the public list (health, hello, pair exchange, web assets, MCP app load), the
@@ -1271,5 +1369,10 @@ the later 0.6 scope, not this contract.
   with editor-context instructions when attached; the turn reads a snapshot of the selected agent when it starts
   (`RuntimeStatus.selection`), so a tool dispatch can read the agent of its turn from `actor.role`.
   Agent files are discovered with `AgentRoots` (give it the home, never read `~` in a test).
+- Theme colours have no single source: each client holds its own copy, edited by hand. They are
+  `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
+  `crates/assistant-poc/web/src/styles/themes.css` (assistant, with some text colours changed for more
+  contrast). The extension follows the VS Code theme. The brand is drawn in
+  `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.
 - Comments name the domain reason and dated evidence; never a ticket or plan id.

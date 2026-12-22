@@ -17,23 +17,37 @@ diagnostics and user feedback, and hosts the Cognition chat view.
   under collapsible gateway/provider headings. Search includes collapsed groups; only the first
   50 matching choices render. Hover the chat header for lower layers' configured models, variants
   and disabled reasons, and cognition's effective model/source. “Usable” means valid configuration,
-  not an online-status check. Assignments are read-only; config editing is out of scope. Remarks
-  use the configured metacognition layer; the old model-selection setting has been removed.
+  not an online-status check. Change the configured assignments with **WithNav: Open Settings**.
+  Remarks use the configured metacognition layer.
 
 - **Remarks**: short end-of-line comments from the metacognition, with a verdict (useful, noise,
   dismissed).
 - **Suggestions**: ghost text from the reflex layer, as native inline completion. Turn them off with
   `withnav.reflex.enabled`.
-- **Cognition chat**: a webview in the WithNav activity-bar container (view id `withnav.chat`, named
-  "Nav"). It talks to the session server that `nav lsp` runs over HTTP and SSE. It streams
-  the conversation, lists past conversations of the workspace to resume, and has a model picker for
+- **Cognition chat**: a webview in the WithNav container of the secondary side bar (view id
+  `withnav.chat`, named "Nav"). It talks over HTTP and SSE to the WithNav server that `nav lsp`
+  connects to. It streams the conversation, and has a model picker for
   new and open conversations (switches during a running turn apply after it finishes) and a gauge of the next request’s estimated context against the model’s window; hover or focus it for the breakdown, input budget and last request’s count.
   Type `/` for a keyboard-accessible command palette: `/model`, `/variant`, `/agent`, `/compact`,
-  `/context`, `/skills`, `/stop`, `/new` and `/help`. `/skills` fills a selected skill into your
+  `/context`, `/bypass`, `/goal`, `/remember`, `/memory`, `/forget`, `/skills`, `/skill`, `/stop`,
+  `/new`, `/help` and one `/<server>:<prompt>` command per MCP prompt. `/skills` fills a selected skill into your
   next request; command outcomes appear as notices. Commands never attach editor context;
   `//text` sends the literal `/text`. Unknown or refused commands keep your draft.
   Nav wakes appear in it as messages from Nav. It sends the open file and selection
   as editor context.
+- **Tabs and sessions:** several conversations run at once as tabs, each with its own agent, model
+  and transcript. The session list (**WithNav: Show Sessions**) searches the workspace's
+  conversations and filters them: All, Active, Waiting for you, Errors. In a wide view it stays open
+  on the left. Delete a conversation from its context menu or with **WithNav: Delete
+  Conversation…**.
+- **Images and MCP Apps:** attach, paste or drop images into the message, at most eight per message.
+  Images in the conversation show as thumbnails that open at full size. A tool that comes with an
+  MCP App has an **Open App** button, which opens the app in a sandboxed panel beside the chat.
+- **Secrets:** when an agent asks for a secret, a card takes the value outside the chat. The key
+  button in the conversation header lists and revokes the secrets
+  ([Secrets](https://withnav.dev/docs/secrets.html)).
+- **Settings:** **WithNav: Open Settings**, or the gear in the view's title bar, edits the models of
+  layers and agents, permissions, subagents, watchdogs and the theme.
 - **Subagents in chat:** see delegated goals and live states beneath the conversation. Open a
   subagent's read-only transcript in a separate editor tab without leaving the parent chat. Stop or continue a parked subagent
   with confirmation; you answer their permission requests in the parent conversation.
@@ -47,13 +61,15 @@ diagnostics and user feedback, and hosts the Cognition chat view.
 
 ## Requirements
 
+- VS Code 1.106 or later.
 - **Linux x64 and arm64:** install `withnav-linux-x64-<version>.vsix` or
   `withnav-linux-arm64-<version>.vsix` from the GitHub Release. It bundles a static `nav`; nothing
   else to install. A `withnav.serverPath` you set wins over the bundled binary.
 - **Universal package** (`withnav-<version>.vsix`, no binary; macOS, Nix, development): put a `nav`
   binary on `PATH`, or set `withnav.serverPath` to its absolute path. The extension appends `lsp`;
   do not put the subcommand in the setting. Old `withnav-lsp` and `navai-lsp` paths use `nav` in
-  the same directory, with a one-time notice to update the setting.
+  the same directory, with a one-time notice to update the setting. Update this `nav` with the
+  extension: before 0.11.1, it runs the tool calls of an MCP App without asking you.
 - **Windows x64:** `withnav-win32-x64-<version>.vsix` bundles `bin/nav.exe`. Explicit paths with
   spaces need no shell quotes; the LSP starts directly. The `bash` tool needs Git for Windows. See
   the [Windows install notes](https://withnav.dev/docs/install.html#native-windows-x64).
@@ -102,9 +118,15 @@ packages contain neither executable; stale bundled binaries are cleared for ever
 | `withnav.markNoise` | Ctrl+Alt+N | Rate the current remark "noise", then clear it |
 | `withnav.dismiss` | Ctrl+Alt+D | Send "dismissed", then clear it |
 | `withnav.setIntent` | click status bar | Tell Nav your current goal |
-| `withnav.focusChat` | command palette ("WithNav: Focus Cognition Chat") | Open and focus the Cognition chat view |
+| `withnav.focusChat` | command palette ("WithNav: Focus Nav Chat") | Open and focus the Nav chat view |
+| `withnav.showSessions` | view title bar ("WithNav: Show Sessions") | Show the session list |
+| `withnav.newConversation` | view title bar ("WithNav: New Conversation") | Open a new conversation in a tab |
+| `withnav.deleteConversation` | command palette ("WithNav: Delete Conversation…") | Choose a conversation and delete it |
+| `withnav.deleteSession` | context menu of a session row | Delete that conversation |
+| `withnav.toggleBypassPermissions` | command palette ("WithNav: Toggle Bypass Permissions") | Turn [bypass](https://withnav.dev/docs/permissions.html#bypass) on or off |
+| `withnav.openSettings` | view title bar ("WithNav: Open Settings") | Edit WithNav settings |
 
-Keybindings are active only when a remark is visible (`withnav.remarkVisible` context key).
+The three keybindings are active only when a remark is visible (`withnav.remarkVisible` context key).
 
 ## Development
 
@@ -123,3 +145,4 @@ Keybindings are active only when a remark is visible (`withnav.remarkVisible` co
 | `withnav.minChangedLines` | `3` | Minimum changed lines to consider speaking |
 | `withnav.cooldownMs` | `20000` | Cooldown between remarks on one file |
 | `withnav.reflex.enabled` | `true` | Offer inline suggestions from the reflex layer |
+| `withnav.chat.fontSize` | `14` | Base text size of the chat in pixels, from 11 to 22 |

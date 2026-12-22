@@ -30,7 +30,7 @@ already taken.
 
 From the repository root.
 
-**Rust core** (`nav`, `nav lsp`). The minimum supported Rust version is 1.89 (`rust-version` in
+**Rust core** (`nav`, `nav lsp`). The minimum supported Rust version is 1.98 (`rust-version` in
 `Cargo.toml`).
 
 ```sh
@@ -42,6 +42,17 @@ so `cargo build` does not need Node. You only need it when you change the web cl
 
 ```sh
 cd webui && npm ci && npm run dev
+```
+
+After a change, run `npm run build` there and commit `webui/dist/` with the source.
+
+**Assistant** (`crates/assistant`, Linux only). The personal assistant is a second product on the same
+engine; its [README](https://github.com/PixmaNts/withnav/blob/develop/crates/assistant/README.md) says how to run it. Its web page is in
+`crates/assistant-poc/web`, and its build output `dist-single/` is committed and embedded in the same way.
+
+```sh
+cargo build -p assistant -p assistant-n1-worker
+cd crates/assistant-poc/web && npm ci && npm run build
 ```
 
 **VS Code extension** (`vscode-withnav/`).
@@ -78,15 +89,17 @@ A pull request is ready when these pass, run from the repository root:
 
 ```sh
 cargo build --workspace --bins
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --features test-support
+cargo clippy --workspace --all-targets --features test-support -- -D warnings
 cargo fmt --check
 ```
+
+`test-support` compiles the test points that many integration tests need.
 
 If you changed the extension:
 
 ```sh
-cd vscode-withnav && npm run compile
+cd vscode-withnav && npm run compile && npm test
 ```
 
 If you changed the web client:
@@ -95,7 +108,31 @@ If you changed the web client:
 cd webui && npm run typecheck && npm test
 ```
 
-CI enforces this list. In the description, say what changed for the user and how you verified it.
+If you changed the assistant's page:
+
+```sh
+cd crates/assistant-poc/web && npm run typecheck && npm test
+```
+
+[`docs/testing.md`](https://github.com/PixmaNts/withnav/blob/develop/docs/testing.md) says what each
+level of tests covers and what a release needs on top. CI runs more than the commands above: also nav
+alone (`cargo test -p withnav --features test-support`), the crate boundaries
+(`python scripts/ci/check_assistant_boundaries.py`) and release builds. The full list is
+[`.github/workflows/ci.yml`](https://github.com/PixmaNts/withnav/blob/develop/.github/workflows/ci.yml).
+
+In the description, say what changed for the user and how you verified it.
+
+### Known traps of the test suite
+
+- **Build the N1 worker before testing the assistant alone.** Its tests start the
+  `assistant-n1-worker` binary, which `cargo test -p assistant` does not build. Run
+  `cargo build -p assistant-n1-worker` first; without it they stop with "the built assistant-n1-worker
+  was not found".
+- **Use umask 022.** A test of the assistant's update expects an installed binary with mode 0755. A
+  stricter umask, such as 077, removes those bits and the test fails.
+- **Test from a clean clone or worktree.** Some Navigator tests run without a workspace root, so they
+  read the `.withnav/` folder of the checkout itself. That folder is ignored by git: what you keep
+  there, such as your own intent record, can change the result on your machine only.
 
 ## Changelog
 

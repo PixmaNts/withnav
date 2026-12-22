@@ -1,4 +1,4 @@
-// The JSON shapes of the InstinctFlow contracts (.scratch/instinct-flow/contracts.md §1, §4–§6).
+// The JSON shapes of the flow routes, as `src/server/flows.rs` sends and reads them.
 // The server alone parses and writes TOML; the Studio edits this definition JSON and derives the
 // canvas from it.
 

@@ -113,8 +113,8 @@ async fn set_paused(
     };
     match done {
         Ok(resumed) => {
-            // The engine's own workers drive the runs of its own sources; an installed HTTP
-            // source is otherwise only looked at when it next brings something.
+            // A run that never started is its source's own driver's, which may sleep up to a
+            // minute: driven here at once. A run is claimed once, whoever drives it.
             for source in resumed.sources {
                 let engine = engine.clone();
                 tokio::spawn(async move {

@@ -674,6 +674,11 @@ impl PersonaHost {
                     &request.run_id,
                 ));
             }
+            if request.tools.iter().any(|tool| tool == "bash") {
+                // Takes the place of the harness's own, which hands a command this whole
+                // process's environment.
+                tools.push(persona_bash());
+            }
             let observer = WorkflowObserver(request.observer.as_ref());
             service
                 .bounded_turn(
@@ -931,17 +936,21 @@ impl SessionHooks for PersonaHooks {
                 crate::note_runs::install(engine, actor);
             }
         }
-        // A command the persona runs gets the host's path, home, temporary folder and locale,
-        // never the rest of its environment, where the assistant's own credentials are. Only a
-        // registry that already holds bash (granted, not read-only) gets it, under the same name.
+        // Only a registry that already holds bash (granted, not read-only) gets it, under the
+        // same name.
         if actor.registry.get("bash").is_some() {
-            actor
-                .registry
-                .register(Box::new(withnav_harness::tools::bash::BashWithEnv::new(
-                    withnav_harness::mcp::config::base_env(),
-                )));
+            actor.registry.register(persona_bash());
         }
     }
+}
+
+/// The `bash` of a persona, in its conversations and in an approved workflow's agent step: a
+/// command gets the host's path, home, temporary folder and locale, never the rest of its
+/// environment, where the assistant's own credentials are.
+fn persona_bash() -> Box<dyn withnav_harness::tools::Tool> {
+    Box::new(withnav_harness::tools::bash::BashWithEnv::new(
+        withnav_harness::mcp::config::base_env(),
+    ))
 }
 
 /// The folders no persona's file tool may touch: [`AssistantDirs::protected`], and the backups

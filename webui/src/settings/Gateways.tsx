@@ -20,7 +20,7 @@ const ms = (n: number | null) => (n === null ? "—" : n.toLocaleString("en-US")
 export function Gateways(p: SectionProps) {
   const gateways = p.body.gateways.filter((g) => p.visible(`gateway:${g.name}`));
   const [chosen, setChosen] = useState<string | null>(null);
-  // The design opens on the busiest gateway.
+  // The page opens on the busiest gateway.
   const busiest = [...gateways].sort((a, b) => b.used_by.length - a.used_by.length)[0];
   const current = gateways.find((g) => g.name === chosen) ?? busiest;
   // One test result per gateway, kept while the page is open.

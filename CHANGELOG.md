@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
 ### Changed
 
 - Assistant, Conversation: the chat is French throughout: send and stop, the model picker, the slash

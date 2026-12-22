@@ -48,11 +48,11 @@ After a change, run `npm run build` there and commit `webui/dist/` with the sour
 
 **Assistant** (`crates/assistant`, Linux only). The personal assistant is a second product on the same
 engine; its [README](https://github.com/PixmaNts/withnav/blob/develop/crates/assistant/README.md) says how to run it. Its web page is in
-`crates/assistant-poc/web`, and its build output `dist-single/` is committed and embedded in the same way.
+`crates/assistant/web`, and its build output `dist-single/` is committed and embedded in the same way.
 
 ```sh
 cargo build -p assistant -p assistant-n1-worker
-cd crates/assistant-poc/web && npm ci && npm run build
+cd crates/assistant/web && npm ci && npm run build
 ```
 
 **VS Code extension** (`vscode-withnav/`).
@@ -111,7 +111,7 @@ cd webui && npm run typecheck && npm test
 If you changed the assistant's page:
 
 ```sh
-cd crates/assistant-poc/web && npm run typecheck && npm test
+cd crates/assistant/web && npm run typecheck && npm test
 ```
 
 [`docs/testing.md`](https://github.com/PixmaNts/withnav/blob/develop/docs/testing.md) says what each

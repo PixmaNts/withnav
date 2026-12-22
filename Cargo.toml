@@ -1,7 +1,5 @@
 [workspace]
 members = ["crates/*"]
-# The assistant's web page only, no Rust crate.
-exclude = ["crates/assistant-poc"]
 resolver = "2"
 
 # The version WithNav releases under, shared by `nav` and the harness it is built on so that the

@@ -1,4 +1,4 @@
-// The prototype server's JSON, as crates/assistant-poc/src/{main,mail,engine}.rs write it. This is a temporary
+// The JSON of the first prototype server. This is a temporary
 // format, not the production /api/v1 contract. Every value is untrusted: React renders it as text only.
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }

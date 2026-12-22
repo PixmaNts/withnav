@@ -98,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: crates/assistant-poc/web
+        working-directory: crates/assistant/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,7 +107,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: crates/assistant-poc/web/package-lock.json
+          cache-dependency-path: crates/assistant/web/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       # The default 5 s per test is too short on a busy machine.

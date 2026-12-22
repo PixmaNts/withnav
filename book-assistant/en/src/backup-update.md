@@ -83,7 +83,7 @@ Keep `~/assistant-before` until everything works. Never run both folders at the 
 
    ```sh
    mkdir ~/assistant-restore
-   tar -xzf ~/assistant-0.11.0-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
+   tar -xzf ~/assistant-0.11.1-x86_64-unknown-linux-musl.tar.gz -C ~/assistant-restore --strip-components=1
    ~/assistant-restore/assistant restore BACKUP_PATH --home ~/assistant-home
    ```
 

@@ -15,16 +15,7 @@ WITHNAV_MEMBERS = frozenset({
 })
 ASSISTANT_MEMBERS = frozenset({
     "assistant", "assistant-api", "assistant-core", "assistant-engine",
-    "assistant-n1-worker", "assistant-launcher",
-})
-# The proof-of-concept crates, to be retired. They may depend on the assistant
-# crates and, for now, on the WithNav root (the prototype coordinator serves
-# WithNav's own routes); neither WithNav nor the production assistant may
-# depend on them.
-PROTOTYPE_MEMBERS = frozenset({
-    "assistant-poc", "assistant-poc-app", "assistant-poc-coordinator",
-    "assistant-poc-engine", "assistant-poc-mail", "assistant-poc-model",
-    "assistant-poc-store",
+    "assistant-n1-worker",
 })
 IO_DEPENDENCIES = frozenset({"tokio", "reqwest", "rusqlite", "axum"})
 
@@ -136,7 +127,7 @@ def check(metadata):
     members = {packages[id]["name"]: id for id in member_ids}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     errors = []
-    expected = WITHNAV_MEMBERS | ASSISTANT_MEMBERS | PROTOTYPE_MEMBERS
+    expected = WITHNAV_MEMBERS | ASSISTANT_MEMBERS
     if set(members) != expected or len(members) != len(metadata["workspace_members"]):
         errors.append(
             "workspace member closure differs: "
@@ -172,12 +163,10 @@ def check(metadata):
             errors.append(f"{label}: {source} reaches {', '.join(found)}")
 
     # Inspect unexpected members too: closure errors must not hide reverse edges.
-    assistant_side = ASSISTANT_MEMBERS | PROTOTYPE_MEMBERS
-    for name in sorted(set(members) - assistant_side):
-        forbid(name, assistant_side, "non-assistant dependency", workspace_only=True)
+    for name in sorted(set(members) - ASSISTANT_MEMBERS):
+        forbid(name, ASSISTANT_MEMBERS, "non-assistant dependency", workspace_only=True)
     for name in sorted(ASSISTANT_MEMBERS):
         forbid(name, {"withnav"}, "assistant dependency on WithNav root")
-        forbid(name, PROTOTYPE_MEMBERS, "assistant dependency on the prototype", workspace_only=True)
     forbid("assistant-engine", {"withnav-harness", "axum"}, "engine boundary")
     for name in ("assistant-api", "assistant-core"):
         forbid(name, IO_DEPENDENCIES | {"withnav-harness", "withnav"}, "pure crate boundary")
@@ -185,9 +174,7 @@ def check(metadata):
     forbid("assistant-core", set(members) - {"assistant-api"}, "core workspace dependency", workspace_only=True)
     forbid("assistant-engine", set(members) - {"assistant-api", "assistant-core"}, "engine workspace dependency", workspace_only=True)
     forbid("assistant-n1-worker", IO_DEPENDENCIES | {"assistant-engine", "withnav-harness"}, "worker boundary")
-    forbid("assistant-launcher", {"rusqlite", "reqwest", "assistant-engine", "withnav-harness"}, "launcher boundary")
-    for name in ("assistant-n1-worker", "assistant-launcher"):
-        forbid(name, set(members) - {"assistant-api"}, "process workspace dependency", workspace_only=True)
+    forbid("assistant-n1-worker", set(members) - {"assistant-api"}, "process workspace dependency", workspace_only=True)
     return errors + check_engine_test_support(metadata)
 
 

@@ -14,6 +14,13 @@ requests land in `develop`.
   link printed by `assistant pair`. It is refused over plain HTTP at a public address, and a direct
   visit beside your HTTPS proxy gets the link only; the proxy must forward `Host`. Appareils says which
   browsers signed in with it, and health says only whether it is on (`password_sign_in`).
+
+### Removed
+
+- Assistant: `assistant health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.
+
+## [0.11.1] - 2026-12-22
+
 ### Fixed
 
 - A tool call made by an MCP App now obeys your permission rules, as an agent's call of the same tool
@@ -34,6 +41,8 @@ requests land in `develop`.
   command read another variable of the service no longer finds it.** `bash` is still not a sandbox: a
   command can read every file your account can read.
 - The search program behind `grep` (`rg`) is no longer given the environment of nav or of the assistant.
+- An environment variable whose value is not UTF-8 no longer stops a command, a search or the start of an MCP
+  server; it is left out of what they inherit.
 - Assistant, workflows: a run started by an HTTP source goes on as soon as you answer its question
   or the workflow it called ends, and after a restart. Until now it waited for the source to bring
   something again, and for ever once the source was stopped or failing. A run started by a schedule,

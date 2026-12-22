@@ -441,6 +441,12 @@ impl Host {
         cursor: Option<u64>,
         until: impl Fn(&Frame) -> bool,
     ) -> Vec<Frame> {
+        read_frames(self.open_events(persona, id, cursor).await, until).await
+    }
+
+    /// `persona`'s conversation stream, subscribed when this returns: a live-only delta sent
+    /// from then on is in it.
+    async fn open_events(&self, persona: &str, id: &str, cursor: Option<u64>) -> Body {
         let cursor = cursor.map(|c| c.to_string());
         let mut headers = vec![("cookie", self.cookie.as_str())];
         if let Some(cursor) = &cursor {
@@ -459,31 +465,35 @@ impl Host {
             response.headers()[header::CONTENT_TYPE],
             "text/event-stream"
         );
-        let mut body = response.into_body();
-        let mut text = String::new();
-        let mut frames = Vec::new();
-        // Keep-alive comments arrive every 15 s on an open stream: bound the whole read too.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the stream did not reach the expected frame within 30 s: {frames:?}"
-            );
-            let Ok(next) = tokio::time::timeout(Duration::from_secs(20), body.frame()).await else {
-                panic!("no frame within 20 s after {frames:?}");
-            };
-            let Some(next) = next else {
+        response.into_body()
+    }
+}
+
+/// The frames of an open conversation stream until `until` matches one, or the stream ends.
+async fn read_frames(mut body: Body, until: impl Fn(&Frame) -> bool) -> Vec<Frame> {
+    let mut text = String::new();
+    let mut frames = Vec::new();
+    // Keep-alive comments arrive every 15 s on an open stream: bound the whole read too.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stream did not reach the expected frame within 30 s: {frames:?}"
+        );
+        let Ok(next) = tokio::time::timeout(Duration::from_secs(20), body.frame()).await else {
+            panic!("no frame within 20 s after {frames:?}");
+        };
+        let Some(next) = next else {
+            return frames;
+        };
+        text.push_str(std::str::from_utf8(&next.unwrap().into_data().unwrap()).unwrap());
+        while let Some(end) = text.find("\n\n") {
+            let raw: String = text.drain(..end + 2).collect();
+            let frame = Frame::parse(&raw);
+            let done = until(&frame);
+            frames.push(frame);
+            if done {
                 return frames;
-            };
-            text.push_str(std::str::from_utf8(&next.unwrap().into_data().unwrap()).unwrap());
-            while let Some(end) = text.find("\n\n") {
-                let raw: String = text.drain(..end + 2).collect();
-                let frame = Frame::parse(&raw);
-                let done = until(&frame);
-                frames.push(frame);
-                if done {
-                    return frames;
-                }
             }
         }
     }
@@ -5117,10 +5127,11 @@ async fn a_turn_finished_offline_is_replayed_once_on_reconnect() {
     let held = HeldProvider::start("Bonjour ", "propriétaire.").await;
     let host = Host::with_provider(MockServer::start().await, &held.base).await;
     let id = host.create(json!({})).await;
+    // Listen before sending: a delta is never replayed, so on a loaded machine a stream opened
+    // after the message missed it and waited for nothing (CI, 2026-12-21 and 2026-12-22).
+    let stream = host.open_events("coordinator", &id, None).await;
     assert_eq!(host.say(&id, "Bonjour").await.status(), StatusCode::OK);
-    let live = host
-        .frames(&id, None, |f| f.kind() == Some("llm.delta"))
-        .await;
+    let live = read_frames(stream, |f| f.kind() == Some("llm.delta")).await;
     assert_eq!(live.last().unwrap().kind(), Some("llm.delta"));
     // nav's framing: every frame carries its `seq` as its id, the live-only delta included,
     // and a browser resumes from the last id it applied.

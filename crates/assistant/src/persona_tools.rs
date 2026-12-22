@@ -38,9 +38,11 @@ use withnav_harness::permission::decide::{
     Verdict,
 };
 use withnav_harness::permission::floor::{self, FloorContext};
+use withnav_harness::permission::rules::{Rule, names_host};
 use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::provider::ToolCall;
 use withnav_harness::session::{AdmittedMcpTool, UnattendedRefusal};
+use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
@@ -140,7 +142,7 @@ fn reason(refusal: &UnattendedRefusal) -> String {
 /// The native tool a workflow step may call under `name`: one of the closed list, never a tool
 /// that writes or runs commands.
 fn native_tool(name: &str) -> Option<Box<dyn Tool>> {
-    use withnav_harness::tools::{fetch, glob, native};
+    use withnav_harness::tools::{glob, native};
     if !STEP_NATIVE_TOOLS.contains(&name) {
         return None;
     }
@@ -148,7 +150,7 @@ fn native_tool(name: &str) -> Option<Box<dyn Tool>> {
         "read" => Some(Box::new(native::ReadTool)),
         "grep" => Some(Box::new(native::GrepTool)),
         "glob" => Some(Box::new(glob::GlobTool)),
-        "fetch" => Some(Box::new(fetch::FetchTool::new())),
+        "fetch" => Some(Box::new(FetchTool::new())),
         _ => None,
     }
 }
@@ -232,76 +234,148 @@ impl NativeCall<'_> {
             GateVerdict::Refuse(reason) => refused(reason),
         }
     }
+}
 
-    /// The permission rules' own decision, as a session of the persona would get it.
-    async fn decide(&self, persona: &Persona, root: &Path) -> Result<(), ToolFailure> {
-        let call = ToolCall {
-            id: format!("unattended:{}", self.request.requester),
-            name: self.request.name.clone(),
-            args: self.args.clone(),
-            args_valid: true,
-        };
-        let cx = FloorContext {
-            workspace: root.to_path_buf(),
-            config_dir: Some(self.core.dirs.config_dir.clone()),
-            data_dir: Some(self.core.dirs.data_dir.clone()),
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            ..FloorContext::default()
-        };
-        let unreadable =
-            || ToolFailure::Unavailable("the permission rules could not be read".into());
-        let (agent, target) = (persona.id().to_owned(), self.target.clone());
-        let data_dir = self.core.dirs.data_dir.clone();
-        // Another connection's write can hold the rule table: read it off the async threads.
-        let (store, lookup, call, cx) = tokio::task::spawn_blocking(move || {
-            let store = PermissionStore::open(&data_dir).ok()?;
-            let lookup = decide::lookup(&Input {
-                control: Control::Normal,
-                call: &call,
-                commands: &[],
-                cx: &cx,
-                store: Some(&store),
-                agent: &agent,
-                repeats: 1,
-                validated: false,
-                bound: target.as_deref(),
-            })
-            .ok()?;
-            Some((store, lookup, call, cx))
-        })
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(unreadable)?;
-        let input = Input {
+/// Why the written rules do not let a call run with nobody to ask.
+enum Withheld {
+    Unreadable,
+    /// A rule refuses it, or something no rule can allow.
+    Refused(String),
+    /// Only a question nobody can answer is left: no written rule covers it.
+    NoRule(String),
+}
+
+/// The permission rules' own decision on one native call, as a session of the persona would get
+/// it: the written rule that allows it, or none for a read inside the folder, which needs none.
+async fn decide_unattended(
+    core: &HostCore,
+    persona: &Persona,
+    requester: &str,
+    (name, args, target): (&str, &Value, Option<&Path>),
+) -> Result<Option<Rule>, Withheld> {
+    let root = core.roots.get(persona).ok_or(Withheld::Unreadable)?;
+    let call = ToolCall {
+        id: format!("unattended:{requester}"),
+        name: name.to_owned(),
+        args: args.clone(),
+        args_valid: true,
+    };
+    let cx = FloorContext {
+        workspace: root.clone(),
+        config_dir: Some(core.dirs.config_dir.clone()),
+        data_dir: Some(core.dirs.data_dir.clone()),
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        ..FloorContext::default()
+    };
+    let (agent, bound) = (persona.id().to_owned(), target.map(Path::to_path_buf));
+    let data_dir = core.dirs.data_dir.clone();
+    // Another connection's write can hold the rule table: read it off the async threads.
+    let (store, lookup, call, cx) = tokio::task::spawn_blocking(move || {
+        let store = PermissionStore::open(&data_dir).ok()?;
+        let lookup = decide::lookup(&Input {
             control: Control::Normal,
             call: &call,
             commands: &[],
             cx: &cx,
             store: Some(&store),
-            agent: persona.id(),
+            agent: &agent,
             repeats: 1,
             validated: false,
-            bound: self.target.as_deref(),
-        };
-        match decide::decide_with(&input, Ok(lookup), &NoFlows)
-            .await
-            .verdict
-        {
-            Verdict::Run {
-                approved_by: ApprovedBy::Rule,
-            } => Ok(()),
-            Verdict::Run { .. } => Err(ToolFailure::Refused("no written rule allows it".into())),
-            Verdict::Deny { message, .. } => Err(ToolFailure::Refused(message)),
-            Verdict::AskCaptain { reason, .. } => Err(ToolFailure::Refused(format!(
-                "it would ask the owner, who is not there: {reason}"
-            ))),
+            bound: bound.as_deref(),
+        })
+        .ok()?;
+        Some((store, lookup, call, cx))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(Withheld::Unreadable)?;
+    let rule = lookup.rule().cloned();
+    let input = Input {
+        control: Control::Normal,
+        call: &call,
+        commands: &[],
+        cx: &cx,
+        store: Some(&store),
+        agent: persona.id(),
+        repeats: 1,
+        validated: false,
+        bound: target,
+    };
+    match decide::decide_with(&input, Ok(lookup), &NoFlows)
+        .await
+        .verdict
+    {
+        Verdict::Run {
+            approved_by: ApprovedBy::Rule,
+        } => Ok(rule),
+        Verdict::Run { .. } => Err(Withheld::NoRule("no written rule allows it".into())),
+        Verdict::Deny { message, .. } => Err(Withheld::Refused(message)),
+        Verdict::AskCaptain { reason, .. } => {
+            let reason = format!("it would ask the owner, who is not there: {reason}");
+            Err(if rule.is_some() {
+                Withheld::Refused(reason)
+            } else {
+                Withheld::NoRule(reason)
+            })
         }
     }
 }
 
+/// The written rules of `persona`, asked about each request of a `fetch` nobody attends.
+struct WrittenRules {
+    core: Arc<HostCore>,
+    persona: Persona,
+    requester: String,
+    /// Whether the persona itself must still hold `fetch`: not for an agent step, whose approved
+    /// version is the grant.
+    held: bool,
+}
+
+impl FetchGuard for WrittenRules {
+    fn check<'a>(&'a self, url: &'a str) -> futures_util::future::BoxFuture<'a, FetchVerdict> {
+        Box::pin(async move {
+            if self.held && native_holder(&self.core, self.persona.id(), "fetch").is_none() {
+                return FetchVerdict::Refused("the persona does not hold fetch now".into());
+            }
+            let args = json!({"url": url});
+            let call = ("fetch", &args, None);
+            match decide_unattended(&self.core, &self.persona, &self.requester, call).await {
+                Ok(rule) => FetchVerdict::Allowed {
+                    names_host: rule
+                        .zip(url.parse().ok())
+                        .is_some_and(|(rule, url)| names_host(&rule.resource, &url)),
+                },
+                Err(Withheld::NoRule(_)) => FetchVerdict::NeedsRule,
+                Err(Withheld::Refused(reason)) => FetchVerdict::Refused(reason),
+                Err(Withheld::Unreadable) => {
+                    FetchVerdict::Unavailable("the permission rules could not be read".into())
+                }
+            }
+        })
+    }
+}
+
+/// The `fetch` of an approved agent step: the same rules as a tool step's, since nobody attends
+/// either, with the version's own list of tools as its grant.
+pub(crate) fn agent_step_fetch(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    requester: &str,
+) -> Box<dyn Tool> {
+    Box::new(FetchTool::guarded(Arc::new(WrittenRules {
+        core: Arc::clone(core),
+        persona: persona.clone(),
+        requester: requester.to_owned(),
+        held: false,
+    })))
+}
+
 /// Calls the native tool `request` names once, if every check allows it now.
-async fn call_native(core: &HostCore, request: &ToolRequest) -> Result<TextAnswer, ToolFailure> {
+async fn call_native(
+    core: &Arc<HostCore>,
+    request: &ToolRequest,
+) -> Result<TextAnswer, ToolFailure> {
     let refused = |reason: &str| ToolFailure::Refused(reason.into());
     let tool = native_tool(&request.name)
         .ok_or_else(|| refused("a workflow step calls no such native tool"))?;
@@ -337,7 +411,28 @@ async fn call_native(core: &HostCore, request: &ToolRequest) -> Result<TextAnswe
         target,
     };
     let persona = call.gate(GatePoint::Admission)?;
-    call.decide(&persona, root).await?;
+    let tool = if request.name == "fetch" {
+        // Decided for each request it makes, the first included.
+        Box::new(FetchTool::guarded(Arc::new(WrittenRules {
+            core: Arc::clone(core),
+            persona,
+            requester: request.requester.clone(),
+            held: true,
+        })))
+    } else {
+        let decided = (request.name.as_str(), &call.args, call.target.as_deref());
+        decide_unattended(core, &persona, &request.requester, decided)
+            .await
+            .map_err(|withheld| match withheld {
+                Withheld::Refused(reason) | Withheld::NoRule(reason) => {
+                    ToolFailure::Refused(reason)
+                }
+                Withheld::Unreadable => {
+                    ToolFailure::Unavailable("the permission rules could not be read".into())
+                }
+            })?;
+        tool
+    };
     // Read again right before the call: a grant withdrawn during the decision stops it.
     call.gate(GatePoint::Dispatch)?;
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
@@ -355,7 +450,7 @@ async fn call_native(core: &HostCore, request: &ToolRequest) -> Result<TextAnswe
     let cancel = CancellationToken::new();
     let _stop = cancel.clone().drop_guard();
     match tokio::time::timeout(request.timeout, tool.call(args, cancel, &cx)).await {
-        Ok(Ok(result)) => Ok(native_answer(result)),
+        Ok(Ok(result)) => native_answer(result),
         Ok(Err(ToolError::Denied { code, message })) if code.starts_with("invalid_") => {
             Err(ToolFailure::Invalid(message))
         }
@@ -375,27 +470,32 @@ async fn call_native(core: &HostCore, request: &ToolRequest) -> Result<TextAnswe
     }
 }
 
-/// The most bytes of a page `fetch` converts to text.
-const FETCH_CONVERTED_BYTES: u64 = 2 * 1024 * 1024;
-
 /// A native result as a step reads it. A picture, or a page that sends to another site, comes with
 /// a sentence for a model instead of the content asked for: a step would take it for the content,
-/// so it counts as an error. A search or listing stopped at its own limit is `cut`; an output cut
-/// at the tool's size is longer than any text a step may declare. `fetch` converts only the first
-/// [`FETCH_CONVERTED_BYTES`] of a page and says so in its text alone, which is `cut` as well.
-fn native_answer(result: ToolResult) -> TextAnswer {
-    let page_cut = result.metadata["format"] != "html"
-        && result.metadata["body_bytes"]
-            .as_u64()
-            .is_some_and(|bytes| bytes > FETCH_CONVERTED_BYTES);
-    let partial = result.metadata["truncated"] == true || !result.metadata["partial"].is_null();
-    TextAnswer {
+/// so it counts as an error. A search, a listing or a page that left something out says so in its
+/// metadata and is `cut`; an output cut at the tool's size is longer than any text a step may
+/// declare. An address `fetch` was not allowed to reach is a refusal, not an answer.
+fn native_answer(result: ToolResult) -> Result<TextAnswer, ToolFailure> {
+    if let Some(error) = &result.error {
+        match error.code.as_str() {
+            "destination_refused" => {
+                return Err(match result.metadata["needed_rule"].as_str() {
+                    Some(rule) => ToolFailure::NeedsRule(rule.to_owned()),
+                    None => ToolFailure::Refused(error.message.clone()),
+                });
+            }
+            "rules_unavailable" => return Err(ToolFailure::Unavailable(error.message.clone())),
+            _ => {}
+        }
+    }
+    let cut = result.metadata["truncated"] == true || !result.metadata["partial"].is_null();
+    Ok(TextAnswer {
         is_error: result.status != ToolStatus::Ok
             || !result.images.is_empty()
             || result.metadata["code"] == "redirect_cross_origin",
-        cut: partial || page_cut,
+        cut,
         text: Some(result.output),
-    }
+    })
 }
 
 impl Actuator for HostTools {
@@ -574,14 +674,13 @@ mod tests {
     use withnav_harness::tools::ToolResult;
 
     // Given results of the native tools: a whole file, a listing and a search stopped at their own
-    //   limit, a page longer than what is converted, the same page asked raw, and one that sends to
-    //   another site
+    //   limit, and a page that sends to another site
     // When a step reads them
     // Then what is missing is said (`cut`), and a page elsewhere is an error, not content
     #[test]
     fn a_native_result_says_what_it_left_out() {
         let read = |metadata| {
-            let answer = native_answer(ToolResult::ok("x").with_metadata(metadata));
+            let answer = native_answer(ToolResult::ok("x").with_metadata(metadata)).unwrap();
             (answer.cut, answer.is_error)
         };
         assert_eq!(read(json!(null)), (false, false));
@@ -589,9 +688,6 @@ mod tests {
         assert_eq!(read(json!({"truncated": false})), (false, false));
         assert_eq!(read(json!({"partial": "deadline"})), (true, false));
         assert_eq!(read(json!({"partial": null})), (false, false));
-        let page = |format| json!({"format": format, "body_bytes": 3 * 1024 * 1024});
-        assert_eq!(read(page("markdown")), (true, false));
-        assert_eq!(read(page("html")), (false, false));
         assert_eq!(
             read(json!({"code": "redirect_cross_origin"})),
             (false, true)

@@ -17,9 +17,17 @@ requests land in `develop`.
   folder, and what would ask the owner is refused. Tools that write or run commands are refused.
   The right is listed and withdrawn in Administration › Droits like an MCP tool's. `fetch` gives an
   HTML page as Markdown.
+- Assistant, workflows: a workflow's `fetch`, in a tool step or an agent step, reads only addresses
+  your written rules allow, each redirect included, and reaches a server of your network or machine
+  only by a rule naming that exact host. The run names the missing rule. **An agent step already
+  approved with `fetch` needs such a rule from now on.** Conversations are unchanged.
 - Assistant, workflows: a tool step can keep an answer as text of a declared size, refusing or
   cutting a longer one, for later steps to read: MCP tools that answer with text only work now. The
   run page says when a text was cut.
+- Assistant, schedules accept any IANA time zone (the data is bundled in the binary), and
+  Administration › Réglages has one « Fuseau horaire » setting, applied at once: quiet hours, the
+  morning summary, today and due dates, the daily run cap, the times written on Telegram and the
+  zone of new schedules follow it. Approved schedules keep their own zone.
 - Assistant, Conversation: images can be pasted, dropped, chosen or taken with a phone's camera,
   previewed and removed before sending, and seen again in the history. The page says so before
   sending when the conversation's model does not declare images, and leads to the model choice.
@@ -98,6 +106,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Assistant, workflows: a task whose title or data comes from a tool's answer, a called workflow or
+  a step computed from one is marked as outside text, as one made from the event already was.
 - Nix: the flake evaluates again (the version moved to the workspace) and its overlay builds with
   this flake's own nixpkgs, so it works on NixOS 26.05, whose Rust 1.95 is too old. A nixpkgs with an
   older Rust than WithNav needs is refused with a message that says so.

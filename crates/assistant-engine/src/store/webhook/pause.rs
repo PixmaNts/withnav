@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex};
 use assistant_api::web::CapHit;
 use assistant_core::time::cron::policy_name;
 use assistant_core::time::schedule::CatchUp;
-use assistant_core::time::zone::{self, PARIS, Resolved};
+use assistant_core::time::zone::{self, DEFAULT_ZONE, Resolved, Zone};
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -601,15 +601,51 @@ fn cap_of(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<i64>>
     Ok(cap.flatten().filter(|n| *n > 0))
 }
 
-fn paris_day_bounds(now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
+/// Where `engine.db` keeps the owner's zone, for the transactions that count a day.
+const OWNER: &str = "owner";
+const TIMEZONE: &str = "timezone";
+
+fn owner_zone_name(tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT value FROM kv_entry WHERE owner_kind=?1 AND owner_id='' AND key=?2",
+        [OWNER, TIMEZONE],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+impl Store {
+    pub(crate) fn owner_zone_name(&self) -> Result<Option<String>, StoreError> {
+        self.read(owner_zone_name)
+    }
+
+    pub(crate) async fn save_owner_zone(&self, name: &'static str) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+                 VALUES (?1,'',?2,length(?3),?3)
+                 ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+                 SET size=excluded.size, value=excluded.value",
+                [OWNER, TIMEZONE, name],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// The bounds of the owner's local day holding `now_ms`, and its date.
+fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
     let invalid = || rusqlite::Error::InvalidQuery;
     let instant = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
         .map_err(|_| invalid())?;
-    let local = zone::to_local(instant, &PARIS).map_err(|_| invalid())?;
+    let name = owner_zone_name(tx)?.unwrap_or_else(|| DEFAULT_ZONE.to_owned());
+    let (_, zone): (_, &dyn Zone) = zone::named_zone(&name).ok_or_else(invalid)?;
+    let local = zone::to_local(instant, zone).map_err(|_| invalid())?;
     let date = local.date();
     let next = date.next_day().ok_or_else(invalid)?;
     let midnight =
-        |date: time::Date| match zone::resolve(date.with_time(time::Time::MIDNIGHT), &PARIS) {
+        |date: time::Date| match zone::resolve(date.with_time(time::Time::MIDNIGHT), zone) {
             Ok(Resolved::One(at) | Resolved::Twice(at, _)) => Ok(at),
             Ok(Resolved::Skipped { next }) => Ok(next),
             Err(_) => Err(invalid()),
@@ -626,8 +662,8 @@ fn paris_day_bounds(now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
     Ok((ms(midnight(date)?)?, ms(midnight(next)?)?, day))
 }
 
-/// The workflow's cap and the runs it has already counted for the current Europe/Paris day,
-/// counting runs whose event was received between Paris midnights.
+/// The workflow's cap and the runs it has already counted for the day of the owner, counting
+/// runs whose event was received between its midnights.
 fn cap_count(
     tx: &Transaction<'_>,
     workflow: &str,
@@ -636,7 +672,7 @@ fn cap_count(
     let Some(cap) = cap_of(tx, workflow)? else {
         return Ok(None);
     };
-    let (start, end, _) = paris_day_bounds(now_ms)?;
+    let (start, end, _) = day_bounds(tx, now_ms)?;
     let runs: i64 = tx.query_row(
         "SELECT count(*) FROM run r JOIN event e ON e.admission_id=r.event_admission_id
          WHERE r.workflow_id=?1 AND e.received>=?2 AND e.received<?3",
@@ -647,7 +683,7 @@ fn cap_count(
 }
 
 /// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
-/// Europe/Paris day, counting runs whose event was received between Paris midnights.
+/// day of the owner, counting runs whose event was received between its midnights.
 pub(crate) fn cap_reached(
     tx: &Transaction<'_>,
     workflow: &str,
@@ -668,7 +704,7 @@ fn cap_remaining(
     Ok(cap_count(tx, workflow, now_ms)?.map(|(cap, runs)| (cap - runs).max(0)))
 }
 
-/// Records that `workflow`'s cap stopped something on the Paris day of `now_ms`, once per day,
+/// Records that `workflow`'s cap stopped something on the owner's day of `now_ms`, once per day,
 /// for the alert line and its key.
 pub(crate) fn record_cap_hit(
     tx: &Transaction<'_>,
@@ -678,7 +714,7 @@ pub(crate) fn record_cap_hit(
     let Some(cap) = cap_of(tx, workflow)? else {
         return Ok(());
     };
-    let (_, _, day) = paris_day_bounds(now_ms)?;
+    let (_, _, day) = day_bounds(tx, now_ms)?;
     let value = cap.to_string();
     tx.execute(
         "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
@@ -1099,7 +1135,7 @@ fn apply(tx: &Transaction<'_>, s: &PauseSnapshot) -> rusqlite::Result<i64> {
 }
 
 impl Store {
-    /// The workflows whose daily cap stopped something, by workflow then Paris day.
+    /// The workflows whose daily cap stopped something, by workflow then day.
     pub(crate) fn cap_hits(&self) -> Result<Vec<CapHit>, StoreError> {
         self.read(|tx| {
             tx.prepare(

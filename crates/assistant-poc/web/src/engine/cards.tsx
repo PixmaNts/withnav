@@ -146,6 +146,9 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 /** What a native tool may do in a workflow run, where nobody can answer a question. */
 export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Une adresse web n’est lue que si une règle écrite l’autorise. Tout ce qui vous aurait demandé votre accord est refusé."
 
+/** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
+export const FETCH_RULES = "Chaque adresse lue, redirections comprises, doit être autorisée par une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte, sans caractère générique."
+
 /** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
 export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
 
@@ -164,7 +167,7 @@ function TextRequest({ card }: { card: EngineCard }) {
       </ul>
       <p className="m-0 text-meta text-muted-foreground">Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.</p>
       {calls.some((call) => call.server === undefined) && <p className="m-0 text-meta text-muted-foreground">{NATIVE_LIMITS}</p>}
-      {calls.some((call) => call.server === undefined && call.name === "fetch") && <p className="m-0 text-meta text-muted-foreground">{FETCH_LIMITS}</p>}
+      {calls.some((call) => call.server === undefined && call.name === "fetch") && <p className="m-0 text-meta text-muted-foreground">{FETCH_LIMITS} {FETCH_RULES}</p>}
       {calls.some((call) => call.server !== undefined) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
     </section>
   )
@@ -483,6 +486,7 @@ function AgentRequest({ card }: { card: EngineCard }) {
         {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
+      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{FETCH_RULES}</p>}
     </section>
   )
 }

@@ -713,6 +713,63 @@ export async function writeAdminSettings(
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
 }
 
+export type AdminZone = { name: string; offset_minutes: number }
+
+/** The owner's zone, the zones he may choose and the enabled workflows whose schedule keeps another one. */
+export type AdminTimeZone = {
+  revision: string
+  timezone: string
+  zones: AdminZone[]
+  differing: { id: string; timezone: string }[]
+}
+
+function adminTimeZone(v: unknown): AdminTimeZone | null {
+  const o = objectValue(v)
+  if (!o || typeof o.revision !== "string" || typeof o.timezone !== "string" || !Array.isArray(o.zones) || !Array.isArray(o.differing)) return null
+  return {
+    revision: o.revision,
+    timezone: o.timezone,
+    zones: o.zones.flatMap((entry) => {
+      const zone = objectValue(entry)
+      return zone && typeof zone.name === "string" && typeof zone.offset_minutes === "number" ? [{ name: zone.name, offset_minutes: zone.offset_minutes }] : []
+    }),
+    differing: o.differing.flatMap((entry) => {
+      const workflow = objectValue(entry)
+      return workflow && typeof workflow.id === "string" && typeof workflow.timezone === "string" ? [{ id: workflow.id, timezone: workflow.timezone }] : []
+    }),
+  }
+}
+
+export async function getAdminTimeZone(): Promise<AdminTimeZone> {
+  const state = adminTimeZone(await readAdmin("/api/v1/admin/timezone"))
+  if (state) return state
+  throw new EngineError(200, "réponse illisible")
+}
+
+/** Save the zone at the revision read; it applies at once. */
+export async function writeAdminTimeZone(revision: string, timezone: string): Promise<AdminTimeZone> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/admin/timezone", {
+      method: "PUT", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ revision, timezone }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const state = adminTimeZone(body)
+    if (state) return state
+    throw new EngineError(response.status, "réponse illisible")
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+}
+
 /** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
 export type AdminRetention = {
   revision: number

@@ -456,6 +456,37 @@ pub struct AdminAutoTaskSettings {
     pub per_hour: u64,
 }
 
+/// One zone a schedule or the owner may be in, with its offset from UTC now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminZone {
+    pub name: String,
+    pub offset_minutes: i32,
+}
+
+/// An active workflow whose schedule is written in another zone than the owner's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminZoneWorkflow {
+    pub id: String,
+    pub timezone: String,
+}
+
+/// The owner's time zone, the zones he may choose and the schedules that keep another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTimeZone {
+    pub revision: String,
+    pub timezone: String,
+    pub zones: Vec<AdminZone>,
+    pub differing: Vec<AdminZoneWorkflow>,
+}
+
+/// A time zone write at the revision read; it applies at once.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTimeZoneWrite {
+    pub revision: String,
+    pub timezone: String,
+}
+
 /// The settings state: its file revision, the two sections and when a save applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSettingsState {

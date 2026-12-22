@@ -5,7 +5,7 @@
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
-use super::effects::tool::TEXT_TRUNCATED;
+use super::effects::tool::{NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
@@ -521,7 +521,7 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let effects = tx
-                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome IS ?2 FROM effect WHERE run_id=?1 ORDER BY rowid")?
+                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome IS ?2,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
                 .query_map([id.as_str(), TEXT_TRUNCATED], |row| {
                     Ok(RunEffect {
                         node_id: row.get(0)?,
@@ -531,6 +531,7 @@ impl Store {
                         state: row.get(4)?,
                         incident_task_id: row.get(5)?,
                         text_truncated: row.get(6)?,
+                        needed_rule: row.get::<_, Option<String>>(7)?.and_then(|outcome| outcome.strip_prefix(NEEDS_RULE).map(str::to_owned)),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

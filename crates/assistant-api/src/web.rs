@@ -993,7 +993,7 @@ pub struct WorkflowRetirementApplied {
 pub struct CronWake {
     /// The five-field cron expression as written.
     pub expression: String,
-    /// The zone the expression is read in, `Europe/Paris` or `UTC`.
+    /// The IANA zone the expression is read in, or `UTC`.
     pub timezone: String,
     /// What happens to occurrences missed while the host was off: `once` (one run carrying the
     /// latest), `all` (one run each, at most 24; more runs once) or `skip`.
@@ -1392,12 +1392,13 @@ pub struct RunItem {
     pub detail_erased_at: Option<String>,
 }
 
-/// One workflow whose daily run cap stopped something on a Paris day, as the notification loop
+/// One workflow whose daily run cap stopped something on one of the owner's days, as the
+/// notification loop
 /// reports it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CapHit {
     pub workflow_id: String,
-    /// The Europe/Paris day, `YYYY-MM-DD`.
+    /// The day in the owner's zone, `YYYY-MM-DD`.
     pub day: String,
     pub runs_per_day: i64,
 }
@@ -1485,6 +1486,10 @@ pub struct RunEffect {
     /// it did not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_truncated: bool,
+    /// A `fetch` refused because no written rule lets it reach its address: the pattern of the
+    /// `fetch` rule that would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed_rule: Option<String>,
 }
 
 /// One run with its path, outputs and effects.
@@ -1525,8 +1530,12 @@ pub struct RunQuery {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Session {
-    /// A paired browser, until `expires_at`.
-    Cookie { expires_at: String },
+    /// A paired browser, until `expires_at`. `timezone` is the owner's zone, in which the page dates
+    /// tasks and reminders as the host does.
+    Cookie {
+        expires_at: String,
+        timezone: String,
+    },
     /// The service's read-only bearer token.
     Bearer,
 }
@@ -1689,6 +1698,7 @@ mod tests {
             state: "sent".into(),
             incident_task_id: None,
             text_truncated: false,
+            needed_rule: None,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

@@ -18,15 +18,15 @@
 //! is queued again and resumed from its last committed step, so a committed task is never
 //! created twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use assistant_core::definitions::blocks;
 use assistant_core::definitions::rights::NATIVE_SERVER;
 use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
+use assistant_core::definitions::{blocks, origin};
 use assistant_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, MAX_WAITING_FOR_KEYS, MAX_WAITING_FOR_VALUE,
     TaskKind, TaskState, fits, task::Task,
@@ -49,7 +49,7 @@ use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
 use crate::store::effects::tool::{
-    DispatchRefusal, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
+    DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
 };
 use crate::store::{
     Store,
@@ -504,6 +504,8 @@ struct Origin<'a> {
     workflow_id: &'a str,
     persona: &'a str,
     label: Option<String>,
+    /// The names of the run's definition whose value comes from outside it.
+    outside: BTreeSet<String>,
 }
 
 /// What a step did, ready for its checkpoint.
@@ -719,14 +721,15 @@ fn build_task(
         .map(|(name, expression)| Some((name.clone(), evaluate(expression, env)?)))
         .collect::<Option<Map<String, Value>>>()?;
     // Outside text is a title, projected data or waiting value computed from the triggering
-    // event; a literal, `now` or an earlier engine result is not outside text, whoever created
-    // the task is.
-    let external_text = reads_event(create.get("title")?)
-        || create.get("data")?.as_object()?.values().any(reads_event)
+    // event, a tool, a called workflow, or a step fed by one; a literal, `now` or the engine's
+    // own ids are not, whoever created the task is.
+    let reads_outside = |expression: &Value| origin::reads_outside(expression, &origin.outside);
+    let external_text = reads_outside(create.get("title")?)
+        || create.get("data")?.as_object()?.values().any(reads_outside)
         || create
             .get("waiting_for")
             .and_then(Value::as_object)
-            .is_some_and(|waiting| waiting.values().any(reads_event));
+            .is_some_and(|waiting| waiting.values().any(reads_outside));
     let auto_start = create.get("start").and_then(Value::as_str) == Some("auto");
     let result_request = create.get("send_result").and_then(Value::as_str) == Some("telegram");
     let node = step.get("id")?.as_str()?;
@@ -900,26 +903,6 @@ fn condition(expression: &Value, env: &eval::Env) -> Result<bool, String> {
         Ok(_) => Err("the condition gave a value that is not a bool".into()),
         Err(error) => Err(format!("the condition failed: {}", error.message)),
     }
-}
-
-/// Whether `expression` reads the triggering event anywhere in its tree. An expression that
-/// fails to parse is treated as reading it: the evaluation that follows refuses the step anyway,
-/// and the conservative answer marks the text as outside.
-fn reads_event(expression: &Value) -> bool {
-    let Some(text) = expression.as_str() else {
-        return true;
-    };
-    syntax::parse(text, &syntax::Limits::default())
-        .map(|ast| reads_name(&ast, "event"))
-        .unwrap_or(true)
-}
-
-fn reads_name(expr: &syntax::Expr, name: &str) -> bool {
-    matches!(&expr.kind, syntax::Kind::Name(n) if n == name)
-        || expr
-            .children()
-            .into_iter()
-            .any(|child| reads_name(child, name))
 }
 
 /// An N0 expression's value as JSON, or `None` when it does not parse or evaluate.
@@ -1112,6 +1095,7 @@ async fn drive(
         workflow_id: &context.workflow_id,
         persona: definition["persona"].as_str().unwrap_or_default(),
         label,
+        outside: origin::outside_names(&definition),
     };
     // A resumed run reads what its earlier steps committed, never a recomputation: a task step
     // before the stop is not run again to learn its task's id.
@@ -2591,6 +2575,10 @@ async fn call_tool(
         EffectOutcome::Failed(ToolFailure::Refused(reason)) => {
             failed = FinishOutcome::Revoked;
             ToolSettlement::Refused(reason)
+        }
+        EffectOutcome::Failed(ToolFailure::NeedsRule(rule)) => {
+            failed = FinishOutcome::Revoked;
+            ToolSettlement::Refused(format!("{NEEDS_RULE}{rule}"))
         }
         EffectOutcome::Failed(ToolFailure::Unavailable(reason)) => {
             failed = FinishOutcome::OutsideServiceUnavailable;

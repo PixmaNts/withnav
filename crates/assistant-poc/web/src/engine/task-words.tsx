@@ -2,6 +2,7 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import type { EngineTask, EngineTaskDetail, Party } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
+import { ownerZone } from "./owner-zone"
 
 /**
  * The words and small pieces every task screen shares (Travail, its detail, Aujourd'hui, the conversation's context):
@@ -150,18 +151,16 @@ export function nextMove(t: EngineTask): { rank: number; who: string } {
   return { rank: 3, who: partyFr(t.assignee) }
 }
 
-const ZONE = "Europe/Paris"
-
-/** An instant as a date in the owner's zone (the server's dates are due by the end of that day, Paris). */
+/** An instant as a date in the owner's zone (the server's dates are due by the end of that day). */
 export function dateFr(iso: string | undefined): string | null {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("fr-FR", { timeZone: ZONE, weekday: "short", day: "numeric", month: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), weekday: "short", day: "numeric", month: "short" })
 }
 export function dateTimeFr(iso: string | undefined): string | null {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ZONE, dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /** `YYYY-MM-DD` of an instant in the owner's zone, as a date field holds it; "" without one. */
@@ -169,7 +168,7 @@ export function dayOf(iso: string | undefined): string {
   if (!iso) return ""
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(d)
+  return new Intl.DateTimeFormat("en-CA", { timeZone: ownerZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(d)
 }
 /** Today in the owner's zone, the earliest due date the server takes. */
 export const todayDay = () => dayOf(new Date().toISOString())

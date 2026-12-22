@@ -211,7 +211,7 @@ For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
 `expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
 and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
 field: six fields, an out-of-range value, names or macros, or an expression that never occurs
-is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` is `Europe/Paris` or `UTC` (the only zone rules this build carries).
+is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` names a case-sensitive IANA zone from the bundled database, or `UTC`. The host's zoneinfo does not change schedule behavior.
 `catch_up` is `once` (default: one run for the latest occurrence missed while the service was
 down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
 missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
@@ -306,7 +306,12 @@ and opens an incident rather than sending the call again. See the
 
 A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
 workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
-ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
+ask the owner is refused, so `fetch` needs a written allow rule for every address it asks for,
+redirects included. A server of your network or of this machine is reached only by a rule naming
+that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
+come from outside data. The run page gives the rule a refused address needs; answer « Toujours »
+when the persona fetches it in your own conversation to create it. The same holds for the `fetch`
+of an `agent` step. The card lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
 the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
 Markdown, or as plain text after a note when it cannot be converted. See the
@@ -565,7 +570,7 @@ terms are sent to the configured adapter.
 
 ## A daily cap
 
-`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per Europe/Paris day, counted
+`limits.runs_per_day` (1 to 1000) caps the runs a workflow may start per day in the owner's time zone, counted
 by when their event was received. Once reached, until midnight: a cron occurrence or a one-off
 instant is skipped (not run later), a note is refused (`runs_per_day_reached`), a task closure is
 missed by that workflow, a webhook is refused as when the workflow cannot take it (a duplicate is
@@ -953,8 +958,14 @@ Administration › Réglages also holds:
   the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
   Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
   file tool may touch that folder. A copy on the same disk does not survive the disk.
-- **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
-  Telegram times; each schedule names Europe/Paris or UTC.
+- **Fuseau horaire**: the owner's zone, `Europe/Paris` until one is chosen, stored as `timezone`
+  in `config/assistant.json` and applied at once from the page (a hand edit applies at the next
+  start). It governs quiet hours, the morning summary, "today" and due dates of tasks, the daily
+  run cap, the times written on Telegram, and the zone the Coordinator proposes new schedules in.
+  An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
+  zone differs. The `dates` functions of workflow expressions still read Europe/Paris. The morning
+  summary goes at most once per local date: after a move west, a date already served is not served
+  again; after a move east, a date already past the hour is served at once.
 
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model
@@ -1117,7 +1128,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
   characters), optional; when set,
   a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
-- `quiet_start`, `quiet_end` (`HH:MM`, Europe/Paris, default 22:00 and 08:00, start included, end
+- `quiet_start`, `quiet_end` (`HH:MM` in the owner's time zone, default 22:00 and 08:00, start included, end
   excluded): during quiet hours automatic messages (notifications, results, the digest) and
   non-urgent questions are sent at once but **silently** (Telegram's `disable_notification`); urgent
   questions still notify; replies to the owner's own messages are unchanged; nothing is held. The

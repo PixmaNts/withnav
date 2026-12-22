@@ -119,7 +119,7 @@ For example, to create a task only when the note text is exactly `urgent`, repla
 
 ## Give an `agent` step tools and turns
 
-An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 20) and declare a `result`. Ask the owner for each tool; approving the version is the grant, and the card marks `bash`, `write`, `edit`, `fetch` and workflow tools as able to act outside. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow that allows this workflow's persona. Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
+An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 20) and declare a `result`. Ask the owner for each tool; approving the version is the grant (`fetch` also needs written rules, see `workflow-steps`), and the card marks `bash`, `write`, `edit`, `fetch` and workflow tools as able to act outside. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow that allows this workflow's persona. Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
 
 ```json
 {"id": "research", "agent": {

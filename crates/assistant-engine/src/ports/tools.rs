@@ -53,6 +53,9 @@ pub enum ToolFailure {
     /// The persona may not make this call now: its grant, a permission rule or its tool ceiling
     /// withholds it. Its reason.
     Refused(String),
+    /// The persona may not reach this address until a `fetch` rule with this pattern is written.
+    /// A redirect can meet it after a first page was asked for.
+    NeedsRule(String),
     /// The tool cannot be reached now: its server is not connected or does not offer it, or
     /// the permission rules cannot be read. Its reason.
     Unavailable(String),

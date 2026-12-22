@@ -10,7 +10,8 @@ import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } 
 import { RetentionSection } from "./retention"
 import { describe, explain } from "./shared"
 import { BackupList } from "./backups"
-import { ConversationSettings, TimeZoneNote } from "./conversations"
+import { ConversationSettings } from "./conversations"
+import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
 import { WebhookSetup } from "./webhook"
 
@@ -92,10 +93,11 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [channelDirty, setChannelDirty] = useState(false)
   const [saves, setSaves] = useState(0)
   const [conversationsDirty, setConversationsDirty] = useState(false)
-  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty
+  const [zoneDirty, setZoneDirty] = useState(false)
+  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty
   useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
-  // Saving the channel writes the file these settings share: take its new revision, keep the fields being edited.
+  // Saving the channel or the time zone writes a file these settings share: take its new revision, keep the fields being edited.
   const channelSaved = async () => {
     try {
       const next = await getAdminSettings()
@@ -226,8 +228,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <Group title="Notifications Telegram" help="Heures calmes, lien et résumé du matin.">
           <div className="flex flex-col gap-3 px-4 py-3">
             <div className="flex flex-wrap items-end gap-2.5">
-              {field("quiet_start", "Début des heures calmes (HH:MM, Europe/Paris)", text("quiet_start", "22:00"))}
-              {field("quiet_end", "Fin des heures calmes (HH:MM, Europe/Paris)", text("quiet_end", "08:00"))}
+              {field("quiet_start", "Début des heures calmes (HH:MM, votre fuseau)", text("quiet_start", "22:00"))}
+              {field("quiet_end", "Fin des heures calmes (HH:MM, votre fuseau)", text("quiet_end", "08:00"))}
               <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
                 <input type="checkbox" data-setting="notify_enabled" checked={draft.notify_enabled}
                   onChange={(event) => update({ notify_enabled: event.target.checked })} />
@@ -266,7 +268,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
       <WebhookSetup onSignedOut={onSignedOut} />
       <BackupList onSignedOut={onSignedOut} />
-      <TimeZoneNote />
+      <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
       {applies === "restart" && (
         <p className="m-0" data-applies="restart">Le changement sera appliqué au prochain démarrage de l’assistant.</p>
       )}

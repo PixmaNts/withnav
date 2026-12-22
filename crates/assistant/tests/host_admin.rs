@@ -2609,3 +2609,120 @@ async fn a_chunk_size_below_the_floor_is_refused_unless_the_file_already_holds_i
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+/// A workflow of Budget's woken every day at 14:00 in `timezone`.
+fn daily_workflow(id: &str, timezone: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.cron@1", "expression": "0 14 * * *", "timezone": timezone}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+// Given a home whose owner chose no zone, with active schedules in Europe/Paris and Asia/Tokyo
+// When the owner reads the setting, chooses Asia/Tokyo, then writes at a moved revision, an
+//   unknown name, and the other settings
+// Then Europe/Paris shows first; the choice applies at once, is written in assistant.json and
+//   names the workflows that keep another zone; refused writes change nothing; saving the other
+//   settings keeps the zone
+#[tokio::test]
+async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
+    const PATH: &str = "/api/v1/admin/timezone";
+    let home = Home::new("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for (id, zone) in [("paris", "Europe/Paris"), ("tokyo", "Asia/Tokyo")] {
+        let bytes = serde_json::to_vec(&daily_workflow(id, zone)).unwrap();
+        let Proposal::Proposed { card, .. } = home.engine.propose_workflow(bytes).await.unwrap()
+        else {
+            panic!("{id} is refused");
+        };
+        home.engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+    }
+
+    let first = home.read(&cookie, PATH).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body(first).await;
+    assert_eq!(first["timezone"], "Europe/Paris");
+    assert_eq!(
+        first["differing"],
+        json!([{"id": "tokyo", "timezone": "Asia/Tokyo"}])
+    );
+    let zones = first["zones"].as_array().unwrap();
+    assert!(zones.contains(&json!({"name": "Asia/Tokyo", "offset_minutes": 540})));
+    assert!(!zones.iter().any(|zone| zone["name"] == "US/Eastern"));
+    let settings = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+
+    let saved = home
+        .owner(
+            &cookie,
+            "PUT",
+            PATH,
+            Some(json!({"revision": first["revision"], "timezone": "Asia/Tokyo"})),
+        )
+        .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = body(saved).await;
+    assert_eq!(saved["timezone"], "Asia/Tokyo");
+    assert_eq!(
+        saved["differing"],
+        json!([{"id": "paris", "timezone": "Europe/Paris"}])
+    );
+    assert_ne!(saved["revision"], first["revision"]);
+    assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
+    let file = home.dirs().config_dir.join("assistant.json");
+    let written = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&written).unwrap()["timezone"],
+        "Asia/Tokyo"
+    );
+    home.dirs().configured().expect("the next start reads it");
+
+    for (payload, status, code) in [
+        (
+            json!({"revision": first["revision"], "timezone": "UTC"}),
+            StatusCode::CONFLICT,
+            "settings_changed",
+        ),
+        (
+            json!({"revision": saved["revision"], "timezone": "US/Eastern"}),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+    ] {
+        let refused = home.owner(&cookie, "PUT", PATH, Some(payload)).await;
+        assert_eq!(refused.status(), status);
+        assert_eq!(body(refused).await["code"], code);
+        assert_eq!(std::fs::read(&file).unwrap(), written);
+        assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
+    }
+    let bearer = home.bearer("GET", PATH, None).await;
+    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(bearer).await["code"], "owner_only");
+
+    // The other settings share the file: their earlier revision is stale now.
+    let current = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
+    assert_ne!(current["revision"], settings["revision"]);
+    let kept = home
+        .owner(
+            &cookie,
+            "PUT",
+            "/api/v1/admin/settings",
+            Some(json!({
+                "revision": current["revision"],
+                "telegram": null,
+                "auto_tasks": {"per_persona": 2, "total": 5, "per_hour": 9}
+            })),
+        )
+        .await;
+    assert_eq!(kept.status(), StatusCode::OK);
+    assert_eq!(
+        body(home.read(&cookie, PATH).await).await["timezone"],
+        "Asia/Tokyo"
+    );
+}

@@ -78,6 +78,44 @@ mod tests {
         );
     }
 
+    // Given fetch rule patterns that write a host, write another, or leave it to a wildcard
+    // When they are asked whether they name the host of an address
+    // Then only the exact host counts, whatever its port and path patterns are
+    #[test]
+    fn a_fetch_rule_names_a_host_only_when_it_writes_it_whole() {
+        let names = |rule: &str, url: &str| names_host(rule, &url.parse().unwrap());
+        for (rule, url) in [
+            ("http://nas/*", "http://nas/x"),
+            ("http://nas:8123/api/*", "http://nas:8123/api/x"),
+            ("http://nas:*", "http://nas:8123/api/x"),
+            ("https://NAS/*", "https://nas/x"),
+            ("http://192.168.1.10/*", "http://192.168.1.10/"),
+            ("http://127.0.0.1/*", "http://2130706433/"),
+            ("http://[::1]:80/*", "http://[::1]/"),
+            ("http://[::1]/*", "http://[::1]/"),
+        ] {
+            assert!(names(rule, url), "{rule} {url}");
+        }
+        for (rule, url) in [
+            ("*", "http://nas/x"),
+            ("http://*", "http://nas/x"),
+            ("http://*/*", "http://nas/x"),
+            ("http*://nas/*", "http://nas/x"),
+            ("*://nas/*", "http://nas/x"),
+            ("http://nas*", "http://nas/x"),
+            ("http://*nas/*", "http://nas/x"),
+            ("http://192.168.1.*/*", "http://192.168.1.10/"),
+            ("http://nas/*", "http://nas.example/x"),
+            ("http://other/*", "http://nas/x"),
+            ("http://nas\\*/*", "http://nas/x"),
+            ("http://[::*]/*", "http://[::1]/"),
+            ("*/http://nas/*", "http://evil/http://nas/x"),
+            ("ftp://nas/*", "http://nas/x"),
+        ] {
+            assert!(!names(rule, url), "{rule} {url}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn accented_project_deny_matches_without_leaking_other_projects() {
@@ -563,6 +601,35 @@ pub fn agent_in_workspace(agent: &str, workspace: &Path) -> Result<RuleScope, Er
 /// a wildcard; backslash quotes a star or another backslash.
 pub fn literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('*', "\\*")
+}
+
+/// Whether the `fetch` rule pattern `resource` writes the exact host of `url` ("https://nas/*",
+/// "http://192.168.1.10:8123/*"): a pattern with a wildcard before the end of its host does not,
+/// since it would also allow a host its author never thought of.
+pub fn names_host(resource: &str, url: &reqwest::Url) -> bool {
+    let Some(rest) = ["http://", "https://"]
+        .iter()
+        .find_map(|scheme| resource.strip_prefix(scheme))
+    else {
+        return false;
+    };
+    // A quoted star or backslash is in no host either, so any of them ends the comparison.
+    let end = if rest.starts_with('[') {
+        rest.find(']').map_or(rest.len(), |at| at + 1)
+    } else {
+        rest.find([':', '/']).unwrap_or(rest.len())
+    };
+    let (host, after) = rest.split_at(end);
+    !host.contains(['*', '\\'])
+        && after.starts_with([':', '/'])
+        && url
+            .host_str()
+            .is_some_and(|named| named.eq_ignore_ascii_case(host))
+}
+
+/// The narrowest rule pattern a question about `url` offers: every page of its site.
+pub fn site_pattern(url: &reqwest::Url) -> String {
+    format!("{}/*", literal(&url.origin().ascii_serialization()))
 }
 
 fn glob(pattern: &str) -> (String, usize) {

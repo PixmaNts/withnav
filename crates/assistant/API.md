@@ -16,7 +16,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/health` | Public | `{"status": "ok"}`, liveness only |
 | `GET /api/v1/health/detail` | Read | `{version, release, engine_schema, latest_schema, quick_check, migration_marker, pending_cards, unresolved_incidents, stalled_runs, disabled_workflows, last_cron_admission?, telegram: {configured, chat_id_set, enabled, running, last_digest_day?}, vault: {state, message?}}`: `release` is the release version the binary was built for (`0.2.0`) or `dev` for any other build, which is never offered updates; counts and times only, never titles, ids, data, secret values or key material; `quick_check` is `"skipped"` above 1 GiB; `vault.state` is `unlocked`, `locked:key_missing` or `locked:key_wrong` (and `error` with `message` naming only the key path when the key configuration is invalid) |
 | `POST /api/v1/pair/exchange` | Public | body `{"code": "..."}`; `204` with the session cookie, `401 unauthenticated` for an unknown, used or expired code |
-| `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>"}` or `{"via": "bearer"}` |
+| `GET /api/v1/session` | Read | `{"via": "cookie", "expires_at": "<RFC 3339>", "timezone": "<IANA name>"}` (the owner's zone) or `{"via": "bearer"}` |
 | `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
 | `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?, "after"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of coordinator, budget, ops or shopper; `due_at` a date `YYYY-MM-DD` (due by its end, Paris) or an RFC 3339 instant, not in the past. `after` names 1 to 8 distinct predecessor task ids: each must exist, none may be the task itself, and together they may not form a cycle (checked in the write transaction, else `422 invalid` at `after`). `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
@@ -71,6 +71,8 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `DELETE /api/v1/admin/backups/{name}` | Owner | `204`; `404` for no backup of the page by that name; `409 backup_running` or `backup_location`. The manifest is removed first |
 | `GET /api/v1/admin/conversations` | Owner | the settings of `config/config.json` each conversation reads: `{revision, review, compaction_writer, chunk_tokens, defaults: {review, compaction_writer, chunk_tokens}, set: [name], chunk_tokens_min, problems: [diagnostic], metacognition_assigned, applies: "new_conversations"}`; `409 config_unreadable` for a file that is not a JSON object |
 | `PUT /api/v1/admin/conversations` | Owner | `{revision, review, compaction_writer, chunk_tokens, confirm_review}`: `review` `off`, `shadow` or `on`; `compaction_writer` `metacognition` or `session`; `chunk_tokens` at least 20000 (`chunk_tokens_min`; a lower value the file already holds is kept when sent back unchanged); `null` removes the key (the default). Written atomically under `config.json.lock`, every other key kept; `200` with the state; `400 invalid` naming the field; `409 settings_changed` on a moved revision; `409 confirmation_required` when the review changes to `off` or `on` without `confirm_review`. Applies to conversations opened or resumed afterwards |
+| `GET /api/v1/admin/timezone` | Owner | `{revision, timezone, zones: [{name, offset_minutes}], differing: [{id, timezone}]}`: the owner's zone (`Europe/Paris` while never chosen), every name a schedule accepts with its offset now, and the enabled workflows whose schedule is written in another zone |
+| `PUT /api/v1/admin/timezone` | Owner | `{revision, timezone}`: written in `assistant.json`, other keys kept, applied at once; answers the document of the `GET`. `409 settings_changed` on a moved revision; `400 invalid` naming `/timezone` |
 | `GET /api/v1/admin/retention` | Owner | `{revision, enabled, days, last_purge: {at, runs} \| null, erased_runs, suspended: {since, trusted_at, clock_at} \| null}`: how long the detail of finished runs is kept (30 days, on, `revision` 0 while never saved), the last completed purge and the runs erased since the home exists. `suspended` is set while the machine's date cannot be believed and nothing is erased: the date it gave then, the last date known to be right, and its date now |
 | `POST /api/v1/admin/retention/resume` | Owner | `{"clock_at"}`, the `suspended.clock_at` the owner saw: he says it is right and the purge resumes at once; answers the document of the `GET`. `409 clock_moved` when the clock is more than an hour from it by now, nothing changed; `400 malformed` |
 | `PUT /api/v1/admin/retention` | Owner | `{revision, enabled, days, confirmed_runs?}` at the revision read, `days` 1 to 3650: stored in `engine.db`, applied at once; answers the document of the `GET`. When it erases sooner than before (shorter, or turned on again) and would erase more runs at once than `confirmed_runs`: `409 retention_unconfirmed` with their number as the diagnostic's message, nothing saved. The number is a snapshot: a run reaching the age before the purge starts is erased too. `409 settings_changed` on a moved revision; `400 invalid` naming `/days`; `400 malformed` |
@@ -393,7 +395,7 @@ task a later event answers:
 ```
 
 `limits.runs_per_day` (optional, 1 to 1000, else `runs_per_day_bounds`) caps the runs admitted per
-Europe/Paris day; at the cap a note is refused with `runs_per_day_reached`, cron and one-off
+day in the owner's time zone; at the cap a note is refused with `runs_per_day_reached`, cron and one-off
 occurrences are skipped, a task closure is missed, a webhook is refused as unavailable.
 
 A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
@@ -429,7 +431,17 @@ when the step kept only the beginning.
 `fetch`; any other is refused as `native_tool_not_read_only`, and one the persona does not hold as
 `unavailable_tool`. Its right is granted to the approved version alone. Each call checks that right,
 the persona's definition and grants, its working folder and the permission rules again; what would
-ask the owner is refused, so `fetch` needs a written allow rule. The call is an effect of class
+ask the owner is refused, so `fetch` needs a written allow rule.
+
+A `fetch` nobody attends, in a `tool` step or an `agent` step, is judged request by request: the full
+address of each, redirects included, must be allowed by the persona's written rules. A host whose
+addresses are not all public (this machine, private, shared, link-local, unique local, multicast,
+reserved, cloud metadata, or IPv6 carrying one of them) is refused unless the rule that allows it
+writes that exact host, with no wildcard before its end: `http://192.168.1.10:8123/*` or
+`http://nas:*`, not `http://*` nor `http://192.168.1.*/*`. The connection goes to the addresses
+judged, without a proxy or a second resolution. A refusal ends the step as `revoked`, and the run's
+`effects` item carries `needed_rule`, the pattern of the `fetch` rule that would allow it; an agent
+step's model reads it. A conversation's `fetch` is unchanged: the owner is asked. The call is an effect of class
 `read`: after a crash it is made again, where an MCP call (`non_idempotent`) stops the run with an
 incident, and one that gives no answer in time fails the step without an incident. An HTML page is
 converted to `markdown` (the default) or `text`; one that cannot be converted within the limits
@@ -502,7 +514,7 @@ A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `sta
 in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
 `truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
 `effects` (`node_id`, `iteration`, `attempt`, `class`, `state`, `incident_task_id` when an incident
-was recorded, `text_truncated` when a tool's text was cut). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
+was recorded, `text_truncated` when a tool's text was cut, `needed_rule` when a `fetch` lacked a written rule). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
 `unknown` effect does not establish whether an external action happened; inspect the incident and
 never re-emit the action automatically. An empty `effects` list means no effect was recorded.
 

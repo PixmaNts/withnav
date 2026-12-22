@@ -33,8 +33,8 @@ impl Actuator for Pages {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
-            let structured =
-                (request.arguments["path"] == "both").then(|| json!({"title": "structured"}));
+            let structured = (request.arguments["path"] == "both")
+                .then(|| json!({"title": "structured", "tags": ["un"]}));
             self.requests.lock().unwrap().push(request);
             EffectOutcome::Succeeded(ToolAnswer {
                 structured,
@@ -59,6 +59,9 @@ impl PersonaTools for Pages {
             let path = request.arguments["path"].as_str().unwrap().to_owned();
             self.requests.lock().unwrap().push(request);
             let text = match path.as_str() {
+                "ailleurs" => {
+                    return EffectOutcome::Failed(ToolFailure::NeedsRule("http://nas/*".into()));
+                }
                 "refused" => {
                     return EffectOutcome::Failed(ToolFailure::Refused("outside".into()));
                 }
@@ -487,4 +490,102 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     );
     assert_eq!(report.cases[2].mismatches[0].code, "fixture_invalid");
     assert_eq!(tools.calls(), 0);
+}
+
+// Given a native read the host refuses for want of a written rule
+// When its run is read
+// Then the refused call names the rule that would let it through; another refusal names none
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_refused_for_want_of_a_rule_names_it() {
+    let (_dir, _clock, engine) = fresh();
+    with_pages(&engine);
+    propose(&engine, &page_workflow("n", native_step("read")), true).await;
+    for path in ["ailleurs", "refused"] {
+        assert_eq!(run(&engine, "n", path).await.0, "failed", "{path}");
+    }
+    let mut rules: Vec<_> = engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| engine.run(&item.id).unwrap().unwrap())
+        .map(|run| {
+            assert_eq!(run.item.failure_cause.as_deref(), Some("revoked"));
+            (
+                run.effects[0].state.clone(),
+                run.effects[0].needed_rule.clone(),
+            )
+        })
+        .collect();
+    rules.sort();
+    assert_eq!(
+        rules,
+        [
+            ("refused".to_owned(), None),
+            ("refused".to_owned(), Some("http://nas/*".to_owned()))
+        ]
+    );
+}
+
+// Given a workflow whose tool and native read are asked with literal arguments, and that creates
+//   tasks from the text, from a structured field, from an output computed on the text, from an
+//   element of a list the tool gave, and from literals beside them
+// When it runs
+// Then every task whose title or data was computed from an answer is outside text, however far;
+//   the one made of literals is the workflow's own
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_made_from_a_tools_answer_is_outside_text() {
+    use assistant_api::web::TaskQuery;
+    let (_dir, _clock, engine) = fresh();
+    with_pages(&engine);
+    let task = |id: &str, title: &str, data: Value| {
+        json!({"id": id, "task": {"create": {"assignee": "owner", "title": title,
+            "category": "c", "data": data}}})
+    };
+    let workflow = json!({
+        "lang": 1, "kind": "workflow", "id": "o", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"copy": {"type": "string"}},
+        "steps": [
+            {"id": "page", "tool": {"native": "read", "arguments": {"path": "'hello'"},
+                "text": {"max_bytes": 100, "too_long": "refuse"}}},
+            {"id": "fields", "tool": {"server": "pages", "name": "get",
+                "arguments": {"path": "'both'"},
+                "result": {"title": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}}},
+            {"id": "kept", "output": {"copy": "page.text"}},
+            task("a", "page.text", json!({})),
+            task("b", "'Titre'", json!({"t": "fields.title"})),
+            task("c", "kept.copy", json!({})),
+            {"id": "each", "loop": {"over": "fields.tags", "max": 2, "as": "tag", "do": [
+                task("d", "tag", json!({}))
+            ]}},
+            task("e", "'Titre'", json!({"n": "1"}))
+        ]
+    });
+    propose(&engine, &workflow, true).await;
+    let run = started(engine.run_owner_note("o", "R", "x", None).await.unwrap());
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let mut tasks: Vec<_> = engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| {
+            let step = task.id.rsplit(':').nth(1).unwrap().to_owned();
+            (step, task.provenance)
+        })
+        .collect();
+    tasks.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = |step: &str, provenance| (step.to_owned(), provenance);
+    assert_eq!(
+        tasks,
+        [
+            expected("a", Provenance::External),
+            expected("b", Provenance::External),
+            expected("c", Provenance::External),
+            expected("d", Provenance::External),
+            expected("e", Provenance::Workflow),
+        ]
+    );
 }

@@ -16,15 +16,17 @@ let states: Record<string, string>
 let posts: { path: string; body: unknown; headers: Record<string, string> }[]
 let refusal: string | null
 let answer: Response | null
+let reason: string | null
+let webhook: boolean
 const item = (id: string) => ({
   id, state: states[id], mode: "parallel", active_version: 1, failure_streak: 0,
-  subscriptions: [{ kind: "clock.cron", version: 1 }],
+  subscriptions: webhook ? [{ kind: "webhook.wake", version: 1 }] : [{ kind: "clock.cron", version: 1 }],
   cron: { expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once", schedule: "chaque jour à 09:00", state: "scheduled", waiting: 0 },
 })
 
 beforeEach(() => {
   states = { actif: "enabled", vieux: "disabled" }
-  posts = []; refusal = null; answer = null
+  posts = []; refusal = null; answer = null; reason = null; webhook = false
   location.hash = ""
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input)
@@ -36,7 +38,7 @@ beforeEach(() => {
       return json({ state: states[id] })
     }
     const retirement = /^\/api\/v1\/workflows\/([^/?]+)\/retirement$/.exec(path)
-    if (retirement) return json({ state: states[retirement[1]], active_version: 1, refusal,
+    if (retirement) return json({ state: states[retirement[1]], active_version: 1, refusal, reason,
       sentences: states[retirement[1]] === "disabled" ? ["La version 1 est remise en service."] : ["Workflows qui l’appellent : parent."] })
     if (path.startsWith("/api/v1/workflows?")) return json({ items: Object.keys(states).map(item), watermark: 0 })
     const one = /^\/api\/v1\/workflows\/([^/?]+)$/.exec(path)
@@ -73,6 +75,20 @@ describe("retired workflows", () => {
     expect(q("[data-section='workflow-pause']")).toBeNull()
     expect(q(".wf-head [data-cron-state]")).toBeNull()
     expect(q(".wf-head")!.textContent).toContain("Retiré")
+  })
+
+  it("says what a webhook's refusal means for its sender", async () => {
+    webhook = true
+    await mount("vieux")
+    expect(q("[data-retired-note]")!.textContent).toContain("peut cesser d’envoyer définitivement")
+    expect(q("[data-retired-note]")!.textContent).toContain("après la remise en service")
+  })
+
+  it("names what is missing when the return is refused", async () => {
+    refusal = "assignee_missing"; reason = "Une étape assigne une tâche au persona « shopper », qui n’existe plus."
+    await mount("vieux")
+    await click('[data-action="restore-open"]')
+    expect(q("[data-section='workflow-retire']")!.textContent).toContain("« shopper »")
   })
 })
 

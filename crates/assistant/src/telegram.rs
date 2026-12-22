@@ -2354,7 +2354,8 @@ fn build_digest(
     for workflow in workflows {
         let state = workflow.state;
         if has_snapshot
-            && matches!(state.as_str(), "disabled" | "invalid")
+            // Invalidated after failures; a retirement (`disabled`) is the owner's own choice.
+            && state == "invalid"
             && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
         {
             disabled.push(workflow.id.clone());
@@ -3866,6 +3867,29 @@ mod tests {
     // Given sixty problem lines longer than a screenful
     // When the digest is rendered
     // Then it fits in one Telegram message
+    #[test]
+    fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("engine.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch(
+            "INSERT INTO workflow(id,mode,state) VALUES ('casse','parallel','invalid');
+             INSERT INTO workflow(id,mode,state) VALUES ('retraite','parallel','disabled');",
+        )
+        .unwrap();
+        let previous = DigestPrevious {
+            has_snapshot: true,
+            tasks: BTreeMap::new(),
+            workflows: BTreeMap::new(),
+            episodes: Vec::new(),
+            unknown: Vec::new(),
+        };
+        let digest = build_digest(&engine, &previous, None, "2026-12-09", 0).unwrap();
+        assert!(digest.message.contains("casse"), "{}", digest.message);
+        assert!(!digest.message.contains("retraite"), "{}", digest.message);
+    }
+
     #[test]
     fn a_digest_with_many_problems_fits_in_one_message() {
         let rows = (0..60)

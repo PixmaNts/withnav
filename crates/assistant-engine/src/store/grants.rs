@@ -195,7 +195,8 @@ fn versions_in_effect(
     .collect()
 }
 
-/// The enabled workflows acting as `persona` that call `callee`, nested or as an agent's tool.
+/// The workflows acting as `persona` that call `callee`, nested or as an agent's tool, and may
+/// still run: enabled ones, and retired ones with a run not finished.
 fn callers(
     tx: &Transaction<'_>,
     persona: &str,
@@ -203,7 +204,9 @@ fn callers(
 ) -> rusqlite::Result<Vec<WorkflowCaller>> {
     let ids = tx
         .prepare(
-            "SELECT id FROM workflow WHERE persona_id=?1 AND state='enabled' AND id<>?2
+            "SELECT id FROM workflow w WHERE persona_id=?1 AND id<>?2
+               AND (state='enabled' OR (state='disabled' AND EXISTS(SELECT 1 FROM run r
+                 WHERE r.workflow_id=w.id AND r.state IN ('queued','running','waiting'))))
              ORDER BY id",
         )?
         .query_map([persona, callee], |row| row.get::<_, String>(0))?

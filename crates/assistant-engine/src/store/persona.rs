@@ -44,19 +44,26 @@ pub(super) fn paused(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// The assignees the steps of `value`, at any depth, create or find tasks for, as written.
+pub(super) fn assignees(value: &Value) -> Vec<&str> {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .flat_map(|(key, value)| match value.as_str() {
+                Some(text) if key == "assignee" => vec![text],
+                _ => assignees(value),
+            })
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(assignees).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Whether a step of `value`, at any depth, creates or finds tasks assigned to persona `id`.
 fn assigns(value: &Value, id: &str) -> bool {
-    match value {
-        Value::Object(fields) => fields.iter().any(|(key, value)| {
-            (key == "assignee"
-                && value
-                    .as_str()
-                    .is_some_and(|text| text.strip_prefix("persona:").unwrap_or(text) == id))
-                || assigns(value, id)
-        }),
-        Value::Array(items) => items.iter().any(|item| assigns(item, id)),
-        _ => false,
-    }
+    assignees(value)
+        .iter()
+        .any(|text| text.strip_prefix("persona:").unwrap_or(text) == id)
 }
 
 fn named(tx: &Transaction<'_>, sql: &str, id: &str) -> rusqlite::Result<Vec<NamedUse>> {

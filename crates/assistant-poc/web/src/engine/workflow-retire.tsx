@@ -8,7 +8,9 @@ const REFUSAL: Record<string, string> = {
   not_retired: "Ce workflow n’est pas retiré.",
   workflow_changed: "Le workflow a changé depuis votre lecture.",
   persona_missing: "Le persona de ce workflow n’existe plus : il ne peut pas être remis en service.",
-  paused_with_waiting_runs: "Ce workflow est en pause avec des exécutions en attente : reprenez-le d’abord, sinon elles ne démarreraient jamais.",
+  assignee_missing: "Une étape assigne une tâche à un persona qui n’existe plus.",
+  capability_missing: "Un modèle ou un outil nécessaire à la version active n’est plus disponible.",
+  paused_with_waiting_runs: "Ce workflow est en pause avec des exécutions non terminées : reprenez-le d’abord, sinon elles ne finiraient jamais.",
 }
 
 /**
@@ -53,7 +55,7 @@ export function WorkflowRetire({ id, retired, onChanged, onSignedOut }: { id: st
         <ul className="m-0 flex list-disc flex-col gap-1.5 pl-5 text-sm [overflow-wrap:anywhere]">
           {read.sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}
         </ul>
-        {read.refusal && <p role="alert" className="m-0 text-sm text-destructive">{REFUSAL[read.refusal] ?? `Action refusée (${read.refusal}).`}</p>}
+        {read.refusal && <p role="alert" className="m-0 text-sm text-destructive">{read.reason ?? REFUSAL[read.refusal] ?? `Action refusée (${read.refusal}).`}</p>}
         <div className="flex flex-wrap gap-2">
           {!read.refusal && <Button size="sm" variant={retired ? "default" : "destructive"} className="min-h-11 sm:min-h-8" data-action={`${action}-confirm`} disabled={busy} onClick={() => void confirm(read)}>
             {retired ? "Remettre en service" : "Confirmer le retrait"}

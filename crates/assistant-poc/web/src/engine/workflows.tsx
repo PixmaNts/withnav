@@ -471,7 +471,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               {persona && <span className="inline-flex text-meta text-muted-foreground"><PersonaMark persona={persona} /></span>}
             </div>
             <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
-            {retired ? <p data-retired-note className="m-0 text-meta text-warn [overflow-wrap:anywhere]">Retiré : aucun déclencheur ne le lance. Les événements reçus pendant le retrait ne sont pas rejoués, contrairement à une pause. L’historique, les versions et les réglages sont conservés.</p> : <>
+            {retired ? <p data-retired-note className="m-0 text-meta text-warn [overflow-wrap:anywhere]">Retiré : aucun déclencheur ne le lance. Les événements reçus pendant le retrait ne sont pas rejoués, contrairement à une pause. L’historique, les versions et les réglages sont conservés.{w.subscriptions.some((x) => x.kind === "webhook.wake") && " L’émetteur de son webhook reçoit un refus (401) : il peut cesser d’envoyer définitivement ; s’il réessaie, son événement sera accepté après la remise en service."}</p> : <>
               {w.clock && <ClockStatus workflow={w} show={showRun} />}
               {w.cron && <CronStatus workflow={w} show={showRun} />}
               {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}

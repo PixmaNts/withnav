@@ -475,3 +475,311 @@ async fn a_third_failure_does_not_bring_a_retired_workflow_back_into_the_list() 
         Outcome::Applied("invalid".into())
     );
 }
+
+fn sentences(engine: &Engine, id: &str) -> String {
+    reading(engine, id).sentences.join("\n")
+}
+
+async fn sql(engine: &Engine, statement: &str) {
+    engine.store.execute_batch_for_test(statement.into()).await;
+}
+
+/// `casse` calls the retired `child`, so each of its runs fails; `runs` calls are admitted.
+async fn failing(engine: &Engine, runs: usize) {
+    propose(
+        engine,
+        &callable_definition("child", &["budget"], &[]),
+        true,
+    )
+    .await;
+    let mut failing = callable_definition("casse", &["coordinator"], &[]);
+    failing["outputs"] = json!({});
+    failing["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
+        "arguments": {"reference": "event.payload.reference"}}}]);
+    propose(engine, &failing, true).await;
+    retire(engine, "child").await;
+    for i in 0..runs {
+        let admitted = engine
+            .call_workflow(
+                "coordinator",
+                &format!("r{i}"),
+                "casse",
+                json!({"reference": "R"}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(admitted, WorkflowCall::Admitted { .. }),
+            "{admitted:?}"
+        );
+    }
+}
+
+fn counted(engine: &Engine, workflow: &str, state: &str) -> usize {
+    states(engine, workflow)
+        .iter()
+        .filter(|s| *s == state)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retiring_an_invalid_workflow_cancels_the_runs_it_kept_frozen() {
+    let (_dir, _clock, engine) = fresh();
+    failing(&engine, 5).await;
+    engine.drain_runs().await.unwrap();
+    assert_eq!(
+        engine.workflow("casse").unwrap().unwrap().item.state,
+        "invalid"
+    );
+    assert_eq!(counted(&engine, "casse", "queued"), 2);
+    let said = sentences(&engine, "casse");
+    assert!(
+        said.contains("Exécutions non terminées : 2. Elles seront annulées."),
+        "{said}"
+    );
+    retire(&engine, "casse").await;
+    assert_eq!(counted(&engine, "casse", "cancelled"), 2);
+    engine.drain_runs().await.unwrap();
+    assert_eq!(counted(&engine, "casse", "failed"), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_third_failure_while_retired_cancels_the_runs_still_queued() {
+    let (_dir, _clock, engine) = fresh();
+    failing(&engine, 5).await;
+    retire(&engine, "casse").await;
+    engine.drain_runs().await.unwrap();
+    assert_eq!(counted(&engine, "casse", "failed"), 3);
+    assert_eq!(counted(&engine, "casse", "cancelled"), 2);
+    assert_eq!(
+        engine.workflow("casse").unwrap().unwrap().item.state,
+        "disabled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bringing_back_is_refused_when_a_step_assigns_to_a_persona_that_is_gone() {
+    let (_dir, _clock, engine) = fresh();
+    let mut assigning = note("tri");
+    assigning["outputs"] = json!({});
+    assigning["steps"] = json!([{"id": "t", "task": {"create": {
+        "assignee": "persona:shopper", "title": "'x'", "category": "notes", "data": {}}}}]);
+    propose(&engine, &assigning, true).await;
+    retire(&engine, "tri").await;
+    engine.set_personas(["coordinator", "budget"]);
+    let now = reading(&engine, "tri");
+    assert_eq!(now.refusal.as_deref(), Some("assignee_missing"));
+    assert!(
+        now.reason.as_deref().unwrap().contains("shopper"),
+        "{now:?}"
+    );
+    assert_eq!(
+        act(&engine, "tri", Action::Restore).await,
+        Outcome::Refused("assignee_missing")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_workflow_with_a_run_still_running_is_resumed_before_it_is_retired() {
+    let (_dir, _clock, engine) = fresh();
+    propose(&engine, &note("tri"), true).await;
+    engine
+        .run_owner_note("tri", "R-1", "note", None)
+        .await
+        .unwrap();
+    sql(
+        &engine,
+        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('tri',1);
+         UPDATE run SET state='running', finished_at=NULL, finished_sequence=NULL,
+           claim_owner='w', claim_generation=1, claim_expiry=9999999999999;",
+    )
+    .await;
+    assert_eq!(
+        act(&engine, "tri", Action::Retire).await,
+        Outcome::Refused("paused_with_waiting_runs")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retiring_counts_and_cancels_the_runs_a_persona_pause_held() {
+    let (_dir, _clock, engine) = fresh();
+    engine
+        .provision_webhook("relance", VERIFIER, false)
+        .await
+        .unwrap();
+    propose(
+        &engine,
+        &flow(
+            "relance",
+            json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
+        ),
+        true,
+    )
+    .await;
+    sql(
+        &engine,
+        "UPDATE persona SET state='paused' WHERE id='budget';",
+    )
+    .await;
+    engine
+        .admit_webhook(VERIFIER, &wake_event("e-1"))
+        .await
+        .unwrap();
+    assert_eq!(states(&engine, "relance"), ["held"]);
+    let said = sentences(&engine, "relance");
+    assert!(
+        said.contains("Exécutions retenues par une pause : 1. Elles seront annulées."),
+        "{said}"
+    );
+    retire(&engine, "relance").await;
+    assert_eq!(states(&engine, "relance"), ["cancelled"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bringing_back_is_refused_when_the_version_needs_a_model_that_is_gone() {
+    use crate::test_support::ports::ScriptedModels;
+    let (_dir, _clock, engine) = fresh();
+    let models = Arc::new(ScriptedModels::default());
+    models.supporting("gate/decide");
+    engine.set_models(models);
+    let mut deciding = note("tri");
+    deciding["outputs"] = json!({});
+    deciding["steps"] = json!([{"id": "triage", "model": "gate/decide", "decide": {
+        "question": "Which?", "answers": {"first": [], "second": [], "unsure": []}}}]);
+    propose(&engine, &deciding, true).await;
+    retire(&engine, "tri").await;
+    engine.set_models(Arc::new(ScriptedModels::default()));
+    let now = reading(&engine, "tri");
+    assert_eq!(now.refusal.as_deref(), Some("capability_missing"));
+    assert!(
+        now.reason.as_deref().unwrap().contains("gate/decide"),
+        "{now:?}"
+    );
+    assert_eq!(
+        act(&engine, "tri", Action::Restore).await,
+        Outcome::Refused("capability_missing")
+    );
+}
+
+fn cron(id: &str) -> Value {
+    flow(
+        id,
+        json!([{"event": "clock.cron@1", "expression": "*/5 * * * *", "timezone": "UTC"}]),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_recurring_workflow_is_not_told_it_will_start_again() {
+    let (_dir, _clock, engine) = fresh();
+    propose(&engine, &cron("cinq"), true).await;
+    sql(
+        &engine,
+        "UPDATE workflow SET failure_streak=3, state='invalid';",
+    )
+    .await;
+    retire(&engine, "cinq").await;
+    let said = sentences(&engine, "cinq");
+    assert!(said.contains("revient invalidé"), "{said}");
+    for untrue in ["repartira", "remise en service", "reprenez"] {
+        assert!(!said.contains(untrue), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_persona_is_said_to_hold_the_queued_runs_and_the_return() {
+    let (_dir, _clock, engine) = fresh();
+    failing(&engine, 1).await;
+    sql(
+        &engine,
+        "UPDATE persona SET state='paused' WHERE id='budget';",
+    )
+    .await;
+    let said = sentences(&engine, "casse");
+    assert!(
+        said.contains("attendront la reprise du persona budget"),
+        "{said}"
+    );
+    assert!(!said.contains("seront exécutées aussi"), "{said}");
+    propose(&engine, &cron("cinq"), true).await;
+    retire(&engine, "cinq").await;
+    let said = sentences(&engine, "cinq");
+    assert!(said.contains("Le persona budget est en pause"), "{said}");
+    assert!(!said.contains("Il repartira à la prochaine"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_workflow_that_already_ran_is_told_so() {
+    let (_dir, clock, engine) = fresh();
+    propose(
+        &engine,
+        &flow("une", json!([{"event": "clock.once@1", "at": paris(11)}])),
+        true,
+    )
+    .await;
+    clock.advance(Duration::from_secs(2 * 3600));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
+    let said = sentences(&engine, "une");
+    assert!(said.contains("Il a déjà été lancé"), "{said}");
+    assert!(!said.contains("ne le lancera pas"), "{said}");
+    retire(&engine, "une").await;
+    let said = sentences(&engine, "une");
+    assert!(said.contains("Il a déjà été lancé"), "{said}");
+    assert!(!said.contains("il ne partira pas"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_event_admitted_before_the_retirement_is_still_a_duplicate() {
+    let (_dir, _clock, engine) = fresh();
+    engine
+        .provision_webhook("relance", VERIFIER, false)
+        .await
+        .unwrap();
+    propose(
+        &engine,
+        &flow(
+            "relance",
+            json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
+        ),
+        true,
+    )
+    .await;
+    let first = engine
+        .admit_webhook(VERIFIER, &wake_event("e-1"))
+        .await
+        .unwrap();
+    assert_eq!(first, WebhookEvent::Admitted { admission_id: 1 });
+    let said = sentences(&engine, "relance");
+    assert!(said.contains("cesser d’envoyer"), "{said}");
+    assert!(said.contains("après la remise en service"), "{said}");
+    retire(&engine, "relance").await;
+    assert_eq!(
+        engine
+            .admit_webhook(VERIFIER, &wake_event("e-1"))
+            .await
+            .unwrap(),
+        WebhookEvent::Duplicate { admission_id: 1 }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_caller_with_unfinished_runs_is_still_named() {
+    let (_dir, _clock, engine) = fresh();
+    propose(
+        &engine,
+        &callable_definition("child", &["budget"], &[]),
+        true,
+    )
+    .await;
+    let mut parent = callable_definition("parent", &["coordinator"], &[]);
+    parent["outputs"] = json!({});
+    parent["steps"] = json!([{"id": "invoke", "call": {"workflow": "child",
+        "arguments": {"reference": "event.payload.reference"}}}]);
+    propose(&engine, &parent, true).await;
+    engine
+        .call_workflow("coordinator", "r1", "parent", json!({"reference": "R"}))
+        .await
+        .unwrap();
+    retire(&engine, "parent").await;
+    let said = sentences(&engine, "child");
+    assert!(said.contains("parent"), "{said}");
+}

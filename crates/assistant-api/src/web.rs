@@ -970,6 +970,8 @@ pub struct WorkflowRetirement {
     /// Why that action would be refused now, as the confirmation's `409` code; `null` when it
     /// would be accepted.
     pub refusal: Option<String>,
+    /// The refusal in one French sentence naming what is missing, when the code alone cannot.
+    pub reason: Option<String>,
 }
 
 /// The confirmation of a retirement or of a return to service: the state and version the owner

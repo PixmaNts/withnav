@@ -19,8 +19,8 @@ pub enum WorkflowRetirementAction {
 pub enum WorkflowRetirementOutcome {
     /// Committed: the workflow's state now.
     Applied(String),
-    /// Nothing written: `already_retired`, `not_retired`, `workflow_changed`, `persona_missing`
-    /// or `paused_with_waiting_runs`.
+    /// Nothing written: `already_retired`, `not_retired`, `workflow_changed`, `persona_missing`,
+    /// `assignee_missing`, `capability_missing` or `paused_with_waiting_runs`.
     Refused(&'static str),
     /// Nothing written: no such workflow (or not a workflow id).
     Missing,
@@ -38,7 +38,7 @@ impl Engine {
         }
         Ok(self.store.workflow_retirement(
             workflow.to_owned(),
-            self.personas(),
+            self.host(),
             self.clock_now_ms()?,
         )?)
     }
@@ -61,7 +61,7 @@ impl Engine {
                 workflow.to_owned(),
                 action,
                 read,
-                self.personas(),
+                self.host(),
                 self.clock.clone(),
             )
             .await?;

@@ -41,7 +41,10 @@ pub struct HealthDetail {
     pub pending_cards: u64,
     pub unresolved_incidents: u64,
     pub stalled_runs: u64,
+    /// Workflows stopped after three failures (`invalid`), which need the owner.
     pub disabled_workflows: u64,
+    /// Workflows the owner retired: a choice, not a problem.
+    pub retired_workflows: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_cron_admission: Option<String>,
     pub telegram: TelegramHealth,
@@ -127,7 +130,12 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             );
             let disabled_workflows = count(
                 &connection,
-                "SELECT count(*) FROM workflow WHERE state <> 'enabled'",
+                "SELECT count(*) FROM workflow WHERE state = 'invalid'",
+                [],
+            );
+            let retired_workflows = count(
+                &connection,
+                "SELECT count(*) FROM workflow WHERE state = 'disabled'",
                 [],
             );
             let last_cron_admission = connection
@@ -149,6 +157,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 unresolved_incidents,
                 stalled_runs,
                 disabled_workflows,
+                retired_workflows,
                 last_cron_admission,
                 telegram,
                 vault: vault_health(config_dir),
@@ -165,6 +174,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             unresolved_incidents: 0,
             stalled_runs: 0,
             disabled_workflows: 0,
+            retired_workflows: 0,
             last_cron_admission: None,
             telegram,
             vault: vault_health(config_dir),

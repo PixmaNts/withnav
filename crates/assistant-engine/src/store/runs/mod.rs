@@ -130,6 +130,7 @@ impl Store {
                 super::calls::cancel_linked_child(tx, token.run_id(), &expected_node)?;
             }
             if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 AND state<>'disabled' THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
+            if decision.invalidate_and_create_incident && state == "disabled" { super::retire::end_invalidated(tx, &workflow, now)?; }
             if decision.invalidate_and_create_incident { insert_incident(tx, &format!("workflow-failure:{}:{}",workflow,token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
             Ok(Ok(()))
         }).await.map_err(map_store_error)?;

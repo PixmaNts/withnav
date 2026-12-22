@@ -197,14 +197,14 @@ export async function stopWebhook(generation: number): Promise<void> {
   }
 }
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
-export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null }
+export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
 
 export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
   const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
   if (!body || typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
   return {
     state: body.state, active_version: typeof body.active_version === "number" ? body.active_version : null,
-    sentences: body.sentences.filter((s): s is string => typeof s === "string"), refusal: str(body.refusal) ?? null,
+    sentences: body.sentences.filter((s): s is string => typeof s === "string"), refusal: str(body.refusal) ?? null, reason: str(body.reason) ?? null,
   }
 }
 

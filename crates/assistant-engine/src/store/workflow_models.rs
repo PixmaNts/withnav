@@ -9,8 +9,9 @@ use assistant_core::definitions::blocks;
 use serde_json::Value;
 
 impl Store {
-    /// Every enabled workflow that names a model somewhere in its active version, as
-    /// `(workflow id, alias)`. A definition that does not parse contributes nothing: it cannot run
+    /// Every workflow that names a model somewhere in a version that may still run, as
+    /// `(workflow id, alias)`: the active version of an enabled workflow, the versions of the
+    /// unfinished runs of a retired one. A definition that does not parse contributes nothing: it cannot run
     /// either, and refusing an edit because of it would be a false blocker.
     pub(crate) fn workflows_needing_models(&self) -> Result<Vec<(String, String)>, StoreError> {
         Ok(self
@@ -27,8 +28,10 @@ impl Store {
             let mut statement = tx.prepare(
                 "SELECT w.id, v.definition FROM workflow w
                  JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
-                      AND v.version=w.active_version
-                 WHERE w.state='enabled' ORDER BY w.id",
+                 WHERE (w.state='enabled' AND v.version=w.active_version)
+                    OR (w.state='disabled' AND v.version IN (SELECT r.definition_version FROM run r
+                        WHERE r.workflow_id=w.id AND r.state IN ('queued','running','waiting')))
+                 ORDER BY w.id",
             )?;
             let rows = statement
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?

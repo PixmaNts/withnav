@@ -1697,3 +1697,28 @@ async fn replacing_a_model_by_itself_is_refused_and_writes_nothing() {
             .is_empty()
     );
 }
+
+// Given two approved workflows on a decision model, one retired with a run still queued
+// When the model's uses are listed, then again once that run is over
+// Then the retired workflow protects the model only while its run is unfinished
+#[tokio::test]
+async fn a_retired_workflow_protects_its_model_while_it_has_unfinished_runs() {
+    let (_dir, engine, _admin) = approved_decision_home(&[DECISION]).await;
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE workflow SET state='disabled' WHERE id='tri-a';
+             INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,
+               remaining_allowance_ms) VALUES ('r','tri-a',1,'queued',1,1000);"
+                .into(),
+        )
+        .await;
+    let uses = engine.admin_model_usage(DECISION).unwrap().workflows;
+    assert_eq!(uses, ["tri-a", "tri-b"]);
+    engine
+        .store
+        .execute_batch_for_test("UPDATE run SET state='succeeded';".into())
+        .await;
+    let uses = engine.admin_model_usage(DECISION).unwrap().workflows;
+    assert_eq!(uses, ["tri-b"]);
+}

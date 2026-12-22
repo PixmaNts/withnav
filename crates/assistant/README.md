@@ -597,10 +597,14 @@ confirmation refused as `preview_changed` means it changed since.
 The owner retires a workflow and brings it back from its page under Workflows; no tool does it, so
 the Coordinator cannot. A retired workflow (`disabled`) starts no new run from any trigger and no
 persona can call it, while runs already admitted finish and its history, versions and settings
-stay. Unlike a pause, events received meanwhile are not kept to be replayed; its webhook sender
-gets the refusal of a stopped source. Coming back uses the active version and catches up on no
-past occurrence. It is refused when the workflow's persona no longer exists, and retiring a paused
-workflow with runs waiting is refused until it is resumed. Approving a new version of a retired
+stay. Runs held by a persona's pause are cancelled, and the confirmation says how many. Retiring a
+workflow stopped after three failures cancels the runs it kept waiting instead of releasing them,
+and so does a third failure of an already retired one. Unlike a pause, events received meanwhile
+are not kept to be replayed; its webhook sender gets `401` and may stop for good, while one that
+retries is accepted after the return. Coming back uses the active version and catches up on no
+past occurrence. It is refused when a persona the workflow runs as or assigns tasks to no longer
+exists, or a model, tool, agent or N1 worker its version needs is unavailable. Retiring a paused
+workflow with unfinished runs is refused until it is resumed. Approving a new version of a retired
 workflow leaves it retired.
 
 ## Sources: a public feed read on a schedule

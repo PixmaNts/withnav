@@ -181,6 +181,58 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
         .collect()
 }
 
+/// What the steps of the stored `definition` need and this host no longer offers, each named in
+/// French: a decision model, a tool, the persona an agent step runs, the N1 worker.
+pub(super) fn missing_capabilities(definition: &Value, host: &Host) -> Vec<String> {
+    let persona = definition["persona"].as_str().unwrap_or_default();
+    let described = described_tools(definition, host);
+    let mut missing = std::collections::BTreeSet::new();
+    for step in blocks::all(&definition["steps"]) {
+        if let Some(model) = step["model"].as_str()
+            && step.get("decide").is_some()
+            && !host
+                .models
+                .as_ref()
+                .is_some_and(|port| port.supports(model))
+        {
+            missing.insert(format!("le modèle {model}"));
+        }
+        if let Some(tool) = step.get("tool") {
+            let (server, name) = match tool["native"].as_str() {
+                Some(native) => (rights::NATIVE_SERVER, Some(native)),
+                None => (
+                    tool["server"].as_str().unwrap_or_default(),
+                    tool["name"].as_str(),
+                ),
+            };
+            let name = name.unwrap_or_default();
+            if !described
+                .iter()
+                .any(|t| t.server == server && t.name == name)
+            {
+                missing.insert(format!("l’outil {server}/{name}"));
+            }
+        }
+        if step.get("agent").is_some()
+            && !host
+                .agents
+                .as_ref()
+                .is_some_and(|agents| agents.serves(persona))
+        {
+            missing.insert(format!("l’agent du persona {persona}"));
+        }
+        if step.get("transform").is_some()
+            && !host
+                .transforms
+                .as_ref()
+                .is_some_and(|runner| runner.available().is_ok())
+        {
+            missing.insert("le worker des programmes N1".to_owned());
+        }
+    }
+    missing.into_iter().collect()
+}
+
 /// What a proposal is checked against: approved event kinds as `kind@version`, the payload
 /// schema of each approved synthetic kind, and every workflow as `(id, queued)`.
 struct Catalogue {

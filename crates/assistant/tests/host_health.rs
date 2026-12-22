@@ -49,7 +49,8 @@ fn home_with_health_conditions(home: &Path) -> Engine {
     db.execute_batch(&format!(
         "INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at)
            VALUES ('secret-card-id','secret-request-id','secret-change-id','{binding}','{{}}','[\"approve\"]',0,'pending',1,2);
-         INSERT INTO workflow(id,mode,state) VALUES ('secret-workflow-id','parallel','disabled');
+         INSERT INTO workflow(id,mode,state) VALUES ('secret-workflow-id','parallel','invalid');
+         INSERT INTO workflow(id,mode,state) VALUES ('secret-retired-id','parallel','disabled');
          INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
            VALUES ('secret-run-id','secret-workflow-id',1,'running',1,'worker',1,{old_claim},60000);
          INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence)
@@ -139,6 +140,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(body["unresolved_incidents"], 1);
     assert_eq!(body["stalled_runs"], 1);
     assert_eq!(body["disabled_workflows"], 1);
+    assert_eq!(body["retired_workflows"], 1);
     assert_eq!(body["last_cron_admission"], "2026-12-09T09:05:00Z");
     assert_eq!(
         body["telegram"],

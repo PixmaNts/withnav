@@ -1,5 +1,7 @@
 # Est-ce pour vous ?
 
+[This guide in English](../en/introduction.html)
+
 L’assistant WithNav est un programme que vous installez sur votre machine Linux. Vous lui parlez depuis un navigateur. Il tient une liste de tâches et exécute, à l’heure dite, des travaux que vous avez approuvés.
 
 ## Ce qu’il fait

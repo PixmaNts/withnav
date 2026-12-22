@@ -64,6 +64,13 @@ To work on the code, read [`ARCHITECTURE.md`](ARCHITECTURE.md) for how it is lai
 [`CONTEXT.md`](CONTEXT.md) for the vocabulary. [`docs/README.md`](docs/README.md) lists every document
 and says whether it is current, a specification or historical.
 
+## Personal assistant
+
+The WithNav assistant is a separate program from `nav`: it runs on your Linux machine, keeps a task list and runs
+the workflows you approved, and you talk to it from a browser. It is still young. Its guide is in
+[English](https://withnav.dev/docs/assistant/en/introduction.html) and in
+[French](https://withnav.dev/docs/assistant/fr/introduction.html); the assistant's page is in French.
+
 ## Status
 
 WithNav is pre-1.0 and moves fast. Every release and its changes are listed in

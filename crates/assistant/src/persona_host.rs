@@ -271,7 +271,7 @@ impl PersonaHost {
         let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
-        let protected = dirs.protected(&withnav);
+        let protected = protected_from_personas(dirs, &withnav);
         let mut files = BTreeMap::new();
         for (persona, root) in &roots {
             let confinement = Confinement::new(root, &protected, presence).map_err(|source| {
@@ -911,6 +911,14 @@ impl SessionHooks for PersonaHooks {
     }
 }
 
+/// The folders no persona's file tool may touch: [`AssistantDirs::protected`], and the backups
+/// written from the owner's page, which hold the provider keys and every conversation.
+fn protected_from_personas(dirs: &AssistantDirs, withnav: &[PathBuf]) -> Vec<PathBuf> {
+    let mut protected = dirs.protected(withnav);
+    protected.push(crate::backup::page_backups_dir(dirs));
+    protected
+}
+
 /// The session configuration of `persona`'s service: the assistant's, with
 /// `<personas_dir>/<id>` as the home its skill discovery reads `.agents/skills` from.
 fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
@@ -1174,6 +1182,16 @@ mod files_tests;
 
 #[cfg(test)]
 mod tests {
+    // Given the owner's home
+    // When the folders closed to personas are listed
+    // Then the page's backups are among them
+    #[test]
+    fn personas_cannot_touch_the_page_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::AssistantDirs::under(root.path()).unwrap();
+        assert!(super::protected_from_personas(&dirs, &[]).contains(&root.path().join("backups")));
+    }
+
     use super::*;
     use crate::personas::CONVERSATIONAL;
     use serde_json::json;

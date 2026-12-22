@@ -431,7 +431,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
         aside={<RightsCount view={view} draft={draft} />}>
-        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation.</p>
+        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation. Les accords donnés avec « Toujours » se retirent dans <a className="text-info" href="#administration/droits">Administration › Droits</a>.</p>
         <div className="flex flex-wrap gap-x-4.5 gap-y-2 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><StatePill state="all" />comprend les outils ajoutés plus tard</span>
           <span className="inline-flex items-center gap-1.5"><StatePill state="some" />seulement les outils cochés</span>
@@ -839,7 +839,7 @@ function ServerCard({ server, value, invalid, onChange }: { server: DefinitionSe
         <span className={cn("text-meta", offline || !server.declared ? "text-warn" : "text-muted-foreground")}>{status}</span>
         <span className="ml-auto"><StatePill state={state} label={pill} /></span>
       </div>
-      {!server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />Absent de persona-mcp.json : ses outils restent inutilisables, et il ne peut pas être accordé entier, tant qu’il n’y est pas déclaré.</p>}
+      {!server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" /><span>Absent de persona-mcp.json : vous devez le déclarer dans <a className="underline" href="#administration/serveurs-mcp">Serveurs MCP</a> avant de pouvoir utiliser ses outils ou accorder le serveur entier.</span></p>}
       {offline && server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />La liste de ses outils n’a pas pu être lue. Ce qui est accordé est gardé tel quel ; rien d’autre ne peut être coché avant qu’il réponde.</p>}
       {value.whole && offline && <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">Accordé entier : tous ses outils, y compris ceux qu’il ajoutera.</p>}
       {!(value.whole && offline) && (tools.length === 0 ? <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">{offline ? "Aucun outil accordé sur ce serveur." : "Ce serveur ne propose aucun outil."}</p> : (

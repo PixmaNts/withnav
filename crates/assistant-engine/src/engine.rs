@@ -43,6 +43,8 @@ mod delegation;
 mod missions;
 mod owner_done_wake;
 mod persona;
+mod retention;
+mod rights;
 mod runs;
 pub(crate) mod simulation;
 mod source;
@@ -63,6 +65,7 @@ pub use delegation::{
 };
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
+pub use retention::{ClockConfirmed, RetentionSaved};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
@@ -196,6 +199,10 @@ pub struct Engine {
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
+    /// Woken when the retention setting is saved, so a shorter duration is applied at once.
+    retention: Arc<tokio::sync::Notify>,
+    /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
+    clock_watch: Arc<crate::store::retention::ClockWatch>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -255,6 +262,7 @@ impl Engine {
         }
         Ok(Self {
             store: Store::open(path)?,
+            clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
             rules: CardRules {
                 quiet,
@@ -282,6 +290,7 @@ impl Engine {
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
+            retention: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
     }
@@ -483,22 +492,26 @@ impl Engine {
             after,
             limit,
         })?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for record in page.items {
+            let mut card = self.with_test_report(definitions::render(record));
+            self.name_withdrawn(&mut card)?;
+            items.push(card);
+        }
         Ok(Page {
-            items: page
-                .items
-                .into_iter()
-                .map(|record| self.with_test_report(definitions::render(record)))
-                .collect(),
+            items,
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
     }
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self
-            .store
-            .card_detail(id.to_owned())?
-            .map(|record| self.with_test_report(definitions::render(record))))
+        let Some(record) = self.store.card_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let mut card = self.with_test_report(definitions::render(record));
+        self.name_withdrawn(&mut card)?;
+        Ok(Some(card))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.
@@ -655,7 +668,9 @@ impl Engine {
             .map(|(_, state)| *state)
             .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
         let history = projection::project(state, record.nodes, PATH_LIMIT);
+        let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;
         Ok(Some(RunDetail {
+            right_withdrawn,
             item: record.item,
             path: history
                 .nodes

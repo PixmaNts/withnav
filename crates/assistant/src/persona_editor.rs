@@ -345,7 +345,7 @@ where
 /// A field whose absence keeps the current setting while an explicit `null` clears it: the
 /// outer `Option` says `null` was written, the inner one holds the value. A number that does
 /// not fit the bound is still read and refused by the edit's own field check.
-fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -813,7 +813,7 @@ impl PersonaEditor {
         let offers = self.offers().await;
         let _edits = self.core.edits.lock().await;
         let (persona, prepared) = self.prepare_new(id, &edit, &offers)?;
-        write_staged(&prepared.file, prepared.rendered.as_bytes(), true).map_err(|e| {
+        write_staged(&prepared.file, prepared.rendered.as_bytes(), true, || true).map_err(|e| {
             match e.kind() {
                 std::io::ErrorKind::AlreadyExists => EditError::Exists,
                 _ => EditError::Io(e.to_string()),
@@ -1462,12 +1462,39 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 /// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
 /// old file or the new one, never a part, and a failure leaves the old one.
 pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_staged(file, bytes, false)
+    write_staged(file, bytes, false, || true).map(drop)
+}
+
+/// Replaces `file` with `bytes` as [`write_atomically`] does, only if it still holds `expected`
+/// (`None`: does not exist); `false`, with nothing changed, if it does not. A file that appeared is
+/// never replaced. One edited by a program that takes no lock is compared once the new content is
+/// on disk, so what remains is the instant between that comparison and the rename.
+pub(crate) fn replace_unchanged(
+    file: &Path,
+    expected: Option<&[u8]>,
+    bytes: &[u8],
+) -> std::io::Result<bool> {
+    let Some(expected) = expected else {
+        return match write_staged(file, bytes, true, || true) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            written => written,
+        };
+    };
+    write_staged(file, bytes, false, || {
+        std::fs::symlink_metadata(file).is_ok_and(|found| found.is_file())
+            && std::fs::read(file).is_ok_and(|now| now == expected)
+    })
 }
 
 /// Writes `bytes` as `file` through a private sibling: renamed over it, or, with `new`, linked
-/// in place so a file that exists is never replaced (`AlreadyExists`).
-fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
+/// in place so a file that exists is never replaced (`AlreadyExists`). `still` is asked once the
+/// sibling is on disk, just before it takes the name; `false` gives the write up.
+fn write_staged(
+    file: &Path,
+    bytes: &[u8],
+    new: bool,
+    still: impl FnOnce() -> bool,
+) -> std::io::Result<bool> {
     use std::io::Write;
     let dir = file
         .parent()
@@ -1485,6 +1512,9 @@ fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
         let mut out = options.open(&staged)?;
         out.write_all(bytes)?;
         out.sync_all()?;
+        if !still() {
+            return Ok(false);
+        }
         if new {
             std::fs::hard_link(&staged, file)?;
             std::fs::remove_file(&staged)?;
@@ -1493,10 +1523,53 @@ fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
         }
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
-        Ok(())
+        Ok(true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = std::fs::remove_file(&staged);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a file edited, removed, created or turned into a link since it was read
+    // When it is replaced on what was read
+    // Then nothing is changed or left beside it; the same content is replaced, a missing file created
+    #[test]
+    fn a_file_changed_since_it_was_read_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.json");
+        let names = || {
+            let mut names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        assert!(!replace_unchanged(&file, Some(b"read"), b"new").unwrap());
+        assert!(names().is_empty());
+        assert!(replace_unchanged(&file, None, b"read").unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"read");
+        std::fs::write(&file, "by hand").unwrap();
+        for expected in [None, Some(&b"read"[..])] {
+            assert!(!replace_unchanged(&file, expected, b"new").unwrap());
+            assert_eq!(std::fs::read(&file).unwrap(), b"by hand");
+        }
+        assert!(replace_unchanged(&file, Some(b"by hand"), b"new").unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(names(), ["f.json"]);
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target");
+            std::fs::rename(&file, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            assert!(!replace_unchanged(&file, Some(b"new"), b"newer").unwrap());
+            assert!(file.symlink_metadata().unwrap().is_symlink());
+            assert_eq!(names(), ["f.json", "target"]);
+        }
+    }
 }

@@ -49,6 +49,10 @@
 //! `max_per_hour` messages go out per hour (the rest wait for the next one). What already existed
 //! when notifications were first switched on is never announced.
 
+mod admin;
+
+pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -209,13 +213,15 @@ const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
     \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
     \"web_url\": \"<http(s) URL>\", \"quiet_start\": \"HH:MM\", \"quiet_end\": \"HH:MM\", \
-    \"digest_at\": \"HH:MM\" | null}; chat_id, forum, notify, web_url, quiet_start, quiet_end and \
-    digest_at are optional";
+    \"digest_at\": \"HH:MM\" | null, \"enabled\": <true|false>}; chat_id, forum, notify, web_url, \
+    quiet_start, quiet_end, digest_at and enabled are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    #[serde(default = "default_enabled")]
+    enabled: bool,
     owner_user_id: i64,
     #[serde(default)]
     chat_id: Option<i64>,
@@ -231,6 +237,10 @@ struct RawConfig {
     quiet_end: String,
     #[serde(default = "default_digest_at")]
     digest_at: Option<String>,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_quiet_start() -> String {
@@ -269,6 +279,8 @@ fn default_per_hour() -> u32 {
 /// `config/telegram.json`: who the owner is and where they talk to the assistant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramConfig {
+    /// Whether the channel runs; off, the file is kept and Telegram is never contacted.
+    pub enabled: bool,
     /// The owner's numeric Telegram user id.
     pub owner_user_id: i64,
     /// The private chat with the bot, the Coordinator's (its id is the owner's user id).
@@ -328,17 +340,19 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let shown = path.display();
+    parse(&path.display().to_string(), &text).map(Some)
+}
+
+/// Checks the text of the opt-in file; `shown` names it in an error. Every writer of the file
+/// goes through this, so nothing is written that reading it would refuse.
+fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
     // A file still carrying the removed notify.results switch is refused by name: a task's
     // result is requested per task now, never by a global switch.
-    if serde_json::from_str::<Value>(&text)
-        .ok()
-        .is_some_and(|raw| {
-            raw.get("notify")
-                .and_then(|notify| notify.get("results"))
-                .is_some()
-        })
-    {
+    if serde_json::from_str::<Value>(text).ok().is_some_and(|raw| {
+        raw.get("notify")
+            .and_then(|notify| notify.get("results"))
+            .is_some()
+    }) {
         return Err(format!(
             "{shown}: notify.results has been removed: a task's result is sent to the owner on \
              Telegram only when the task's creation asked for it (send_result); remove \
@@ -347,7 +361,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     }
     // The parse error names where it stopped, never what it read: a misplaced token must not
     // come back out in a message.
-    let raw: RawConfig = serde_json::from_str(&text).map_err(|error| {
+    let raw: RawConfig = serde_json::from_str(text).map_err(|error| {
         format!(
             "{shown}: {SHAPE} (line {}, column {})",
             error.line(),
@@ -421,7 +435,8 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         .web_url
         .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
         .transpose()?;
-    Ok(Some(TelegramConfig {
+    Ok(TelegramConfig {
+        enabled: raw.enabled,
         owner_user_id: raw.owner_user_id,
         private_chat: raw.chat_id,
         forum,
@@ -430,7 +445,7 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
         quiet_start: raw.quiet_start,
         quiet_end: raw.quiet_end,
         digest_at: raw.digest_at,
-    }))
+    })
 }
 
 /// The quiet hours of `config/telegram.json`, or the default 22:00-08:00 when it is absent.
@@ -531,6 +546,10 @@ struct Thread {
 struct State {
     /// The next update id to read; `None` before the first start.
     offset: Option<i64>,
+    /// The bot `offset` counts for (the digits before `:` of its token): update ids are each
+    /// bot's own, so another bot starts as a first start does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
     /// The Coordinator's active thread in the private chat, as the first version stored it
     /// (before places had threads of their own); moved into `threads` when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -744,6 +763,49 @@ struct Inner {
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
+/// Why one Bot API call failed; never holding the token.
+enum BotError {
+    Request(String),
+    RateLimited(Duration),
+    Refused { code: u64, description: String },
+}
+
+/// One Bot API call, for the channel and for the setup page's probes.
+async fn bot_call(
+    client: &reqwest::Client,
+    api: &str,
+    token: &str,
+    method: &str,
+    body: &Value,
+) -> Result<Value, BotError> {
+    let url = format!("{api}/bot{token}/{method}");
+    let response = client
+        .post(url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    let status = response.status();
+    let answer: Value = response
+        .json()
+        .await
+        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
+    if answer["ok"] != true {
+        if status.as_u16() == 429 || answer["error_code"] == 429 {
+            let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
+            return Err(BotError::RateLimited(Duration::from_secs(wait)));
+        }
+        let description = answer["description"].as_str().unwrap_or("not ok");
+        return Err(BotError::Refused {
+            code: answer["error_code"]
+                .as_u64()
+                .unwrap_or_else(|| status.as_u16().into()),
+            description: description.replace(token, "[token]"),
+        });
+    }
+    Ok(answer["result"].clone())
+}
+
 /// The owner's Telegram channel to the personas.
 pub struct TelegramChannel {
     inner: Arc<Inner>,
@@ -757,10 +819,37 @@ impl std::fmt::Debug for TelegramChannel {
     }
 }
 
+/// Whether `message` was not written there by its sender: forwarded, sent through a bot or on
+/// behalf of a chat.
+fn relayed(message: &Value) -> bool {
+    [
+        "forward_origin",
+        "forward_from",
+        "forward_from_chat",
+        "forward_date",
+        "is_automatic_forward",
+        "via_bot",
+        "sender_chat",
+    ]
+    .iter()
+    .any(|field| message.get(field).is_some())
+}
+
+/// A forum topic naming a persona the host does not run.
+fn unknown_persona<'a>(topic: i64, id: &str, known: impl Iterator<Item = &'a str>) -> String {
+    let known: Vec<&str> = known.collect();
+    format!(
+        "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host does not run \
+         (it runs: {})",
+        clip(id, 40),
+        known.join(", ")
+    )
+}
+
 impl PersonaHost {
     /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
-    /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
-    /// from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
+    /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` without the file or when
+    /// it says `"enabled": false`, nothing read from Telegram. `api` is the Bot API override from [`API_ENV`] (`var_os`), when set.
     ///
     /// # Errors
     /// A malformed opt-in file, a topic naming a persona this host does not run, a refused or
@@ -771,7 +860,7 @@ impl PersonaHost {
         api: Option<OsString>,
     ) -> Result<Option<TelegramChannel>, String> {
         let core = self.core();
-        if config(&core.dirs.config_dir)?.is_none() {
+        if !config(&core.dirs.config_dir)?.is_some_and(|config| config.enabled) {
             return Ok(None);
         }
         let api = bot_api(api_override(api)?)?;
@@ -788,18 +877,16 @@ impl PersonaHost {
         poll: Duration,
     ) -> Result<Option<TelegramChannel>, String> {
         let core = self.core();
-        let Some(config) = config(&core.dirs.config_dir)? else {
+        let Some(config) = config(&core.dirs.config_dir)?.filter(|config| config.enabled) else {
             return Ok(None);
         };
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
             let Some(persona) = core.services.keys().find(|p| p.id() == id) else {
-                let known: Vec<&str> = core.services.keys().map(Persona::id).collect();
-                return Err(format!(
-                    "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host \
-                     does not run (it runs: {})",
-                    clip(id, 40),
-                    known.join(", ")
+                return Err(unknown_persona(
+                    *topic,
+                    id,
+                    core.services.keys().map(Persona::id),
                 ));
             };
             topics.insert(*topic, persona.clone());
@@ -945,7 +1032,7 @@ impl Inner {
         if self.host.strong_count() == 0 {
             return Err(ChannelError::Stopped);
         }
-        let Some(offset) = self.load()?.offset else {
+        let Some(offset) = self.offset()? else {
             // First start: whatever waited before it is skipped, never answered. Offset -1 asks
             // for the latest update alone (the Bot API counts a negative offset from the end of
             // the queue); confirming past it drops every earlier one, however many there are,
@@ -996,6 +1083,26 @@ impl Inner {
         Ok(handled)
     }
 
+    /// The saved offset, when it counts for this token's bot. A state that names no bot yet
+    /// keeps its offset and records this one, so an upgrade replays nothing.
+    fn offset(&self) -> Result<Option<i64>, ChannelError> {
+        let state = self.load()?;
+        let bot = self
+            .token
+            .split_once(':')
+            .map(|(id, _)| id)
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+        match bot {
+            Some(bot) if state.bot.as_deref() != Some(bot) => self.update_state(|state| {
+                if state.bot.replace(bot.to_owned()).is_some() {
+                    state.offset = None;
+                }
+                state.offset
+            }),
+            _ => Ok(state.offset),
+        }
+    }
+
     /// The owner's text in `update` and the place it was written in, if the update is the
     /// owner's own message in the private chat or in one of the forum's declared topics (or its
     /// General topic).
@@ -1003,20 +1110,9 @@ impl Inner {
         let message = update.get("message")?;
         let chat = message.get("chat")?;
         let from = message.get("from")?;
-        let relayed = [
-            "forward_origin",
-            "forward_from",
-            "forward_from_chat",
-            "forward_date",
-            "is_automatic_forward",
-            "via_bot",
-            "sender_chat",
-        ]
-        .iter()
-        .any(|field| message.get(field).is_some());
         let person =
             from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !person || relayed {
+        if !person || relayed(message) {
             return None;
         }
         let chat_id = chat["id"].as_i64()?;
@@ -1861,31 +1957,15 @@ impl Inner {
 
     /// One Bot API call; its errors never hold the URL, which holds the token.
     async fn call(&self, method: &str, body: &Value) -> Result<Value, ChannelError> {
-        let url = format!("{}/bot{}/{method}", self.api, self.token);
-        let response = self
-            .client
-            .post(url)
-            .json(body)
-            .send()
+        bot_call(&self.client, &self.api, &self.token, method, body)
             .await
-            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
-        let status = response.status();
-        let answer: Value = response
-            .json()
-            .await
-            .map_err(|e| ChannelError::Request(e.without_url().to_string()))?;
-        if answer["ok"] != true {
-            if status.as_u16() == 429 || answer["error_code"] == 429 {
-                let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
-                return Err(ChannelError::RateLimited(Duration::from_secs(wait)));
-            }
-            let description = answer["description"].as_str().unwrap_or("not ok");
-            return Err(ChannelError::Api(format!(
-                "{method}: {}",
-                description.replace(&self.token, "[token]")
-            )));
-        }
-        Ok(answer["result"].clone())
+            .map_err(|error| match error {
+                BotError::Request(error) => ChannelError::Request(error),
+                BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
+                BotError::Refused { description, .. } => {
+                    ChannelError::Api(format!("{method}: {description}"))
+                }
+            })
     }
 
     fn load(&self) -> Result<State, ChannelError> {
@@ -3087,6 +3167,7 @@ mod tests {
         std::fs::write(&path, r#"{"offset": 4, "thread": "ses_old"}"#).unwrap();
         let inner = Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
@@ -3209,6 +3290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inner = Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
@@ -3332,6 +3414,7 @@ mod tests {
     fn test_inner(state: PathBuf) -> Inner {
         Inner {
             config: TelegramConfig {
+                enabled: true,
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,

@@ -115,7 +115,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   with `serve` does not redo what was done: cron occurrences already received are not admitted
   again, keys a workflow remembered stay remembered, pending questions stay answerable, the
   Telegram channel resumes after the last update it handled. Restored without its key the vault
-  reports `locked:key_missing`; with another key, `locked:key_wrong`.
+  reports `locked:key_missing`; with another key, `locked:key_wrong`. Restoring an older backup
+  also brings back the « Toujours » rules and workflow rights you withdrew since it was made: check
+  Administration › Droits after a restore.
 - `install-service` writes a systemd user unit
   (`$XDG_CONFIG_HOME/systemd/user/withnav-assistant.service`: this binary, this home, `serve
   --listen`, `Restart=on-failure`), creates the private credentials folder
@@ -530,7 +532,18 @@ value. A stdio server's process gets only the base environment (`PATH`, `HOME`, 
 `TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
 The program runs with the owner's account: declare only one you trust. Its id, tools and grants
 work as a plain server's; neither its command, URL, headers nor environment is shown to a
-persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+persona or a model. Nothing reads nav's `config.json` to fill this file.
+
+The owner edits this file from the page too, in Administration › Serveurs MCP: servers are listed,
+added, edited, enabled, disabled and removed there. The page shows an HTTP server's origin, a
+program's exact command and the names of the headers and variables, never a reference or the rest of
+an address. It asks for a confirmation before a program is added, changed (arguments or variables) or
+enabled, before stored headers go to another address, and before a server used by a persona or a
+workflow is disabled or removed. A value typed there is one reference, optionally after `Bearer`,
+`Basic` or `Token`, and variables such as `PATH` or `LD_PRELOAD` are refused. A server whose secret is
+missing is marked, and can be disabled or removed; the personas start only once every reference
+resolves. A file the loader refuses, or one that is a symbolic link, is left
+untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the
@@ -593,7 +606,9 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,
-with no business data. The owner provisions it offline, while no server holds that home:
+with no business data. The owner creates it from the web app (Administration › Réglages), which
+shows the token once and can replace or stop it while the server runs, or provisions it offline,
+while no server holds that home:
 
 ```sh
 assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
@@ -630,7 +645,7 @@ answers `404` like an unmounted path, whatever is provisioned. It takes the sour
 token alone: the server's read token and the owner's browser cookie are no credential there, and
 that token opens no other route. The owner stops the source from the web
 (`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
-after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+after it the source acknowledges nothing, duplicates included, until a new provisioning at
 a new generation, with its own token and its own approval. Runs already admitted go on to their
 end. See [`API.md`](API.md) for the routes, bodies and status codes.
 
@@ -894,6 +909,21 @@ helper) records the update as interrupted, and the screen offers the install aga
 
 ## Administration
 
+Administration › Réglages also holds:
+
+- **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
+  `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
+  on or off asks for a confirmation. `permissions.scratch_dirs` and `goal_watch.notes` have no
+  effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
+- **Sauvegarde**: writes a backup like `assistant backup`, one at a time, into `<home>/backups`
+  (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
+  restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
+  the manifest, the page and the output of `backup` and `restore` name each as « Non inclus ».
+  Each database is consistent; the backup as a whole is not one instant. The vault key is never in it, and no archive is sent to the browser. No persona
+  file tool may touch that folder. A copy on the same disk does not survive the disk.
+- **Fuseau horaire**: shown, not chosen: Europe/Paris for quiet hours, the morning summary and
+  Telegram times; each schedule names Europe/Paris or UTC.
+
 The screen **Administration** (web app, owner only) configures the assistant without editing a file
 or restarting the service: provider connections, their keys, the models they serve, and which model
 each role runs on.
@@ -975,12 +1005,48 @@ assistant serve                 # adopts the files on the first start, then serv
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
   (on/off and per hour), `web_url` and digest time, and `config/assistant.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
-  change applies at the next start, and the screen says so. Without `telegram.json` the Telegram
-  part is shown as not configured.
+  change applies at the next start, and the screen says so. Without `telegram.json` these fields
+  wait for the channel to be set up, on the same screen.
+- **Telegram setup.** « Configurer Telegram » (Réglages) stores the bot token, creates and edits
+  `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
+  with `getMe` without sending anything, turns the channel off and on and removes the stored
+  token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
+  pick himself, and marks the private chat that sent the code the page shows; names are whatever
+  their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
+  by `serve` only, so every change here needs a restart, which the screen says.
+- **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
+  and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
+  line (marked erased), its path, token counts and declared outputs, its cards, and what refuses a
+  duplicate event or a second send. A run still going, waiting, in doubt or tied to an open task is
+  never touched. The same screen changes the duration (1 to 3650 days) or turns it off
+  (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
+  A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
+  until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
+  An older release refuses a database this version upgraded (schema 32): going back means putting
+  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
+  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  See [ADR 0035](../../docs/adr/0035-run-retention.md).
+
+### Droits: what was allowed, and taking it back
+
+Administration › **Droits** lists what you allowed beyond the personas' definitions: the rules an
+« Toujours » answer saved (exact tool and pattern, who it reaches, when and how, last recorded
+use), the MCP tools an approved workflow's steps may call, and the personas allowed to execute a
+workflow. **Retirer** asks for a confirmation that says what will stop working, and applies at the
+next call, without a restart. A call already sent is not undone.
+
+A workflow's right withdrawn here comes back only by your own decision: when a new version or a
+rollback of that workflow needs it, its card names the right and the date you withdrew it, and
+approving the card gives it back to that version. Runs still pinned to an older version stay
+refused. A right withdrawn after you read a card makes that approval refused: read it again. The
+screen itself never adds or widens a right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram, and with
+`"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
+apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
+only the connection test and detection of that screen call Telegram without the channel. It
 names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
 Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
 
@@ -994,10 +1060,15 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   },
   "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://assistant.example",
-  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00"
+  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
+  "enabled": true
 }
 ```
 
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`. **Before rolling
+  back to an older release**, turn the channel on again (or remove `"enabled"` from the file): a
+  release without this field refuses the file, and `serve` does not start at all, not only the
+  channel.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -1033,9 +1104,11 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   a time missed while the host was down is caught up the same day, a whole missed day is not sent
   late. It does not count against `max_per_hour`.
 
-Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+Nothing else may be in the file. With the file and no token `serve` starts without the channel and
+says so, and the bot
 token comes from the systemd credential `telegram-bot-token`, then `ASSISTANT_TELEGRAM_BOT_TOKEN`,
-then the named secret `telegram_bot_token` (Administration › Secrets), never from `telegram.json`.
+then the named secret `telegram_bot_token` (Administration › Réglages or Secrets), never from
+`telegram.json`.
 Keeping the token outside the vault lets the channel still tell the owner while the vault is
 locked. For a test's local fake Bot API,
 `ASSISTANT_TELEGRAM_API` replaces the Bot API address; only a loopback `http` address
@@ -1106,6 +1179,7 @@ handled twice, a restart included; a message older than 10 minutes when read is 
 gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
 assistant: its first start (no state file yet) confirms the whole pending queue through its latest
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
-before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+before is dropped, never replayed. The state records which bot its offset counts for (the number
+before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
 token is never written, logged or put in an error message. No voice, attachment or inline button
 yet.

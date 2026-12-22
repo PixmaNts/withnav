@@ -29,8 +29,7 @@ pub const MAX_EVENT_BODY: usize = 1024;
 const RETRY_AFTER_SECS: u64 = 30;
 
 /// The SHA-256, in lowercase hex, of the source token presented as the one `Authorization:
-/// Bearer` header: 64 lowercase hex digits, as the offline command mints them. Anything else is
-/// no credential.
+/// Bearer` header: 64 lowercase hex digits, as they are minted. Anything else is no credential.
 fn presented_verifier(headers: &HeaderMap) -> Option<String> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {

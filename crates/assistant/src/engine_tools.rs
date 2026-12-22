@@ -169,7 +169,7 @@ impl Kind {
                 page(json!({})),
             ),
             Self::RunsRead => (
-                "Read the engine's workflow runs, newest first, or one run with `id` (its path, outputs and effects). An effect's `unknown` state does not establish whether an external action happened; inspect its incident task by `incident_task_id` and never re-emit it automatically.",
+                "Read the engine's workflow runs, newest first, or one run with `id` (its path, outputs and effects). An effect's `unknown` state does not establish whether an external action happened; inspect its incident task by `incident_task_id` and never re-emit it automatically. A run with `detail_erased_at` finished longer ago than the owner keeps the detail: report it as erased.",
                 page(json!({
                     "workflow": {"type": "string", "description": "a workflow id"},
                     "state": {"type": "string", "enum": ["held", "queued", "running", "waiting", "succeeded", "failed", "timed_out", "stopped", "cancelled"]}
@@ -592,19 +592,37 @@ impl EngineTool {
                 card,
                 version,
                 reused,
-            } => Ok(json!({
+            } => {
+                let withdrawn = card
+                    .change
+                    .as_ref()
+                    .map(|change| change.withdrawn_rights.as_slice())
+                    .unwrap_or_default();
+                let mut next = if card.state == "pending" {
+                    "the owner reviews and activates it in Aujourd'hui; it is not active yet"
+                        .to_owned()
+                } else {
+                    format!("the card is {}: read it with cards_read", card.state)
+                };
+                if !withdrawn.is_empty() {
+                    next.push_str(
+                        ". The owner withdrew the rights in withdrawn_rights from this workflow and approving this card would give them back: tell the owner, and do not ask for them again unless they want them",
+                    );
+                }
+                let mut answer = json!({
                 "card_id": card.id,
                 "state": card.state,
                 "version": version,
                 "binding_short": card.binding.get(..8).unwrap_or_default(),
                 "sentence": card.change.as_ref().map(|c| bounded(&c.sentence, MAX_SENTENCE_CHARS)),
                 "already_pending": reused,
-                "next": if card.state == "pending" {
-                    "the owner reviews and activates it in Aujourd'hui; it is not active yet".to_owned()
-                } else {
-                    format!("the card is {}: read it with cards_read", card.state)
-                },
-            })),
+                "next": next,
+                });
+                if !withdrawn.is_empty() {
+                    answer["withdrawn_rights"] = json!(withdrawn);
+                }
+                Ok(answer)
+            }
             Proposal::Invalid(errors) => {
                 let mut message = errors
                     .iter()
@@ -941,8 +959,16 @@ fn quote_task(task: &mut Value) {
     }
 }
 
-/// A run's output values computed from an outside event come quoted, as a task's outside text.
+/// What the model reads of a run whose detail was erased: without it, a path with no result
+/// looks like steps that answered nothing.
+const DETAIL_ERASED: &str = "the detail of this run (what started it, its step inputs and results, tool arguments and answers) was erased by the retention setting and cannot be read again; the steps, state, dates, declared outputs and effect states shown are what is kept. Say it was erased, never that the run produced nothing";
+
+/// A run's output values computed from an outside event come quoted, as a task's outside text; a
+/// run whose detail was erased says so.
 fn quote_run(run: &mut Value) {
+    if run.get("detail_erased_at").is_some_and(Value::is_string) {
+        run["detail_erased"] = json!(DETAIL_ERASED);
+    }
     for output in run
         .get_mut("outputs")
         .and_then(Value::as_array_mut)
@@ -1157,3 +1183,21 @@ impl SessionHooks for EngineHooks {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod erased_run_tests {
+    use super::*;
+
+    // Given a run as the engine shows it, its detail erased or not
+    // When the model reads it
+    // Then the erased one says in words that its detail was erased, and the other says nothing of it
+    #[test]
+    fn an_erased_run_tells_the_model_its_detail_is_gone() {
+        let mut run = json!({"id": "r", "path": [], "outputs": []});
+        quote_run(&mut run);
+        assert!(run.get("detail_erased").is_none());
+        run["detail_erased_at"] = json!("2026-12-21T00:00:00Z");
+        quote_run(&mut run);
+        assert!(run["detail_erased"].as_str().unwrap().contains("erased"));
+    }
+}

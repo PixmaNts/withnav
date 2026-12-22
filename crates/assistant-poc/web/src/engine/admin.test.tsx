@@ -75,14 +75,14 @@ const toast = () => document.querySelector("[data-section=admin-toast]") as HTML
 const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>>; models: Array<Record<string, unknown>> }; confirm_redirect: boolean; confirm_import: boolean }
 
 describe("the administration shell", () => {
-  it("switches between the six screens from the sub-navigation, and offers no other", async () => {
+  it("switches between the seven screens from the sub-navigation, and offers no other", async () => {
     serve(readState)
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Réglages", "Mises à jour"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
-    for (const title of ["Modèles", "Rôles", "Secrets", "Réglages", "Mises à jour", "Fournisseurs"]) {
+    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Réglages", "Mises à jour", "Fournisseurs"]) {
       nav(title)
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(menu.getByRole("button", { name: new RegExp(`^${title}`) }).getAttribute("aria-current")).toBe("page")
@@ -143,7 +143,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(6)
+    expect(within(menu).getAllByRole("button")).toHaveLength(8)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).
@@ -953,12 +953,12 @@ describe("Secrets", () => {
     await waitFor(() => expect(screen.queryByText(NAME)).toBeNull())
   })
 
-  it("says the bot token of Telegram is not stored here", async () => {
+  it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
-    expect(await screen.findByText(/Le jeton du bot Telegram n’est pas enregistré par cet écran/)).toBeTruthy()
+    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans l’écran Réglages/)).toBeTruthy()
   })
 
   it("shows an empty state when no secret is stored", async () => {
@@ -1111,8 +1111,8 @@ describe("Réglages", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
-    expect(await screen.findByText("Impossible de lire les réglages")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
+    const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement
+    fireEvent.click(within(failed).getByRole("button", { name: /Réessayer/ }))
     await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
   })
 })

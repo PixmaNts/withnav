@@ -15,6 +15,7 @@ import {
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts, agentLimits, loopLimits } from "./cards"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
+import { ErasedNotice, ErasedPill } from "./runs"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { usePersonaIds } from "./persona-names"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
@@ -739,6 +740,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
         <Part title="Droits déclarés par le workflow">
           {inputs?.length ? <ul className="m-0 flex list-none flex-wrap gap-1 p-0">{inputs.map((input, i) => <li key={i}><Pill className="font-mono">{input}</Pill></li>)}</ul>
             : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
+          <p className="m-0 mt-1"><a className="text-info" href="#administration/droits">Voir et retirer les droits accordés (outils, exécution)</a></p>
         </Part>
         {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} /></Part>}
         <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>
@@ -805,6 +807,7 @@ function RunRow({ run, workflow, onSignedOut, show }: { run: RunItem; workflow: 
         <CaretRightIcon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none", open && "rotate-90")} />
         <Pill tone={runTone(run.state)}>{RUN_STATE[run.state] ?? run.state}</Pill>
         {run.stalled && <Pill tone="warn">n'avance plus</Pill>}
+        <ErasedPill run={run} />
         <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
         {run.definition_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{run.definition_version}</span>}
       </button>
@@ -832,6 +835,7 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
   const external = run.outputs.some((o) => o.provenance === "external")
   return (
     <article aria-label={`Exécution ${run.id}`} className="flex flex-col gap-2 text-meta">
+      <ErasedNotice run={run} />
       <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">
         <code className="font-mono">{run.id}</code>
         {run.finished_at && <> · terminée le {dateFr(run.finished_at)}</>}{run.failure_cause && <> · cause : {run.failure_cause}</>}

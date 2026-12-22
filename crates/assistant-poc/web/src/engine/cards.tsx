@@ -1,3 +1,4 @@
+import { nameOf } from "./persona-names"
 import { useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -457,7 +458,7 @@ function WaitsRequest({ card }: { card: EngineCard }) {
         {read.autoStarts.map(({ step, persona }) => (
           <li key={`auto-${step}`} data-auto-start-step={step} className="border-t pt-2 first:border-t-0 first:pt-0">
             <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
-            <p className="m-0">Démarrage automatique demandé : {persona} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
+            <p className="m-0">Démarrage automatique demandé : {nameOf(persona)} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
           </li>
         ))}
         {read.resultRequests.map(({ step }) => (
@@ -575,6 +576,25 @@ function runsPerDay(definition: string): number | null {
   }
 }
 
+/** The rights a change card asks for although the owner withdrew them from this workflow. */
+function WithdrawnRequest({ card }: { card: EngineCard }) {
+  const withdrawn = card.change?.withdrawn_rights
+  if (card.state !== "pending" || !withdrawn?.length) return null
+  return (
+    <section aria-label="Droits retirés redemandés" className="flex flex-col gap-1.5 rounded-lg border border-warn/50 bg-warn/6 p-3">
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {withdrawn.map((right) => (
+          <li key={`${right.kind}:${right.target}`} className="[overflow-wrap:anywhere]">
+            <span className="font-medium">{right.kind === "tool" ? `${card.change!.target_id} : appeler ${right.target}` : `${right.target} : lancer ${card.change!.target_id}`}</span>
+            <br />
+            Vous aviez retiré ce droit le {dateTimeFr(new Date(right.withdrawn_at).toISOString())} ; approuver cette version le redonne.
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
@@ -606,6 +626,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
             ? <DefinitionDiff before={change.base_definition} after={change.definition} baseVersion={change.base_version} />
             : <Additions text={change.definition} />}
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <WithdrawnRequest card={card} />
           <SourceRequest card={card} />
           <ClockRequest card={card} />
           <CronRequest card={card} />

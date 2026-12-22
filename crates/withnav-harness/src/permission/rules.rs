@@ -115,6 +115,72 @@ mod tests {
         assert_eq!(matched.effect, Effect::Deny);
     }
 
+    // Given an allow rule used by a recorded decision, one never used, a deny and an ask rule
+    // When the grants are listed, and each rule is withdrawn
+    // Then only the allow rules are grants, each with its last recorded use; withdrawing one is
+    //   seen by another handle on the database at its next lookup; a deny or ask rule is never
+    //   removed, as removing it would widen what may run
+    #[test]
+    fn only_allow_rules_are_grants_and_only_they_can_be_withdrawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PermissionStore::open(dir.path()).unwrap();
+        let used = add(
+            &store,
+            "bash",
+            "git status *",
+            Effect::Allow,
+            RuleScope::Global,
+        );
+        let unused = add(&store, "write", "f", Effect::Allow, RuleScope::Global);
+        let deny = add(&store, "bash", "rm *", Effect::Deny, RuleScope::Global);
+        let ask = add(&store, "read", "*", Effect::Ask, RuleScope::Global);
+        for (time, outcome) in [
+            ("2026-01-01T00:00:00Z", "allowed"),
+            ("2026-02-01T00:00:00Z", "allowed"),
+            ("2026-03-01T00:00:00Z", "cancelled"),
+        ] {
+            store
+                .db()
+                .execute(
+                    "INSERT INTO permission_decisions(time,session_id,turn_id,call_id,agent,
+                        workspace,tool,call_snapshot,command_matches,rule_id,outcome)
+                     VALUES (?1,'s','t','c','a','w','bash','{}','[]',?2,?3)",
+                    params![time, used.id, outcome],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store.grants().unwrap(),
+            vec![
+                Grant {
+                    rule: unused,
+                    last_used_at: None
+                },
+                Grant {
+                    rule: used.clone(),
+                    last_used_at: Some("2026-02-01T00:00:00Z".into())
+                },
+            ]
+        );
+        let running = PermissionStore::open(dir.path()).unwrap();
+        let matches = || {
+            running
+                .matching("bash", "git status", dir.path(), "a")
+                .unwrap()
+        };
+        assert!(matches().is_some());
+        assert!(matches!(
+            store.withdraw(used.id).unwrap(),
+            Withdrawal::Withdrawn
+        ));
+        assert!(matches().is_none());
+        assert_eq!(store.withdraw(used.id).unwrap(), Withdrawal::Unknown);
+        assert_eq!(store.withdraw(deny.id).unwrap(), Withdrawal::NotAGrant);
+        assert_eq!(store.withdraw(ask.id).unwrap(), Withdrawal::NotAGrant);
+        assert_eq!(store.withdraw(999).unwrap(), Withdrawal::Unknown);
+        assert_eq!(store.list(&RuleFilter::default()).unwrap().len(), 3);
+    }
+
     fn add(
         store: &PermissionStore,
         action: &str,
@@ -415,6 +481,25 @@ pub struct Rule {
     pub revoked_at: Option<String>,
 }
 
+/// An allow rule in effect: a right granted beyond what a host's own definitions say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub rule: Rule,
+    /// When a recorded decision last let a call run under this rule. Decisions are deleted with
+    /// their conversation, so `None` does not prove the rule never served.
+    pub last_used_at: Option<String>,
+}
+
+/// What [`PermissionStore::withdraw`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdrawal {
+    Withdrawn,
+    /// No rule in effect has this id.
+    Unknown,
+    /// A deny or ask rule restricts calls: removing it here would widen what may run.
+    NotAGrant,
+}
+
 #[derive(Debug, Default)]
 pub struct RuleFilter {
     pub include_revoked: bool,
@@ -671,6 +756,58 @@ impl PermissionStore {
             "UPDATE permission_rules SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
             params![crate::bus::event::now_rfc3339(), id],
         )? != 0)
+    }
+
+    /// The allow rules in effect, newest first, each with its last recorded use.
+    pub fn grants(&self) -> Result<Vec<Grant>, Error> {
+        let db = self.db();
+        let mut statement = db.prepare(&format!(
+            "SELECT {COLUMNS},
+                (SELECT MAX(time) FROM permission_decisions d
+                 WHERE d.rule_id=permission_rules.id AND d.outcome='allowed')
+             FROM permission_rules WHERE revoked_at IS NULL AND effect='allow' ORDER BY id DESC"
+        ))?;
+        let rows = statement.query_map([], |row| {
+            Ok(Grant {
+                rule: read_rule(row)?,
+                last_used_at: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The ids of the rules in effect whose action pattern matches `action`, by the same
+    /// `GLOB` comparison a call is matched with.
+    pub fn rules_matching_action(&self, action: &str) -> Result<Vec<i64>, Error> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT id FROM permission_rules WHERE revoked_at IS NULL
+             AND (?1 GLOB action_glob OR ?1 GLOB action_bare_glob)",
+        )?;
+        let rows = statement.query_map([action], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Revokes the allow rule `id` for an owner who may only narrow: unlike [`Self::revoke`],
+    /// a deny or ask rule is left in place.
+    pub fn withdraw(&self, id: i64) -> Result<Withdrawal, Error> {
+        let db = self.db();
+        if db.execute(
+            "UPDATE permission_rules SET revoked_at=?1
+             WHERE id=?2 AND effect='allow' AND revoked_at IS NULL",
+            params![crate::bus::event::now_rfc3339(), id],
+        )? != 0
+        {
+            return Ok(Withdrawal::Withdrawn);
+        }
+        let restricts = db
+            .prepare("SELECT 1 FROM permission_rules WHERE id=?1 AND revoked_at IS NULL")?
+            .exists([id])?;
+        Ok(if restricts {
+            Withdrawal::NotAGrant
+        } else {
+            Withdrawal::Unknown
+        })
     }
 
     pub fn list(&self, filter: &RuleFilter) -> Result<Vec<Rule>, Error> {

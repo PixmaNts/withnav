@@ -100,6 +100,8 @@ fn serve(home: &Path) -> (Child, String) {
             break address.to_owned();
         }
     };
+    // Keep reading: the server's next message on a closed pipe would panic and stop it.
+    std::thread::spawn(move || lines.for_each(drop));
     (child, address)
 }
 

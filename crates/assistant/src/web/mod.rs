@@ -16,11 +16,13 @@
 
 mod admin;
 mod auto_tasks;
+mod backups;
 mod browser;
 mod conversations;
 mod events;
 mod handlers;
 mod limit;
+mod mcp;
 mod missions;
 mod page;
 mod pause;
@@ -28,12 +30,15 @@ mod persona_definition;
 mod persona_lifecycle;
 mod persona_memory;
 mod problem;
+mod rights;
 mod rollback;
 mod serve;
 mod settings;
 mod simulation;
+mod telegram;
 mod timers;
 mod update;
+mod webhook;
 
 pub use conversations::Conversations;
 pub use serve::serve;
@@ -108,6 +113,17 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_SECRETS: &str = "/api/v1/admin/secrets";
 const ADMIN_SECRET: &str = "/api/v1/admin/secrets/{name}";
 const ADMIN_SETTINGS: &str = "/api/v1/admin/settings";
+const ADMIN_BACKUPS: &str = "/api/v1/admin/backups";
+const ADMIN_BACKUP: &str = "/api/v1/admin/backups/{name}";
+const ADMIN_CONVERSATIONS: &str = "/api/v1/admin/conversations";
+const ADMIN_RETENTION: &str = "/api/v1/admin/retention";
+const ADMIN_RETENTION_RESUME: &str = "/api/v1/admin/retention/resume";
+const ADMIN_MCP: &str = "/api/v1/admin/mcp";
+const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
+const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
+const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
+const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
+const ADMIN_TELEGRAM_DETECT: &str = "/api/v1/admin/telegram/detect";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_PRESETS: &str = "/api/v1/admin/presets";
 const ADMIN_SUGGESTION: &str = "/api/v1/admin/models/{alias}/capability-suggestion";
@@ -120,6 +136,9 @@ const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 const ADMIN_UPDATE: &str = "/api/v1/admin/update";
 const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
+const RIGHTS: &str = "/api/v1/admin/rights";
+const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
+const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
@@ -173,6 +192,25 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_SECRET, Class::Owner),
     route("GET", ADMIN_SETTINGS, Class::Owner),
     route("PUT", ADMIN_SETTINGS, Class::Owner),
+    route("GET", ADMIN_BACKUPS, Class::Owner),
+    route("POST", ADMIN_BACKUPS, Class::Owner),
+    route("DELETE", ADMIN_BACKUP, Class::Owner),
+    route("GET", ADMIN_CONVERSATIONS, Class::Owner),
+    route("PUT", ADMIN_CONVERSATIONS, Class::Owner),
+    route("GET", ADMIN_RETENTION, Class::Owner),
+    route("PUT", ADMIN_RETENTION, Class::Owner),
+    route("POST", ADMIN_RETENTION_RESUME, Class::Owner),
+    route("GET", ADMIN_MCP, Class::Owner),
+    route("POST", ADMIN_MCP, Class::Owner),
+    route("PUT", ADMIN_MCP_SERVER, Class::Owner),
+    route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
+    route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
+    route("GET", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM, Class::Owner),
+    route("PUT", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("DELETE", ADMIN_TELEGRAM_TOKEN, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_TEST, Class::Owner),
+    route("POST", ADMIN_TELEGRAM_DETECT, Class::Owner),
     route("GET", ADMIN_DISCOVER, Class::Owner),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
@@ -186,12 +224,16 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
     route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
+    route("GET", RIGHTS, Class::Owner),
+    route("DELETE", RIGHTS_RULE, Class::Owner),
+    route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
     route("POST", "/api/v1/events", Class::Source),
     route("GET", "/api/v1/sources", Class::Read),
     route("POST", "/api/v1/sources/{id}/stop", Class::Owner),
     route("GET", "/api/v1/sources/webhook", Class::Read),
+    route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
@@ -266,6 +308,10 @@ pub struct HostState {
     /// live there.
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The home's directories, which a backup from the owner's page copies.
+    dirs: Option<Arc<crate::AssistantDirs>>,
+    /// One backup is written or deleted at a time.
+    backups_busy: Arc<tokio::sync::Semaphore>,
     token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
@@ -290,6 +336,9 @@ pub struct HostState {
     events_limit: Arc<limit::RateLimit>,
     /// Administration › Mises à jour: the channel, the release offered and the install.
     updates: Arc<crate::update::check::Updater>,
+    /// What Administration needs to set the Telegram channel up; `None` answers those routes
+    /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
+    telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
 }
 
 impl HostState {
@@ -311,6 +360,8 @@ impl HostState {
             browser_db,
             config_dir: None,
             data_dir: None,
+            dirs: None,
+            backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
             token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
@@ -324,12 +375,19 @@ impl HostState {
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
+            telegram: None,
         })
     }
 
     /// Serve Administration › Mises à jour from `updates`.
     pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
         self.updates = updates;
+        self
+    }
+
+    /// Serve the Telegram channel's setup from what `runtime` knows.
+    pub fn with_telegram(mut self, runtime: crate::telegram::TelegramRuntime) -> Self {
+        self.telegram = Some(Arc::new(runtime));
         self
     }
 
@@ -344,6 +402,7 @@ impl HostState {
     pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
         self.config_dir = Some(dirs.config_dir.clone());
         self.data_dir = Some(dirs.data_dir.clone());
+        self.dirs = Some(Arc::new(dirs.clone()));
         self
     }
 
@@ -416,7 +475,26 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", ADMIN_SECRET) => put(admin::put_secret),
         ("DELETE", ADMIN_SECRET) => delete(admin::delete_secret),
         ("GET", ADMIN_SETTINGS) => get(settings::get),
+        ("GET", ADMIN_MCP) => get(mcp::get),
+        ("POST", ADMIN_MCP) => post(mcp::create),
+        ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
+        ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
+        ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
         ("PUT", ADMIN_SETTINGS) => put(settings::put),
+        ("GET", ADMIN_BACKUPS) => get(backups::list),
+        ("POST", ADMIN_BACKUPS) => post(backups::create),
+        ("DELETE", ADMIN_BACKUP) => delete(backups::delete),
+        ("GET", ADMIN_CONVERSATIONS) => get(settings::get_conversations),
+        ("PUT", ADMIN_CONVERSATIONS) => put(settings::put_conversations),
+        ("GET", ADMIN_RETENTION) => get(settings::get_retention),
+        ("PUT", ADMIN_RETENTION) => put(settings::put_retention),
+        ("POST", ADMIN_RETENTION_RESUME) => post(settings::resume_retention),
+        ("GET", ADMIN_TELEGRAM) => get(telegram::get),
+        ("PUT", ADMIN_TELEGRAM) => put(telegram::put),
+        ("PUT", ADMIN_TELEGRAM_TOKEN) => put(telegram::put_token),
+        ("DELETE", ADMIN_TELEGRAM_TOKEN) => delete(telegram::delete_token),
+        ("POST", ADMIN_TELEGRAM_TEST) => post(telegram::test),
+        ("POST", ADMIN_TELEGRAM_DETECT) => post(telegram::detect),
         ("GET", ADMIN_DISCOVER) => get(admin::discover),
         ("GET", ADMIN_PRESETS) => get(admin::presets),
         ("POST", ADMIN_SUGGESTION) => post(admin::capability_suggestion),
@@ -430,12 +508,16 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", ADMIN_UPDATE_INSTALL) => post(update::install),
         ("GET", ADMIN_UPDATE_STATUS) => get(update::status),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
+        ("GET", RIGHTS) => get(rights::view),
+        ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
+        ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
         ("POST", "/api/v1/events") => post(events::submit),
         ("GET", "/api/v1/sources") => get(events::sources),
         ("POST", "/api/v1/sources/{id}/stop") => post(events::stop_source),
         ("GET", "/api/v1/sources/webhook") => get(events::status),
+        ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),

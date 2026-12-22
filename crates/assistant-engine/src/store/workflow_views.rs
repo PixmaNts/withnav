@@ -173,7 +173,7 @@ const WORKFLOW_COLUMNS: &str = concat!(
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
-const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry";
+const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id)";
 const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
 
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -241,6 +241,7 @@ fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
         finished_at: instant(row, 8)?,
         failure_cause: row.get(9)?,
         stalled,
+        detail_erased_at: instant(row, 12)?,
     })
 }
 
@@ -455,7 +456,7 @@ impl Store {
             ).optional()?;
             let definition = definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
             let nodes = tx
-                .prepare("SELECT node_id,iteration,duration_ms,result FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
+                .prepare("SELECT node_id,iteration,duration_ms,result,input_tokens,output_tokens FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
                 .query_map(params![id, nodes], |row| {
                     let node_id: String = row.get(0)?;
                     let decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).and_then(|s| s.step.get("decide"));
@@ -467,6 +468,15 @@ impl Store {
                         let usage = result.get("usage")?.as_object()?;
                         Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
                     });
+                    // An erased step keeps only its counts, copied out of the result it had.
+                    let usage = match (usage, row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?) {
+                        (None, None, None) => None,
+                        (None, input, output) => Some(ModelUsage {
+                            input_tokens: input.and_then(|n| u64::try_from(n).ok()),
+                            output_tokens: output.and_then(|n| u64::try_from(n).ok()),
+                        }),
+                        (usage, _, _) => usage,
+                    };
                     let decision = decide_result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
                         .filter(|name| decide.and_then(|d| d.get("answers")).and_then(serde_json::Value::as_object).is_some_and(|a| a.contains_key(*name)))
                         .map(str::to_owned);

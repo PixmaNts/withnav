@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -14,6 +14,8 @@ import { ConversationSettings } from "./conversations"
 import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
 import { WebhookSetup } from "./webhook"
+import { Part, PartNav, partHref } from "./settings-parts"
+import { RestartNote } from "../restart"
 
 type LimitsDraft = {
   quiet_start: string
@@ -66,6 +68,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [retentionDirty, setRetentionDirty] = useState(false)
+  const parts = useRef<HTMLDivElement>(null)
 
   const read = useCallback(async () => {
     setLoadError(null)
@@ -209,20 +212,30 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   )
 
   return (
-    <div className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
+    <div ref={parts} className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
       <PageHead title="Réglages" sub="Combien l’assistant vous écrit, et combien il travaille seul." />
+      <PartNav root={parts} ready />
       {conflict && (
         <Banner tone="warn" title="Les réglages ont changé, recharger." data-section="settings-conflict"
           actions={<Button size="sm" variant="outline" data-action="reload" onClick={() => void read()}><ArrowClockwiseIcon aria-hidden />Recharger</Button>}>
           Modifiés ailleurs après l’ouverture de cette page. Enregistrer maintenant écraserait ces changements.
         </Banner>
       )}
-      {channel}
+      <Part id="fuseau">
+        <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
+      </Part>
+      <Part id="notifications">
       {settings.telegram === null && (
-        <Callout tone="muted" title="Telegram n’est pas configuré">
-          Les heures calmes, notifications, lien et résumé du matin se règlent une fois le canal enregistré avec « Configurer
-          Telegram » ci-dessus. Les limites des tâches automatiques restent réglables.
-        </Callout>
+        <Group title="Notifications Telegram">
+          <div className="px-4 py-3">
+            <Callout tone="muted" title="Telegram n’est pas configuré">
+              <p className="m-0">
+                Les heures calmes, notifications, lien et résumé du matin se règlent une fois le canal enregistré dans{" "}
+                <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>. Les limites des tâches automatiques restent réglables.
+              </p>
+            </Callout>
+          </div>
+        </Group>
       )}
       {settings.telegram !== null && (
         <Group title="Notifications Telegram" help="Heures calmes, lien et résumé du matin.">
@@ -253,6 +266,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           </div>
         </Group>
       )}
+      </Part>
+      <Part id="taches">
       <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous : au-delà, ils s’arrêtent et vous demandent.">
         <div className="flex flex-col gap-3 px-4 py-3">
           <div className="flex flex-wrap items-end gap-2.5">
@@ -265,18 +280,27 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           </p>
         </div>
       </Group>
-      <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
-      <WebhookSetup onSignedOut={onSignedOut} />
-      <BackupList onSignedOut={onSignedOut} />
-      <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
       {applies === "restart" && (
-        <p className="m-0" data-applies="restart">Le changement sera appliqué au prochain démarrage de l’assistant.</p>
+        <p className="m-0" data-applies="restart"><RestartNote /></p>
       )}
       {applies === "now" && (
         <p className="m-0" data-applies="now">Appliqué immédiatement.</p>
       )}
+      </Part>
+      <Part id="conversations">
+        <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
+      </Part>
+      <Part id="conservation">
+        <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
+      </Part>
+      <Part id="sauvegardes">
+        <BackupList onSignedOut={onSignedOut} />
+      </Part>
+      <Part id="telegram">{channel}</Part>
+      <Part id="webhook">
+        <WebhookSetup onSignedOut={onSignedOut} />
+      </Part>
       <p className="m-0 text-meta text-muted-foreground">Révision {settings.revision}</p>
-      <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
       {dirty && (
         <SaveBar saving={busy} saveLabel="Enregistrer les réglages" discardLabel="Annuler les modifications des réglages"
           onSave={() => void save()} onDiscard={() => { setDraft(draftFromSettings(settings)); setErrors({}) }} data-section="settings-save-bar">

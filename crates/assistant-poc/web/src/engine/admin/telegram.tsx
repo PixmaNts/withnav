@@ -9,7 +9,8 @@ import {
   detectTelegram, getAdminTelegram, removeTelegramToken, storeTelegramToken, testTelegram, writeAdminTelegram,
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
 } from "../admin-api"
-import { Banner, FieldError, Group, ReadError, SELECT } from "./parts"
+import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT } from "./parts"
+import { RestartNote } from "../restart"
 import { describe } from "./shared"
 
 type Draft = {
@@ -224,6 +225,14 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
     </label>
   )
 
+  const steps = (
+    <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-muted-foreground">
+      <li>Dans Telegram, écrivez à @BotFather, envoyez /newbot, choisissez un nom : il vous donne le jeton. Gardez ce bot pour l’assistant seul.</li>
+      <li>Enregistrez le jeton ci-dessous, puis testez la connexion.</li>
+      <li>Envoyez un message à votre bot (bouton « Démarrer »). Pour un forum, ajoutez-y le bot en administrateur et écrivez dans chaque sujet.</li>
+      <li>Canal arrêté, utilisez « Détecter » ; sinon, le numéro d’un sujet est celui que porte son lien.</li>
+    </ol>
+  )
   const locked = state.token.vault !== "unlocked"
   const sourceSaid = {
     credential: "Le jeton vient de l’identifiant systemd « telegram-bot-token ».",
@@ -245,18 +254,14 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           </Callout>
         )}
         {state.restart_needed && (
-          <Callout tone="warn" title="Redémarrez l’assistant">
+          <Callout tone="warn" title="Redémarrage nécessaire">
             <p className="m-0">
               La configuration a changé depuis le démarrage.{state.channel_running && " Jusque-là, le canal continue comme avant."}
+              {" "}<RestartNote />
             </p>
           </Callout>
         )}
-        <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-muted-foreground">
-          <li>Dans Telegram, écrivez à @BotFather, envoyez /newbot, choisissez un nom : il vous donne le jeton. Gardez ce bot pour l’assistant seul.</li>
-          <li>Enregistrez le jeton ci-dessous, puis testez la connexion.</li>
-          <li>Envoyez un message à votre bot (bouton « Démarrer »). Pour un forum, ajoutez-y le bot en administrateur et écrivez dans chaque sujet.</li>
-          <li>Canal arrêté, utilisez « Détecter » ; sinon, le numéro d’un sujet est celui que porte son lien.</li>
-        </ol>
+        {state.configured ? <details><FoldSummary>Étapes de mise en route</FoldSummary><div className="mt-2">{steps}</div></details> : steps}
       </div>
 
       <div className="flex flex-col gap-3 px-4 py-3">

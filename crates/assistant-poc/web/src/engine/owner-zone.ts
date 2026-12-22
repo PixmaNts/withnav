@@ -12,3 +12,6 @@ export function setOwnerZone(name: string) {
   }
   zone = name
 }
+
+/** The calendar day of an instant in the owner's zone, to tell « today » from another day. */
+export const dayOf = (d: Date) => d.toLocaleDateString("fr-FR", { timeZone: ownerZone() })

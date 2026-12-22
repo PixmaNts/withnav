@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CheckSquareIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -162,7 +163,7 @@ const SOURCE_STATE_FR: Record<string, string> = { active: "Active", stopped: "Ar
 
 function whenFr(iso: string): string {
   const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "short", timeStyle: "short" })
 }
 
 /** One health line: what the last run proved, with the fixed reason and the last success time. */
@@ -360,7 +361,7 @@ const runTone = (s: string) => (s === "succeeded" ? "ok" : s === "failed" || s =
 const dateFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 type Tab = "canvas" | "steps" | "runs" | "versions" | "file"

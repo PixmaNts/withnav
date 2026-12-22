@@ -1,6 +1,7 @@
 import { CaretLeft, MagnifyingGlass } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ranked } from "../lib/search";
+import { useChatWords } from "../session/labels";
 
 export interface PaletteCommand {
   id: string;
@@ -24,6 +25,7 @@ export interface PalettePage {
 
 /** The ⌘K palette: centred, dim backdrop, grouped rows with key hints. */
 export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: () => void }) {
+  const words = useChatWords().palette;
   const [stack, setStack] = useState<PalettePage[]>([root]);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
@@ -75,7 +77,7 @@ export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: 
       <div className="palette" role="dialog" aria-modal="true" aria-label={page.title} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey}>
         <div className="palette-search">
           {stack.length > 1 ? (
-            <button type="button" className="icon-btn" aria-label="Back" onClick={() => setStack((s) => s.slice(0, -1))}>
+            <button type="button" className="icon-btn" aria-label={words.back} onClick={() => setStack((s) => s.slice(0, -1))}>
               <CaretLeft size={14} />
             </button>
           ) : (
@@ -93,10 +95,10 @@ export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: 
             aria-controls="palette-list"
             aria-activedescendant={items[index] ? `pal-${index}` : undefined}
           />
-          <span className="esc">esc</span>
+          <span className="esc">{words.escape}</span>
         </div>
         <div className="palette-list" id="palette-list" role="listbox" ref={list}>
-          {!items.length && <div className="picker-empty">{query ? "Nothing matches." : page.empty ?? "Nothing here."}</div>}
+          {!items.length && <div className="picker-empty">{query ? words.noMatch : page.empty ?? words.nothing}</div>}
           {items.map((item, i) => (
             <button
               key={item.id}

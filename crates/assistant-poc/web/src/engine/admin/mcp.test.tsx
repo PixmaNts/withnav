@@ -153,7 +153,7 @@ describe("an HTTP server", () => {
       revision: "first", id: "remote", type: "http", url: "https://one.test/mcp?k=v", call_timeout_ms: 5000,
       headers: { Authorization: "Bearer {secret:jeton}", "X-Pair": "{env:A=B}" },
     } })
-    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez l’assistant pour l’appliquer aux personas." })
+    expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Redémarrez l’assistant pour appliquer ce changement. Sur la machine de l’assistant, relancez son service à la main." })
     expect(screen.queryByRole("form")).toBeNull()
   })
 

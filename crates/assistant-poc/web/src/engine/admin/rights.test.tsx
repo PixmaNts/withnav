@@ -71,7 +71,7 @@ describe("Droits", () => {
     await screen.findByText("/srv/budget/note.md")
     expect(item("rule-7").textContent).toMatch(/write.*budget.*dans son dossier.*ajoutée à la main/is)
     expect(item("rule-7").textContent).toMatch(/Dernier usage enregistré/)
-    expect(item("rule-4").textContent).toMatch(/toutes les personas.*« Toujours »/is)
+    expect(item("rule-4").textContent).toMatch(/tous les personas.*« Toujours »/is)
     expect(item("rule-4").textContent).toMatch(/Aucun usage enregistré/)
     expect(item("execute-classeur-budget").textContent).toMatch(/classeur.*épinglé/is)
     expect(item("tool-recherche-searxng/search").textContent).toMatch(/searxng\/search.*version 2/is)
@@ -169,7 +169,7 @@ describe("Droits", () => {
     withdraw("rule-4")
     const warning = item("rule-4").textContent
     expect(warning).toMatch(/peut encore autoriser.*mcp__searxng__\*/s)
-    expect(warning).toMatch(/retirée pour toutes les personas qu’elle atteint : shopper, budget/)
+    expect(warning).toMatch(/retirée pour tous les personas qu’elle atteint : shopper, budget/)
     confirm()
     await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ tone: "ok" })))
     const [{ text }] = notify.mock.calls.at(-1)!

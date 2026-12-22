@@ -6,6 +6,7 @@
 // carries no `llm.delta` (it is live-only), so `llm.response` is authoritative
 // for a step's text and reasoning; deltas only fill it in while it streams.
 
+import { NAV_WORDS, type ChatWords } from "./words";
 import type { ContextSnapshot, Envelope, ImageRef } from "../api/types";
 import { goalNote, outcomeText, remembered } from "./outcome";
 import { parseWake, type WakeNote } from "./wake";
@@ -184,6 +185,8 @@ export interface SessionView {
   endedAt: string | null;
   /** Goes up whenever what the session panel shows (ledger, goal, memory) may have changed. */
   sessionEpoch: number;
+  /** The product's words for the lines the stream adds; nav's when absent. */
+  words?: ChatWords["transcript"];
 }
 
 export const emptyView = (): SessionView => ({
@@ -207,6 +210,8 @@ export const emptyView = (): SessionView => ({
   endedAt: null,
   sessionEpoch: 0,
 });
+
+const wordsOf = (view: SessionView) => view.words ?? NAV_WORDS.transcript;
 
 const str = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
 
@@ -367,7 +372,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         return notice(
           next,
           envelope.seq,
-          p.kind === "budget" ? "Paused: this turn used all its steps." : `Paused by the watchdog: ${str(p.question, str(p.details?.reason))}`,
+          p.kind === "budget" ? wordsOf(next).outOfSteps : wordsOf(next).watchdog(str(p.question, str(p.details?.reason))),
           "info",
         );
       }
@@ -436,7 +441,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       if (typeof identity.agent === "string") next.agent = identity.agent;
       next.variant = typeof p.variant === "string" ? p.variant : null;
       if (p.reason === "initial" || p.reason === "resume-refresh") return next;
-      const what = p.reason === "variant" ? `Variant: ${next.variant ?? "off"}` : p.reason === "agent" ? `Agent: ${next.agent} · ${next.model}` : `Model: ${next.model}${next.variant ? ` · ${next.variant}` : ""}`;
+      const said = wordsOf(next);
+      const what = p.reason === "variant" ? said.variant(next.variant) : p.reason === "agent" ? said.agent(String(next.agent), String(next.model)) : said.model(`${next.model}${next.variant ? ` · ${next.variant}` : ""}`);
       return notice(next, envelope.seq, what, "info");
     }
     case "session.bypass": {
@@ -463,7 +469,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       }
       return next;
     case "context.compacted":
-      return notice(next, envelope.seq, `Context compacted: about ${tokens(p.estimate_before)} → ${tokens(p.estimate_after)} tokens`, "info");
+      return notice(next, envelope.seq, wordsOf(next).compacted(tokens(p.estimate_before), tokens(p.estimate_after)), "info");
     case "goal.updated":
     case "goal.cleared":
       next.sessionEpoch += 1;

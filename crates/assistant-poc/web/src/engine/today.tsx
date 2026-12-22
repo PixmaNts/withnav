@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useState, type ReactNode } from "react"
 import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -15,7 +16,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
 const dateTimeFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /**
@@ -63,13 +64,13 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
     }
     reread()
   }
-  const day = data.at.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+  const day = data.at.toLocaleDateString("fr-FR", { timeZone: ownerZone(), weekday: "long", day: "numeric", month: "long" })
   const others = waiting.length + team.length
   return (
     <div className="@container mx-auto grid w-full max-w-6xl gap-7 p-4 @3xl:grid-cols-[minmax(0,1fr)_19rem] @3xl:p-6 @5xl:grid-cols-[minmax(0,1fr)_22rem] @5xl:p-8">
       <div className="flex min-w-0 flex-col gap-7">
         <header className="flex flex-col gap-1">
-          <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</p>
+          <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</p>
           <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? "Rien ne vous attend." : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
           <p className="m-0 text-muted-foreground">
             {[stuck.length > 0 && `${plural(stuck.length, "tâche")} à débloquer`, `${plural(others, "tâche")} avec l’équipe ou en attente`].filter(Boolean).join(" ; ")}.

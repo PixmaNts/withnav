@@ -19,9 +19,9 @@ export class HttpError extends Error {
  * What an answer's refusal tells the Captain. A request answered elsewhere is stale; a call the
  * review already allowed is never described as undone.
  */
-export function permissionAnswerError(error: unknown, labels: { alreadyStarted: string } = { alreadyStarted: "Already started by Metacognition — it ran once." }): Error {
+export function permissionAnswerError(error: unknown, labels: { alreadyStarted: string; words?: { permission: { stale: string } } } = { alreadyStarted: "Already started by Metacognition — it ran once." }): Error {
   if (!(error instanceof HttpError) || error.status !== 409) return error instanceof Error ? error : new Error(String(error));
-  if (error.reason === "permission_stale") return new Error("This request is no longer waiting: it was answered, cancelled or expired.");
+  if (error.reason === "permission_stale") return new Error(labels.words?.permission.stale ?? "This request is no longer waiting: it was answered, cancelled or expired.");
   if (error.reason === "permission_already_started") return new Error(labels.alreadyStarted);
   return error;
 }

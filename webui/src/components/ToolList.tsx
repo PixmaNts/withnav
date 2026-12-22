@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { McpAppDescriptor, McpMediaItem, McpUiMeta } from "../api/types";
 import type { Child, ToolCall } from "../session/reducer";
 import { toolLine } from "../session/toolText";
+import { useChatWords } from "../session/labels";
 import { Spinner } from "./Spinner";
 import { Thumbnails } from "./ImageScope";
 import type { ImageRef } from "../api/types";
@@ -15,11 +16,12 @@ function toolImages(call: ToolCall): ImageRef[] {
 }
 
 function StatusMark({ call }: { call: ToolCall }) {
-  if (call.status === "running") return <Spinner />;
-  if (call.status === "ok") return <Check className="ok" size={14} aria-label="done" />;
-  if (call.status === "denied") return <X className="bad" size={14} aria-label="denied" />;
-  if (call.status === "interrupted") return <X size={14} aria-label="interrupted" />;
-  return <Warning className="bad" size={14} aria-label="failed" />;
+  const words = useChatWords().tools;
+  if (call.status === "running") return <Spinner label={words.running} />;
+  if (call.status === "ok") return <Check className="ok" size={14} aria-label={words.done} />;
+  if (call.status === "denied") return <X className="bad" size={14} aria-label={words.denied} />;
+  if (call.status === "interrupted") return <X size={14} aria-label={words.interrupted} />;
+  return <Warning className="bad" size={14} aria-label={words.failed} />;
 }
 
 /** A spawned subagent's child id, read from the `task` tool's JSON answer. */
@@ -78,13 +80,14 @@ export function ToolList({
   /** Tool-call counts of running children, when known. */
   childCalls?: Record<string, number>;
 }) {
+  const words = useChatWords().tools;
   const [open, setOpen] = useState<string | null>(null);
   const [zoomed, setZoomed] = useState<string | null>(null);
   if (!calls.length) return null;
   return (
     <div className="tools">
       {calls.map((call) => {
-        const line = toolLine(call);
+        const line = toolLine(call, words);
         const childId = taskChildId(call) ?? Object.values(children ?? {}).find((c) => c.toolCallId === call.id)?.id;
         if (call.name === "task") {
           const child = childId ? children?.[childId] : undefined;
@@ -98,14 +101,14 @@ export function ToolList({
                 className="tool spawn expandable"
                 disabled={!childId || !onOpenChild}
                 onClick={() => childId && onOpenChild?.(childId)}
-                title={childId && onOpenChild ? `Open @${agent}` : undefined}
+                title={childId && onOpenChild ? words.openChild(agent) : undefined}
               >
                 <TreeStructure className="pu" size={14} aria-hidden />
                 <span>spawn_agent</span>
                 <span className="pu"><Crew id={agent} /></span>
                 <span className="meta muted">
                   {status}
-                  {count !== undefined ? ` · ${count} ${count === 1 ? "tool" : "tools"}` : ""}
+                  {count !== undefined ? ` · ${words.tools(count)}` : ""}
                 </span>
               </button>
             </div>
@@ -135,10 +138,10 @@ export function ToolList({
                   type="button"
                   className="mcp-open-btn"
                   onClick={() => onOpenApp(app)}
-                  title={`Open ${app.server} (${app.tool}) in side panel`}
+                  title={words.openAppHint(app.server, app.tool)}
                 >
                   <AppWindow size={13} aria-hidden />
-                  <span>Open App</span>
+                  <span>{words.openApp}</span>
                 </button>
               )}
             </div>
@@ -153,8 +156,8 @@ export function ToolList({
                         type="button"
                         className="mcp-media-zoom"
                         aria-pressed={isZoomed}
-                        aria-label={`Enlarge ${call.name} preview ${idx + 1}`}
-                        title={isZoomed ? "Shrink" : "Enlarge"}
+                        aria-label={words.preview(call.name, idx + 1)}
+                        title={isZoomed ? words.shrink : words.enlarge}
                         onClick={() => setZoomed(isZoomed ? null : key)}
                       >
                         <img src={mediaSrc(item)} alt="" />

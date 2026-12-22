@@ -2,6 +2,9 @@
 // (NAV_LABELS, the default); another product provides its words through ChatLabelsContext.
 
 import { createContext, useContext } from "react";
+import { NAV_WORDS, type ChatWords } from "./words";
+
+export { NAV_WORDS, type ChatWords };
 
 /** The words around what a message carries besides text. */
 export interface AttachmentLabels {
@@ -46,6 +49,8 @@ export interface ChatLabels {
   deleteConversation: string;
   /** Absent: nav's words. */
   attachments?: AttachmentLabels;
+  /** Every other word of the chat. Absent: nav's. */
+  words?: ChatWords;
 }
 
 /** `10 B`, `1.2 KiB`, `3.4 MiB`. */
@@ -90,5 +95,7 @@ export const NAV_LABELS: ChatLabels = {
 export const ChatLabelsContext = createContext<ChatLabels>(NAV_LABELS);
 
 export const useChatLabels = () => useContext(ChatLabelsContext);
+
+export const useChatWords = () => useChatLabels().words ?? NAV_WORDS;
 
 export const useAttachmentLabels = () => useChatLabels().attachments ?? NAV_ATTACHMENTS;

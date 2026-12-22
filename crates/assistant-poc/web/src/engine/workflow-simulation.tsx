@@ -1,3 +1,4 @@
+import { ownerZone } from "./owner-zone"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { EngineError, previewCard, type CardPreview, type EngineCard, type PreviewEvent } from "./api"
@@ -7,7 +8,7 @@ import { EngineError, previewCard, type CardPreview, type EngineCard, type Previ
 const dateTimeFr = (iso: string | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /** A stable JSON spelling for comparing trigger definitions regardless of key order. */

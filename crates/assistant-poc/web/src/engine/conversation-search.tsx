@@ -1,3 +1,4 @@
+import { ownerZone, dayOf } from "./owner-zone"
 import { useEffect, useState } from "react"
 import { HttpError, sessionTitle } from "@withnav/chat"
 import { cn } from "cn"
@@ -40,8 +41,8 @@ const dayFr = (iso: string) => {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ""
   const now = new Date()
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
-  return d.toLocaleDateString("fr-FR", { day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
+  if (dayOf(d) === dayOf(now)) return d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })
+  return d.toLocaleDateString("fr-FR", { timeZone: ownerZone(), day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
 }
 
 /** The conversation at the message found: the owner's by its event, the persona's by its turn. */

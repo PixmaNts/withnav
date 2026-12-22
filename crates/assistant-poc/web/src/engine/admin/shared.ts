@@ -1,3 +1,4 @@
+import { ownerZone } from "../owner-zone"
 import { plural } from "../../ui"
 import { EngineError } from "../api"
 import { CAPABILITIES } from "../admin-api"
@@ -262,7 +263,7 @@ export function consumerOf(entry: string): Consumer {
 
 export const dateLabel = (raw: string) => {
   const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString("fr-FR", { timeZone: ownerZone(), dateStyle: "medium", timeStyle: "short" })
 }
 
 /**

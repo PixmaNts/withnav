@@ -4,7 +4,8 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, 
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
-import { useAttachmentLabels, useChatLabels } from "../session/labels";
+import { useAttachmentLabels, useChatLabels, useChatWords } from "../session/labels";
+import type { ChatWords } from "../session/words";
 import { isRasterImage } from "../session/uploads";
 
 /** Most images one message carries; the server refuses more. Files count with them. */
@@ -44,8 +45,6 @@ export interface ComposerCapabilities {
 }
 
 const EVERYTHING: ComposerCapabilities = { images: true, files: false, previews: false, camera: false, agents: true, themes: true, delegate: true, serverCommands: true };
-
-const notHere = (name: string) => `/${name} is not a command here. Start the line with // to send it as text.`;
 
 export interface ComposerHandle {
   focus: () => void;
@@ -95,22 +94,14 @@ interface Props {
   onError: (message: string | null) => void;
 }
 
-const CLIENT_ROWS: CommandInfo[] = [
-  { name: "new", description: "Start a new session in this workspace", args_hint: "[agent]" },
-  { name: "model", description: "Choose the model and variant for this session", args_hint: "[model]" },
-  { name: "skill", description: "Load a skill with your message", args_hint: "<name> [request]" },
-  { name: "skills", description: "Browse the skills of this session", args_hint: "" },
-  { name: "theme", description: "Choose the colour theme", args_hint: "" },
-];
-
 /** A routed line, refused when it needs something this chat does not offer. */
-function gate(routed: Routed, caps: ComposerCapabilities): Routed {
+function gate(routed: Routed, caps: ComposerCapabilities, words: ChatWords["composer"]): Routed {
   if (routed.type === "client") {
-    if (routed.name === "theme" && !caps.themes) return { type: "refused", reason: notHere("theme") };
-    if (routed.name === "new" && routed.arguments && !caps.agents) return { type: "refused", reason: "/new takes no arguments" };
+    if (routed.name === "theme" && !caps.themes) return { type: "refused", reason: words.notHere("theme") };
+    if (routed.name === "new" && routed.arguments && !caps.agents) return { type: "refused", reason: words.takesNoArguments("new") };
   }
   // `/model <id>` is a selection every chat makes; any other server command needs a server that runs them.
-  if (routed.type === "server" && routed.name !== "model" && !caps.serverCommands) return { type: "refused", reason: notHere(routed.name) };
+  if (routed.type === "server" && routed.name !== "model" && !caps.serverCommands) return { type: "refused", reason: words.notHere(routed.name) };
   return routed;
 }
 
@@ -130,6 +121,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const caps = { ...EVERYTHING, ...props.capabilities };
   const labels = useChatLabels();
   const words = useAttachmentLabels();
+  const chatWords = useChatWords();
+  const said = chatWords.composer;
   const [text, setText] = useState("");
   const [delegate, setDelegate] = useState(false);
   const [sending, setSending] = useState(false);
@@ -199,16 +192,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const slash = useMemo(() => {
     if (slashDismissed || !/^\/[^\s/]*$/.test(text)) return [];
     const typed = text.slice(1).toLowerCase();
-    const rows = CLIENT_ROWS.filter((r) => caps.themes || r.name !== "theme").map((r) => (r.name === "new" && !caps.agents ? { ...r, args_hint: "" } : r));
+    const clientRows: CommandInfo[] = Object.entries(said.commandRows).map(([name, row]) => ({ name, description: row.description, args_hint: row.args }));
+    const rows = clientRows.filter((r) => caps.themes || r.name !== "theme").map((r) => (r.name === "new" && !caps.agents ? { ...r, args_hint: "" } : r));
     for (const c of serverCommands) if (!rows.some((r) => r.name === c.name)) rows.push(c);
     return rows.filter((r) => r.name.startsWith(typed));
-  }, [text, serverCommands, slashDismissed, caps.themes, caps.agents]);
+  }, [text, serverCommands, slashDismissed, caps.themes, caps.agents, said]);
   useEffect(() => setSlashIndex(0), [slash.length]);
 
   const submit = async (line = text) => {
     if ((!line.trim() && !files.length) || sending || disabled || props.blocked) return;
     props.onError(null);
-    const routed = gate(route(line, delegate && caps.delegate), caps);
+    const routed = gate(route(line, delegate && caps.delegate, said), caps, said);
     if (routed.type === "refused") {
       props.onError(routed.reason);
       return;
@@ -289,7 +283,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   return (
     <div className="composer-wrap">
       {slash.length > 0 && (
-        <div className="slash" role="listbox" aria-label="Commands">
+        <div className="slash" role="listbox" aria-label={said.commands}>
           {slash.map((row, i) => (
             <button
               key={row.name}
@@ -346,7 +340,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           </ul>
         )}
         <label className="sr-only" htmlFor="prompt">
-          Message cognition
+          {said.message}
         </label>
         <textarea
           id="prompt"
@@ -417,7 +411,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             </button>
           )}
           {caps.agents && (
-            <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title="Switch Nav between work and route planning (Tab on an empty message)">
+            <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title={said.switchAgent}>
               <Crew id={agent} /> ▾
             </button>
           )}
@@ -428,7 +422,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             aria-expanded={pickerOpen}
             onClick={props.onOpenModels}
             disabled={!!disabled}
-            title="Model and variant for this session"
+            title={said.model}
           >
             {modelLabel} ▾
           </button>
@@ -439,19 +433,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               aria-pressed={delegate}
               onClick={() => setDelegate(!delegate)}
               disabled={!!disabled}
-              title="Ask Nav to do this work itself instead of guiding you through it"
+              title={said.delegateHint}
             >
-              Delegate
+              {said.delegate}
             </button>
           )}
           {context && (
-            <span className={`ctx-meter ${level}`} title={`Estimate of the next request: ${tokens(context.estimate_total)} of a ${tokens(context.window)} window (input budget ${tokens(context.input_budget)}).`}>
+            <span className={`ctx-meter ${level}`} title={said.contextHint(tokens(context.estimate_total), tokens(context.window), tokens(context.input_budget))}>
               {tokens(context.estimate_total)} / {tokens(context.window)} · {context.percent}%
             </span>
           )}
           {running && (
-            <button type="button" className="send stop" onClick={props.onStop} title="Stop the session (the next message resumes it)">
-              <Stop size={12} weight="fill" aria-hidden /> Stop
+            <button type="button" className="send stop" onClick={props.onStop} title={said.stopHint}>
+              <Stop size={12} weight="fill" aria-hidden /> {said.stop}
             </button>
           )}
           {(!running || text.trim()) && (
@@ -463,7 +457,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               disabled={(!text.trim() && !files.length) || sending || !!disabled || !!props.blocked}
               title={running ? labels.queued : undefined}
             >
-              <ArrowUp size={12} aria-hidden /> Send
+              <ArrowUp size={12} aria-hidden /> {said.send}
             </button>
           )}
         </div>

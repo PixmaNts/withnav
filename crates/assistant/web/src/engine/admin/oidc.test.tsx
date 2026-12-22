@@ -11,7 +11,7 @@ let calls: Call[] = []
 
 const PASSWORD_OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
 const PASSWORD_ON: AdminPassword = { ...PASSWORD_OFF, on: true, current_password_needed: true }
-const CALLBACK = "https://assistant.example/api/v1/sign-in/oidc/callback"
+const CALLBACK = "https://bosco.example/api/v1/sign-in/oidc/callback"
 const OFF: AdminOidc = { configured: false, linked: false, issuer: null, client_id: null, name: null, problem: null, allowed_here: true, callback: CALLBACK }
 const SAVED: AdminOidc = { ...OFF, configured: true, issuer: "https://auth.example", client_id: "assistant", name: "Authelia" }
 const LINKED: AdminOidc = { ...SAVED, linked: true }
@@ -30,7 +30,7 @@ function serve(oidc: () => AdminOidc, route: (call: Call) => Reply | undefined =
 }
 const leave = vi.fn()
 const writes = () => calls.filter((call) => call.method !== "GET")
-const open = async (address = "https://assistant.example/") => {
+const open = async (address = "https://bosco.example/") => {
   render(<SignInScreen onSignedOut={() => {}} address={new URL(address)} leave={leave} />)
   const title = await screen.findByRole("heading", { level: 2, name: "Fournisseur d’identité (OIDC)" })
   return within(title.closest("section")!)
@@ -168,7 +168,7 @@ describe("Administration › Connexion, the identity provider", () => {
     expect(await screen.findByText(/resté, chiffré, dans le coffre verrouillé/)).toBeTruthy()
   })
 
-  it.each([["the page's own address", "http://assistant.example/", OFF], ["the server", "https://assistant.example/", { ...OFF, allowed_here: false }]])("shows no field where %s cannot carry a secret", async (_, address, oidc) => {
+  it.each([["the page's own address", "http://bosco.example/", OFF], ["the server", "https://bosco.example/", { ...OFF, allowed_here: false }]])("shows no field where %s cannot carry a secret", async (_, address, oidc) => {
     serve(() => oidc)
     const part = await open(address)
     expect(part.queryByLabelText("Secret du client")).toBeNull()

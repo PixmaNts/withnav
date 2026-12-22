@@ -1,4 +1,4 @@
-// Drives the assistant's page in a real Chromium. Reads one JSON argument, prints one JSON line per
+// Drives Bosco's page in a real Chromium. Reads one JSON argument, prints one JSON line per
 // check (`{name, ok, detail}`), then `{done: true}`: a run cut off before that line is a failure.
 const { chromium } = require("playwright-core")
 
@@ -208,13 +208,13 @@ async function restored(page) {
   const kept = await stranger(page, { storageState: input.state })
   await kept.goto(url)
   await shell(kept).waitFor()
-  check("before the restore that browser opens the assistant", true)
+  check("before the restore that browser opens Bosco", true)
   await kept.goto(input.restored)
   await heading(kept, "Se connecter").waitFor()
-  check("the restored assistant no longer accepts it", (await shell(kept).count()) === 0)
+  check("the restored copy no longer accepts it", (await shell(kept).count()) === 0)
   await signIn(kept, input.restored, input.email, input.second)
   await shell(kept).waitFor()
-  check("the password still works on the restored assistant", true)
+  check("the password still works on the restored copy", true)
 }
 
 async function open(page) {

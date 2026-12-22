@@ -82,7 +82,7 @@ describe("Administration › Connexion", () => {
 
   it("refuses plain http from its own address, even when the server allows it, and says what to do", async () => {
     serve(() => OFF)
-    render(<SignInScreen onSignedOut={signedOut} address={new URL("http://assistant.example/")} />)
+    render(<SignInScreen onSignedOut={signedOut} address={new URL("http://bosco.example/")} />)
     await screen.findAllByText("Désactivé")
     expect(document.body.textContent).toMatch(/http simple.*en clair.*https.*--public-origin.*Tailscale/)
     expect(document.querySelector("input")).toBeNull()
@@ -124,7 +124,7 @@ describe("Administration › Connexion", () => {
     await act(() => vi.advanceTimersByTimeAsync(51_000))
     expect(screen.getByLabelText("Mot de passe actuel")).toBeTruthy()
     expect((screen.getByLabelText("Nouveau mot de passe") as HTMLInputElement).value).toBe(NEW)
-    expect(document.body.textContent).toMatch(/oublié.*assistant pair.*dix minutes/)
+    expect(document.body.textContent).toMatch(/oublié.*bosco pair.*dix minutes/)
   })
 
   it("asks for the current password when the server says the right is over first", async () => {

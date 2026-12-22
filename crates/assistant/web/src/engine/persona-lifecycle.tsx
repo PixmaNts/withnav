@@ -63,13 +63,13 @@ function sizeOf(bytes: number) {
 
 const KEPT_FR: Record<string, string> = {
   elsewhere: "vous avez choisi ce dossier",
-  moved: "assistant.json place les dossiers des personas à un endroit que vous avez choisi",
+  moved: "bosco.json place les dossiers des personas à un endroit que vous avez choisi",
   link: "c’est un lien vers un autre dossier",
-  overlap: "un autre persona, l’assistant ou un dépôt Git l’utilise aussi",
+  overlap: "un autre persona, Bosco ou un dépôt Git l’utilise aussi",
   mount: "un autre disque y est monté",
   unreadable: "son contenu n’a pas pu être lu en entier",
   replaced: "un autre dossier a pris la place de celui que vous aviez accepté d’effacer",
-  foreign: "il contient autre chose que ce que l’assistant y a mis",
+  foreign: "il contient autre chose que ce que Bosco y a mis",
   not_a_file: "un fichier était attendu à cet endroit",
   assignment: "le modèle attribué à ce persona n’a pas pu en être retiré",
 }
@@ -148,7 +148,7 @@ export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona:
   if (persona === DEFAULT_PERSONA) return (
     <section aria-labelledby={id} className="flex flex-col gap-3 border-t py-5.5">
       {heading}
-      <p className="m-0 text-muted-foreground">Le Coordinateur ne peut pas être supprimé : l’assistant ne fonctionne pas sans lui.</p>
+      <p className="m-0 text-muted-foreground">Le Coordinateur ne peut pas être supprimé : Bosco ne fonctionne pas sans lui.</p>
     </section>
   )
   return (
@@ -203,10 +203,10 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
           {view.kept.map((k) => <KeptLine key={k.path} kept={k} />)}
           {view.open_tasks > 0 && <li>{plural(view.open_tasks, "tâche ouverte", "tâches ouvertes")}, qui vous revien{view.open_tasks > 1 ? "nent" : "t"}</li>}
           <li>ses tâches finies et l’historique des exécutions, à son nom</li>
-          <li>les sauvegardes déjà faites, qui contiennent encore ses données, et les journaux techniques de l’assistant</li>
+          <li>les sauvegardes déjà faites, qui contiennent encore ses données, et les journaux techniques de Bosco</li>
         </ul>
       </div>
-      <p className="m-0">Le persona disparaît aussitôt. Ses données sont effacées au prochain démarrage de l’assistant : sa base de conversations reste ouverte jusque-là.{view.builtin && " C’est un persona fourni : vous pourrez le rétablir avec sa définition d’origine, sans ses données."}</p>
+      <p className="m-0">Le persona disparaît aussitôt. Ses données sont effacées au prochain démarrage de Bosco : sa base de conversations reste ouverte jusque-là.{view.builtin && " C’est un persona fourni : vous pourrez le rétablir avec sa définition d’origine, sans ses données."}</p>
       <Field className="max-w-md">
         <FieldLabel htmlFor={field}>Tapez {persona} pour confirmer</FieldLabel>
         <Input id={field} className="font-mono" autoComplete="off" autoCapitalize="none" spellCheck={false} value={typed} aria-describedby={hint} onChange={(ev) => onTyped(ev.currentTarget.value)} />
@@ -218,8 +218,8 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
 }
 
 function changeText(c: PersonaChange) {
-  if (c.state === "created") return c.builtin ? "est rétabli avec sa définition d’origine : il sera servi au prochain démarrage de l’assistant." : "est créé : il sera servi au prochain démarrage de l’assistant."
-  if (c.state === "pending_restart") return "est supprimé : ses conversations, sa mémoire et ses fichiers seront effacés au prochain démarrage de l’assistant."
+  if (c.state === "created") return c.builtin ? "est rétabli avec sa définition d’origine : il sera servi au prochain démarrage de Bosco." : "est créé : il sera servi au prochain démarrage de Bosco."
+  if (c.state === "pending_restart") return "est supprimé : ses conversations, sa mémoire et ses fichiers seront effacés au prochain démarrage de Bosco."
   if (c.state === "failed") return `est supprimé, mais sa suppression n’est pas terminée (${c.error ?? "raison inconnue"}). Le prochain démarrage réessaie.`
   if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau après le redémarrage.`
   if (c.state === "kept") return "est supprimé."
@@ -241,11 +241,11 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
     setNote(null)
     try {
       await dismissDeletion(c.persona)
-      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé : il sera servi au prochain démarrage de l’assistant. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
+      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé : il sera servi au prochain démarrage de Bosco. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
       onChanged()
     } catch (e) {
       if (signedOut(e)) { onUnauthorized(); return }
-      setError(e instanceof EngineError && e.code === "not_a_file" ? `${nameOf(c.persona)} : un dossier ou un lien occupe la place d’un fichier de l’assistant ; déplacez-le à la main d’abord.`
+      setError(e instanceof EngineError && e.code === "not_a_file" ? `${nameOf(c.persona)} : un dossier ou un lien occupe la place d’un fichier de Bosco ; déplacez-le à la main d’abord.`
         : `${nameOf(c.persona)} : rien n’a changé (${reasonOf(e)}).`)
     } finally { busy.current = false }
   }

@@ -1,0 +1,13 @@
+[book]
+title = "Bosco guide"
+description = "Install Bosco, talk to it and give it workflows."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "build"
+
+[output.html]
+site-url = "/docs/bosco/en/"
+git-repository-url = "https://github.com/PixmaNts/withnav"
+edit-url-template = "https://github.com/PixmaNts/withnav/edit/develop/book-bosco/en/{path}"

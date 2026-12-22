@@ -11,7 +11,7 @@ export function OriginRefused() {
   return (
     <Banner tone="bad" title="Cette adresse n’est pas acceptée : aucun changement n’est possible d’ici." data-section="origin-refused"
       actions={<Button size="sm" variant="outline" onClick={clearOriginRefused}>Fermer</Button>}>
-      Vous êtes sur <code className="font-mono [overflow-wrap:anywhere]">{location.origin}</code>. Ouvrez l’assistant à son adresse publique. Si
+      Vous êtes sur <code className="font-mono [overflow-wrap:anywhere]">{location.origin}</code>. Ouvrez Bosco à son adresse publique. Si
       c’est elle qui est fausse, corrigez-la dans Administration › Réglages › Adresse publique, depuis une adresse acceptée, ou lancez{" "}
       <code className="font-mono">serve</code> avec <code className="font-mono [overflow-wrap:anywhere]">--public-origin {location.origin}</code>.
     </Banner>

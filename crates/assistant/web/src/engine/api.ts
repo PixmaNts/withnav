@@ -268,14 +268,10 @@ export async function stopSource(id: string, generation: number): Promise<void> 
 
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
-/**
- * Which server this page talks to. "prototype" only on positive evidence: no session route and a prototype state at
- * /api/state, which is kept so the prototype store does not read it twice. Anything else is "unreachable".
- */
+/** What the server says of this browser; anything that is not its session answer is "unreachable". */
 export type Backend =
   | { kind: "engine"; paired: true; expiresAt: string | null }
   | { kind: "engine"; paired: false }
-  | { kind: "prototype"; state: Record<string, unknown> }
   | { kind: "unreachable"; reason: string }
 
 /** A refusal with the problem's stable code, or a request that got no usable answer. */
@@ -350,14 +346,7 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
     }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
-  if (response.status !== 404) return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
-  // No session route: the prototype server, if /api/state has its shape.
-  try {
-    const state = await fetch("/api/state", { headers: { accept: "application/json" }, signal })
-    const body: unknown = state.ok ? await state.json().catch(() => null) : null
-    if (isObject(body) && Array.isArray(body.tasks) && Array.isArray(body.workflows)) return { kind: "prototype", state: body }
-    return { kind: "unreachable", reason: `ni le moteur ni le prototype ne répondent (HTTP ${state.status})` }
-  } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
+  return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
 }
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
@@ -372,7 +361,7 @@ export async function followAuthentication(): Promise<void> {
 }
 
 /**
- * The pairing code of a link printed by `assistant pair` (`/#pair=<code>`), removed from the address bar and the
+ * The pairing code of a link printed by `bosco pair` (`/#pair=<code>`), removed from the address bar and the
  * history at once so it is neither bookmarked nor shown again. null without one.
  */
 export function takePairingCode(): string | null {

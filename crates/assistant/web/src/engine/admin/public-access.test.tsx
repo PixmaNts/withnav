@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PublicAccessSection } from "./public-access"
 
 const HERE = "http://127.0.0.1:8711"
-const PUBLIC = "https://assistant.example"
+const PUBLIC = "https://bosco.example"
 const NONE = {
   revision: "sha256:a", public_origin: null as string | null, trusted_proxies: [] as string[], problem: null as string | null,
   running: { public_origin: null as string | null, trusted_proxies: [] as string[] }, from_command: [] as string[], listen: "127.0.0.1:8711",
@@ -64,7 +64,7 @@ describe("the public address and the trusted proxies", () => {
     expect(said).toContain(PUBLIC)
     expect(said).toContain(HERE)
     expect(said).toContain(`install-service --listen 127.0.0.1:8711 --public-origin ${HERE} --force`)
-    expect(said).toContain("systemctl --user restart withnav-assistant")
+    expect(said).toContain("systemctl --user restart bosco")
     press(dialog, "Ne rien changer")
     await waitFor(() => expect(dialogue()).toBeNull())
     expect(puts).toEqual([])
@@ -76,12 +76,12 @@ describe("the public address and the trusted proxies", () => {
     expect(puts).toEqual([{ revision: "sha256:a", public_origin: PUBLIC, trusted_proxies: ["127.0.0.1", "172.18.0.0/16"] }])
     expect(onDirty).toHaveBeenLastCalledWith(false)
     expect(dialogue()).toBeNull()
-    expect(document.body.textContent).toContain("Redémarrez l’assistant pour appliquer ce changement.")
+    expect(document.body.textContent).toContain("Redémarrez Bosco pour appliquer ce changement.")
   })
 
   it("saves at once the page's own address, however it is written, and a change of proxies alone", async () => {
     await open({}, PUBLIC)
-    type(address(), "https://Assistant.example:443/")
+    type(address(), "https://Bosco.example:443/")
     save()
     await waitFor(() => expect(puts).toHaveLength(1))
     expect(dialogue()).toBeNull()
@@ -111,7 +111,7 @@ describe("the public address and the trusted proxies", () => {
     await open({}, HERE, () => json(400, { code: "invalid", errors: [
       { code: "invalid", path: "/public_origin", message: "x" }, { code: "invalid", path: "/trusted_proxies/1", message: "y" },
     ] }))
-    type(address(), "https://assistant.example/app")
+    type(address(), "https://bosco.example/app")
     type(proxies(), "127.0.0.1\n0.0.0.0/0")
     save()
     press(await asked(), "Enregistrer cette adresse")
@@ -133,7 +133,7 @@ describe("the public address and the trusted proxies", () => {
     expect(text).toContain("--from-settings")
     expect(text).toContain(PUBLIC)
     expect(text).toContain("public_access.public_origin: wrong")
-    expect(text).toContain("Redémarrez l’assistant")
+    expect(text).toContain("Redémarrez Bosco")
   })
 
   it("warns that a public address without a trusted proxy counts every browser as one", async () => {

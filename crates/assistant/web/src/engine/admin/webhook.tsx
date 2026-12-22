@@ -111,7 +111,7 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
             {!state.listener_eligible && (
               <p className="m-0 text-meta">
                 La route <code className="font-mono">/api/v1/events</code> n’est pas servie : ce serveur écoute au-delà de la boucle locale
-                ou derrière une adresse publique. Pour la servir, lancez <code className="font-mono [overflow-wrap:anywhere]">assistant serve
+                ou derrière une adresse publique. Pour la servir, lancez <code className="font-mono [overflow-wrap:anywhere]">bosco serve
                 --listen 127.0.0.1:8711</code> sans <code className="font-mono">--public-origin</code>, et laissez vide le
                 réglage « Adresse publique ».
               </p>

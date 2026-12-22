@@ -95,7 +95,7 @@ describe("the updates screen", () => {
   it("shows the changelog of the release offered with its date, size and signature", async () => {
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: IDLE } : undefined))
     render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
-    const offer = await screen.findByText("WithNav Assistant 0.2.0")
+    const offer = await screen.findByText("Bosco 0.2.0")
     expect(document.querySelector("[data-update-current]")?.textContent).toBe("0.1.0")
     expect(offer.parentElement?.textContent).toContain("14,2 Mo · signée")
     expect(document.querySelector("[data-section=update-notes]")?.textContent).toContain("Mises à jour depuis la page")
@@ -116,7 +116,7 @@ describe("the updates screen", () => {
   })
 
   it("gives the exact reinstall command when the unit does not use the launch pointer", async () => {
-    const command = "/h/bin/0.1.0/assistant --home /h install-service --force --listen 127.0.0.1:8711 && systemctl --user daemon-reload && systemctl --user restart withnav-assistant"
+    const command = "/h/bin/0.1.0/bosco --home /h install-service --force --listen 127.0.0.1:8711 && systemctl --user daemon-reload && systemctl --user restart bosco"
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: disabled("service_outdated", command) } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: IDLE } : undefined))
     render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
     expect(await screen.findByText("Service à réinstaller")).toBeTruthy()

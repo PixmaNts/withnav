@@ -53,7 +53,7 @@ describe("a host without authentication", () => {
     for (const { id } of ENGINE_ITEMS) {
       await go(id)
       const shown = notice()!
-      expect(shown.textContent, id).toContain("Quiconque atteint cette adresse contrôle l’assistant, ses fichiers et ses secrets.")
+      expect(shown.textContent, id).toContain("Quiconque atteint cette adresse contrôle Bosco, ses fichiers et ses secrets.")
       const link = within(shown).getByRole("link")
       expect(link.getAttribute("href")).toMatch(/\/fr\/sign-in\.html#d%C3%A9sactiver-lauthentification-dangereux$/)
       expect(link.getAttribute("rel")).toContain("noreferrer")

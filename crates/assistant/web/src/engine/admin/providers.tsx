@@ -108,7 +108,7 @@ export function ProvidersScreen(props: ProvidersProps) {
               <h2 className="m-0 text-lead font-semibold">Ajouter un fournisseur</h2>
               <p className="m-0 text-meta text-muted-foreground">
                 Partez d’un modèle de configuration : l’adresse et le nom de la variable de clé sont préremplis, vous pourrez tout modifier.
-                L’assistant parle le protocole compatible OpenAI ; un modèle de configuration ne lui en apprend pas d’autre.
+                Bosco parle le protocole compatible OpenAI ; un modèle de configuration ne lui en apprend pas d’autre.
               </p>
             </div>
             <Button size="sm" variant="ghost" onClick={() => setPicker(null)}>Annuler</Button>
@@ -142,7 +142,7 @@ export function ProvidersScreen(props: ProvidersProps) {
       {providers.length === 0 ? (
         <EmptyState icon={<PlugIcon aria-hidden />} title="Aucun fournisseur"
           actions={<Button size="sm" disabled={props.busy} onClick={() => void onAdd()}><PlusIcon aria-hidden />Ajouter un fournisseur</Button>}>
-          L’assistant ne peut parler à aucun modèle. Ajoutez une connexion : son URL, sa clé, puis ses modèles.
+          Bosco ne peut parler à aucun modèle. Ajoutez une connexion : son URL, sa clé, puis ses modèles.
         </EmptyState>
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @3xl:grid-cols-[repeat(auto-fill,minmax(19rem,1fr))]">
@@ -423,7 +423,7 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
         <div className="flex flex-wrap items-start gap-2.5 pt-3">
           <Field className="min-w-40 flex-1">
             <FieldLabel htmlFor={`provider-env-${index}`}>Variable de repli</FieldLabel>
-            <Input id={`provider-env-${index}`} data-provider-env value={provider.api_key_env ?? ""} placeholder="ASSISTANT_KEY" className="font-mono"
+            <Input id={`provider-env-${index}`} data-provider-env value={provider.api_key_env ?? ""} placeholder="BOSCO_KEY" className="font-mono"
               aria-invalid={envError ? true : undefined} aria-describedby={envError ? envErrorId : undefined}
               onChange={(event: { target: { value: string } }) => update({ api_key_env: event.target.value })} />
             {envError && <FieldError id={envErrorId}>{envError}</FieldError>}

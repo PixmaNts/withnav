@@ -1184,7 +1184,7 @@ export type AdminBackups = {
   vault_key_credential: string | null
   not_included: NotIncluded[]
   backups: AdminBackup[]
-  /** `null` while `assistant.json` cannot be read. */
+  /** `null` while `bosco.json` cannot be read. */
   automatic: AutomaticBackups | null
 }
 export type AutomaticBackupsWrite = { revision: string; enabled: boolean; at: string; keep: number }

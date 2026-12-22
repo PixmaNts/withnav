@@ -88,7 +88,7 @@ describe("a workflow's version history", () => {
     [409, "already_active", undefined, "est déjà la version active"],
     [404, "unknown_version", undefined, "n’existe pas pour ce workflow"],
     [404, "not_found", undefined, "Ce workflow n’existe plus"],
-    [422, "invalid", [{ code: "unknown_persona", path: "/persona", message: "no persona" }], "n’est plus valide avec ce que l’assistant propose aujourd’hui (unknown_persona : no persona)"],
+    [422, "invalid", [{ code: "unknown_persona", path: "/persona", message: "no persona" }], "n’est plus valide avec ce que Bosco propose aujourd’hui (unknown_persona : no persona)"],
   ])("says in French what a %i %s refusal means, and that nothing was stored", async (status, problem, errors, words) => {
     serve(() => ({ status, problem, errors }))
     await shown()

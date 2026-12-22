@@ -1043,7 +1043,7 @@ describe("Réglages", () => {
     fireEvent.change(setting("quiet_end"), { target: { value: "07:15" } })
     fireEvent.click(setting("notify_enabled"))
     fireEvent.change(setting("max_per_hour"), { target: { value: "12" } })
-    fireEvent.change(setting("web_url"), { target: { value: "https://assistant.example/" } })
+    fireEvent.change(setting("web_url"), { target: { value: "https://bosco.example/" } })
     fireEvent.click(setting("digest_off"))
     fireEvent.change(setting("auto_total"), { target: { value: "8" } })
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
@@ -1052,10 +1052,10 @@ describe("Réglages", () => {
     expect(write.headers["x-assistant-request"]).toBe("1")
     expect(write.body).toMatchObject({
       revision: "sha256:settings-one",
-      telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://assistant.example/", digest_at: null },
+      telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://bosco.example/", digest_at: null },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
-    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez l’assistant pour appliquer ce changement\./))
+    await waitFor(() => expect(document.querySelector("[data-applies=restart]")?.textContent).toMatch(/Redémarrez Bosco pour appliquer ce changement\./))
     await waitFor(() => expect(toast().textContent).toMatch(/Réglages enregistrés/))
   })
 

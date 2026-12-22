@@ -187,11 +187,11 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
     }
   }
 
-  if (status === "loading") return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien l’assistant vous écrit, et combien il travaille seul." /><Loading rows={3} label="Réglages" /></div>
+  if (status === "loading") return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." /><Loading rows={3} label="Réglages" /></div>
   if (status === "error" || !settings || !draft) {
     return (
       <div className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
-        <PageHead title="Réglages" sub="Combien l’assistant vous écrit, et combien il travaille seul." />
+        <PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." />
         <ReadError title="Impossible de lire les réglages" detail={loadError ?? "Les réglages n’ont pas pu être lus."} onRetry={() => void read()} />
         {channel}
       </div>
@@ -216,7 +216,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
 
   return (
     <div ref={parts} className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
-      <PageHead title="Réglages" sub="Combien l’assistant vous écrit, et combien il travaille seul." />
+      <PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." />
       <PartNav root={parts} ready />
       {conflict && (
         <Banner tone="warn" title="Les réglages ont changé, recharger." data-section="settings-conflict"
@@ -254,7 +254,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
               {field("max_per_hour", "Notifications par heure (1 à 60)", number("max_per_hour"), "min-w-32")}
             </div>
             <div className="flex flex-wrap items-end gap-2.5">
-              {field("web_url", "URL de l’application web (facultative)", text("web_url", "https://assistant.example", { className: "font-mono" }), "min-w-64 flex-[2_1_20rem]")}
+              {field("web_url", "URL de l’application web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }), "min-w-64 flex-[2_1_20rem]")}
               {field("digest_at", "Heure du résumé du matin (HH:MM)", text("digest_at", "08:00", { disabled: draft.digest_off }))}
               <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
                 <input type="checkbox" data-setting="digest_off" checked={draft.digest_off}

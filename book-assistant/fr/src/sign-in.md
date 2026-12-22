@@ -91,13 +91,13 @@ Un avertissement apparaît à chaque démarrage dans le journal, dans la command
 - Un autre site web ne peut pas agir à travers votre navigateur : l’assistant refuse les demandes qui viennent d’ailleurs.
 - L’assistant ne répond qu’à ses propres adresses : celle de `--listen`, et celle de `--public-origin` s’il y en a une. Un site ne peut donc pas faire pointer son nom vers lui pour vous lire. Si vous lisez une erreur `403` avec le code `host`, ouvrez l’une de ces adresses.
 
-Rien de cela n’arrête une personne ou un programme de votre réseau ou de la machine.
+Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre réseau, choisit l’adresse qu’il annonce : rien ne l’arrête. Avec `--listen 0.0.0.0`, chaque machine qui atteint la vôtre peut donc prendre le contrôle, même si un navigateur y lit une erreur `403`.
 
 ### La rétablir
 
 1. Retirez la ligne `authentication` du fichier. Ne passez plus `--dangerously-disable-authentication`.
 2. Redémarrez l’assistant, comme ci-dessus.
 
-Les appareils connectés, l’e-mail et le mot de passe n’ont pas changé : ils servent de nouveau. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
+Les appareils connectés, l’e-mail et le mot de passe n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
 
 Suite : [connecter un modèle](first-start.md).

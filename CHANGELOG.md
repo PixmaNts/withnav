@@ -24,6 +24,12 @@ requests land in `develop`.
   and the password are kept for the day you turn it back on. An older release refuses a file that holds
   the key: remove it before going back.
 
+### Changed
+
+- Assistant API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
+  as a change does: `/api/v1/admin/providers/{id}/models`, `/api/v1/admin/update` and
+  `/api/v1/personas/{persona}/definition`. A script that reads them with the browser's cookie must send it.
+
 ### Removed
 
 - Assistant: `assistant health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.

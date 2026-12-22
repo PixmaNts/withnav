@@ -163,9 +163,8 @@ pub async fn serve(
              files and its secrets",
             super::no_authentication::address(&config)
         );
-        crate::health::mark_authentication_off(&dirs.data_dir)
-            .inspect_err(|error| tracing::warn!(%error, "the open host is not marked"))
-            .ok()
+        // Without it, `health` could say that an open host asks for something.
+        Some(crate::health::mark_authentication_off(&dirs.data_dir)?)
     } else {
         None
     };

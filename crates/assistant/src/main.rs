@@ -236,6 +236,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 let code = store.mint_code(i64::try_from(now)?)?;
                 println!("open {}/#pair={code}", url.trim_end_matches('/'));
                 println!("code {code} (single use, expires in 5 minutes)");
+                if assistant::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
+                    eprintln!("authentication is off: this link is of no use until it is back on");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

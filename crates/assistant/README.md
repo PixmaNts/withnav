@@ -228,12 +228,19 @@ Every start prints a warning of several lines that names the address, and `healt
 it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
 only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
 otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
-pass on the public name, or the address it connects to, as `Host`. A host listening on every interface
-(`0.0.0.0`) is reached only from its own machine: listen on the address to use instead. The read-only
-bearer and the webhook token keep their rules.
+pass on the public name, or the address it connects to, as `Host`. The read-only bearer and the webhook
+token keep their rules.
 
-Sessions, links and the password are neither used nor changed. To undo it, remove the key, drop the flag
-and restart. Remove the key before going back to a release without this option, which refuses the file.
+**The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
+listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
+although a browser is served only on the machine itself. Listen on the one address to use instead.
+
+`assistant pair` still makes a link and says that it is of no use meanwhile; `pair --revoke-all` signs
+every browser out as usual. `serve` refuses to start when it cannot make `data/authentication-off.lock`,
+by which `health` and `pair` know of a run opened with the flag.
+
+The page can neither use nor change sessions, links and the password meanwhile. To undo it, remove the
+key, drop the flag and restart. Remove the key before going back to a release without this option, which refuses the file.
 See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 ## Persona tools

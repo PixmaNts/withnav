@@ -653,9 +653,13 @@ impl Host {
             .unwrap()
     }
 
+    /// A read of the owner's page, with the header it gives to those that act.
     async fn read(&self, path: &str) -> Response {
-        self.send("GET", path, "", &[("cookie", &self.cookie)])
-            .await
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("x-assistant-request", "1"),
+        ];
+        self.send("GET", path, "", &headers).await
     }
 
     async fn owner(&self, method: &str, path: &str, body: &Value) -> Response {

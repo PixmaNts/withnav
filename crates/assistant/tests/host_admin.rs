@@ -191,6 +191,7 @@ impl Home {
                     .method("GET")
                     .uri(path)
                     .header(header::COOKIE, cookie)
+                    .header("x-assistant-request", "1")
                     .body(Body::empty())
                     .unwrap(),
             )

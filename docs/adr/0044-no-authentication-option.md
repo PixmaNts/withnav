@@ -34,8 +34,15 @@ because a browser never sends it under another name.
   downloads and unknown paths included. Another `Host`, none, or two, get `403 host`.
 - **The bearer and the webhook keep their rules.** A bearer that is presented is still checked and still
   only reads.
-- **What exists is frozen.** Sessions, links and the password are neither used nor changed: their routes
-  answer `409 authentication_off`. All of it works again once authentication is back.
+- **What exists is frozen for the page.** Sessions, links and the password are neither used nor changed
+  by it: their routes answer `409 authentication_off`. All of it works again once authentication is back.
+  The terminal is the owner's own: `assistant pair` still makes a link and says that it is of no use
+  meanwhile, and `pair --revoke-all` signs every browser out for good.
+- **A `GET` that acts asks for the request header too**, with authentication on or off: any website can
+  make the browser send a plain `GET`. Three do more than read: the models of a provider, the release
+  offered, and a persona's definition, which starts the declared MCP servers to list their tools.
+- **A host that cannot tell the other commands that it is open does not start.** `health` would
+  otherwise call it closed.
 
 ## Considered options
 
@@ -47,13 +54,15 @@ because a browser never sends it under another name.
 
 ## Consequences
 
-A host that listens on every interface answers only at that address and at the loopback one, where the
-updater checks a new release. To reach it from elsewhere, listen on the address to use or declare
-`--public-origin`.
+A host that listens on every interface answers a browser only on its own machine, at the loopback address
+where the updater checks a new release. It is no protection: any program on any machine that reaches it can
+send that `Host`. Listen on the one address to use instead.
 
 A proxy must pass the public name on as `Host`, or the address it connects to.
 
 Any program and any person on the machine or the network can use the assistant: the `Host` check stops
 websites, not them.
+
+A script that reads one of the three routes above must now send the request header.
 
 A release without this option refuses to start on a file that holds the key. Remove it before going back.

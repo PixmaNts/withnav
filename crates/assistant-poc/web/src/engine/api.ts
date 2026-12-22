@@ -360,8 +360,13 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
 export async function followAuthentication(): Promise<void> {
-  const session = await getOne("/api/v1/session").catch(() => null)
-  if (typeof session?.via === "string") setAuthenticationOff(session.via === "no_authentication")
+  try {
+    const session = await withinFirstScreen((signal) => getOne("/api/v1/session", signal))
+    if (typeof session?.via === "string") setAuthenticationOff(session.via === "no_authentication")
+  } catch (error) {
+    // Asked for a session: authentication is back. Any other failure says nothing.
+    if (error instanceof EngineError && error.status === 401) setAuthenticationOff(false)
+  }
 }
 
 /**

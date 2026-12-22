@@ -207,6 +207,10 @@ impl AssistantDirs {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(self),
             Err(error) => return Err(invalid(error.to_string())),
         };
+        // A derived reader also takes a list, whose last item would turn authentication off unnamed.
+        if !text.trim_start().starts_with('{') {
+            return Err(invalid("the file must be a JSON object".to_owned()));
+        }
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
         self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
         // Checked here so a hand edit is refused at start; the server reads the value itself.

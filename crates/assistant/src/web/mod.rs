@@ -8,6 +8,9 @@
 //! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
 //!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
 //!   (`403 origin`), a missing `Origin` included.
+//! - **OwnerAct**: a `GET` that does more than read (it calls something outside, starts a program or
+//!   stores what it found). As Owner, and it needs `X-Assistant-Request: 1` too (`403 csrf`): another
+//!   website can make a browser send a plain `GET`, never one with that header.
 //! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
 //!   request budget per client address; served only on a loopback listener without a public
 //!   origin ([`events`]).
@@ -80,6 +83,8 @@ pub enum Class {
     Public,
     Read,
     Owner,
+    /// A `GET` that acts: declare it so, never as [`Class::Read`] or [`Class::Owner`].
+    OwnerAct,
     Source,
 }
 
@@ -265,7 +270,7 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", ADMIN_TELEGRAM_TOKEN, Class::Owner),
     route("POST", ADMIN_TELEGRAM_TEST, Class::Owner),
     route("POST", ADMIN_TELEGRAM_DETECT, Class::Owner),
-    route("GET", ADMIN_DISCOVER, Class::Owner),
+    route("GET", ADMIN_DISCOVER, Class::OwnerAct),
     route("GET", ADMIN_PRESETS, Class::Owner),
     route("POST", ADMIN_SUGGESTION, Class::Owner),
     route("POST", ADMIN_REPLACE_PREVIEW, Class::Owner),
@@ -274,7 +279,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", ADMIN_REPLACE_UNDO, Class::Owner),
     route("POST", ADMIN_TEST, Class::Owner),
     route("GET", ADMIN_USAGE, Class::Read),
-    route("GET", ADMIN_UPDATE, Class::Owner),
+    route("GET", ADMIN_UPDATE, Class::OwnerAct),
     route("POST", ADMIN_UPDATE_INSTALL, Class::Owner),
     route("GET", ADMIN_UPDATE_STATUS, Class::Owner),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
@@ -295,7 +300,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
-    route("GET", DEFINITION, Class::Owner),
+    route("GET", DEFINITION, Class::OwnerAct),
     route("PUT", DEFINITION, Class::Owner),
     route("POST", PERSONA_PAUSE, Class::Owner),
     route("POST", PERSONA_RESUME, Class::Owner),
@@ -726,6 +731,9 @@ pub fn router(state: HostState) -> Router {
             Class::Public => handler.route_layer(from_fn_with_state(state.clone(), public)),
             Class::Read => handler.route_layer(from_fn_with_state(state.clone(), read)),
             Class::Owner => handler.route_layer(from_fn_with_state(state.clone(), owner)),
+            Class::OwnerAct => handler
+                .route_layer(middleware::from_fn(page_header))
+                .route_layer(from_fn_with_state(state.clone(), owner)),
             Class::Source => handler.route_layer(from_fn_with_state(state.clone(), source)),
         };
         let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
@@ -876,10 +884,7 @@ async fn owner(State(state): State<HostState>, mut request: Request, next: Next)
     };
     if request.method() != Method::GET {
         let headers = request.headers();
-        if headers
-            .get("x-assistant-request")
-            .is_none_or(|value| value != "1")
-        {
+        if !has_page_header(headers) {
             return problem::forbidden("csrf");
         }
         if !origin_allowed(headers, &state.origins) {
@@ -888,6 +893,21 @@ async fn owner(State(state): State<HostState>, mut request: Request, next: Next)
     }
     request.extensions_mut().insert(caller);
     next.run(request).await
+}
+
+/// The header no other website can add: its browser would ask first, and nothing here grants it.
+fn has_page_header(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-assistant-request")
+        .is_some_and(|value| value == "1")
+}
+
+async fn page_header(request: Request, next: Next) -> Response {
+    if has_page_header(request.headers()) {
+        next.run(request).await
+    } else {
+        problem::forbidden("csrf")
+    }
 }
 
 /// Exactly one `Origin` header, equal to an allowed origin.

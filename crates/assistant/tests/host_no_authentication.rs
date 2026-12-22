@@ -6,9 +6,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use assistant::web::ROUTES;
+use assistant::web::{Class, ROUTES};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
@@ -73,6 +75,28 @@ impl Home {
         self.command(&self.path()).args(args).output().unwrap()
     }
 
+    /// What `serve` says when it refuses to start.
+    fn refused_start(&self) -> String {
+        let mut child = self
+            .command(&self.path())
+            .args(["serve", "--listen", "127.0.0.1:0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+            let line = line.unwrap();
+            if line.starts_with("assistant listening") {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the server started: {said}");
+            }
+            said += &line;
+        }
+        assert!(!child.wait().unwrap().success());
+        said
+    }
+
     fn serve(&self) -> Server {
         self.serve_with("127.0.0.1:0", &[])
     }
@@ -99,7 +123,6 @@ impl Home {
                 break address.parse().unwrap();
             }
         };
-        // Keep reading: the server's next message on a closed pipe would panic and stop it.
         // Keep reading: the server's next message on a closed pipe would panic and stop it.
         std::thread::spawn(move || lines.for_each(drop));
         Server {
@@ -709,4 +732,151 @@ fn on_nothing_changes() {
     assert_eq!(ways, json!({"ways": [{"kind": "link"}]}));
     let refused = named("/api/v1/session");
     assert_eq!(refused.code(), (401, "unauthenticated".to_owned()));
+}
+
+/// Something outside the assistant, a provider and an MCP server at once: it answers nothing useful
+/// and counts who called.
+struct Outside {
+    port: u16,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Outside {
+    fn new() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        std::thread::spawn(move || {
+            for call in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut call = call.unwrap();
+                let _ = call.read(&mut [0; 4096]);
+                let _ = call.write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            }
+        });
+        Self { port, calls }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Makes this the provider of `home`'s model and an MCP server that no persona is granted.
+    fn beside(&self, home: &Home) {
+        with_model(home);
+        let config = home.path().join("config");
+        let models = std::fs::read_to_string(config.join("models.json")).unwrap();
+        let models = models.replace("127.0.0.1:9/", &format!("127.0.0.1:{}/", self.port));
+        std::fs::write(config.join("models.json"), models).unwrap();
+        let url = format!("http://127.0.0.1:{}/mcp", self.port);
+        let servers = json!({"outside": {"type": "http", "url": url}});
+        std::fs::write(config.join("persona-mcp.json"), servers.to_string()).unwrap();
+    }
+}
+
+// Given the settings written as a list, which names no key
+// When it is served, or its health is asked for
+// Then it is refused, whatever the list holds
+#[test]
+fn a_list_is_not_a_settings_file() {
+    for list in [
+        json!([null, null, null, null, null, OFF]),
+        json!([null, null, null, null, null]),
+        json!([]),
+    ] {
+        let home = Home::new();
+        home.write(&list);
+        let said = home.refused_start();
+        assert!(said.contains("must be a JSON object"), "{list}: {said}");
+        let health = home.run(&["health"]);
+        assert!(!health.status.success(), "{list}");
+        let said = String::from_utf8(health.stderr).unwrap();
+        assert!(said.contains("must be a JSON object"), "{list}: {said}");
+    }
+}
+
+// Given authentication off and a mark for `health` that cannot be made
+// When the server starts
+// Then it refuses, with the reason: an open host that `health` calls closed would be worse
+#[test]
+fn a_host_that_cannot_be_marked_open_does_not_start() {
+    let home = Home::with(json!(OFF));
+    let mark = home.path().join("data/authentication-off.lock");
+    std::fs::create_dir_all(&mark).unwrap();
+    let said = home.refused_start();
+    assert!(said.contains(&mark.display().to_string()), "{said}");
+    assert!(said.contains("authentication is off"), "{said}");
+    // Of no consequence while authentication is on.
+    home.write(&json!({}));
+    drop(home.serve());
+}
+
+// Given authentication off, in the file or for the run of a server
+// When the owner asks the terminal for a link, or signs every browser out
+// Then the link comes with a word on its use, and the browsers are signed out for good
+#[test]
+fn the_terminal_says_that_a_link_is_of_no_use_and_still_signs_everybody_out() {
+    let home = Home::new();
+    let server = home.serve();
+    let browser = cookie_of(&server.exchange(&code_of(&home)));
+    assert_eq!(home.run(&["pair"]).stderr, b"");
+    drop(server);
+    let told = |home: &Home| {
+        let pair = home.run(&["pair"]);
+        assert!(pair.status.success());
+        assert!(String::from_utf8(pair.stdout).unwrap().contains("#pair="));
+        let said = String::from_utf8(pair.stderr).unwrap();
+        assert!(
+            said.contains("authentication is off: this link is of no use"),
+            "{said}"
+        );
+    };
+    let server = home.serve_with("127.0.0.1:0", &[FLAG]);
+    told(&home);
+    drop(server);
+    home.write(&json!({ "authentication": OFF }));
+    told(&home);
+    let out = home.run(&["pair", "--revoke-all"]);
+    assert_eq!(out.stdout, b"revoked 1 browser sessions\n");
+    assert_eq!(out.stderr, b"");
+    home.write(&json!({}));
+    let server = home.serve();
+    let refused = server.get_as("/api/v1/tasks", ("cookie", &browser));
+    assert_eq!(refused.status, 401);
+}
+
+// Given authentication off, with a provider and an MCP server that count who calls them
+// When every `GET` of the route table is asked as another website can make a browser ask
+// Then those that act are refused without the page's header, and no other calls anything outside
+#[test]
+fn a_get_that_acts_asks_for_the_pages_header() {
+    let home = Home::with(json!(OFF));
+    let outside = Outside::new();
+    outside.beside(&home);
+    let server = home.serve();
+    let before = outside.calls();
+    let mut acting = Vec::new();
+    for route in ROUTES.iter().filter(|route| route.method == "GET") {
+        let path = route
+            .path
+            .replace("{persona}", "coordinator")
+            .replace("{id}", "mock");
+        let answer = server.get(&format!("{path}?refresh=1"));
+        if route.class == Class::OwnerAct {
+            assert_eq!(answer.code(), (403, "csrf".to_owned()), "{route:?}");
+            acting.push(path);
+        } else {
+            assert_ne!(answer.status, 403, "{route:?}");
+        }
+    }
+    assert_eq!(outside.calls(), before);
+    assert_eq!(acting.len(), 3);
+    for path in acting {
+        let answer = server.get_as(&path, ("x-assistant-request", "1"));
+        assert_ne!(answer.status, 403, "{path}");
+    }
+    assert!(outside.calls() > before);
 }

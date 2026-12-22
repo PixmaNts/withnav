@@ -8,7 +8,7 @@ import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, followAuthentication, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
+import { EngineError, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { EngineWork } from "./work"
@@ -17,7 +17,7 @@ import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
-import { NoAuthenticationNotice, useAuthenticationOff } from "./no-authentication"
+import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
@@ -58,19 +58,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
  * on the Conversation screen there is no dock.
  */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
-  const open = useAuthenticationOff()
-  const [signOutAsked, setSignOutAsked] = useState(false)
-  // The frame keeps its place in the tree either way, so that nothing the owner is typing is lost when this changes.
-  return (
-    <div className={open ? "wn-open" : "contents"}>
-      {open && <NoAuthenticationNotice signOutAsked={signOutAsked} />}
-      <Frame onSignedOut={onSignedOut} explainSignOut={open ? () => setSignOutAsked(true) : null} />
-    </div>
-  )
-}
-
-/** `explainSignOut` replaces signing out while there is nothing to sign out of. */
-function Frame({ onSignedOut, explainSignOut }: { onSignedOut: () => void; explainSignOut: (() => void) | null }) {
+  const authenticationOff = useAuthenticationOff()
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
@@ -89,7 +77,7 @@ function Frame({ onSignedOut, explainSignOut }: { onSignedOut: () => void; expla
   // Read again on every screen change too: a task the Coordinator just created shows when Tasks opens.
   useEffect(() => {
     void refresh()
-    const timer = setInterval(() => { void refresh(); void followAuthentication() }, POLL_MS)
+    const timer = setInterval(() => void refresh(), POLL_MS)
     return () => clearInterval(timer)
   }, [refresh, screen])
   // Whether this home can hold a first conversation: read once when the page opens. A home that cannot gets the first-run
@@ -111,7 +99,7 @@ function Frame({ onSignedOut, explainSignOut }: { onSignedOut: () => void; expla
   const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
-    if (explainSignOut) return explainSignOut()
+    if (authenticationOff) return askSignOut()
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
     onSignedOut()
   }

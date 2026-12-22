@@ -90,8 +90,20 @@ pub fn mark_telegram_running(data_dir: &Path) -> std::io::Result<fs::File> {
 }
 
 /// Marks this home as served without authentication until the returned file is dropped.
-pub fn mark_authentication_off(data_dir: &Path) -> std::io::Result<fs::File> {
-    hold(&data_dir.join(OPEN_MARK))
+pub fn mark_authentication_off(data_dir: &Path) -> anyhow::Result<fs::File> {
+    let mark = data_dir.join(OPEN_MARK);
+    hold(&mark).map_err(|error| {
+        anyhow::anyhow!(
+            "not started: authentication is off, and {}, which tells it to the other commands, \
+             cannot be made: {error}",
+            mark.display()
+        )
+    })
+}
+
+/// Whether whoever reaches the assistant controls it: its file says so, or a host runs so now.
+pub fn authentication_off(config_dir: &Path, data_dir: &Path) -> bool {
+    crate::settings::read_authentication_off(config_dir) || held(&data_dir.join(OPEN_MARK))
 }
 
 fn hold(mark: &Path) -> std::io::Result<fs::File> {
@@ -118,9 +130,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
         .try_exists()
         .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
-    let authentication = authentication(
-        crate::settings::read_authentication_off(config_dir) || held(&data_dir.join(OPEN_MARK)),
-    );
+    let authentication = authentication(authentication_off(config_dir, data_dir));
     let last_automatic_backup = crate::auto_backup::last_success(data_dir);
     let password_sign_in = password_sign_in(&data_dir.join("browser.db"));
     match open_engine_read_only(engine_db) {

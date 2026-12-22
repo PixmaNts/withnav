@@ -112,4 +112,36 @@ describe("a host without authentication", () => {
     await settle()
     expect(notice()).toBeNull()
   })
+
+  it("notices it within one interval, however often the owner changes screen", async () => {
+    session = () => json(200, { via: "cookie", timezone: "Europe/Paris" })
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    await open("aujourdhui")
+    session = () => json(200, OPEN)
+    for (const [i, screenId] of ["taches", "workflows", "personas"].entries()) {
+      act(() => { vi.advanceTimersByTime(POLL_MS / 3) })
+      await settle()
+      if (i < 2) expect(notice()).toBeNull()
+      await go(screenId)
+    }
+    expect(notice()).toBeTruthy()
+  })
+
+  it.each([
+    ["that asks for a link", () => json(401, { code: "unauthenticated" }), /appairer ce navigateur/i],
+    ["that says the server does not answer", () => json(500, { code: "internal" }), /moteur injoignable/i],
+  ])("shows on the screen %s, and leaves it once authentication is back", async (_, closed, heading) => {
+    session = closed
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    await open("aujourdhui")
+    const title = screen.getByRole("heading", { level: 1, name: heading })
+    expect(notice()).toBeNull()
+    const later = async (now: () => Response) => { session = now; act(() => { vi.advanceTimersByTime(POLL_MS) }); await settle() }
+    await later(() => json(200, OPEN))
+    expect(notice()).toBeTruthy()
+    // The screen under it is the same one, not drawn again.
+    expect(screen.getByRole("heading", { level: 1, name: heading })).toBe(title)
+    await later(() => json(401, { code: "unauthenticated" }))
+    expect(notice()).toBeNull()
+  })
 })

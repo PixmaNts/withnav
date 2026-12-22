@@ -91,13 +91,13 @@ A warning appears at every start in the log, in the `health` command, and at the
 - Another website cannot act through your browser: the assistant refuses requests that come from elsewhere.
 - The assistant answers only at its own addresses: the one of `--listen`, and the one of `--public-origin` if there is one. So a website cannot make its name lead to it and read your data. If you read a `403` error with the code `host`, open one of these addresses.
 
-None of this stops a person or a program on your network or on the machine.
+This stops websites only. A program, on your machine or on your network, chooses the address it announces: nothing stops it. With `--listen 0.0.0.0`, every machine that reaches yours can therefore take control, even though a browser there reads a `403` error.
 
 ### Turn it back on
 
 1. Remove the `authentication` line from the file. Do not pass `--dangerously-disable-authentication` any more.
 2. Restart the assistant, as above.
 
-Connected devices, the e-mail and the password have not changed: they work again. Also remove this line before going back to an older version, which would refuse the file.
+Connected devices, the e-mail and the password have not changed: they work again. To sign every device out before that, run `~/assistant-home/bin/current/assistant --home ~/assistant-home pair --revoke-all`. Also remove this line before going back to an older version, which would refuse the file.
 
 Next: [connect a model](first-start.md).

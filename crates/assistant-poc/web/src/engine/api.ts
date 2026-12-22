@@ -1309,7 +1309,9 @@ export type RunDetail = RunItem & {
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
   effects: { node_id: string; iteration: number; attempt: number; class: string; state: string
     /** The step kept only the beginning of the tool's text, as its definition says. */
-    text_truncated?: boolean }[]
+    text_truncated?: boolean
+    /** The `fetch` rule that would let a refused address be read. */
+    needed_rule?: string }[]
 }
 
 /** One resource, or null for 404 not_found. */
@@ -1378,7 +1380,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
       decision: str(s.decision), failure: str(s.failure) })),
     truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
-    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined })),
+    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined, needed_rule: str(e.needed_rule) })),
   }
 }
 

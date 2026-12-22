@@ -1456,6 +1456,10 @@ pub struct RunEffect {
     /// it did not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_truncated: bool,
+    /// A `fetch` refused because no written rule lets it reach its address: the pattern of the
+    /// `fetch` rule that would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed_rule: Option<String>,
 }
 
 /// One run with its path, outputs and effects.
@@ -1660,6 +1664,7 @@ mod tests {
             state: "sent".into(),
             incident_task_id: None,
             text_truncated: false,
+            needed_rule: None,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

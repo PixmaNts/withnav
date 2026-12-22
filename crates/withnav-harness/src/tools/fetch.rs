@@ -6,9 +6,10 @@
 //! declared length is never trusted.
 
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
@@ -18,6 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ToolError;
 use crate::tools::{DEFAULT_MAX_OUTPUT_BYTES, Tool, ToolContext, ToolResult};
+
+pub mod destination;
+pub use destination::{FetchGuard, FetchVerdict};
 
 pub const FETCH_DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const FETCH_MAX_TIMEOUT_SECS: u64 = 120;
@@ -57,6 +61,23 @@ pub struct FetchTool {
     client: Client,
     /// The program that converts HTML in a child process; see `converter`.
     converter: Option<PathBuf>,
+    /// Who judges each request when nobody can be asked; `None` for an interactive call, which
+    /// the permission decision allowed as a whole.
+    guard: Option<Guarded>,
+}
+
+/// Finds the addresses of a host name, once per hop.
+type Lookup = Arc<
+    dyn Fn(String, u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>>
+        + Send
+        + Sync,
+>;
+
+/// A guard and how the names it judged are resolved (the system's resolver, but in tests).
+#[derive(Clone)]
+struct Guarded {
+    guard: Arc<dyn FetchGuard>,
+    lookup: Lookup,
 }
 
 /// Environment override of the converter program.
@@ -73,10 +94,7 @@ impl FetchTool {
         static CLIENT: OnceLock<Client> = OnceLock::new();
         let client = CLIENT
             .get_or_init(|| {
-                Client::builder()
-                    .user_agent(concat!("withnav/", env!("WITHNAV_VERSION")))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(FETCH_MAX_TIMEOUT_SECS))
+                client_builder()
                     .build()
                     .expect("the fetch client configuration is valid")
             })
@@ -84,6 +102,19 @@ impl FetchTool {
         Self {
             client,
             converter: None,
+            guard: None,
+        }
+    }
+
+    /// A `fetch` made with nobody to ask: `guard` judges the full address of every request,
+    /// redirects included.
+    pub fn guarded(guard: Arc<dyn FetchGuard>) -> Self {
+        let lookup: Lookup = Arc::new(|host, port| {
+            Box::pin(async move { Ok(tokio::net::lookup_host((host, port)).await?.collect()) })
+        });
+        Self {
+            guard: Some(Guarded { guard, lookup }),
+            ..Self::new()
         }
     }
 
@@ -101,6 +132,13 @@ impl FetchTool {
             .or_else(|| crate::paths::env_var_os(HTML_CONVERTER_ENV).map(PathBuf::from))
             .or_else(|| std::env::current_exe().ok())
     }
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .user_agent(concat!("withnav/", env!("WITHNAV_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(FETCH_MAX_TIMEOUT_SECS))
 }
 
 /// Longest URL or header text echoed in an output, error or metadata.
@@ -191,7 +229,14 @@ impl Tool for FetchTool {
             };
 
             let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-            let work = fetch(&self.client, url, format, self.converter(), deadline);
+            let work = fetch(
+                &self.client,
+                self.guard.as_ref(),
+                url,
+                format,
+                self.converter(),
+                deadline,
+            );
             tokio::select! {
                 _ = cancel.cancelled() => Ok(ToolResult::interrupted()),
                 res = tokio::time::timeout(Duration::from_secs(timeout_secs), work) => {
@@ -232,8 +277,57 @@ fn same_origin(a: &Url, b: &Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// The client of one judged hop: its address was allowed, every address its host has now was
+/// judged too, and the client can connect to those only. No proxy is used, which would resolve
+/// the name again on its own. `Err` is the refusal, with nothing sent for this hop.
+async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolResult>> {
+    let mut asked = url.clone();
+    asked.set_fragment(None);
+    let refused = |message: String| Box::new(fail("destination_refused", message));
+    let needs_rule = |why: &str| {
+        let rule = crate::permission::rules::site_pattern(url);
+        let message = format!("{why}; it needs the written rule: fetch {rule}");
+        Box::new(fail("destination_refused", message).with_metadata(json!({"needed_rule": rule})))
+    };
+    let names_host = match guarded.guard.check(asked.as_str()).await {
+        FetchVerdict::Allowed { names_host } => names_host,
+        FetchVerdict::NeedsRule => return Err(needs_rule("no written rule allows this address")),
+        FetchVerdict::Refused(reason) => return Err(refused(reason)),
+        FetchVerdict::Unavailable(reason) => {
+            return Err(Box::new(fail("rules_unavailable", reason)));
+        }
+    };
+    let port = url.port_or_known_default().unwrap_or(80);
+    // The URL already spells an address its canonical way, an IPv6 one between brackets.
+    let host = url.host_str().unwrap_or_default();
+    let addresses = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(address) => vec![SocketAddr::new(address, port)],
+        Err(_) => (guarded.lookup)(host.to_owned(), port)
+            .await
+            .unwrap_or_default(),
+    };
+    if addresses.is_empty() {
+        return Err(Box::new(fail("network", "the host has no address")));
+    }
+    if !names_host
+        && !addresses
+            .iter()
+            .all(|address| destination::is_public(address.ip()))
+    {
+        return Err(needs_rule(
+            "this host is not on the public internet, so only a rule naming it allows it",
+        ));
+    }
+    client_builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(destination::Judged(addresses)))
+        .build()
+        .map_err(|_| Box::new(fail("network", "the request could not be prepared")))
+}
+
 async fn fetch(
     client: &Client,
+    guarded: Option<&Guarded>,
     start: Url,
     format: Format,
     converter: Option<PathBuf>,
@@ -242,7 +336,16 @@ async fn fetch(
     let mut url = start.clone();
     let mut hops = 0usize;
     let response = loop {
-        let resp = match client
+        let judged = match guarded {
+            Some(guarded) => match judged_client(guarded, &url).await {
+                Ok(judged) => Some(judged),
+                Err(refusal) => return *refusal,
+            },
+            None => None,
+        };
+        let resp = match judged
+            .as_ref()
+            .unwrap_or(client)
             .get(url.clone())
             .header(ACCEPT, format.accept())
             .send()
@@ -356,6 +459,7 @@ async fn fetch(
     let text = decode(&body, charset.as_deref(), is_html(&mime) || mime.is_empty());
     let original_len = body.len();
 
+    let mut cut = false;
     let text = if is_html(&mime) || (mime.is_empty() && looks_like_html(&text)) {
         match format {
             Format::Html => text,
@@ -364,21 +468,28 @@ async fn fetch(
                     .saturating_duration_since(Instant::now())
                     .saturating_sub(Duration::from_millis(500))
                     .min(CONVERT_MAX_DURATION);
-                convert_html(text, format, converter.as_deref(), budget).await
+                let page = convert_html(text, format, converter.as_deref(), budget).await;
+                cut = page.cut;
+                page.text
             }
         }
     } else {
         text
     };
 
-    ToolResult::bounded_ok(&text, DEFAULT_MAX_OUTPUT_BYTES).with_metadata(json!({
+    let mut metadata = json!({
         "url": shown(url.as_str()),
         "status": status.as_u16(),
         "content_type": mime,
         "format": match format { Format::Markdown => "markdown", Format::Text => "text", Format::Html => "html" },
         "body_bytes": original_len,
         "redirects": hops,
-    }))
+    });
+    // Said beside the text's own note, for a caller that reads no prose.
+    if cut {
+        metadata["truncated"] = json!(true);
+    }
+    ToolResult::bounded_ok(&text, DEFAULT_MAX_OUTPUT_BYTES).with_metadata(metadata)
 }
 
 fn net_error(e: reqwest::Error) -> ToolResult {
@@ -533,37 +644,42 @@ pub fn conversion_child(args: &[String]) -> Option<i32> {
 /// on stdin, converted text on stdout. It builds a DOM, so it only ever runs
 /// in a child whose memory, CPU and time are limited by the parent.
 pub fn convert_stdio(format: ConvertFormat) -> i32 {
-    use std::io::{Read, Write};
-    let mut raw = Vec::new();
-    if std::io::stdin().read_to_end(&mut raw).is_err() {
+    use std::io::Write;
+    let Some(text) = convert_input(std::io::stdin().lock(), format) else {
         return 1;
+    };
+    let mut out = std::io::stdout().lock();
+    let written = out.write_all(text.as_bytes()).and_then(|_| out.flush());
+    i32::from(written.is_err())
+}
+
+fn convert_input(input: impl std::io::Read, format: ConvertFormat) -> Option<String> {
+    use std::io::Read as _;
+    // The parent sends no more than this; started by hand, the command must not fill the memory.
+    let mut raw = Vec::new();
+    let mut bounded = input.take(CONVERT_MAX_INPUT_BYTES as u64 + 1);
+    bounded.read_to_end(&mut raw).ok()?;
+    if raw.len() > CONVERT_MAX_INPUT_BYTES {
+        return None;
     }
     let html = String::from_utf8_lossy(&raw);
-    let converted = match format {
+    match format {
         ConvertFormat::Markdown => htmd::HtmlToMarkdown::builder()
             .skip_tags(vec!["script", "style", "noscript", "template", "head"])
             .build()
             .convert(&html)
-            .map_err(|e| e.to_string()),
+            .ok(),
         ConvertFormat::Text => html2text::config::plain_no_decorate()
             .string_from_read(html.as_bytes(), TEXT_WIDTH)
-            .map_err(|e| e.to_string()),
-    };
-    match converted {
-        Ok(text) => {
-            let mut out = std::io::stdout().lock();
-            if out
-                .write_all(text.as_bytes())
-                .and_then(|_| out.flush())
-                .is_ok()
-            {
-                0
-            } else {
-                1
-            }
-        }
-        Err(_) => 1,
+            .ok(),
     }
+}
+
+/// A converted page. `cut`: only its beginning was converted, the decoded page being larger than
+/// what the converter takes.
+struct Converted {
+    text: String,
+    cut: bool,
 }
 
 /// Converts HTML to markdown or text; never fails and never builds a DOM in
@@ -575,10 +691,11 @@ async fn convert_html(
     format: Format,
     converter: Option<&Path>,
     budget: Duration,
-) -> String {
+) -> Converted {
     let mut notes = Vec::new();
     let mut input = html.as_str();
-    if input.len() > CONVERT_MAX_INPUT_BYTES {
+    let cut = input.len() > CONVERT_MAX_INPUT_BYTES;
+    if cut {
         let mut end = CONVERT_MAX_INPUT_BYTES;
         while !input.is_char_boundary(end) {
             end -= 1;
@@ -614,10 +731,12 @@ async fn convert_html(
             }
         }
     };
-    if notes.is_empty() {
-        return body;
-    }
-    format!("[note: {}]\n\n{body}", notes.join("; "))
+    let text = if notes.is_empty() {
+        body
+    } else {
+        format!("[note: {}]\n\n{body}", notes.join("; "))
+    };
+    Converted { text, cut }
 }
 
 /// Runs the converter child on `html`. Any failure (spawn, exit status,
@@ -1499,13 +1618,207 @@ mod tests {
         assert!(measure("<p>a</p><!-- <div> --><br/><img src=x/>").is_ok());
     }
 
+    /// Allows the addresses starting with one of its prefixes, and records what it judged.
+    struct Prefixes {
+        allowed: Vec<(String, bool)>,
+        judged: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FetchGuard for Prefixes {
+        fn check<'a>(&'a self, url: &'a str) -> futures::future::BoxFuture<'a, FetchVerdict> {
+            self.judged.lock().unwrap().push(url.to_owned());
+            let verdict = self
+                .allowed
+                .iter()
+                .find(|(prefix, _)| url.starts_with(prefix))
+                .map_or(FetchVerdict::NeedsRule, |(_, names_host)| {
+                    FetchVerdict::Allowed {
+                        names_host: *names_host,
+                    }
+                });
+            Box::pin(std::future::ready(verdict))
+        }
+    }
+
+    /// A guarded fetch whose names resolve as `lookup` says, its guard and its lookup count.
+    fn guarded(
+        allowed: &[(&str, bool)],
+        lookup: impl Fn(&str) -> &'static [&'static str] + Send + Sync + 'static,
+    ) -> (
+        FetchTool,
+        Arc<Prefixes>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let guard = Arc::new(Prefixes {
+            allowed: allowed
+                .iter()
+                .map(|(prefix, named)| ((*prefix).to_owned(), *named))
+                .collect(),
+            judged: Default::default(),
+        });
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut tool = FetchTool::guarded(guard.clone()).with_converter("/nonexistent/withnav");
+        let counted = count.clone();
+        tool.guard.as_mut().unwrap().lookup = Arc::new(move |host, port| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let found = lookup(&host)
+                .iter()
+                .map(|ip| SocketAddr::new(ip.parse().unwrap(), port))
+                .collect();
+            Box::pin(std::future::ready(Ok(found)))
+        });
+        (tool, guard, count)
+    }
+
+    async fn run(tool: &FetchTool, url: &str) -> ToolResult {
+        tool.call(json!({"url": url}), CancellationToken::new(), &cx())
+            .await
+            .unwrap()
+    }
+
+    // Given a guard whose rules allow every host with a wildcard, then name one host, a local
+    //   server, and names that resolve to it, to a private address beside a public one, and to
+    //   nothing
+    // When each is fetched
+    // Then a destination that is not public is reached only under a rule naming its host, by name
+    //   or by address in any spelling; a refusal sends nothing and names the rule needed
+    #[tokio::test]
+    async fn a_guarded_fetch_reaches_a_private_host_only_by_its_name() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("interne", "text/plain"))
+            .mount(&server)
+            .await;
+        let port = server.address().port();
+        let resolve = |host: &str| -> &'static [&'static str] {
+            match host {
+                "local.test" => &["127.0.0.1"],
+                "mixed.test" => &["93.184.216.34", "10.0.0.1"],
+                _ => &[],
+            }
+        };
+        let (broad, _, _) = guarded(&[("http://", false)], resolve);
+        for (host, rule) in [
+            ("127.0.0.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"),
+            ("[::1]", "[::1]"),
+            ("[::ffff:127.0.0.1]", "[::ffff:7f00:1]"),
+            ("169.254.169.254", "169.254.169.254"),
+            ("local.test", "local.test"),
+            ("mixed.test", "mixed.test"),
+        ] {
+            let refused = run(&broad, &format!("http://{host}:{port}/a?cle=1")).await;
+            assert_eq!(code(&refused), "destination_refused", "{host}: {refused:?}");
+            assert_eq!(
+                refused.metadata["needed_rule"],
+                format!("http://{rule}:{port}/*"),
+                "{host}"
+            );
+            assert!(!format!("{refused:?}").contains("cle=1"), "{refused:?}");
+        }
+        assert_eq!(code(&run(&broad, "http://absent.test/").await), "network");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let (named, guard, lookups) = guarded(&[("http://local.test", true)], resolve);
+        let url = format!("http://local.test:{port}/a?cle=1");
+        assert_eq!(run(&named, &url).await.output, "interne");
+        assert_eq!(*guard.judged.lock().unwrap(), [url]);
+        assert_eq!(
+            lookups.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the name does not exist outside this lookup: the connection used what it gave"
+        );
+    }
+
+    // Given a page allowed by a rule on its path, that redirects on the same site to a page the
+    //   rule does not cover, and one that redirects to a page it covers
+    // When both are fetched
+    // Then the full address of each hop is judged; the first redirect is not followed and names
+    //   the rule needed, the second is, its host resolved again for its own hop
+    #[tokio::test]
+    async fn a_guarded_redirect_is_judged_before_it_is_followed() {
+        let server = MockServer::start().await;
+        for (from, to) in [("/ok/out", "/admin?x=1"), ("/ok/in", "/ok/end")] {
+            Mock::given(path(from))
+                .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(path("/ok/end"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("fin", "text/plain"))
+            .mount(&server)
+            .await;
+        let base = format!("http://local.test:{}", server.address().port());
+        let allowed = format!("{base}/ok/");
+        let (tool, guard, lookups) = guarded(&[(&allowed, true)], |_| &["127.0.0.1"]);
+        let refused = run(&tool, &format!("{base}/ok/out")).await;
+        assert_eq!(code(&refused), "destination_refused", "{refused:?}");
+        assert_eq!(refused.metadata["needed_rule"], format!("{base}/*"));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(run(&tool, &format!("{base}/ok/in")).await.output, "fin");
+        assert_eq!(
+            *guard.judged.lock().unwrap(),
+            [
+                format!("{base}/ok/out"),
+                format!("{base}/admin?x=1"),
+                format!("{base}/ok/in"),
+                format!("{base}/ok/end"),
+            ]
+        );
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    // Given a page of 1.1 MB in Latin-1, whose text exceeds what is converted once decoded, one
+    //   that fits, and the long one asked as its source
+    // When each is fetched
+    // Then only the first says it was cut
+    #[tokio::test]
+    async fn a_page_cut_once_decoded_says_so() {
+        let server = MockServer::start().await;
+        for (at, letters) in [("/long", 1_100_000), ("/short", 1_000)] {
+            let mut page = b"<html><body><p>".to_vec();
+            page.extend(std::iter::repeat_n(0xe9u8, letters));
+            page.extend_from_slice(b"</p></body></html>");
+            Mock::given(path(at))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(page, "text/html; charset=iso-8859-1"),
+                )
+                .mount(&server)
+                .await;
+        }
+        for (at, format, cut) in [
+            ("/long", "markdown", true),
+            ("/long", "text", true),
+            ("/short", "markdown", false),
+            ("/long", "html", false),
+        ] {
+            let url = format!("{}{at}", server.uri());
+            let page = call(json!({"url": url, "format": format})).await;
+            assert_eq!(page.metadata["truncated"] == true, cut, "{at} {format}");
+        }
+    }
+
+    // Given a page at the most the converter takes, and one byte more, on its input
+    // When the converter reads them itself, as it does when it is started by hand
+    // Then the first is converted and the second refused without being held in memory
+    #[test]
+    fn the_converter_bounds_its_own_input() {
+        let page = |bytes| std::io::Read::take(std::io::repeat(b'a'), bytes);
+        let max = CONVERT_MAX_INPUT_BYTES as u64;
+        assert!(convert_input(page(max), ConvertFormat::Text).is_some());
+        assert!(convert_input(page(max + 1), ConvertFormat::Text).is_none());
+    }
+
     // Given HTML past the converter input cap and no converter
     // When converted
     // Then it is cut on a char boundary, and the plain text carries both notes
     #[tokio::test]
     async fn oversized_html_is_cut_with_a_note() {
         let page = format!("<p>{}</p>", "é".repeat(CONVERT_MAX_INPUT_BYTES));
-        let out = convert_html(page, Format::Markdown, None, Duration::from_secs(5)).await;
+        let out = convert_html(page, Format::Markdown, None, Duration::from_secs(5))
+            .await
+            .text;
         assert!(out.starts_with("[note: the HTML was cut"), "{}", &out[..80]);
         assert!(out.contains(UNSAFE_NOTE));
         for character in ["é", "€", "🦀"] {
@@ -1527,7 +1840,8 @@ mod tests {
             Some(Path::new("/nonexistent/withnav")),
             Duration::from_secs(5),
         )
-        .await;
+        .await
+        .text;
         assert!(out.contains(UNSAFE_NOTE), "{out}");
         assert!(out.contains("Heading"), "{out}");
         assert!(!out.contains("SCRIPTBODY"), "{out}");

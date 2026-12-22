@@ -657,7 +657,7 @@ impl PersonaHost {
         let mut host = service_composition(&roster, persona, Arc::clone(&self.core.grants), None);
         Arc::make_mut(&mut host).gate = Some(Arc::new(crate::grants::WorkflowGate(files)));
         let run = async {
-            let tools = crate::workflow_tools::bounded_tools(
+            let mut tools = crate::workflow_tools::bounded_tools(
                 &self.core.engine,
                 persona,
                 format!("{}:{}", request.run_id, request.step_id),
@@ -666,6 +666,14 @@ impl PersonaHost {
             )
             .await
             .map_err(|_| OneShotError::Unprepared)?;
+            if request.tools.iter().any(|tool| tool == "fetch") {
+                // Takes the place of the harness's own, which trusts a decision nobody made here.
+                tools.push(crate::persona_tools::agent_step_fetch(
+                    &self.core,
+                    persona,
+                    &request.run_id,
+                ));
+            }
             let observer = WorkflowObserver(request.observer.as_ref());
             service
                 .bounded_turn(

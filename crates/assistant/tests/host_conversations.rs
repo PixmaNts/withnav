@@ -7993,6 +7993,174 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     host.personas.close().await;
 }
 
+/// A host whose Budget holds `fetch`, under one written rule on `pattern`.
+async fn fetching_host(pattern: &str) -> Host {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let personas = [Persona::Coordinator, Persona::Budget];
+    let host = Host::serving(model, &base, &personas, None, None, false).await;
+    let definition = host.dirs.personas_dir.join("budget.md");
+    let granted = std::fs::read_to_string(&definition)
+        .unwrap()
+        .replace("  edit: true\n", "  edit: true\n  fetch: true\n");
+    std::fs::write(&definition, granted).unwrap();
+    let host = host.restart(&personas).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "fetch",
+            pattern,
+            Effect::Allow,
+            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host
+}
+
+/// A local server answering `interne` on `/ok/page`, and on `/ok/out` sending to `/admin`.
+async fn internal_pages() -> MockServer {
+    let pages = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/ok/out"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/admin?cle=1"))
+        .mount(&pages)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("interne", "text/plain"))
+        .mount(&pages)
+        .await;
+    pages
+}
+
+// Given a local server, and Budget's `fetch` allowed on every http address by one broad rule, or
+//   on one folder of that server by a rule naming it
+// When an approved workflow fetches addresses taken from its note
+// Then under the broad rule nothing reaches the local server, by any spelling, and the run names
+//   the rule needed; under the exact one its page is read, and a redirect out of that folder is
+//   not followed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_reaches_a_local_server_only_by_a_rule_that_names_it() {
+    let pages = internal_pages().await;
+    let port = pages.address().port();
+    let needed = |host: &Host| {
+        let runs = host.engine.runs(&assistant_api::web::RunQuery::default());
+        let last = runs.unwrap().items[0].id.clone();
+        host.engine.run(&last).unwrap().unwrap().effects[0]
+            .needed_rule
+            .clone()
+    };
+    let refused = || Err(("revoked".to_owned(), "refused/read".to_owned()));
+    let workflow = native_workflow("lire", "fetch", "url");
+
+    let host = fetching_host("http://*").await;
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    for (spelled, named) in [
+        ("127.0.0.1", "127.0.0.1"),
+        ("2130706433", "127.0.0.1"),
+        ("localhost", "localhost"),
+        ("[::ffff:127.0.0.1]", "[::ffff:7f00:1]"),
+    ] {
+        let url = format!("http://{spelled}:{port}/ok/page");
+        assert_eq!(host.note("lire", &url).await, refused(), "{spelled}");
+        assert_eq!(needed(&host), Some(format!("http://{named}:{port}/*")));
+    }
+    assert!(pages.received_requests().await.unwrap().is_empty());
+    host.personas.close().await;
+
+    let base = format!("http://127.0.0.1:{port}");
+    let host = fetching_host(&format!("{base}/ok/*")).await;
+    assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
+    assert_eq!(
+        host.note("lire", &format!("{base}/ok/page")).await,
+        Ok("interne".into())
+    );
+    assert_eq!(
+        host.note("lire", &format!("{base}/ok/out")).await,
+        refused()
+    );
+    assert_eq!(needed(&host), Some(format!("{base}/*")));
+    let asked: Vec<_> = pages
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(asked, ["/ok/page", "/ok/out"], "/admin is never asked for");
+    host.personas.close().await;
+}
+
+// Given an approved agent step holding `fetch`, whose model asks for a local address, under a
+//   broad rule and then under one naming that server
+// When its turn runs, with nobody to ask
+// Then the first is refused with the rule needed, and nothing is requested; the second is read
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_steps_fetch_obeys_the_same_rules() {
+    use assistant_engine::ports::agents::{
+        AgentCallObserver, AgentCallOutcome, AgentRequest, BoundedAgentRequest, CallRecord,
+    };
+    struct Recorded;
+    impl AgentCallObserver for Recorded {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+            Box::pin(std::future::ready(true))
+        }
+        fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: AgentCallOutcome) -> CallRecord<'a> {
+            Box::pin(std::future::ready(true))
+        }
+    }
+    let pages = internal_pages().await;
+    let base = pages.uri();
+    for (pattern, answer, requests) in [
+        (
+            "http://*".to_owned(),
+            format!("needs the written rule: fetch {base}/*"),
+            0,
+        ),
+        (format!("{base}/*"), "interne".to_owned(), 1),
+    ] {
+        let host = fetching_host(&pattern).await;
+        let ended = host
+            .personas
+            .bounded_turn(
+                BoundedAgentRequest {
+                    turn: AgentRequest {
+                        persona: "budget".into(),
+                        goal: "Lis la page.".into(),
+                        data: format!("call fetch {}", json!({"url": format!("{base}/ok/page")})),
+                        max_output_tokens: 50,
+                        max_answer_bytes: 100,
+                        timeout: Duration::from_secs(10),
+                    },
+                    run_id: "run".into(),
+                    step_id: "step".into(),
+                    tools: vec!["fetch".into()],
+                    max_turns: 3,
+                    observer: Arc::new(Recorded),
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(ended, Ok("done".into()));
+        let turns = support::model_requests(&host.provider).await;
+        let read = turns.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap()["content"]
+            .to_string();
+        assert!(read.contains(&answer), "{pattern}: {read}");
+        assert_eq!(support::offered(&turns[0]), ["fetch"]);
+        assert_eq!(
+            pages.received_requests().await.unwrap().len(),
+            requests,
+            "{pattern}"
+        );
+        host.personas.close().await;
+    }
+}
+
 // Given the Shopper's granted MCP search tool, allowed by a written rule, whose server answers a
 //   text beside its structured content
 // When a workflow declares that text, whole, then cut at 5 bytes

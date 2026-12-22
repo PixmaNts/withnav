@@ -25,6 +25,18 @@ tools answer with plain text, which failed the step after the call had been made
   permission rules are read at each call, and the folder limit is the one of unattended turns. A
   question to the owner is a refusal. A read inside the folder needs no written rule, as in a
   conversation; `fetch` does.
+- **A fetch nobody attends goes only where a rule was written for it** (owner, 2026-12-22). In a
+  conversation the owner sees each address; a workflow may take it from a mail or a page, and one
+  broad rule would then open his home server. So each request, redirects included, is checked with
+  its own full address, and a host that is not public needs a rule that writes it whole. All the
+  addresses a name resolves to are judged and the connection can use no others, which also closes
+  the answer that changes between the check and the call. No proxy is used, as it would resolve the
+  name itself. This holds for the `fetch` of an `agent` step too, which until then ran on the
+  approved list of tools alone.
+- **Outside text stays marked.** What a tool, a called workflow or an agent step holding tools hands
+  over, and whatever a step computes from it, marks a task's title and data as outside text, as the
+  event's does. It is read from the definition, so it is the same for every run; in doubt it is
+  outside. Tasks already created are not changed.
 - **A read may be repeated.** It is recorded as an effect of class `read`: a crash repeats it, and a
   missing answer is a failure without an incident. MCP calls keep their rule: never sent twice.
 - **One public name per right.** `native:<name>` beside `<server>/<tool>`: a server id holds no
@@ -41,4 +53,9 @@ redacted, then cut at the size of a session's output. A conversation's answers a
 
 `fetch` converts HTML in a child process started from the running program, which must answer the
 harness's converter command: the assistant's program answers it before anything else. A page it
-cannot convert within its limits arrives as flattened text after the harness's own note.
+cannot convert within its limits arrives as flattened text after the harness's own note. A page
+whose decoded text is larger than what is converted says it was cut, and `too_long` applies.
+
+An approved `agent` step holding `fetch` now needs written rules as well: without one its call is
+refused and the model reads which rule is missing. A machine that reaches the web only through a
+proxy cannot fetch from a workflow.

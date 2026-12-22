@@ -88,6 +88,9 @@ const AGENT_FAILURE: Record<string, string> = {
 export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
   node.kind === "tool" && trace && run ? run.effects.findLast((effect) => effect.node_id === node.id) : undefined
 
+/** Why a `fetch` was refused its address, first or after a redirect, and what would allow it. */
+export const neededRule = (rule: string) => `Adresse refusée : il faut une règle écrite « fetch ${rule} »`
+
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
   // Said first: the run's cause and the refused call read the same for any other refusal.
@@ -95,6 +98,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
   if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)
+  if (effect?.needed_rule) return neededRule(effect.needed_rule)
   if (effect) {
     if (effect.state === "sent") {
       if (trace.reached.has(node.id)) return effect.text_truncated ? "Appel envoyé, texte coupé à la taille déclarée" : "Appel envoyé, résultat enregistré"

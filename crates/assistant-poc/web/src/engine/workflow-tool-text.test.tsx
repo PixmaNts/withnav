@@ -80,6 +80,28 @@ describe("a tool step that keeps a text", () => {
     expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en Markdown, ou en texte simple après une note")
   })
 
+  it("says a local server needs a rule naming it, on a tool step and on an agent step", () => {
+    const words = "Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte"
+    const card = cardOf(["native:fetch"])
+    const fetching = { ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }
+    const agent = { id: "a", agent: { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 2, max_output_tokens: 10, timeout_s: 5 } }
+    for (const [steps, name] of [[[fetching], "Textes lus par des outils"], [[agent], "Questions posées au persona"]] as const) {
+      card.change!.definition = JSON.stringify({ persona: "budget", steps })
+      render(<CardView card={card} onAnswer={async () => {}} />)
+      expect(screen.getByRole("region", { name }).textContent).toContain(words)
+      cleanup()
+    }
+  })
+
+  it("names in a run the rule a refused address needs", () => {
+    const node = { id: "page", kind: "tool", label: "outil natif fetch" }
+    const graph: WorkflowGraph = { nodes: [node], edges: [] }
+    const workflow: WorkflowDetail = { id: "lire", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [], failure_streak: 0, outputs: [], graph }
+    const run: RunDetail = { id: "r", workflow_id: "lire", definition_version: 1, state: "failed", event_kind: "owner.note@1", path: [], truncated: false, outputs: [],
+      effects: [{ node_id: "page", iteration: 0, attempt: 0, class: "read", state: "refused", needed_rule: "http://192.168.1.10:8123/*" }] }
+    expect(nodeRunStatus(node, runTrace(graph, workflow, run), run)).toBe("Adresse refusée : il faut une règle écrite « fetch http://192.168.1.10:8123/* »")
+  })
+
   it("shows in a run that the text was cut", () => {
     const node = { id: "page", kind: "tool", label: "outil natif read" }
     const graph: WorkflowGraph = { nodes: [node], edges: [] }

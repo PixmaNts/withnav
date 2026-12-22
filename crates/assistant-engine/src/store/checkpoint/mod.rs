@@ -38,7 +38,7 @@ pub(crate) struct Checkpoint {
     pub(crate) task_budget: Option<(Instant, i64)>,
 }
 
-/// A task a node creates. `external_text` marks a title or description taken from the event;
+/// A task a node creates. `external_text` marks a title or data computed from outside the workflow;
 /// `auto_start` records that the task's workflow asked for an automatic start.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeTask {

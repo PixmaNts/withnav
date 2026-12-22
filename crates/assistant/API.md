@@ -427,7 +427,17 @@ when the step kept only the beginning.
 `fetch`; any other is refused as `native_tool_not_read_only`, and one the persona does not hold as
 `unavailable_tool`. Its right is granted to the approved version alone. Each call checks that right,
 the persona's definition and grants, its working folder and the permission rules again; what would
-ask the owner is refused, so `fetch` needs a written allow rule. The call is an effect of class
+ask the owner is refused, so `fetch` needs a written allow rule.
+
+A `fetch` nobody attends, in a `tool` step or an `agent` step, is judged request by request: the full
+address of each, redirects included, must be allowed by the persona's written rules. A host whose
+addresses are not all public (this machine, private, shared, link-local, unique local, multicast,
+reserved, cloud metadata, or IPv6 carrying one of them) is refused unless the rule that allows it
+writes that exact host, with no wildcard before its end: `http://192.168.1.10:8123/*` or
+`http://nas:*`, not `http://*` nor `http://192.168.1.*/*`. The connection goes to the addresses
+judged, without a proxy or a second resolution. A refusal ends the step as `revoked`, and the run's
+`effects` item carries `needed_rule`, the pattern of the `fetch` rule that would allow it; an agent
+step's model reads it. A conversation's `fetch` is unchanged: the owner is asked. The call is an effect of class
 `read`: after a crash it is made again, where an MCP call (`non_idempotent`) stops the run with an
 incident, and one that gives no answer in time fails the step without an incident. An HTML page is
 converted to `markdown` (the default) or `text`; one that cannot be converted within the limits
@@ -500,7 +510,7 @@ A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `sta
 in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
 `truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
 `effects` (`node_id`, `iteration`, `attempt`, `class`, `state`, `incident_task_id` when an incident
-was recorded, `text_truncated` when a tool's text was cut). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
+was recorded, `text_truncated` when a tool's text was cut, `needed_rule` when a `fetch` lacked a written rule). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
 `unknown` effect does not establish whether an external action happened; inspect the incident and
 never re-emit the action automatically. An empty `effects` list means no effect was recorded.
 

@@ -30,6 +30,9 @@ pub(crate) const TOOL_TARGET: &str = "mcp_tool";
 /// The right a workflow version holds on a native tool it calls.
 pub(crate) const NATIVE_TARGET: &str = "native_tool";
 pub(crate) const CALL: &str = "call";
+/// What starts the record of a call refused for want of a written `fetch` rule; its pattern
+/// follows.
+pub(crate) const NEEDS_RULE: &str = "needs the written rule: fetch ";
 /// What is recorded of an answered call whose step kept only the beginning of the text.
 pub(crate) const TEXT_TRUNCATED: &str = "answered, text truncated";
 

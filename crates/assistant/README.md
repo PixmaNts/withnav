@@ -306,7 +306,12 @@ and opens an incident rather than sending the call again. See the
 
 A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
 workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
-ask the owner is refused, so `fetch` needs a written allow rule. The card lists the exact tool
+ask the owner is refused, so `fetch` needs a written allow rule for every address it asks for,
+redirects included. A server of your network or of this machine is reached only by a rule naming
+that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
+come from outside data. The run page gives the rule a refused address needs; answer « Toujours »
+when the persona fetches it in your own conversation to create it. The same holds for the `fetch`
+of an `agent` step. The card lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
 the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
 Markdown, or as plain text after a note when it cannot be converted. See the

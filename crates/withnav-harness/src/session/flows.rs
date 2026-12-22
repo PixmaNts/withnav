@@ -51,23 +51,69 @@ impl FlowEffects for Effects {
                 .map_err(ApplyError)
         })
     }
+    fn audience(&self) -> Option<ulid::Ulid> {
+        self.notices().audience()
+    }
     fn instinct_unavailable(&self, message: &str) {
-        self.notice(message, json!({"warning":"instinct unavailable"}));
+        self.notices().instinct_unavailable(message);
+    }
+    fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
+        self.notices().instinct_rejected(status, reason);
+    }
+}
+impl Effects {
+    fn notices(&self) -> Notices<'_> {
+        Notices(&self.sequencer)
+    }
+}
+
+/// The effects of a subagent's flows: none, but for what they say about Instinct, which goes to
+/// the parent's conversation since nobody reads the subagent's own.
+pub(crate) struct ChildEffects {
+    pub parent: crate::bus::sequencer::Sequencer,
+}
+impl FlowEffects for ChildEffects {
+    fn effect<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a ProposedAction,
+        _: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ApplyError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn audience(&self) -> Option<ulid::Ulid> {
+        Notices(&self.parent).audience()
+    }
+    fn instinct_unavailable(&self, message: &str) {
+        Notices(&self.parent).instinct_unavailable(message);
+    }
+    fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
+        Notices(&self.parent).instinct_rejected(status, reason);
+    }
+}
+
+/// What the clients of one conversation are told about Instinct.
+struct Notices<'a>(&'a crate::bus::sequencer::Sequencer);
+impl Notices<'_> {
+    fn audience(&self) -> Option<ulid::Ulid> {
+        Some(self.0.session_id())
+    }
+    fn instinct_unavailable(&self, message: &str) {
+        self.publish(message, json!({"warning":"instinct unavailable"}));
     }
     fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
         let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
-        self.notice(
+        self.publish(
             &format!("Instinct refused the request (HTTP {status}){why}"),
             json!({"warning":"instinct rejected","status":status,"reason":reason}),
         );
     }
-}
-impl Effects {
     /// Tell the Captain's clients about Instinct through a failed
     /// `command.result` named `flow_notice`, the one shape they render for it.
     /// Clients show `error` as the text of a failed result.
-    fn notice(&self, error: &str, data: serde_json::Value) {
-        let _ = self.sequencer.publish(crate::bus::sequencer::Candidate::new(
+    fn publish(&self, error: &str, data: serde_json::Value) {
+        let _ = self.0.publish(crate::bus::sequencer::Candidate::new(
             crate::bus::event::EventKind::CommandResult,
             json!({"operation_id":ulid::Ulid::generate(),"name":"flow_notice","ok":false,"error":error,"data":data}),
         ));

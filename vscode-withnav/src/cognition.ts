@@ -1677,7 +1677,8 @@ export class CognitionBackend implements ChatBackend {
       this.state.currentTurn = undefined;
       this.emit({ type: "status", state: "ready" });
     }
-    if (envelope.kind === "command.result") {
+    // A watchdog notice is not a command's result: `eventView` shows its message.
+    if (envelope.kind === "command.result" && payload.name !== "watchdog") {
       this.settleCommand(payload, envelope.seq);
       const name = String(payload.name ?? "command");
       // The tracked command's progress row becomes its single durable result.

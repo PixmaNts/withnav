@@ -3581,10 +3581,17 @@ impl Service {
             // A subagent's calls are judged by the same permission flows as
             // its parent's; flow effects stay with the root session.
             None => runtime.map(|runtime| {
+                let effects: Arc<dyn crate::flows::runtime::FlowEffects> =
+                    match child_parent.and_then(|parent| self.handle(parent)) {
+                        Some(parent) => Arc::new(super::flows::ChildEffects {
+                            parent: parent.sequencer,
+                        }),
+                        None => Arc::new(crate::flows::runtime::NoEffects),
+                    };
                 runtime.tool_hook_with_effects(
                     session_id.to_string(),
                     selected_model.clone(),
-                    Arc::new(crate::flows::runtime::NoEffects),
+                    effects,
                 )
             }),
         };

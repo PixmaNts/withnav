@@ -372,7 +372,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         return notice(
           next,
           envelope.seq,
-          p.kind === "budget" ? wordsOf(next).outOfSteps : wordsOf(next).watchdog(str(p.question, str(p.details?.reason))),
+          p.kind === "budget" ? wordsOf(next).outOfSteps(typeof p.details?.limit === "number" ? p.details.limit : undefined) : wordsOf(next).watchdog(str(p.question, str(p.details?.reason))),
           "info",
         );
       }
@@ -476,6 +476,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     case "command.result": {
       const name = str(p.name);
+      // Not a command: what the watchdog says, as the terminal client shows it.
+      if (name === "watchdog") return p.data?.captain_committed || !str(p.data?.message) ? next : notice(next, envelope.seq, str(p.data.message), "info");
       if (p.ok !== false && ["goal_check", "remember", "forget", "memory"].includes(name)) next.sessionEpoch += 1;
       if (p.ok !== false && name === "goal_check") {
         const note = goalNote(p.data);

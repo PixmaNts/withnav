@@ -6,26 +6,24 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use withnav::bus::event::EventEnvelope;
+use withnav::server::AppState;
 
 mod common;
 use common::TestEnv as Env;
 use common::server::{TestServerConfig, captain_command};
-use common::sse::{
-    http_sse, spawn_capturing_provider, sse_body, text_response as done, tool_calls_chunk,
-};
+use common::sse::{http_sse, spawn_responding_provider, sse_body, tool_calls_chunk};
 
-/// The events of one turn whose command asks for permission, the point where the permission
-/// flow consults Instinct. `instinct` is the model assigned to the layer in `config.json`.
-async fn turn(instinct: Option<&str>) -> Vec<EventEnvelope> {
-    let env = Env::new();
-    let provider = spawn_capturing_provider(vec![
+/// A server whose model answers every request with a command, which asks for permission: the
+/// point where the permission flow consults Instinct. `instinct` is the model assigned to the
+/// layer in `config.json`.
+async fn server(env: &Env, instinct: Option<&str>) -> AppState {
+    let provider = spawn_responding_provider(8, |_, _| {
         http_sse(&sse_body(&[&tool_calls_chunk(&[(
             "b1",
             "bash",
             json!({"command": "true"}),
-        )])])),
-        done("ok"),
-    ])
+        )])]))
+    })
     .await;
     let state = TestServerConfig::mock(&env.root, &provider.url)
         .rules_home(&env.root.join("home"))
@@ -37,9 +35,12 @@ async fn turn(instinct: Option<&str>) -> Vec<EventEnvelope> {
         settings["layers"]["instinct"] = json!(model);
         std::fs::write(&path, settings.to_string()).unwrap();
     }
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
-    state.send(captain_command(id, "go".into())).await.unwrap();
-    let events = tokio::time::timeout(Duration::from_secs(20), async {
+    state
+}
+
+/// The events of a session once its command waits for the Captain's answer.
+async fn asked(state: &AppState, id: ulid::Ulid) -> Vec<EventEnvelope> {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let subscription = state.subscribe(id, None).await.unwrap();
             let withnav::bus::ResumeOutcome::Replay(events) = subscription.replay else {
@@ -52,9 +53,28 @@ async fn turn(instinct: Option<&str>) -> Vec<EventEnvelope> {
         }
     })
     .await
-    .expect("the command asks for permission");
+    .expect("the command asks for permission")
+}
+
+/// A new conversation of the same workspace, up to its first question.
+async fn conversation(state: &AppState, env: &Env) -> Vec<EventEnvelope> {
+    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    state.send(captain_command(id, "go".into())).await.unwrap();
+    let events = asked(state, id).await;
     state.close_session(id).await.unwrap();
     events
+}
+
+async fn turn(instinct: Option<&str>) -> Vec<EventEnvelope> {
+    let env = Env::new();
+    conversation(&server(&env, instinct).await, &env).await
+}
+
+fn flow_notices(events: &[EventEnvelope]) -> usize {
+    events
+        .iter()
+        .filter(|e| e.payload["name"] == "flow_notice")
+        .count()
 }
 
 fn about_instinct(events: &[EventEnvelope]) -> Vec<Value> {
@@ -96,4 +116,24 @@ async fn a_configured_instinct_layer_that_cannot_run_says_why() {
             && message.contains("500-step cap"),
         "{message}"
     );
+}
+
+// A subagent's call can be the first that Instinct fails to judge, and nobody reads the
+// subagent's own stream: its parent's conversation must say so. An outage is remembered for the
+// whole workspace, and a conversation opened meanwhile must hear of it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_conversation_hears_once_of_a_failure_first_met_by_a_subagent() {
+    let env = Env::new();
+    let state = server(&env, Some("gateway/absent")).await;
+    let parent = state.create_session(&env.ws, None, false).await.unwrap();
+    let child = state
+        .create_child_session(parent, "mousse", "look")
+        .await
+        .unwrap();
+    assert_eq!(flow_notices(&asked(&state, child).await), 0);
+    // The parent's stream shows the question of its subagent, after the notice.
+    assert_eq!(flow_notices(&asked(&state, parent).await), 1);
+
+    assert_eq!(flow_notices(&conversation(&state, &env).await), 1);
+    state.close_all().await;
 }

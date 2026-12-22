@@ -15,7 +15,7 @@ Download a package from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-<version>.vsix
+code --install-extension withnav-linux-x64-0.12.0.vsix   # the version you downloaded
 ```
 
 Pick the package that matches your machine:
@@ -40,9 +40,10 @@ Each release also publishes Linux `nav` binaries as tarballs, a Windows x64 ZIP,
 write `aarch64` for `x86_64`):
 
 ```sh
-tar xzf nav-<version>-x86_64-unknown-linux-musl.tar.gz
+version=0.12.0   # the one you downloaded
+tar xzf nav-$version-x86_64-unknown-linux-musl.tar.gz
 mkdir -p ~/.local/bin
-install -m755 nav-<version>-x86_64-unknown-linux-musl/nav ~/.local/bin/
+install -m755 nav-$version-x86_64-unknown-linux-musl/nav ~/.local/bin/
 nav --version
 ```
 

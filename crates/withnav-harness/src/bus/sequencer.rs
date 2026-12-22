@@ -244,6 +244,10 @@ impl Sequencer {
         }
     }
 
+    pub fn session_id(&self) -> Ulid {
+        self.session_id
+    }
+
     /// Submits an unsequenced candidate. Never blocks and never drops: the
     /// only failure is a closed session.
     pub fn publish(&self, candidate: Candidate) -> Result<(), BusError> {

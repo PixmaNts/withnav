@@ -2382,7 +2382,7 @@ async fn runtime_loop(
                         question_call_id: None,
                         question: "step budget exhausted".to_string(),
                         kind: Some("budget".to_string()),
-                        details: None,
+                        details: Some(serde_json::json!({"limit": actor.max_steps})),
                     }),
                 );
                 emit_turn_end(

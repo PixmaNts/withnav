@@ -116,7 +116,7 @@ export const NAV_WORDS = {
     variant: (variant: string | null) => `Variant: ${variant ?? "off"}`,
     agent: (agent: string, model: string) => `Agent: ${agent} · ${model}`,
     compacted: (before: string, after: string) => `Context compacted: about ${before} → ${after} tokens`,
-    outOfSteps: "Paused: this turn used all its steps.",
+    outOfSteps: (limit: number | undefined) => `Paused: this turn used all its steps${limit === undefined ? "" : ` (limit: ${limit})`}.`,
     watchdog: (reason: string) => `Paused by the watchdog: ${reason}`,
   },
   permission: {

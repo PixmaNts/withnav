@@ -518,7 +518,11 @@ async fn absent_instinct_caps_at_five_hundred_without_a_notice() {
             .count(),
         0
     );
-    assert!(events.iter().any(|e| e.payload["kind"] == "budget"));
+    let pause = events
+        .iter()
+        .find(|e| e.payload["kind"] == "budget")
+        .expect("the cap pauses the turn");
+    assert_eq!(pause.payload["details"]["limit"], 500);
     service.continue_child(id, id).await.unwrap();
     service.close_all().await;
 }

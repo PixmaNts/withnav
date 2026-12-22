@@ -1998,6 +1998,9 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
         }
+        fn audience(&self) -> Option<ulid::Ulid> {
+            Some(ulid::Ulid::nil())
+        }
         fn instinct_unavailable(&self, _: &str) {
             self.unavailable.fetch_add(1, Ordering::SeqCst);
         }
@@ -2353,6 +2356,9 @@ mod tests {
             _: &'a CancellationToken,
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
+        }
+        fn audience(&self) -> Option<ulid::Ulid> {
+            Some(ulid::Ulid::nil())
         }
         fn instinct_unavailable(&self, _: &str) {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -2991,12 +2997,18 @@ pub trait FlowEffects: Send + Sync {
         action: &'a ProposedAction,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ApplyError>>;
-    /// Instinct did not answer, or cannot run at all: `message` says which and why. Raised
-    /// once per episode by [`Outage::observe`], never when the layer is not configured.
+    /// The conversation that reads the two notices below, or `None` when nobody does: a failure
+    /// is then left for the next conversation that meets it, not counted as told.
+    fn audience(&self) -> Option<ulid::Ulid> {
+        None
+    }
+    /// Instinct did not answer, or cannot run at all: `message` says which and why. Raised once
+    /// per episode and conversation by [`Outage::observe`], never when the layer is not
+    /// configured.
     fn instinct_unavailable(&self, _message: &str) {}
     /// Instinct refused a decision request (HTTP 4xx): a configuration fault
-    /// the Captain can fix (model id, API, key), raised once per episode by
-    /// [`Outage::observe`]. `reason` is the provider's own text, already
+    /// the Captain can fix (model id, API, key), raised once per episode and conversation
+    /// by [`Outage::observe`]. `reason` is the provider's own text, already
     /// bounded and credential-free; `None` when it gave none.
     fn instinct_rejected(&self, _status: u16, _reason: Option<&str>) {}
 }
@@ -3140,15 +3152,17 @@ const OUTAGE_COOLDOWN: Duration = Duration::from_secs(30);
 struct OutageState {
     /// End of the window in which no evaluation dials Instinct.
     until: Option<Instant>,
-    /// Whether this episode was already reported, so the notice is sent once per
-    /// outage and not once per call: a second failure inside the window renews it
-    /// silently, and only an answer from Instinct reports the next one.
-    notified: bool,
-    /// Whether a refused request (HTTP 4xx) was already reported since Instinct
+    /// What failed when the window was last opened.
+    why: String,
+    /// The conversations that were told of this episode, so the notice is sent once
+    /// to each and not once per call: a second failure renews the window silently,
+    /// and only an answer from Instinct lets the next one be told.
+    told: std::collections::HashSet<ulid::Ulid>,
+    /// The conversations that were told of a refused request (HTTP 4xx) since Instinct
     /// last answered. A refusal never touches `until`: it fails at once, so a
     /// window would save no wait and would keep a configuration that was just
     /// fixed from being tried for the whole cooldown.
-    rejection_notified: bool,
+    told_rejection: std::collections::HashSet<ulid::Ulid>,
 }
 
 /// Keeps an Instinct outage between evaluations, so a turn whose first decision
@@ -3171,21 +3185,22 @@ impl Outage {
 
     /// Whether an evaluation must not dial Instinct right now.
     fn active(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.until.is_some_and(|until| Instant::now() < until)
+        self.lock()
+            .until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Keep the memory of the endpoint from one evaluation's outcome. An answer
     /// proves Instinct spoke, so it clears the outage; a timeout or a provider
-    /// outage opens the window again, reporting it only once per episode. A
-    /// refused request (HTTP 4xx) is reported once per episode too, without a
-    /// window: every Instinct call was refused for three days (2026-11-23..25)
+    /// outage opens the window again. A refused request (HTTP 4xx) opens none, and is
+    /// reported too: every Instinct call was refused for three days (2026-11-23..25)
     /// and no notice was raised, because only outages were watched.
     ///
     /// `suppressed` marks a run whose decisions never left the process: its
-    /// failure is this window's own echo, not new evidence, so it neither renews
+    /// failure is this window's own echo, not new evidence, so it does not renew
     /// the window (that would push the probe back on every call and hide a
-    /// recovered endpoint for as long as the turn keeps calling) nor reports it.
+    /// recovered endpoint for as long as the turn keeps calling). A conversation that
+    /// first meets the outage this way is still told: its call was not judged.
     fn observe(
         &self,
         outcome: &RunOutcome,
@@ -3193,61 +3208,61 @@ impl Outage {
         instinct: &InstinctSetup,
         suppressed: bool,
     ) {
-        if suppressed {
-            return;
-        }
         if outcome.trace.nodes.iter().any(|n| n.answer.is_some()) {
             self.clear();
         }
-        if (matches!(
+        let timed_out = matches!(
             outcome.result,
             RunResult::Failure {
                 kind: FailureKind::Timeout,
                 ..
             }
-        ) || outcome.provider_outage)
-            && self.record()
-        {
-            match instinct {
-                InstinctSetup::Unset => {}
-                InstinctSetup::Broken(reason) => {
+        );
+        if timed_out || outcome.provider_outage {
+            if !suppressed {
+                self.open(match &outcome.result {
+                    RunResult::Failure { message, .. } => message,
+                    _ => "a decision failed",
+                });
+            }
+            let first = effects.audience().and_then(|reader| self.untold(reader));
+            match (instinct, first) {
+                (InstinctSetup::Unset, _) | (_, None) => {}
+                (InstinctSetup::Broken(reason), Some(_)) => {
                     effects.instinct_unavailable(&format!("Instinct cannot run: {reason}"))
                 }
-                InstinctSetup::Ready => {
-                    let why = match &outcome.result {
-                        RunResult::Failure { message, .. } => message,
-                        _ => "a decision failed",
-                    };
+                (InstinctSetup::Ready, Some(why)) => {
                     effects.instinct_unavailable(&format!("Instinct did not answer: {why}"))
                 }
             }
         }
         if let Some(rejection) = &outcome.provider_rejection
-            && self.record_rejection()
+            && let Some(reader) = effects.audience()
+            && self.lock().told_rejection.insert(reader)
         {
             effects.instinct_rejected(rejection.status, rejection.reason.as_deref());
         }
     }
 
-    /// True when this is the first refusal since Instinct last answered.
-    fn record_rejection(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !std::mem::replace(&mut state.rejection_notified, true)
+    fn lock(&self) -> std::sync::MutexGuard<'_, OutageState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Open the window for the configured cooldown; true when this is the first
-    /// failure reported in the episode.
-    fn record(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let first = !state.notified;
-        state.notified = true;
+    /// Why Instinct is out, for a conversation that was not told yet; it now is.
+    fn untold(&self, reader: ulid::Ulid) -> Option<String> {
+        let mut state = self.lock();
+        state.told.insert(reader).then(|| state.why.clone())
+    }
+
+    /// Open the window for the configured cooldown.
+    fn open(&self, why: &str) {
+        let mut state = self.lock();
+        state.why = why.to_owned();
         state.until = Some(Instant::now() + self.cooldown);
-        first
     }
 
     fn clear(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        *state = OutageState::default();
+        *self.lock() = OutageState::default();
     }
 }
 

@@ -103,7 +103,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     variant: (variant) => `Variante : ${variant ?? "aucune"}`,
     agent: (agent, model) => `${nameOf(agent)} · ${model}`,
     compacted: (before, after) => `Contexte résumé : environ ${before} → ${after} jetons`,
-    outOfSteps: "En pause : ce tour a utilisé toutes ses étapes.",
+    outOfSteps: (limit: number | undefined) => `En pause : ce tour a utilisé toutes ses étapes${limit === undefined ? "" : ` (limite : ${limit})`}.`,
     watchdog: (reason) => `En pause par la surveillance : ${reason}`,
   },
   permission: {

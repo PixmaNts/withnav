@@ -203,7 +203,10 @@ fn code_calls(ws: &Path) -> Vec<u8> {
         (
             "b1",
             "bash",
-            json!({"command": format!("touch {}", ws.join("pwned").display())}),
+            json!({"command": format!(
+                "touch '{}'",
+                ws.join("pwned").display().to_string().replace('\\', "/")
+            )}),
         ),
         (
             "w1",

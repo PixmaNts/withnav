@@ -342,8 +342,7 @@ fn workflows_read_with_a_sentence_and_a_graph_from_their_pinned_definition() {
                 version: 1
             }],
             sentence: Some(
-                "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
-                    .into()
+                "Quand un événement demo.reading@1 arrive : note le résultat morning.".into()
             ),
             failure_streak: 0,
             clock: None,
@@ -353,7 +352,7 @@ fn workflows_read_with_a_sentence_and_a_graph_from_their_pinned_definition() {
     );
     assert_eq!(
         page.items[0].sentence.as_deref(),
-        Some("Quand un événement demo.reading@1 arrive : écrit weekend = dates.weekday(now) >= 5.")
+        Some("Quand un événement demo.reading@1 arrive : note le résultat weekend.")
     );
     let detail = engine.workflow(MATIN).unwrap().unwrap();
     assert_eq!(&detail.item, matin);

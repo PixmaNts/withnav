@@ -8467,7 +8467,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
             .as_ref()
             .unwrap()
             .sentence
-            .contains("persona shopper"),
+            .contains("demande à son persona « Name the item"),
         "{:?}",
         card.change
     );

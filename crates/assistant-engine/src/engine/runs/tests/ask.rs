@@ -106,6 +106,12 @@ async fn an_ask_step_waits_then_answers_and_finishes() {
     let card = pending_card(&engine, &first.run_id).await;
     assert_eq!(card.options, ["keep", "drop"]);
     assert_eq!(card.request["context"], "Garder cette facture ?");
+    // Read again from the store, as the page and Telegram do.
+    let read = engine.card(&card.id).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(read.display.expect("a question carries its context")).unwrap(),
+        json!({"blocks": [{"type": "text", "text": "Garder cette facture ?"}]})
+    );
     assert_eq!(
         card.subject,
         assistant_api::web::CardSubject::Step {

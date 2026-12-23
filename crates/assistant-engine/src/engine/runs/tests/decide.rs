@@ -42,9 +42,14 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         };
         let change = card.change.as_ref().unwrap();
         assert!(
-            change.sentence.contains("Which category?")
-                && change.sentence.contains("unsure")
-                && change.sentence.contains("prix et coût indisponibles")
+            change
+                .sentence
+                .contains("demande à un modèle « Which category? »")
+                && change
+                    .sentence
+                    .contains("si first, vous crée la tâche « First »"),
+            "{}",
+            change.sentence
         );
         engine
             .answer_card(&card.id, &card.binding, "approve", Surface::Web)
@@ -150,8 +155,8 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
         card.change
             .as_ref()
             .unwrap()
-            .sentence
-            .contains("text = event.payload.text")
+            .definition
+            .contains("event.payload.text")
     );
     engine
         .answer_card(&card.id, &card.binding, "approve", Surface::Web)
@@ -543,9 +548,9 @@ async fn decide_accepts_another_resolved_model_and_never_applies_jevs_price_to_i
     else {
         panic!("known model refused")
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
-    assert!(sentence.contains("other/model") && sentence.contains("prix et coût indisponibles"));
-    assert!(!sentence.contains("0,042"));
+    let change = card.change.as_ref().unwrap();
+    assert!(change.definition.contains("other/model"));
+    assert!(!change.sentence.contains("0,042"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

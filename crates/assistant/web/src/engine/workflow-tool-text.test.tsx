@@ -70,7 +70,7 @@ describe("a tool step that keeps a text", () => {
     card.request = { rights_delta: change.rights_delta }
     expect(activatable(card)).toBe(true)
     render(<CardView card={card} onAnswer={async () => {}} />)
-    expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : mcp:docs/get, native:read")
+    expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : docs/get, l’outil natif read")
   })
 
   it("says what fetch makes of an HTML page", () => {

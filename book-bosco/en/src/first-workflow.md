@@ -17,8 +17,8 @@ A workflow is a series of steps that starts on its own. You describe it in your 
 1. Open **« Aujourd’hui »** (today). A **« Changement à approuver »** (change to approve) card is waiting for you.
 2. Check three points:
    - the sentence in bold says what you want;
-   - **« Départ récurrent »** (recurring start) shows `0 8 * * *` and your time zone;
-   - **« Droits demandés »** (requested permissions) adds none: this workflow needs none.
+   - the line below it gives the start, **« Chaque jour à 08:00 »** (every day at 8:00), and your time zone;
+   - **« Ce qu’il peut faire »** (what it can do) says **« Crée une tâche pour vous »** (creates a task for you) and **« N’appelle aucun outil »** (calls no tool): this workflow needs nothing else.
 3. Click **« Activer »** (activate).
 
 The page confirms that the workflow is activated. Click **« Ouvrir le workflow »** (open the workflow).
@@ -29,7 +29,7 @@ Answering yes in the conversation activates nothing either: only the button on t
 
 **« Autres workflows affectés »** (other workflows affected) names the workflows in service that call the one the card changes, or that start on new items of the source it changes. **« aucun »** (none) means that Bosco checked; **« non vérifié »** (not checked), that it could not.
 
-The card also shows the technical text of the workflow. You do not need to read all of it for such a simple case.
+**« Le détail exact »** (the exact detail) opens the technical text of the workflow, its permissions and its fingerprint. You do not need to read it for such a simple case. What needs your attention, such as a permission you had withdrawn, always shows without opening anything.
 
 ## 3. See the result
 
@@ -42,7 +42,7 @@ No button starts a workflow right away. To see the result without waiting until 
 1. On the workflow’s page, click **« Modifier avec le Coordinateur »** (change with the Coordinator). The start of a message is ready.
 2. Complete it, for example with: `the start must be at 7:30 on weekdays only.`
 3. Send it.
-4. Read the new card. It shows what changes, line by line.
+4. Read the new card. **« Avant »** (before) recalls what the current version does; **« Le détail exact »** shows what changes, line by line.
 5. Click **« Activer »**.
 
 The old version stays active until your click.

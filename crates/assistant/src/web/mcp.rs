@@ -689,7 +689,7 @@ async fn write(state: HostState, target: Option<Target>, action: Action, body: B
         return issue(
             StatusCode::CONFLICT,
             "mcp_confirm_command",
-            "Confirm running this command on the assistant host",
+            "Confirm running this command on Bosco's host",
         );
     }
     let has_headers = |entry: &Value| {

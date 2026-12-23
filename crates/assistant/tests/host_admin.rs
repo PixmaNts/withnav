@@ -12,6 +12,7 @@ use assistant::admin::HostAdmin;
 use assistant::pairing::PairingStore;
 use assistant::personas::Roster;
 use assistant::web::{HostConfig, HostState, router};
+use assistant_engine::AdminKeyOutcome;
 use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
@@ -191,6 +192,7 @@ impl Home {
                     .method("GET")
                     .uri(path)
                     .header(header::COOKIE, cookie)
+                    .header("x-assistant-request", "1")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -537,6 +539,170 @@ async fn a_connection_is_tested_and_discovered_without_storing() {
     assert_eq!(state["providers"][0]["credential"], json!("stored"));
 }
 
+// Given a saved connection that names no key variable, as the presets of local servers make it
+// When the owner tests it and reads its models, no key being stored
+// Then the server is reached without an Authorization header, and both answer
+#[tokio::test]
+async fn a_connection_that_needs_no_key_is_tested_without_one() {
+    let presets: Vec<Value> =
+        serde_json::to_value(withnav_harness::provider::config::PROVIDER_PRESETS)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|preset| preset["api_key_env"].is_null())
+            .cloned()
+            .collect();
+    let ids: Vec<&str> = presets.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["ollama", "llamacpp"]);
+    // « maison » is what the custom form saves when its key is left empty.
+    for preset in ids.into_iter().chain(["maison"]) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})),
+            )
+            .mount(&server)
+            .await;
+        let home = Home::new("http://127.0.0.1:1/v1").await;
+        let cookie = home.cookie().await;
+        let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+        let mut catalogue = catalogue("http://127.0.0.1:1/v1");
+        catalogue["providers"][preset] = json!({"base_url": format!("{}/v1", server.uri())});
+        let saved = home
+            .owner(
+                &cookie,
+                "POST",
+                "/api/v1/admin/catalogue",
+                Some(json!({"revision": state["revision"], "catalogue": catalogue})),
+            )
+            .await;
+        assert_eq!(saved.status(), StatusCode::OK, "{}", body(saved).await);
+
+        let report = body(
+            home.owner(
+                &cookie,
+                "POST",
+                &format!("/api/v1/admin/providers/{preset}/test"),
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(report["ok"], json!(true), "{report}");
+        let listed = home
+            .read(&cookie, &format!("/api/v1/admin/providers/{preset}/models"))
+            .await;
+        assert_eq!(body(listed).await["models"][0]["id"], json!("qwen"));
+        for request in server.received_requests().await.unwrap() {
+            assert!(!request.headers.contains_key("authorization"));
+        }
+    }
+    // A connection that names a variable still needs its key.
+    let home = Home::new("http://127.0.0.1:1/v1").await;
+    let cookie = home.cookie().await;
+    let refused = home
+        .owner(&cookie, "POST", "/api/v1/admin/providers/local/test", None)
+        .await;
+    assert_eq!(
+        body(refused).await["error"],
+        json!("no key is available for local: store one, or set the environment variable it names")
+    );
+}
+
+// Given servers that refuse the key, know no such address, answer something else, or do not run
+// When the owner tests the connection
+// Then the answer carries a stable reason and the HTTP status, for the page to say in its words
+#[tokio::test]
+async fn a_failed_test_gives_its_reason_and_its_status() {
+    let html = ResponseTemplate::new(200).set_body_string("<html>");
+    for (answer, reason, status) in [
+        (Some(ResponseTemplate::new(401)), "status", Some(401)),
+        (Some(ResponseTemplate::new(404)), "status", Some(404)),
+        (Some(html), "not_a_list", None),
+        (None, "unreachable", None),
+    ] {
+        let server = MockServer::start().await;
+        let base = if let Some(answer) = answer {
+            Mock::given(method("GET"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            server.uri()
+        } else {
+            "http://127.0.0.1:1".to_owned()
+        };
+        let home = Home::new(&format!("{base}/v1")).await;
+        let cookie = home.cookie().await;
+        let test = "/api/v1/admin/providers/local/test";
+        let report = body(home.owner(&cookie, "POST", test, None).await).await;
+        assert_eq!(report["reason"], "no_key", "{report}");
+        home.owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/providers/local/key",
+            Some(json!({"api_key": "sk-local-test"})),
+        )
+        .await;
+        let report = body(home.owner(&cookie, "POST", test, None).await).await;
+        assert_eq!(report["ok"], json!(false), "{report}");
+        assert_eq!(report["reason"], reason, "{report}");
+        assert_eq!(report["status"].as_u64(), status, "{report}");
+    }
+}
+
+// Given providers that state the size of the context under different names, and one that does not
+// When the owner reads their models
+// Then each size is read, and one nobody states stays absent rather than guessed
+#[tokio::test]
+async fn the_context_size_is_read_under_every_name_servers_give_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
+            {"id": "openrouter", "context_length": 1000},
+            {"id": "groq", "context_window": 2000},
+            {"id": "mistral", "max_context_length": 3000},
+            {"id": "vllm", "max_model_len": 4000},
+            {"id": "anthropic", "max_input_tokens": 5000},
+            {"id": "llamacpp", "meta": {"n_ctx": 6000, "n_ctx_train": 131072}},
+            {"id": "older-llamacpp", "meta": {"n_ctx_train": 131072}},
+            {"id": "openai", "owned_by": "openai"},
+            {"id": "zero", "context_length": 0}
+        ]})))
+        .mount(&server)
+        .await;
+    let home = Home::new(&format!("{}/v1", server.uri())).await;
+    let cookie = home.cookie().await;
+    home.owner(
+        &cookie,
+        "POST",
+        "/api/v1/admin/providers/local/key",
+        Some(json!({"api_key": "sk-local-test"})),
+    )
+    .await;
+    let discovery = body(
+        home.read(&cookie, "/api/v1/admin/providers/local/models")
+            .await,
+    )
+    .await;
+    let size = |id: &str| {
+        let models = discovery["models"].as_array().unwrap();
+        let model = models.iter().find(|model| model["id"] == id).unwrap();
+        model.get("context_window").and_then(Value::as_u64)
+    };
+    assert_eq!(size("openrouter"), Some(1000));
+    assert_eq!(size("groq"), Some(2000));
+    assert_eq!(size("mistral"), Some(3000));
+    assert_eq!(size("vllm"), Some(4000));
+    assert_eq!(size("anthropic"), Some(5000));
+    assert_eq!(size("llamacpp"), Some(6000));
+    for unknown in ["older-llamacpp", "openai", "zero"] {
+        assert_eq!(size(unknown), None, "{unknown}");
+    }
+}
+
 // Given an imported home
 // When a key is stored, then cleared
 // Then the state reports it, the body never holds it, the file is private, and clearing restores
@@ -583,6 +749,69 @@ async fn a_key_is_stored_privately_and_never_returned() {
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
     assert_eq!(state["providers"][0]["credential"], json!("missing"));
     assert!(!state.to_string().contains("sk-host-test"));
+}
+
+// Given a stored key
+// When a form takes back the key it typed while another one is stored, then the one that is
+// Then the first is refused and changes nothing, and the second clears it
+#[tokio::test]
+async fn a_key_is_taken_back_only_while_it_is_the_one_stored() {
+    let home = Home::new("http://127.0.0.1:1/v1").await;
+    let cookie = home.cookie().await;
+    let key = "/api/v1/admin/providers/local/key";
+    let clear = "/api/v1/admin/providers/local/key/clear";
+    let of = |key: &str| Some(json!({ "api_key": key }));
+    home.owner(&cookie, "POST", key, of("sk-of-another-tab"))
+        .await;
+    let refused = home.owner(&cookie, "POST", clear, of("sk-typed")).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(body(refused).await["code"], "key_changed");
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("stored"));
+    let malformed = home
+        .owner(&cookie, "POST", clear, Some(json!({"key": "sk-typed"})))
+        .await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    let cleared = home
+        .owner(&cookie, "POST", clear, of(" sk-of-another-tab "))
+        .await;
+    assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+}
+
+// Given a stored key
+// When a form takes it back at the very moment another tab replaces it, many times over
+// Then the key of the other tab is always the one that stays
+#[tokio::test]
+async fn a_key_stored_while_another_is_taken_back_is_kept() {
+    let home = Home::new("http://127.0.0.1:1/v1").await;
+    for round in 0..200 {
+        home.engine.store_admin_key("local", "sk-typed").unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                // Storing reads the catalogue first: a later start each round crosses its write.
+                let from = std::time::Instant::now();
+                while from.elapsed() < std::time::Duration::from_micros(20 * round) {}
+                home.engine
+                    .clear_admin_key("local", Some("sk-typed"))
+                    .unwrap();
+            });
+            scope.spawn(|| {
+                start.wait();
+                home.engine.store_admin_key("local", "sk-other").unwrap();
+            });
+        });
+        assert_eq!(
+            home.engine
+                .clear_admin_key("local", Some("sk-other"))
+                .unwrap(),
+            AdminKeyOutcome::Cleared,
+            "round {round}"
+        );
+    }
 }
 
 // Given a connection with a stored key
@@ -1390,10 +1619,10 @@ async fn a_malformed_secret_name_or_value_names_the_field_without_echoing_it() {
 
 // Given an imported home with no settings files
 // When the owner reads the settings, then saves new automatic-task bounds and no Telegram settings
-// Then defaults are returned, the write creates only assistant.json, the bounds round-trip in a
+// Then defaults are returned, the write creates only bosco.json, the bounds round-trip in a
 //   fresh read, and the revision moves
 #[tokio::test]
-async fn settings_round_trip_writes_assistant_json_without_creating_telegram_json() {
+async fn settings_round_trip_writes_bosco_json_without_creating_telegram_json() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let first = home.read(&cookie, "/api/v1/admin/settings").await;
@@ -1436,12 +1665,11 @@ async fn settings_round_trip_writes_assistant_json_without_creating_telegram_jso
         !home.dirs().config_dir.join("telegram.json").exists(),
         "telegram.json is never created when absent"
     );
-    let assistant: Value = serde_json::from_slice(
-        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
-    )
-    .unwrap();
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap())
+            .unwrap();
     assert_eq!(
-        assistant["auto_tasks"],
+        written["auto_tasks"],
         json!({"per_persona": 2, "total": 5, "per_hour": 9})
     );
     assert_eq!(
@@ -1458,17 +1686,17 @@ async fn settings_round_trip_writes_assistant_json_without_creating_telegram_jso
 }
 
 // Given a home whose telegram.json sets notify and a web_url, and whose
-//   assistant.json moves the persona roots
+//   bosco.json moves the persona roots
 // When the owner reads the settings, then writes new Telegram settings and bounds
 // Then the defaults show first, the write updates only the fields it owns, keeps the other
 //   fields, the files parse for the next start, and the result carries the new values
 #[tokio::test]
-async fn settings_update_telegram_json_and_assistant_json_preserving_other_fields() {
+async fn settings_update_telegram_json_and_bosco_json_preserving_other_fields() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let roots = home.root.path().join("persona-roots");
     std::fs::write(
-        home.dirs().config_dir.join("assistant.json"),
+        home.dirs().config_dir.join("bosco.json"),
         serde_json::to_vec_pretty(&json!({"persona_roots": roots})).unwrap(),
     )
     .unwrap();
@@ -1512,7 +1740,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
                     "quiet_end": "07:15",
                     "notify_enabled": true,
                     "max_per_hour": 12,
-                    "web_url": "https://assistant.example/",
+                    "web_url": "https://bosco.example/",
                     "digest_at": null
                 },
                 "auto_tasks": {"per_persona": 3, "total": 6, "per_hour": 10}
@@ -1528,7 +1756,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
             "quiet_end": "07:15",
             "notify_enabled": true,
             "max_per_hour": 12,
-            "web_url": "https://assistant.example",
+            "web_url": "https://bosco.example",
             "digest_at": null
         })
     );
@@ -1541,17 +1769,16 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
     assert_eq!(telegram["chat_id"], json!(7));
     assert_eq!(telegram["notify"]["enabled"], json!(true));
     assert_eq!(telegram["notify"]["max_per_hour"], json!(12));
-    assert_eq!(telegram["web_url"], json!("https://assistant.example"));
+    assert_eq!(telegram["web_url"], json!("https://bosco.example"));
     assert_eq!(telegram["quiet_start"], json!("21:30"));
     assert_eq!(telegram["quiet_end"], json!("07:15"));
     assert_eq!(telegram["digest_at"], json!(null));
-    let assistant: Value = serde_json::from_slice(
-        &std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(assistant["persona_roots"], json!(roots));
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["persona_roots"], json!(roots));
     assert_eq!(
-        assistant["auto_tasks"],
+        written["auto_tasks"],
         json!({"per_persona": 3, "total": 6, "per_hour": 10})
     );
     let parsed = assistant::telegram::config(&home.dirs().config_dir)
@@ -1559,7 +1786,7 @@ async fn settings_update_telegram_json_and_assistant_json_preserving_other_field
         .unwrap();
     assert!(parsed.notify.enabled);
     assert_eq!(parsed.notify.max_per_hour, 12);
-    assert_eq!(parsed.web_url.as_deref(), Some("https://assistant.example"));
+    assert_eq!(parsed.web_url.as_deref(), Some("https://bosco.example"));
     let configured = home.dirs().configured().unwrap();
     assert_eq!(configured.persona_roots, roots);
     assert_eq!(
@@ -1658,7 +1885,7 @@ async fn settings_refuse_an_invalid_value_naming_its_field() {
             "{path}: {finding}"
         );
     }
-    assert!(!home.dirs().config_dir.join("assistant.json").exists());
+    assert!(!home.dirs().config_dir.join("bosco.json").exists());
     let telegram: Value = serde_json::from_slice(
         &std::fs::read(home.dirs().config_dir.join("telegram.json")).unwrap(),
     )
@@ -1727,7 +1954,7 @@ async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_sta
         )
         .await;
     assert_eq!(written.status(), StatusCode::OK);
-    let before = std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap();
+    let before = std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap();
     let stale = home
         .owner(
             &cookie,
@@ -1743,7 +1970,7 @@ async fn settings_refuse_a_telegram_object_without_the_file_the_bearer_and_a_sta
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     assert_eq!(body(stale).await["code"], json!("settings_changed"));
     assert_eq!(
-        std::fs::read(home.dirs().config_dir.join("assistant.json")).unwrap(),
+        std::fs::read(home.dirs().config_dir.join("bosco.json")).unwrap(),
         before
     );
 }
@@ -2625,7 +2852,7 @@ fn daily_workflow(id: &str, timezone: &str) -> Value {
 // Given a home whose owner chose no zone, with active schedules in Europe/Paris and Asia/Tokyo
 // When the owner reads the setting, chooses Asia/Tokyo, then writes at a moved revision, an
 //   unknown name, and the other settings
-// Then Europe/Paris shows first; the choice applies at once, is written in assistant.json and
+// Then Europe/Paris shows first; the choice applies at once, is written in bosco.json and
 //   names the workflows that keep another zone; refused writes change nothing; saving the other
 //   settings keeps the zone
 #[tokio::test]
@@ -2675,7 +2902,7 @@ async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
     );
     assert_ne!(saved["revision"], first["revision"]);
     assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
-    let file = home.dirs().config_dir.join("assistant.json");
+    let file = home.dirs().config_dir.join("bosco.json");
     let written = std::fs::read(&file).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&written).unwrap()["timezone"],

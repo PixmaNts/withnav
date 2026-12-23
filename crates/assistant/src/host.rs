@@ -37,22 +37,6 @@ pub enum HostError {
     NotStarted(#[source] Box<HostError>),
 }
 
-/// Where an external observation comes from. Each kind is its own source identity, distinct
-/// from the owner's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationKind {
-    /// A mail read from one of the owner's mailboxes.
-    Mail,
-}
-
-impl ObservationKind {
-    pub fn source(self) -> &'static str {
-        match self {
-            Self::Mail => "observation:mail",
-        }
-    }
-}
-
 /// The answer to one question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -131,62 +115,6 @@ fn turn_failure_reason(error: &serde_json::Value) -> &'static str {
         "429" => "The model provider is rate limiting requests.",
         "502" | "503" | "504" => "The model provider is temporarily unavailable.",
         _ => GENERIC,
-    }
-}
-
-#[cfg(test)]
-mod turn_failure_tests {
-    use super::turn_failure_reason;
-    use serde_json::json;
-
-    #[test]
-    fn provider_failures_use_only_fixed_diagnostics() {
-        for (status, detail, expected) in [
-            (
-                503,
-                "Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:private-id)",
-                "The model provider's quota is exhausted.",
-            ),
-            (
-                429,
-                "insufficient_quota: private-id",
-                "The model provider's quota is exhausted.",
-            ),
-            (
-                503,
-                "Service temporarily unavailable: https://private.invalid",
-                "The model provider is temporarily unavailable.",
-            ),
-            (
-                401,
-                "private-token",
-                "The model provider refused authentication.",
-            ),
-            (
-                403,
-                "private-token",
-                "The model provider refused authentication.",
-            ),
-            (
-                429,
-                "used 100% of requests per minute: private-id",
-                "The model provider is rate limiting requests.",
-            ),
-            (400, "private-prompt", "The persona's turn failed."),
-        ] {
-            let event = json!({"code": "provider", "message": format!("provider API error (status {status}): {detail}")});
-            assert_eq!(turn_failure_reason(&event), expected);
-        }
-        assert_eq!(
-            turn_failure_reason(
-                &json!({"code": "unknown", "message":"provider API error (status 503): quota exhausted"})
-            ),
-            "The persona's turn failed."
-        );
-        assert_eq!(
-            turn_failure_reason(&serde_json::Value::Null),
-            "The persona's turn failed."
-        );
     }
 }
 
@@ -421,7 +349,7 @@ impl Assistant {
         let host = profile::composition();
         let config = self.service.config();
         json!({
-            "product": "assistant",
+            "product": "bosco",
             "version": env!("CARGO_PKG_VERSION"),
             "status": "ok",
             "config_dir": config.config_dir,
@@ -452,35 +380,11 @@ impl Assistant {
         model: Option<&str>,
         timeout: Duration,
     ) -> Result<Reply, HostError> {
-        self.turn(OWNER_SOURCE, prompt, model, timeout).await
-    }
-
-    /// Opens a session as the assistant agent and sends `text` as an external observation of
-    /// `kind`: the session records it under that source, which is never the owner's, so the
-    /// text carries no owner authority before or after a restart. The profile has no tool, so
-    /// the model can only answer in text.
-    pub async fn observe(
-        &self,
-        kind: ObservationKind,
-        text: &str,
-        model: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Reply, HostError> {
-        self.turn(kind.source(), text, model, timeout).await
-    }
-
-    async fn turn(
-        &self,
-        source: &str,
-        prompt: &str,
-        model: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Reply, HostError> {
         run_turn(
             &self.service,
             &self.dirs,
             profile::AGENT,
-            source,
+            OWNER_SOURCE,
             prompt,
             model,
             timeout,
@@ -611,26 +515,57 @@ impl Drop for PendingSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod turn_failure_tests {
+    use super::turn_failure_reason;
+    use serde_json::json;
 
     #[test]
-    fn an_observation_is_never_the_owners_word() {
-        let command = |source: &str| Command {
-            command_id: ulid::Ulid::generate(),
-            session_id: ulid::Ulid::generate(),
-            source_actor_id: source.into(),
-            target_actor_id: ROOT_ACTOR_ID.into(),
-            mode: DeliveryMode::NextTurn,
-            content: vec![],
-            created_at: std::time::SystemTime::now(),
-        };
-        assert!(command(OWNER_SOURCE).from_captain());
-        let observed = command(ObservationKind::Mail.source());
-        assert!(!observed.from_captain());
-        assert_ne!(
-            observed.user_provenance(),
-            withnav_harness::provider::openai::UserProvenance::Captain
+    fn provider_failures_use_only_fixed_diagnostics() {
+        for (status, detail, expected) in [
+            (
+                503,
+                "Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:private-id)",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                429,
+                "insufficient_quota: private-id",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                503,
+                "Service temporarily unavailable: https://private.invalid",
+                "The model provider is temporarily unavailable.",
+            ),
+            (
+                401,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                403,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                429,
+                "used 100% of requests per minute: private-id",
+                "The model provider is rate limiting requests.",
+            ),
+            (400, "private-prompt", "The persona's turn failed."),
+        ] {
+            let event = json!({"code": "provider", "message": format!("provider API error (status {status}): {detail}")});
+            assert_eq!(turn_failure_reason(&event), expected);
+        }
+        assert_eq!(
+            turn_failure_reason(
+                &json!({"code": "unknown", "message":"provider API error (status 503): quota exhausted"})
+            ),
+            "The persona's turn failed."
+        );
+        assert_eq!(
+            turn_failure_reason(&serde_json::Value::Null),
+            "The persona's turn failed."
         );
     }
 }

@@ -7,7 +7,7 @@ WORKFLOW = "morning-offers"
 TOOL = "mcp__shop__search_offers"
 ORDER = "mcp__orders__place_order"
 QUERY = "lampe de bureau"
-LINK = "https://assistant.example/#taches/"
+LINK = "https://bosco.example/#taches/"
 ANSWER = "La lampe de laiton est retenue.\nPrix vérifié : 39 euros."
 
 
@@ -168,7 +168,7 @@ def run(report, world):
 
     # The stranger picks the other answer, alone, so that an answer taken from him would show.
     stranger = bot.tap(question, "non", by=666)
-    report.wait("the assistant has read a stranger's tap", lambda: bot.handled(stranger))
+    report.wait("Bosco has read a stranger's tap", lambda: bot.handled(stranger))
     waiting = assistant.items("cards?state=pending")
     report.check("a stranger's tap leaves the question waiting", len(waiting) == 1, waiting)
     yes = bot.tap(question, "oui")
@@ -213,7 +213,7 @@ def run(report, world):
     report.check("… is told it came too late", "déjà reçu" in refused[0].get("text", ""), refused)
 
     # The night: a restart, and one more offer on sale.
-    report.equal("the assistant stops cleanly on SIGTERM", assistant.stop(), 0)
+    report.equal("Bosco stops cleanly on SIGTERM", assistant.stop(), 0)
     on_sale.append(STEEL)
     assistant.start()
     report.equal("the browser is still signed in", assistant.get("session")["via"], "cookie")

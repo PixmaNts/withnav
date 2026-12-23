@@ -2025,14 +2025,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_verbatim_target_is_within_its_plain_root() {
-        let root = Path::new(r"C:\Users\Owner\.assistant\budget");
+        let root = Path::new(r"C:\Users\Owner\.bosco\budget");
         let long = format!(
-            r"\\?\C:\Users\owner\.assistant\budget\{}\x.txt",
+            r"\\?\C:\Users\owner\.bosco\budget\{}\x.txt",
             "d".repeat(300)
         );
         assert!(within_key(Path::new(&long), root));
         assert!(!within_key(
-            Path::new(r"\\?\C:\Users\owner\.assistant\budgets\x.txt"),
+            Path::new(r"\\?\C:\Users\owner\.bosco\budgets\x.txt"),
             root
         ));
     }
@@ -2043,9 +2043,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_key_comparison_is_by_whole_components() {
-        let root = Path::new("/home/o/.assistant/budget");
-        assert!(within_key(Path::new("/home/o/.assistant/budget/x"), root));
-        assert!(!within_key(Path::new("/home/o/.assistant/budgets/x"), root));
+        let root = Path::new("/home/o/.bosco/budget");
+        assert!(within_key(Path::new("/home/o/.bosco/budget/x"), root));
+        assert!(!within_key(Path::new("/home/o/.bosco/budgets/x"), root));
     }
 
     // Given a folder holding a file link (where this account may create one)

@@ -176,14 +176,15 @@ export function eventView(envelope: WireEnvelope, currentTurn?: string, calls?: 
     case "agent.yield": {
       const id = `pause:${envelope.seq}`;
       const token = pauseToken(p.details?.pause_token);
-      if (p.kind === "budget") return { type: "pause", id, kind: "budget", text: "Out of steps", token };
+      if (p.kind === "budget") return { type: "pause", id, kind: "budget",
+        text: typeof p.details?.limit === "number" ? `Out of steps (limit: ${p.details.limit})` : "Out of steps", token };
       if (p.kind === "watchdog") return { type: "pause", id, kind: "watchdog",
         text: `Paused by the watchdog: ${String(p.question ?? p.details?.reason ?? "")}`, token };
       const secret = p.kind === "secret" && p.question_call_id ? secretRequest(p.details) : undefined;
        return { type: "question", id: String(p.turn_id ?? currentTurn ?? envelope.seq), text: String(p.question ?? ""), ...(p.question_call_id ? { questionCallId: p.question_call_id } : {}), ...(p.choices ? { choices: p.choices } : {}), ...(secret ? { secret } : {}) };
     }
     case "command.result":
-      if (p.name === "watchdog") return { type: "notice", text: String(p.data?.message ?? "Watchdog notice") };
+      if (p.name === "watchdog" && !p.data?.captain_committed) return { type: "notice", text: String(p.data?.message ?? "Watchdog notice") };
       return undefined;
     default: return undefined;
   }

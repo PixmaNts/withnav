@@ -4,16 +4,18 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::public_access::{Network, PublicAccess, parse_origin};
+use assistant::web::no_authentication;
 use assistant::{Assistant, AssistantDirs};
 use time::OffsetDateTime;
 
-/// The personal assistant, on the WithNav session harness.
+/// Bosco, the personal assistant, on the WithNav session harness.
 #[derive(Debug, Parser)]
-#[command(name = "assistant", version = assistant::update::DISPLAY_VERSION)]
+#[command(name = "bosco", version = assistant::update::DISPLAY_VERSION)]
 struct Cli {
     /// Keep configuration, data and the personas' working folders under this folder
-    /// (`config/`, `data/`, `personas/`) instead of the user's directories. `ASSISTANT_HOME`
-    /// sets it too; `config/assistant.json` can still move the persona folders.
+    /// (`config/`, `data/`, `personas/`) instead of the user's directories. `BOSCO_HOME`
+    /// sets it too; `config/bosco.json` can still move the persona folders.
     #[arg(long, global = true)]
     home: Option<PathBuf>,
     #[command(subcommand)]
@@ -23,17 +25,21 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Serve the web app and the owner's API on engine.db, until interrupted. The read-only
-    /// bearer token comes from the systemd credential `host-token` or `ASSISTANT_TOKEN`; browsers
-    /// pair with `assistant pair`.
+    /// bearer token comes from the systemd credential `host-token` or `BOSCO_TOKEN`; browsers
+    /// pair with `bosco pair`.
     Serve {
         /// Address to listen on. Use a private interface for remote access.
         #[arg(long, default_value = "127.0.0.1:8711")]
         listen: std::net::SocketAddr,
-        /// The origin browsers use behind a trusted HTTPS proxy (`https://assistant.example`).
-        /// Without it, the allowed origin is `http://<listen>` (and `http://localhost:<port>`
-        /// on a loopback address), and session cookies are not marked `Secure`.
+        #[command(flatten)]
+        access: AccessArgs,
+        /// DANGEROUS. Turn authentication off for this run: whoever can reach the address controls
+        /// Bosco, its tools, its files and its secrets. Only sensible when something in
+        /// front already asks for a login, or on a private network of one person.
+        /// `"authentication": "off-anyone-can-take-control"` in `config/bosco.json` does the
+        /// same for every run.
         #[arg(long)]
-        public_origin: Option<String>,
+        dangerously_disable_authentication: bool,
     },
     /// Mint a single-use browser pairing code or sign out every browser.
     Pair {
@@ -75,9 +81,16 @@ enum Commands {
     /// printing the sealing command for each missing credential. Never runs `systemctl`; refuses
     /// to replace an existing unit unless `--force`.
     InstallService {
-        /// Listen address for the unit's `serve --listen`.
-        #[arg(long, default_value = "127.0.0.1:8711")]
-        listen: std::net::SocketAddr,
+        /// Listen address for the unit's `serve --listen`. Without it, the one of an existing unit
+        /// is kept, else 127.0.0.1:8711.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+        #[command(flatten)]
+        access: AccessArgs,
+        /// Write neither --public-origin nor --trusted-proxy in the unit, so that the settings of
+        /// the page apply again. Without it, those of an existing unit are kept.
+        #[arg(long, conflicts_with_all = ["public_origin", "trusted_proxies"])]
+        from_settings: bool,
         /// Replace an existing unit file.
         #[arg(long)]
         force: bool,
@@ -108,7 +121,7 @@ enum Commands {
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
-        /// The model alias from the assistant's `models.json`; defaults to the one
+        /// The model alias from Bosco's `models.json`; defaults to the one
         /// `config.json` assigns to the `assistant` agent.
         #[arg(long)]
         model: Option<String>,
@@ -118,10 +131,34 @@ enum Commands {
     },
 }
 
+/// How browsers reach the host through a proxy. Each option wins over the same setting of
+/// `config/bosco.json`, which the page writes.
+#[derive(Debug, clap::Args)]
+struct AccessArgs {
+    /// The address browsers open, behind an HTTPS proxy (`https://bosco.example`): the only
+    /// one changes are accepted from. Without it, that is `http://<listen>` (and
+    /// `http://localhost:<port>` on a loopback address).
+    #[arg(long, value_parser = parse_origin)]
+    public_origin: Option<String>,
+    /// The address, or the CIDR range, a proxy connects from: its forwarded headers then tell the
+    /// browser's own address and scheme. Repeat it for several; anyone else's are ignored.
+    #[arg(long = "trusted-proxy", value_name = "ADDRESS OR CIDR")]
+    trusted_proxies: Vec<Network>,
+}
+
+impl From<AccessArgs> for PublicAccess {
+    fn from(args: AccessArgs) -> Self {
+        Self {
+            public_origin: args.public_origin,
+            trusted_proxies: args.trusted_proxies,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum VaultCommand {
-    /// Create a private 32-byte key file (at `ASSISTANT_VAULT_KEY_FILE` or the user's
-    /// `~/.config/withnav-assistant/vault.key`) and an empty vault, migrating
+    /// Create a private 32-byte key file (at `BOSCO_VAULT_KEY_FILE` or the user's
+    /// `~/.config/bosco/vault.key`) and an empty vault, migrating
     /// `config/secrets.json` if present. Refuses to overwrite an existing key or vault.
     Init,
     /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
@@ -139,8 +176,8 @@ enum WebhookCommand {
         /// The id of the new workflow the source wakes; it must not exist yet.
         #[arg(long)]
         workflow: String,
-        /// The new file the token is written to, readable by the user alone; outside the
-        /// assistant's folders, the personas' roots and any Git checkout.
+        /// The new file the token is written to, readable by the user alone; outside
+        /// Bosco's own folders, the personas' roots and any Git checkout.
         #[arg(long)]
         token_file: PathBuf,
         /// Replace the provisioned source: a new generation and token; the old token and any
@@ -150,10 +187,10 @@ enum WebhookCommand {
     },
 }
 
-/// The home named by `--home` or `ASSISTANT_HOME`, made absolute, if any.
+/// The home named by `--home` or `BOSCO_HOME`, made absolute, if any.
 fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
     let home = home.or_else(|| {
-        std::env::var_os("ASSISTANT_HOME")
+        std::env::var_os("BOSCO_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     });
@@ -164,7 +201,7 @@ fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
 }
 
 fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
-    let home = home.or_else(|| std::env::var_os("ASSISTANT_HOME").map(PathBuf::from));
+    let home = home.or_else(|| std::env::var_os("BOSCO_HOME").map(PathBuf::from));
     let dirs = match home {
         Some(home) => AssistantDirs::under(&std::path::absolute(home)?)?,
         None => AssistantDirs::user()?,
@@ -183,10 +220,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Serve {
             listen,
-            public_origin,
+            access,
+            dangerously_disable_authentication,
         } => {
             let home = explicit_home(cli.home.clone())?;
-            assistant::web::serve(dirs(cli.home)?, home, listen, public_origin).await?;
+            let mut dirs = dirs(cli.home)?;
+            dirs.authentication_off |= dangerously_disable_authentication;
+            let data_dir = dirs.data_dir.clone();
+            assistant::web::serve(dirs, home, listen, access.into())
+                .await
+                .map_err(|error| assistant::disk::name_in(&data_dir, error))?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::UpdateApply {
@@ -215,16 +258,30 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Pair { url, revoke_all } => {
             let dirs = dirs(cli.home)?;
-            anyhow::ensure!(dirs.engine_db().is_file(), "run serve first");
+            anyhow::ensure!(
+                dirs.engine_db().is_file(),
+                "run serve first: nothing was ever started in {}; if Bosco has another home, name \
+                 it with --home",
+                dirs.data_dir.display()
+            );
             let mut store = assistant::pairing::PairingStore::open(&dirs.browser_db())?;
             if revoke_all {
                 let (sessions, _) = store.clear()?;
                 println!("revoked {sessions} browser sessions");
             } else {
+                // That start cancels every pending link.
+                anyhow::ensure!(
+                    !assistant::restored::unsettled(&dirs),
+                    "this restored home has not finished its first start: start it, wait a few \
+                     seconds and ask for the link again"
+                );
                 let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
                 let code = store.mint_code(i64::try_from(now)?)?;
                 println!("open {}/#pair={code}", url.trim_end_matches('/'));
                 println!("code {code} (single use, expires in 5 minutes)");
+                if assistant::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
+                    eprintln!("authentication is off: this link is of no use until it is back on");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -261,6 +318,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             let report = assistant::health::report(&dirs, &detail);
             println!("{}", serde_json::to_string_pretty(&report)?);
+            if detail.authentication == "off" {
+                eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
+            }
             Ok(if assistant::health::healthy(&detail) {
                 ExitCode::SUCCESS
             } else {
@@ -300,10 +360,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
             );
             print_not_included(&assistant::backup::recorded_not_included(&dir));
+            // An invalid file is refused, and explained, by the first start.
+            if let Ok(restored) =
+                AssistantDirs::under(&report.home).and_then(|dirs| dirs.configured())
+                && restored.authentication_off
+            {
+                eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
+            }
             println!("next:");
-            println!(
-                "  export ASSISTANT_TOKEN=<bearer token, at least 32 visible ASCII characters>"
-            );
+            println!("  export BOSCO_TOKEN=<bearer token, at least 32 visible ASCII characters>");
             println!(
                 "  set the provider API key or keep config/auth.json restored from the backup"
             );
@@ -312,7 +377,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                  backup never carries it"
             );
             println!(
-                "  export ASSISTANT_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
+                "  export BOSCO_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
                  store the telegram_bot_token secret"
             );
             println!(
@@ -322,23 +387,39 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                  one incident",
                 report.unfinished_runs
             );
-            println!("  assistant --home {} serve", report.home.display());
+            println!("  bosco --home {} serve", report.home.display());
+            println!(
+                "  every browser is signed out and every pending link is cancelled: bosco \
+                 --home {} pair",
+                report.home.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
-        Commands::InstallService { listen, force } => {
+        Commands::InstallService {
+            listen,
+            access,
+            from_settings,
+            force,
+        } => {
             let home = cli
                 .home
                 .or_else(|| {
-                    std::env::var_os("ASSISTANT_HOME")
+                    std::env::var_os("BOSCO_HOME")
                         .filter(|value| !value.is_empty())
                         .map(PathBuf::from)
                 })
                 .ok_or_else(|| {
-                    anyhow::anyhow!("install-service requires an explicit --home or ASSISTANT_HOME")
+                    anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
                 })?;
             let home = std::path::absolute(home)?;
             let dirs = AssistantDirs::under(&home)?.configured()?;
-            let report = assistant::service::install(&home, &dirs, listen, force)?;
+            let report = assistant::service::install(
+                &home,
+                &dirs,
+                listen,
+                (!from_settings).then(|| access.into()),
+                force,
+            )?;
             println!("unit: {}", report.unit.display());
             println!(
                 "env: {} ({})",
@@ -350,6 +431,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             );
             println!("credentials: {}", report.credentials_dir.display());
+            if let Some(origin) = &report.access.public_origin {
+                println!("public address: {origin}");
+            }
+            if !report.access.trusted_proxies.is_empty() {
+                println!(
+                    "trusted proxies: {}",
+                    assistant::public_access::listed(&report.access.trusted_proxies)
+                );
+            }
             for name in &report.uncommented_env_names {
                 eprintln!(
                     "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
@@ -366,9 +456,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             }
             println!("  systemctl --user daemon-reload");
-            println!("  systemctl --user enable --now withnav-assistant");
+            println!("  systemctl --user enable --now bosco");
             println!("  loginctl enable-linger $USER  # keep the service after logout");
-            println!("  journalctl --user -u withnav-assistant");
+            println!("  journalctl --user -u bosco");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Vault { command } => {
@@ -464,7 +554,7 @@ fn main() -> ExitCode {
     }
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("ASSISTANT_LOG")
+            tracing_subscriber::EnvFilter::try_from_env("BOSCO_LOG")
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
                 // MCP wire and diagnostic text can contain mailbox data. The assistant
                 // reports typed source failures instead of logging the server's text.
@@ -475,7 +565,12 @@ fn main() -> ExitCode {
                 )
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(assistant::journal::Journal::stderr())
+        // Colour codes are noise in the journal of a service or in a file.
+        .with_ansi(
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+        )
         .init();
     let cli = Cli::parse();
     if matches!(&cli.command, Commands::Serve { .. })

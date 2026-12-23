@@ -12,80 +12,27 @@ use std::time::Duration;
 
 use assistant::pairing::PairingStore;
 use assistant::web::{HostConfig, HostState, router};
-use assistant_engine::{Engine, Proposal, WebhookProvisioned};
+use assistant_engine::{Engine, Proposal};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
+#[path = "support/webhook.rs"]
+mod webhook_support;
+use webhook_support::*;
+
 #[cfg(unix)]
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
-/// A source token as the command mints them: 64 lowercase hex digits.
-const SOURCE_TOKEN: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const OTHER_TOKEN: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn verifier(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
-}
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
-}
-
-fn wake_workflow(id: &str, generation: i64) -> Value {
-    json!({
-        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
-        "mode": "parallel", "sensitivity": "private", "inputs": [],
-        "subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": generation}],
-        "limits": {"allowance_s": 60},
-        "outputs": {"woken": {"type": "boolean"}},
-        "steps": [{"id": "mark", "output": {"woken": "True"}}]
-    })
-}
-
-fn event(id: &str) -> String {
-    json!({"id": id, "kind": "webhook.wake@1", "occurred": "2026-12-12T22:00:00+01:00", "payload": {}})
-        .to_string()
-}
-
-/// Provision the source for `workflow` with `token`, then propose and approve that workflow.
-async fn provision_and_approve(engine: &Engine, workflow: &str, token: &str) {
-    assert_eq!(
-        engine
-            .provision_webhook(workflow, &verifier(token), false)
-            .await
-            .unwrap(),
-        WebhookProvisioned::Provisioned { generation: 1 }
-    );
-    let Proposal::Proposed { card, .. } = engine
-        .propose_workflow(serde_json::to_vec(&wake_workflow(workflow, 1)).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("refused");
-    };
-    assert!(matches!(
-        engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web
-            )
-            .await
-            .unwrap(),
-        assistant_engine::CardAnswered::Answered(_)
-    ));
 }
 
 struct Host {
@@ -308,7 +255,7 @@ async fn without_a_source_or_off_loopback_nothing_is_admitted() {
         },
         HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
-            public_origin: Some("https://assistant.example".into()),
+            public_origin: Some("https://bosco.example".into()),
         },
     ] {
         let host = Host::new(config).await;
@@ -645,7 +592,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
 #[cfg(unix)]
 fn assistant(home: &Path) -> Command {
     let mut command = Command::new(BIN);
-    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     command
 }
 
@@ -677,7 +624,7 @@ fn serve(home: &Path) -> (Child, String) {
     use std::io::BufRead;
     let mut child = assistant(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", TOKEN)
+        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -685,7 +632,7 @@ fn serve(home: &Path) -> (Child, String) {
     let mut lines = std::io::BufReader::new(stderr).lines();
     let address = loop {
         let line = lines.next().expect("serve printed its address").unwrap();
-        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+        if let Some(address) = line.strip_prefix("Bosco listening on http://") {
             break address.to_owned();
         }
     };

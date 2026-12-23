@@ -947,7 +947,7 @@ impl Store {
             fail_running_delegations(
                 tx,
                 &reason,
-                "the assistant stopped before the task turn ended",
+                "Bosco stopped before the task turn ended",
                 None,
                 now,
             )

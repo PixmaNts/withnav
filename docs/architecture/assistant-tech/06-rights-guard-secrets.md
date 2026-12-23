@@ -38,7 +38,7 @@ reopened. Its expiry is compared at the moment of the call, not by a cleanup job
 A **permit** is a value that only the guard's transaction can create. The function that calls the tool takes
 it by value, so a forgotten check does not compile, and one permit serves one call.
 
-**The tool gate** (`crates/assistant/src/grants.rs`) is the assistant's policy on every action of a persona's
+**The tool gate** (`crates/assistant/src/grants.rs`) is Bosco's policy on every action of a persona's
 session. The harness consults it when it offers a tool, before the permission decision, before a skill is
 read, before a question to a human, before an « Always » rule is saved, and immediately before a tool runs.
 
@@ -55,16 +55,16 @@ read, before a question to a human, before an « Always » rule is saved, and im
 In the owner's conversation, a permission question becomes a card the owner answers in the web app. In a turn
 the owner is not part of, it stops the turn and the task ends `blocked`.
 
-**Changing the harness for the assistant.** WithNav's `nav` runs on the same harness. A change made for the
-assistant is a new option that is off for `nav`, which must keep the same outcomes and the same order of
-events. Different behaviour for the assistant is written on its side, never by moving a default of `nav`.
+**Changing the harness for Bosco.** WithNav's `nav` runs on the same harness. A change made for
+Bosco is a new option that is off for `nav`, which must keep the same outcomes and the same order of
+events. Different behaviour for Bosco is written on its side, never by moving a default of `nav`.
 
 ## 3. Fixed floor and the persona environment
 
 **File tools** (`read`, `grep`, `glob`, `write`, `edit`) are confined.
 
-- **Refused everywhere, without a card**: a credential; the assistant's configuration, definitions, data and
-  backups; WithNav's folders and those of the assistant's earlier names; a search that would reach one of
+- **Refused everywhere, without a card**: a credential; Bosco's configuration, definitions, data and
+  backups; WithNav's folders and those of Bosco's earlier names; a search that would reach one of
   them; a `glob` pattern that climbs out; a write into a skill or agent folder (`.agents`, `.claude`,
   `.opencode`, `.skills`); a path whose link leads elsewhere or nowhere.
 - **Inside the persona's folder**: the permission decision applies as in `nav`.
@@ -112,7 +112,7 @@ on a local MCP program. Grant them as you would give access to the account.
 
 ## 5. Network exposure of the web app
 
-`assistant serve` listens on the local machine by default (`--listen`, `--public-origin`). The session cookie is
+`bosco serve` listens on the local machine by default (`--listen`, `--public-origin`). The session cookie is
 `HttpOnly` and `SameSite=Strict`, and `Secure` when the public origin is `https`: an unconditional `Secure` would
 break a plain HTTP listener on a private network. A change made from the page needs an `Origin` equal to the
 configured one. Forwarded headers are never read, and there is no trusted-proxy setting.

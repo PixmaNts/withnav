@@ -120,7 +120,16 @@ pub fn resolve_key(
     resolve_key_from_store(&store, provider_name, api_key_env)
 }
 
-/// Resolve a provider's key from an already loaded store, falling back to the named environment variable.
+/// The environment variable a provider's key can come from: the one it names, or the usual one of
+/// OmniRoute for the provider `omniroute`. Another provider that names none reads none, so that a
+/// key never goes to a server it is not for.
+fn key_variable<'a>(provider_name: &str, api_key_env: Option<&'a str>) -> Option<&'a str> {
+    api_key_env.or_else(|| (provider_name == "omniroute").then_some("OMNIROUTE_API_KEY"))
+}
+
+/// Resolve a provider's key from an already loaded store, falling back to its environment
+/// variable. A provider with no variable and no stored key needs none (a local server): its key is
+/// empty, and requests to it carry no `Authorization` header.
 pub fn resolve_key_from_store(
     store: &AuthStore,
     provider_name: &str,
@@ -129,13 +138,13 @@ pub fn resolve_key_from_store(
     if let Some(entry) = store.providers.get(provider_name) {
         return Ok(entry.api_key.clone());
     }
-    let env_name = api_key_env.unwrap_or("OMNIROUTE_API_KEY");
-    if let Ok(v) = std::env::var(env_name)
-        && !v.is_empty()
-    {
-        return Ok(v);
-    }
-    Err(ProviderError::MissingApiKey)
+    let Some(variable) = key_variable(provider_name, api_key_env) else {
+        return Ok(String::new());
+    };
+    std::env::var(variable)
+        .ok()
+        .filter(|key| !key.is_empty())
+        .ok_or(ProviderError::MissingApiKey)
 }
 
 /// Credential provenance only, following exactly the key resolver's precedence.
@@ -150,7 +159,9 @@ pub fn key_source(
     {
         return Ok("auth_store");
     }
-    if std::env::var(api_key_env.unwrap_or("OMNIROUTE_API_KEY")).is_ok_and(|v| !v.is_empty()) {
+    if key_variable(provider_name, api_key_env)
+        .is_some_and(|variable| std::env::var(variable).is_ok_and(|v| !v.is_empty()))
+    {
         return Ok("environment");
     }
     Ok("missing")
@@ -308,6 +319,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(e, ProviderError::MissingApiKey));
+    }
+
+    // Given a provider that names no key variable, while the variable of another one is set
+    // When its key is resolved without one stored
+    // Then it is empty: the key of OmniRoute goes to the provider `omniroute` alone
+    #[test]
+    fn a_provider_that_names_no_key_needs_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: not guaranteed: other unit tests run on other threads and may read the
+        // environment meanwhile. No other test reads OMNIROUTE_API_KEY; the risk is accepted in a test.
+        unsafe { std::env::set_var("OMNIROUTE_API_KEY", "of-omniroute") };
+        let local = resolve_key(tmp.path(), "local", None).unwrap();
+        let source = key_source(tmp.path(), "local", None).unwrap();
+        let omniroute = resolve_key(tmp.path(), "omniroute", None).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("OMNIROUTE_API_KEY") };
+        assert_eq!((local.as_str(), source), ("", "missing"));
+        assert_eq!(omniroute, "of-omniroute");
+        assert!(matches!(
+            resolve_key(tmp.path(), "omniroute", None),
+            Err(ProviderError::MissingApiKey)
+        ));
+        set_key(tmp.path(), "local", "chosen").unwrap();
+        assert_eq!(resolve_key(tmp.path(), "local", None).unwrap(), "chosen");
     }
 
     #[test]

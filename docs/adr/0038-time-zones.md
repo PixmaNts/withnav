@@ -9,7 +9,7 @@ summary, "today" and the times written to the owner were fixed to Europe/Paris.
 
 ## Decision
 
-- One setting, `timezone` in `config/assistant.json`, default Europe/Paris, chosen from the page
+- One setting, `timezone` in `config/bosco.json`, default Europe/Paris, chosen from the page
   and applied without a restart. It is mirrored into `engine.db` (`kv_entry`) so the transactions
   that count a workflow's runs per day read it.
 - It governs what the host computes for the owner. An approved schedule keeps the zone written in

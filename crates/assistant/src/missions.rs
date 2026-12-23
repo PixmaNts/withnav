@@ -10,7 +10,7 @@
 //! (`schedule:owner`, never the owner's own words nor the Coordinator's): the owner wrote it
 //! when scheduling. The task is the owner's, assigned to the persona, category `mission`, with
 //! `mission:<id>` and the conversation in its evidence. No worker of its own: the loop runs in
-//! `assistant serve`, on the engine's clock.
+//! `bosco serve`, on the engine's clock.
 
 use std::sync::{Arc, Weak};
 
@@ -72,7 +72,7 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
     let cancel = CancellationToken::new();
     let end = match target {
         None => DelegationEnd::Failed {
-            reason: format!("no persona {} runs in this assistant", mission.persona),
+            reason: format!("no persona {} runs in Bosco", mission.persona),
             evidence,
         },
         Some(target) => match open_task_turn(&host, &target, &cancel).await {

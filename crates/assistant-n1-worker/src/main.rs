@@ -35,7 +35,7 @@ fn main() -> ExitCode {
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("assistant-n1-worker: {reason}");
+            eprintln!("bosco-n1-worker: {reason}");
             ExitCode::from(EXIT_INTERNAL)
         }
     }

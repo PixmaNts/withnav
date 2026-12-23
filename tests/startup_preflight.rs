@@ -711,3 +711,46 @@ async fn global_primary_default_and_invalid_runtime_variant_are_checked() {
     );
 }
 mod common;
+
+// A first run has no configuration at all: the message must name the file to create, at its
+// real path on this system, and where to read what goes in it.
+#[tokio::test]
+async fn a_missing_catalogue_names_the_file_to_create_and_the_quick_start() {
+    let dir = fixture(json!({}));
+    let config = dir.path().join("config/withnav");
+    std::fs::remove_file(config.join("models.json")).unwrap();
+    let error = Preflight::capture(
+        &config,
+        None,
+        dir.path(),
+        &RulesRoots::default(),
+        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+    )
+    .await
+    .err()
+    .expect("no catalogue");
+    assert_eq!(
+        format!("{error:#}"),
+        format!(
+            "no models.json found. Create {}, as the quick start shows: \
+             https://withnav.dev/docs/quick-start.html",
+            config.join("models.json").display()
+        )
+    );
+    // A file that is there and wrong keeps its own error.
+    std::fs::write(config.join("models.json"), "not json").unwrap();
+    let error = Preflight::capture(
+        &config,
+        None,
+        dir.path(),
+        &RulesRoots::default(),
+        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+    )
+    .await
+    .err()
+    .expect("an invalid catalogue");
+    assert!(
+        format!("{error:#}").starts_with("cannot load startup models.json: "),
+        "{error:#}"
+    );
+}

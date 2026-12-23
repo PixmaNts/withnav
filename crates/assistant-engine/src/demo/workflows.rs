@@ -5,7 +5,7 @@
 //! Each workflow is one validated `output` step whose N0 expression reads only `now`, the
 //! event's time, so the result is fixed by the event and never by the day the home was seeded.
 //! Admission creates one version-pinned run per workflow; seeding then drains the queued runs
-//! through the engine's driver (`workers::drive`), as `assistant serve` does at start.
+//! through the engine's driver (`workers::drive`), as `bosco serve` does at start.
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};

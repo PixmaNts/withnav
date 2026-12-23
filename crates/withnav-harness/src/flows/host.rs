@@ -3,7 +3,7 @@ use super::{
     client::WithNavDecisionClient,
     profile::FlowProfile,
     records::Records,
-    runtime::{FlowRuntime, NoEffects},
+    runtime::{FlowRuntime, InstinctSetup, NoEffects},
     store::FlowStore,
 };
 use std::{
@@ -84,15 +84,24 @@ impl Host {
             self.profile.clone(),
         ));
         let records = Arc::new(Records::new(&self.data, &workspace));
-        let client =
+        let models =
             crate::provider::config::load_models(self.models.as_deref(), &workspace, &self.config)
-                .map_err(anyhow::Error::from)
-                .and_then(|(models, _)| {
-                    WithNavDecisionClient::new(&models, &self.config, self.client_cache.clone())
-                });
+                .map(|(models, _)| models);
+        let client = models
+            .as_ref()
+            .map_err(|_| anyhow::anyhow!("catalogue unavailable"))
+            .and_then(|models| {
+                WithNavDecisionClient::new(models, &self.config, self.client_cache.clone())
+            });
+        let mut instinct = InstinctSetup::Ready;
         let (client, diagnostic): (Arc<dyn instinct_flow::DecisionClient>, _) = match client {
             Ok(client) => (Arc::new(client), None),
             Err(_) => {
+                instinct = match crate::layers::instinct_problem(&self.config, models.as_ref().ok())
+                {
+                    Some(reason) => InstinctSetup::Broken(reason),
+                    None => InstinctSetup::Unset,
+                };
                 // Provider errors can contain destinations or credentials; expose a fixed message.
                 tracing::warn!(
                     "instinct client unavailable; flow decisions use provider-error fallback"
@@ -109,7 +118,8 @@ impl Host {
         };
         let runtime = Some(Arc::new(
             FlowRuntime::new(store.clone(), client, Arc::new(NoEffects))
-                .with_records(records.clone()),
+                .with_records(records.clone())
+                .with_instinct(instinct),
         ));
         Workspace {
             store,

@@ -1,0 +1,272 @@
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react"
+import { ArrowRightIcon, RobotIcon, StopCircleIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Textarea } from "@/components/ui/textarea"
+import { Pill } from "../ui"
+import { EngineError, createMission, listMissions, stopMission, reasonOf, type EngineMission, type NewMission } from "./api"
+import { PersonaAvatar, nameOf } from "./persona"
+import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
+import { atFr, durationFr, everyFr, inFr, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
+import { stateFr, taskHref } from "./task-words"
+
+/**
+ * The owner's scheduled missions (crates/assistant/src/missions.rs), apart from passive reminders: at each deadline,
+ * while the host serves, one real turn of the chosen persona runs in the background, on its model, with its rights,
+ * in a new conversation of its own, and is recorded as a task. The page only reads them, schedules one when the owner
+ * sends the form, and stops one when the owner asks; opening Travail or a task never schedules, stops or runs anything.
+ */
+export type Missions = { missions: EngineMission[]; at: Date | null; error: string | null }
+
+let state: Missions = { missions: [], at: null, error: null }
+const listeners = new Set<() => void>()
+const emit = (next: Missions) => { state = next; listeners.forEach((l) => l()) }
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+export const useMissions = () => useSyncExternalStore(subscribe, () => state, () => state)
+
+let signedOut: () => void = () => {}
+let inflight: Promise<void> | null = null
+let timer: ReturnType<typeof setTimeout> | null = null
+let running = 0
+
+/** Reads the missions again; concurrent calls share one read, and a failed one keeps the last good list. */
+export function refreshMissions(): Promise<void> {
+  inflight ??= (async () => {
+    try {
+      emit({ missions: await listMissions(), at: new Date(), error: null })
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) { signedOut(); return }
+      emit({ ...state, error: reasonOf(e) })
+    } finally {
+      inflight = null
+      if (timer) clearTimeout(timer)
+      timer = null
+      if (running > 0) {
+        const due = state.missions.map((m) => (m.next_due_at ? Date.parse(m.next_due_at) : NaN)).filter((d) => !Number.isNaN(d))
+        const wait = Math.max(1_000, Math.min(REMINDERS_POLL_MS, (due.length ? Math.min(...due) : Infinity) - Date.now() + AFTER_DUE_MS))
+        timer = setTimeout(() => void refreshMissions(), wait)
+      }
+    }
+  })()
+  return inflight
+}
+
+/** Keeps the missions read while a view shows them: a minute apart at most, a moment after the next firing. */
+export function useMissionsPolling(onSignedOut: () => void) {
+  useEffect(() => {
+    signedOut = onSignedOut
+    running++
+    void refreshMissions()
+    return () => { running--; if (running === 0 && timer) { clearTimeout(timer); timer = null } }
+  }, [onSignedOut])
+}
+
+const SCHEDULE_FR: Record<string, string> = { active: "Programmée", done: "Programme terminé", stopped: "Arrêtée" }
+const LAST_TONE: Record<string, "ok" | "warn" | "bad" | undefined> = { done: "ok", blocked: "warn", failure: "bad", cancelled: "warn" }
+
+const say = (e: unknown) => reasonOf(e)
+
+/** The French field name for a refused path. */
+const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }
+
+/** A mission as the form starts it: empty, or pre-filled (say from a conversation) for the owner to check and send. */
+export type MissionPrefill = { persona?: string; goal?: string; title?: string; timing?: Partial<TimingValue> }
+
+/**
+ * What became of one press of « Programmer la mission »: about to be sent, refused (nothing scheduled, the owner may
+ * correct and send again), scheduled, or sent without a readable answer (perhaps scheduled; never sent again).
+ */
+export type SendOutcome = { kind: "sending" } | { kind: "refused" } | { kind: "scheduled"; mission: EngineMission } | { kind: "unknown" }
+
+/** Each repetition's cost in words: « soit jusqu’à 96 tours par jour » under a day, nothing for longer periods. */
+const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floor(1440 / every)} tours par jour` : "")
+
+/**
+ * Scheduling a mission: the persona, the goal, an optional title, and when (once in some time or at a date, or every
+ * some time). Nothing is chosen for the owner beyond « une fois, dans 4 h »: a repetition is only ever picked by hand.
+ * The form says what each firing costs before it is sent; one click sends it once.
+ */
+export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutcome, submitLabel = "Programmer la mission" }: {
+  personas: string[]
+  draft?: MissionPrefill
+  onSignedOut: () => void
+  onScheduled?: (m: EngineMission) => void
+  onOutcome?: (o: SendOutcome) => void
+  submitLabel?: string
+}) {
+  const [persona, setPersona] = useState(draft?.persona ?? "")
+  const [goal, setGoal] = useState(draft?.goal ?? "")
+  const [title, setTitle] = useState(draft?.title ?? "")
+  const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "", ...draft?.timing })
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  // A persona the draft names but the host does not serve stays visible, so the owner sees why it is refused.
+  const options = persona && !personas.includes(persona) ? [...personas, persona] : personas
+  const who = persona ? nameOf(persona) : "le persona choisi"
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (busy) return
+    setDone(null)
+    if (!persona) { setError("Choisissez le persona qui fera le travail."); return }
+    if (!goal.trim()) { setError("Écrivez le but de la mission."); return }
+    const when = timingOfValue(timing)
+    if (typeof when === "string") { setError(when); return }
+    const request: NewMission = { persona, goal: goal.trim(), ...(title.trim() ? { title: title.trim() } : {}), ...when }
+    setError(null)
+    setBusy(true)
+    onOutcome?.({ kind: "sending" })
+    try {
+      const created = await createMission(request)
+      setGoal("")
+      setTitle("")
+      setDone(`Mission programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`)
+      onScheduled?.(created)
+      onOutcome?.({ kind: "scheduled", mission: created })
+    } catch (err) {
+      onOutcome?.(err instanceof EngineError && err.unknown ? { kind: "unknown" } : { kind: "refused" })
+      if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
+      setError(err instanceof EngineError && err.code === "invalid"
+        ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
+        : err instanceof EngineError && err.unknown
+          ? "Résultat inconnu : la mission a peut-être été programmée. Regardez la liste avant de recommencer ; rien n’est renvoyé tout seul."
+          : `Non programmée : ${say(err)}.`)
+    } finally {
+      setBusy(false)
+      void refreshMissions()
+    }
+  }
+  return (
+    <form aria-label="Nouvelle mission" data-section="mission-form" className="flex flex-col gap-3 border-t px-3 py-3" onSubmit={(e) => void submit(e)}>
+      <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+        <Field>
+          <FieldLabel htmlFor="m-persona">Persona</FieldLabel>
+          <NativeSelect id="m-persona" className="w-full" value={persona} onChange={(e) => setPersona(e.currentTarget.value)}>
+            <NativeSelectOption value="">Choisir…</NativeSelectOption>
+            {options.map((p) => <NativeSelectOption key={p} value={p}>{nameOf(p)}</NativeSelectOption>)}
+          </NativeSelect>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="m-title">Titre <span className="font-normal text-muted-foreground">(facultatif)</span></FieldLabel>
+          <Input id="m-title" maxLength={200} value={title} placeholder="La première ligne du but par défaut" onChange={(e) => setTitle(e.currentTarget.value)} />
+        </Field>
+      </div>
+      <Field>
+        <FieldLabel htmlFor="m-goal">But</FieldLabel>
+        <Textarea id="m-goal" maxLength={4000} rows={3} value={goal} placeholder="Vérifier ma liste de chaises et me dire laquelle a baissé" onChange={(e) => setGoal(e.currentTarget.value)} />
+      </Field>
+      <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_auto] @min-[44rem]:items-end">
+        <TimingFields idPrefix="m" value={timing} onChange={setTiming} allowFirst />
+      </div>
+      <FieldDescription data-section="mission-cost">
+        À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits et sa mémoire, dans une nouvelle conversation à lui : il peut consommer des jetons.
+        {" "}<span data-section="mission-repeat">{repeatFr(timing)}</span>
+        {" "}Pas de shell, de fetch ni de question pendant le tour : ce qui demande votre accord le bloque. Il ne tourne que si Bosco est lancé.
+      </FieldDescription>
+      {error && <FieldError role="alert">{error}</FieldError>}
+      {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}
+      <Button type="submit" className="self-start @max-[40rem]:min-h-11 @max-[40rem]:w-full" disabled={busy} data-action="mission-create">{busy ? "Envoi…" : submitLabel}</Button>
+    </form>
+  )
+}
+
+/** How often the turn runs, in words, the repetition and its first firing spelled out. */
+function repeatFr(t: TimingValue): string {
+  if (t.mode !== "every") return "Un seul tour."
+  const every = timingOfValue({ ...t, first: undefined })
+  const period = typeof every === "string" || !every.every_minutes ? "chaque période" : `toutes les ${durationFr(every.every_minutes)}${perDay(every.every_minutes)}`
+  const first = !t.first ? "le premier tour vient après une période"
+    : t.first.mode === "in" ? `le premier tour vient ${t.first.amount} ${t.first.unit === "h" ? "h" : "min"} après l’enregistrement`
+      : `le premier tour vient ${t.first.exactAt ? atFr(t.first.exactAt) : t.first.at && !Number.isNaN(Date.parse(t.first.at)) ? atFr(new Date(t.first.at).toISOString()) : "à la date choisie"}`
+  return `Tour répété ${period}, jusqu’à ce que vous l’arrêtiez ; ${first}.`
+}
+
+/** One mission: its title, persona, schedule, how its last firing went and a link to that task, and Arrêter. */
+export function MissionLine({ mission: m }: { mission: EngineMission }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const stop = async () => {
+    setBusy(true)
+    try { await stopMission(m.id); setError(null) } catch (e) {
+      setError(e instanceof EngineError && e.code === "mission_not_active" ? "Cette mission était déjà terminée ou arrêtée."
+        : e instanceof EngineError && e.status === 404 ? "Cette mission n’existe plus."
+          : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${say(e)}.`)
+    } finally { setBusy(false); void refreshMissions() }
+  }
+  const last = m.last_task
+  return (
+    <li data-mission-id={m.id} data-mission-state={m.state} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+      <PersonaAvatar persona={m.persona} size="sm" className="size-6 shrink-0" />
+      <span className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
+        <span className="font-medium [overflow-wrap:anywhere]">{m.title}</span>
+        <span className="text-meta text-muted-foreground" data-section="mission-schedule">
+          {nameOf(m.persona)} · {m.kind === "every" && m.every_minutes ? everyFr(m.every_minutes) : "Une fois"}
+          {m.state === "active" && m.next_due_at ? ` · prochain tour ${inFr(m.next_due_at)} (${atFr(m.next_due_at)})` : ` · ${SCHEDULE_FR[m.state] ?? m.state}`}
+        </span>
+        {last ? (
+          <span className="flex flex-wrap items-center gap-x-2 text-meta" data-section="mission-last" data-last-state={last.state}>
+            <span className="text-muted-foreground">Dernier tour{m.last_fired_at ? ` ${atFr(m.last_fired_at)}` : ""} :</span>
+            <Pill tone={LAST_TONE[last.state]}>{stateFr(last.state)}</Pill>
+            <a href={taskHref(last.id)} data-action="mission-task" className="inline-flex items-center gap-1 text-info no-underline hover:underline">voir la tâche<ArrowRightIcon aria-hidden className="size-3" /></a>
+          </span>
+        ) : (
+          <span className="text-meta text-muted-foreground">Pas encore de tour.</span>
+        )}
+        {error && <span role="alert" className="text-meta text-destructive">{error}</span>}
+      </span>
+      {m.state === "active" && (
+        <Button size="sm" variant="ghost" disabled={busy} data-action="mission-stop" aria-label={`Arrêter la mission : ${m.title}`}
+          className="@max-[40rem]:min-h-11" onClick={() => void stop()}>
+          <StopCircleIcon aria-hidden />{m.kind === "every" ? "Arrêter les prochains" : "Annuler"}
+        </Button>
+      )}
+    </li>
+  )
+}
+
+/** Travail's missions: the active ones with their next firing, the finished ones folded away, and the form. */
+export function MissionsPanel({ personas, onSignedOut }: { personas: string[]; onSignedOut: () => void }) {
+  useMissionsPolling(onSignedOut)
+  const { missions, error, at } = useMissions()
+  const active = missions.filter((m) => m.state === "active")
+  const past = missions.filter((m) => m.state !== "active")
+  const [open, setOpen] = useState(false)
+  return (
+    <section aria-labelledby="m-title-h" data-section="missions" className="@container overflow-hidden rounded-xl border bg-card">
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+        <RobotIcon aria-hidden className="size-4 text-muted-foreground" />
+        <h2 id="m-title-h" className="m-0 font-semibold">Missions</h2>
+        <span className="num text-meta text-muted-foreground">{active.length} programmée{active.length > 1 ? "s" : ""}</span>
+        <Button size="sm" variant={open ? "ghost" : "outline"} className="ml-auto @max-[40rem]:min-h-11" aria-expanded={open} data-action="mission-add" onClick={() => setOpen((v) => !v)}>
+          {open ? "Fermer" : "Nouvelle mission"}
+        </Button>
+      </div>
+      {error && <p role="status" className="m-0 border-t px-3 py-2 text-meta text-destructive">Missions non relues : {error}.{at ? " La liste montre la dernière lecture." : ""}</p>}
+      {active.length === 0 ? (
+        !open && (
+          <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground" data-section="missions-empty">
+            Aucune mission à venir. Une mission fait travailler un persona au moment voulu, une fois ou à intervalle régulier ; un rappel, lui, vous prévient seulement.
+          </p>
+        )
+      ) : (
+        <ul aria-label="Missions à venir" className="m-0 list-none divide-y border-t p-0">{active.map((m) => <MissionLine key={m.id} mission={m} />)}</ul>
+      )}
+      {past.length > 0 && (
+        <details className="border-t" data-section="missions-past">
+          <summary className={cn("cursor-pointer px-3 py-2.5 text-meta text-muted-foreground", "@max-[40rem]:min-h-11")}>Terminées ou arrêtées · {past.length}</summary>
+          <ul aria-label="Missions terminées ou arrêtées" className="m-0 list-none divide-y border-t p-0">{past.map((m) => <MissionLine key={m.id} mission={m} />)}</ul>
+        </details>
+      )}
+      {open && <MissionForm personas={personas} onSignedOut={onSignedOut} />}
+    </section>
+  )
+}
+
+/** The mission a task ran for, from its evidence (`mission:<id>`), or null. */
+export const missionIdOf = (t: { evidence?: string[] }) => {
+  const e = (t.evidence ?? []).find((x) => x.startsWith("mission:"))
+  return e ? e.slice("mission:".length) : null
+}

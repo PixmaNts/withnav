@@ -433,7 +433,7 @@ async fn an_mcp_refresh_installs_nothing_outside_the_ceiling() {
     assert_eq!(service.advertised_tools(id), Some(vec!["ask".to_string()]));
 
     let sub = service.subscribe(id, None).await.unwrap();
-    std::fs::write(&tools_file, json!(["echo", "alpha"]).to_string()).unwrap();
+    common::replace_file(&tools_file, &json!(["echo", "alpha"]).to_string());
     let seen = collect_until(sub, mcp_note).await;
     let note = &seen.iter().rev().find(|e| mcp_note(e)).unwrap().payload["data"];
     assert!(note.to_string().contains("mcp__fake__alpha"), "{note}");

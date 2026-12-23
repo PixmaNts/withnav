@@ -1,4 +1,4 @@
-//! The owner's settings kept in `config/telegram.json` and `config/assistant.json`: read them for
+//! The owner's settings kept in `config/telegram.json` and `config/bosco.json`: read them for
 //! the Administration screen and write them atomically, preserving the fields the screen does not
 //! edit. Both files are plain JSON and stay hand-editable; the revision is the SHA-256 of their
 //! bytes, so a hand edit or another save is seen as a stale form.
@@ -7,8 +7,8 @@ use std::path::Path;
 
 use assistant_api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
-    AdminConversationValues, AdminConversationWrite, AdminSettingsState, AdminSettingsWrite,
-    AdminTelegramSettings, AdminTimeZoneWrite,
+    AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettingsState,
+    AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
 };
 use assistant_api::web::Diagnostic;
 use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
@@ -16,16 +16,45 @@ use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
 use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
+use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram::{self, CONFIG_FILE};
 
 /// The settings are read by the Telegram channel and the automatic-task loop at start: a save
 /// applies at the next start.
 pub const APPLIES_RESTART: &str = "restart";
 
-/// The `assistant.json` key holding the owner's zone.
+/// The `bosco.json` key that turns authentication off. Written by hand only: no route of the
+/// page reads or changes it.
+pub(crate) const AUTHENTICATION: &str = "authentication";
+
+/// The one value of [`AUTHENTICATION`]: it says what it does, so that nobody sets it by mistake.
+pub(crate) const AUTHENTICATION_OFF: &str = "off-anyone-can-take-control";
+
+/// Whether an `authentication` value turns it off. Any other value is refused instead of guessed.
+pub(crate) fn authentication_off(value: Option<&serde_json::Value>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == AUTHENTICATION_OFF => Ok(true),
+        Some(_) => Err(format!(
+            "{AUTHENTICATION} must be left out, which keeps it on, or be \"{AUTHENTICATION_OFF}\", \
+             which lets whoever reaches Bosco control it"
+        )),
+    }
+}
+
+/// Whether the file as it is now turns authentication off; `false` for one no host would start on.
+pub(crate) fn read_authentication_off(config_dir: &Path) -> bool {
+    read_optional(&config_dir.join(SETTINGS_FILE))
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|document| authentication_off(document.get(AUTHENTICATION)) == Ok(true))
+}
+
+/// The `bosco.json` key holding the owner's zone.
 const TIMEZONE: &str = "timezone";
 
-/// The owner's zone as `assistant.json` names it, the default one without the key, and the
+/// The owner's zone as `bosco.json` names it, the default one without the key, and the
 /// file's revision.
 pub fn read_time_zone(config_dir: &Path) -> Result<(&'static str, String), String> {
     let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
@@ -61,7 +90,7 @@ pub enum TimeZoneWriteOutcome {
     Refused(Vec<Diagnostic>),
 }
 
-/// Writes the owner's zone in `assistant.json` at the revision read; other keys are kept.
+/// Writes the owner's zone in `bosco.json` at the revision read; other keys are kept.
 pub fn write_time_zone(
     config_dir: &Path,
     request: &AdminTimeZoneWrite,
@@ -83,7 +112,7 @@ pub fn write_time_zone(
     Ok(TimeZoneWriteOutcome::Applied(name))
 }
 
-/// Writes `key` of `assistant.json`, or removes it, at the revision read; other keys are kept and
+/// Writes `key` of `bosco.json`, or removes it, at the revision read; other keys are kept and
 /// a file that would not change is not written. `Some(current)` when the file is at another
 /// revision, nothing written.
 fn write_key(
@@ -120,7 +149,7 @@ fn write_key(
     Ok(None)
 }
 
-/// The `assistant.json` key holding the automatic backups' settings. A release that does not know
+/// The `bosco.json` key holding the automatic backups' settings. A release that does not know
 /// it refuses to start on it, so it is there only while a value differs from its default.
 const BACKUPS: &str = "backups";
 /// The most automatic backups the owner may keep.
@@ -162,7 +191,7 @@ pub(crate) fn backups_of(value: Option<&serde_json::Value>) -> Result<BackupSett
     Ok(settings)
 }
 
-/// The automatic backups' settings as `assistant.json` holds them now, and the file's revision.
+/// The automatic backups' settings as `bosco.json` holds them now, and the file's revision.
 pub fn read_backups(config_dir: &Path) -> Result<(BackupSettings, String), String> {
     let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
     let settings = match &text {
@@ -185,7 +214,7 @@ pub enum BackupsWriteOutcome {
     Refused(Vec<Diagnostic>),
 }
 
-/// Writes the automatic backups' settings in `assistant.json` at the revision read.
+/// Writes the automatic backups' settings in `bosco.json` at the revision read.
 pub fn write_backups(
     config_dir: &Path,
     request: &AdminAutomaticBackupsWrite,
@@ -220,6 +249,146 @@ pub fn write_backups(
     )
 }
 
+/// The `bosco.json` key holding the public address and the trusted proxies. Like the backups'
+/// one, it is there only while something is set, so that an older release can start again.
+const PUBLIC_ACCESS: &str = "public_access";
+
+/// The two settings as the file holds them, each refused on its own: the command line can stand in
+/// for one of them alone.
+pub struct SavedAccess {
+    pub public_origin: Result<Option<String>, String>,
+    pub trusted_proxies: Result<Vec<Network>, String>,
+}
+
+impl SavedAccess {
+    fn both(reason: String) -> Self {
+        Self {
+            public_origin: Err(reason.clone()),
+            trusted_proxies: Err(reason),
+        }
+    }
+
+    /// What a host started with `flags` uses. A refused value names the file, the setting and the
+    /// option that replaces it.
+    pub fn with(self, flags: &PublicAccess) -> Result<PublicAccess, String> {
+        let advice = |option: &'static str| {
+            move |reason: String| {
+                format!(
+                    "config/{SETTINGS_FILE}: {reason}; correct it, or start with {option}, which \
+                     wins over the file"
+                )
+            }
+        };
+        Ok(PublicAccess {
+            public_origin: match &flags.public_origin {
+                Some(origin) => Some(origin.clone()),
+                None => self.public_origin.map_err(advice("--public-origin"))?,
+            },
+            trusted_proxies: if flags.trusted_proxies.is_empty() {
+                self.trusted_proxies.map_err(advice("--trusted-proxy"))?
+            } else {
+                flags.trusted_proxies.clone()
+            },
+        })
+    }
+}
+
+fn access_of(value: Option<&serde_json::Value>) -> SavedAccess {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Fields {
+        public_origin: serde_json::Value,
+        trusted_proxies: serde_json::Value,
+    }
+    let fields = match value.map(|value| serde_json::from_value::<Fields>(value.clone())) {
+        None => Fields::default(),
+        Some(Ok(fields)) => fields,
+        Some(Err(error)) => return SavedAccess::both(format!("{PUBLIC_ACCESS}: {error}")),
+    };
+    let origin = match serde_json::from_value::<Option<String>>(fields.public_origin) {
+        Ok(origin) => origin.map(|origin| parse_origin(&origin)).transpose(),
+        Err(error) => Err(error.to_string()),
+    };
+    let proxies = match serde_json::from_value::<Option<Vec<String>>>(fields.trusted_proxies) {
+        Ok(proxies) => proxies
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.parse())
+            .collect(),
+        Err(error) => Err(error.to_string()),
+    };
+    SavedAccess {
+        public_origin: origin.map_err(|e| format!("{PUBLIC_ACCESS}.public_origin: {e}")),
+        trusted_proxies: proxies.map_err(|e| format!("{PUBLIC_ACCESS}.trusted_proxies: {e}")),
+    }
+}
+
+/// The public address and the trusted proxies as `bosco.json` holds them now, and the file's
+/// revision.
+pub fn read_public_access(config_dir: &Path) -> Result<(SavedAccess, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let document: serde_json::Value = match &text {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
+        None => serde_json::Value::Null,
+    };
+    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    Ok((access_of(document.get(PUBLIC_ACCESS)), revision))
+}
+
+/// What one write of the public address and the trusted proxies came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccessWriteOutcome {
+    Applied,
+    Stale { current: String },
+    Refused(Vec<Diagnostic>),
+}
+
+/// Writes both settings in `bosco.json` at the revision read, as they were understood.
+pub fn write_public_access(
+    config_dir: &Path,
+    request: &AdminPublicAccessWrite,
+) -> Result<AccessWriteOutcome, String> {
+    let mut errors = Vec::new();
+    let origin = match request.public_origin.as_deref().map(parse_origin) {
+        Some(Err(message)) => {
+            errors.push(diagnostic("/public_origin", message));
+            None
+        }
+        Some(Ok(origin)) => Some(origin),
+        None => None,
+    };
+    let mut proxies: Vec<String> = Vec::new();
+    for (at, text) in request.trusted_proxies.iter().enumerate() {
+        match text.parse::<Network>() {
+            Ok(network) => {
+                let network = network.to_string();
+                if !proxies.contains(&network) {
+                    proxies.push(network);
+                }
+            }
+            Err(message) => errors.push(diagnostic(&format!("/trusted_proxies/{at}"), message)),
+        }
+    }
+    if !errors.is_empty() {
+        return Ok(AccessWriteOutcome::Refused(errors));
+    }
+    let mut value = serde_json::Map::new();
+    if let Some(origin) = origin {
+        value.insert("public_origin".to_owned(), serde_json::json!(origin));
+    }
+    if !proxies.is_empty() {
+        value.insert("trusted_proxies".to_owned(), serde_json::json!(proxies));
+    }
+    let value = (!value.is_empty()).then_some(serde_json::Value::Object(value));
+    Ok(
+        match write_key(config_dir, &request.revision, PUBLIC_ACCESS, value)? {
+            Some(current) => AccessWriteOutcome::Stale { current },
+            None => AccessWriteOutcome::Applied,
+        },
+    )
+}
+
 /// What one settings write came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsWriteOutcome {
@@ -230,9 +399,9 @@ pub enum SettingsWriteOutcome {
 
 /// The owner's settings as the files hold them now, with defaults when a file or key is absent.
 pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
-    let assistant_text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let bosco_text = read_optional(&config_dir.join(SETTINGS_FILE))?;
     let telegram_text = read_optional(&config_dir.join(CONFIG_FILE))?;
-    let auto_tasks = match &assistant_text {
+    let auto_tasks = match &bosco_text {
         Some(text) => auto_tasks_of(text)?,
         None => AutoTaskSettings::default(),
     };
@@ -249,7 +418,7 @@ pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
         None
     };
     let revision = revision_of(
-        assistant_text.as_deref().map(str::as_bytes),
+        bosco_text.as_deref().map(str::as_bytes),
         telegram_text.as_deref().map(str::as_bytes),
     );
     Ok(AdminSettingsState {
@@ -277,8 +446,8 @@ pub fn write(
     }
     let auto_tasks = auto_tasks.expect("validated automatic-task bounds");
     let telegram_path = config_dir.join(CONFIG_FILE);
-    let assistant_path = config_dir.join(SETTINGS_FILE);
-    let assistant_old = read_optional(&assistant_path)?;
+    let bosco_path = config_dir.join(SETTINGS_FILE);
+    let bosco_old = read_optional(&bosco_path)?;
     let telegram_old = read_optional(&telegram_path)?;
     match (&telegram_old, &request.telegram) {
         (Some(_), None) => {
@@ -296,13 +465,13 @@ pub fn write(
         _ => {}
     }
     let current = revision_of(
-        assistant_old.as_deref().map(str::as_bytes),
+        bosco_old.as_deref().map(str::as_bytes),
         telegram_old.as_deref().map(str::as_bytes),
     );
     if request.revision != current {
         return Ok(SettingsWriteOutcome::Stale { current });
     }
-    let assistant_bytes = assistant_bytes(assistant_old.as_deref(), auto_tasks)?;
+    let bosco_bytes = bosco_bytes(bosco_old.as_deref(), auto_tasks)?;
     let telegram_bytes = match (&telegram_old, &telegram) {
         (Some(text), Some(settings)) => Some(telegram_bytes(text, settings)?),
         _ => None,
@@ -313,12 +482,12 @@ pub fn write(
         .filter(|_| telegram_old.is_some())
         .map(|bytes| (telegram_path.as_path(), bytes));
     write_pair(
-        &assistant_path,
-        &assistant_bytes,
+        &bosco_path,
+        &bosco_bytes,
         telegram_file,
-        assistant_old.as_deref(),
+        bosco_old.as_deref(),
     )?;
-    let revision = revision_of(Some(&assistant_bytes), telegram_bytes.as_deref());
+    let revision = revision_of(Some(&bosco_bytes), telegram_bytes.as_deref());
     Ok(SettingsWriteOutcome::Applied(AdminSettingsState {
         revision,
         telegram,
@@ -549,10 +718,7 @@ fn validate_auto_tasks(
     }
 }
 
-fn assistant_bytes(
-    existing: Option<&str>,
-    auto_tasks: AutoTaskSettings,
-) -> Result<Vec<u8>, String> {
+fn bosco_bytes(existing: Option<&str>, auto_tasks: AutoTaskSettings) -> Result<Vec<u8>, String> {
     let mut document: serde_json::Value = match existing {
         Some(text) => serde_json::from_str(text)
             .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
@@ -640,9 +806,9 @@ fn wire_auto(auto_tasks: AutoTaskSettings) -> AdminAutoTaskSettings {
     }
 }
 
-pub(crate) fn revision_of(assistant: Option<&[u8]>, telegram: Option<&[u8]>) -> String {
+pub(crate) fn revision_of(bosco: Option<&[u8]>, telegram: Option<&[u8]>) -> String {
     let mut hasher = Sha256::new();
-    for bytes in [assistant, telegram] {
+    for bytes in [bosco, telegram] {
         match bytes {
             Some(bytes) => {
                 hasher.update([1u8]);
@@ -732,23 +898,23 @@ impl Staged {
 /// targets. If the second rename fails, the first target is put back as it was, so a failed save
 /// leaves both files unchanged.
 fn write_pair(
-    assistant_path: &Path,
-    assistant_bytes: &[u8],
+    bosco_path: &Path,
+    bosco_bytes: &[u8],
     telegram: Option<(&Path, &[u8])>,
-    assistant_old: Option<&str>,
+    bosco_old: Option<&str>,
 ) -> Result<(), String> {
-    let assistant = Staged::stage(assistant_path, assistant_bytes)?;
+    let bosco = Staged::stage(bosco_path, bosco_bytes)?;
     let telegram = match telegram {
         Some((path, bytes)) => match Staged::stage(path, bytes) {
             Ok(staged) => Some(staged),
             Err(error) => {
-                assistant.discard();
+                bosco.discard();
                 return Err(error);
             }
         },
         None => None,
     };
-    if let Err(error) = assistant.commit() {
+    if let Err(error) = bosco.commit() {
         if let Some(staged) = telegram {
             staged.discard();
         }
@@ -757,16 +923,16 @@ fn write_pair(
     if let Some(staged) = telegram
         && let Err(error) = staged.commit()
     {
-        match assistant_old {
+        match bosco_old {
             Some(old) => {
                 if let Err(restore) =
-                    crate::persona_editor::write_atomically(assistant_path, old.as_bytes())
+                    crate::persona_editor::write_atomically(bosco_path, old.as_bytes())
                 {
                     tracing::error!(%restore, "putting the settings file back failed");
                 }
             }
             None => {
-                if let Err(restore) = std::fs::remove_file(assistant_path) {
+                if let Err(restore) = std::fs::remove_file(bosco_path) {
                     tracing::error!(%restore, "removing the settings file failed");
                 }
             }
@@ -786,21 +952,18 @@ mod tests {
     #[test]
     fn a_failed_second_rename_leaves_the_first_file_unchanged() {
         let dir = tempfile::tempdir().unwrap();
-        let assistant = dir.path().join(SETTINGS_FILE);
-        std::fs::write(&assistant, "old assistant").unwrap();
+        let bosco = dir.path().join(SETTINGS_FILE);
+        std::fs::write(&bosco, "old settings").unwrap();
         let telegram = dir.path().join(CONFIG_FILE);
         std::fs::create_dir(&telegram).unwrap();
         let outcome = write_pair(
-            &assistant,
+            &bosco,
             br#"{"auto_tasks":{"per_persona":2,"total":4,"per_hour":6}}"#,
             Some((&telegram, br#"{"owner_user_id":7,"chat_id":7}"#)),
-            Some("old assistant"),
+            Some("old settings"),
         );
         assert!(outcome.is_err(), "{outcome:?}");
-        assert_eq!(
-            std::fs::read_to_string(&assistant).unwrap(),
-            "old assistant"
-        );
+        assert_eq!(std::fs::read_to_string(&bosco).unwrap(), "old settings");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())

@@ -2055,6 +2055,7 @@ mod tests {
 
     struct FakeHttpMcp {
         url: String,
+        addr: std::net::SocketAddr,
         mode: Arc<std::sync::atomic::AtomicU8>,
         stop: CancellationToken,
         task: tokio::task::JoinHandle<()>,
@@ -2093,6 +2094,7 @@ mod tests {
             };
             Self {
                 url: format!("http://{addr}/mcp"),
+                addr,
                 mode,
                 stop,
                 task,
@@ -2106,6 +2108,16 @@ mod tests {
         async fn shutdown(self) {
             self.stop.cancel();
             let _ = tokio::time::timeout(Duration::from_secs(3), self.task).await;
+            // A process another test starts holds a copy of the port until it runs its program: a
+            // call would be accepted there, then cut (seen on GitHub, 2026-12-22).
+            let closed = async {
+                while tokio::net::TcpStream::connect(self.addr).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(3), closed)
+                .await
+                .expect("the port is closed");
         }
     }
 

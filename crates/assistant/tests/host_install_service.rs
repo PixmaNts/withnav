@@ -1,4 +1,4 @@
-//! `assistant install-service`: the systemd user unit and the private env template, with a
+//! `bosco install-service`: the systemd user unit and the private env template, with a
 //! temporary `XDG_CONFIG_HOME` so the real home is never touched.
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use serde_json::json;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 fn install(home: &Path, config_home: &Path, extra: &[&str]) -> Output {
     let user_home = config_home.parent().unwrap().join("user-home");
@@ -17,7 +17,7 @@ fn install(home: &Path, config_home: &Path, extra: &[&str]) -> Output {
         .args(extra)
         .env("XDG_CONFIG_HOME", config_home)
         .env("HOME", &user_home)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap()
 }
@@ -51,7 +51,7 @@ fn home_with_provider(root: &Path, name: &str) -> PathBuf {
             "providers": {
                 "omniroute": {
                     "base_url": "http://127.0.0.1:20128/v1",
-                    "api_key_env": "ASSISTANT_OMNIROUTE_KEY"
+                    "api_key_env": "BOSCO_OMNIROUTE_KEY"
                 },
                 "other": {
                     "base_url": "http://127.0.0.1:20129/v1"
@@ -68,7 +68,7 @@ fn home_with_provider(root: &Path, name: &str) -> PathBuf {
 fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> String {
     format!(
         "[Unit]\n\
-         Description=WithNav Assistant ({home})\n\
+         Description=Bosco ({home})\n\
          After=network-online.target\n\
          \n\
          [Service]\n\
@@ -77,6 +77,8 @@ fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> St
          EnvironmentFile={env}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
+         RestartSteps=6\n\
+         RestartMaxDelaySec=5min\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
@@ -87,7 +89,7 @@ fn expected_unit(binary: &str, home: &Path, env_path: &Path, listen: &str) -> St
 
 /// The unit starts the home's launch pointer, never the binary that ran `install-service`.
 fn pointer_binary(home: &Path) -> String {
-    home.join("bin/current/assistant").display().to_string()
+    home.join("bin/current/bosco").display().to_string()
 }
 
 #[test]
@@ -104,15 +106,15 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let unit_path = config_home.join("systemd/user/withnav-assistant.service");
-    let env_path = config_home.join("withnav-assistant/env");
+    let unit_path = config_home.join("systemd/user/bosco.service");
+    let env_path = config_home.join("bosco/env");
     for expected in [
         "edit",
         env_path.to_str().unwrap(),
         "systemctl --user daemon-reload",
-        "systemctl --user enable --now withnav-assistant",
+        "systemctl --user enable --now bosco",
         "loginctl enable-linger $USER",
-        "journalctl --user -u withnav-assistant",
+        "journalctl --user -u bosco",
     ] {
         assert!(
             stdout.contains(expected),
@@ -134,7 +136,7 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
     let env = std::fs::read_to_string(&env_path).unwrap();
     assert_eq!(
         env,
-        "# ASSISTANT_TOKEN=\n# ASSISTANT_OMNIROUTE_KEY=\n# ASSISTANT_TELEGRAM_BOT_TOKEN=\n"
+        "# BOSCO_TOKEN=\n# BOSCO_OMNIROUTE_KEY=\n# BOSCO_TELEGRAM_BOT_TOKEN=\n"
     );
     for line in env.lines() {
         assert!(line.starts_with("# "), "{line}");
@@ -148,13 +150,13 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&env_path), 0o600);
         assert_eq!(
-            mode(&config_home.join("withnav-assistant")),
+            mode(&config_home.join("bosco")),
             0o700,
             "the env parent is private"
         );
     }
     assert!(!root.path().join("user-home/.config").exists());
-    let credentials = config_home.join("withnav-assistant/credentials");
+    let credentials = config_home.join("bosco/credentials");
     assert!(credentials.is_dir());
     #[cfg(unix)]
     {
@@ -176,10 +178,10 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
 fn install_service_loads_only_existing_credential_files() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let credentials = config_home.join("withnav-assistant/credentials");
+    let credentials = config_home.join("bosco/credentials");
     write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
     write_file(
-        &credentials.join("ASSISTANT_OMNIROUTE_KEY.cred"),
+        &credentials.join("BOSCO_OMNIROUTE_KEY.cred"),
         b"sealed",
         0o600,
     );
@@ -192,15 +194,14 @@ fn install_service_loads_only_existing_credential_files() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
-        .unwrap();
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/bosco.service")).unwrap();
     let host = format!(
         "LoadCredentialEncrypted=host-token:{}",
         credentials.join("host-token.cred").display()
     );
     let provider = format!(
-        "LoadCredentialEncrypted=ASSISTANT_OMNIROUTE_KEY:{}",
-        credentials.join("ASSISTANT_OMNIROUTE_KEY.cred").display()
+        "LoadCredentialEncrypted=BOSCO_OMNIROUTE_KEY:{}",
+        credentials.join("BOSCO_OMNIROUTE_KEY.cred").display()
     );
     assert!(unit.contains(&host), "{unit}");
     assert!(unit.contains(&provider), "{unit}");
@@ -225,7 +226,7 @@ fn install_service_loads_only_existing_credential_files() {
 fn install_service_prints_a_sealing_command_per_missing_credential() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let credentials = config_home.join("withnav-assistant/credentials");
+    let credentials = config_home.join("bosco/credentials");
     write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
     let home = home_with_provider(root.path(), "assistant-home");
 
@@ -237,7 +238,7 @@ fn install_service_prints_a_sealing_command_per_missing_credential() {
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
     let vault_credential = credentials.join("vault-key.cred");
-    let vault_key = config_home.join("withnav-assistant/vault.key");
+    let vault_key = config_home.join("bosco/vault.key");
     assert!(
         stdout.contains(&format!(
             "systemd-creds encrypt --user --name=vault-key {} {}",
@@ -246,12 +247,12 @@ fn install_service_prints_a_sealing_command_per_missing_credential() {
         )),
         "{stdout}"
     );
-    assert!(stdout.contains("assistant vault status"), "{stdout}");
+    assert!(stdout.contains("bosco vault status"), "{stdout}");
     assert!(
         stdout.contains(&format!("rm {}", vault_key.display())),
         "the plaintext vault key deletion is explained: {stdout}"
     );
-    for name in ["ASSISTANT_OMNIROUTE_KEY", "telegram-bot-token"] {
+    for name in ["BOSCO_OMNIROUTE_KEY", "telegram-bot-token"] {
         let path = credentials.join(format!("{name}.cred"));
         let expected = format!(
             "umask 077; read -rs v; printf '%s' \"$v\" | systemd-creds encrypt --user --name={name} - {}; unset v",
@@ -265,7 +266,7 @@ fn install_service_prints_a_sealing_command_per_missing_credential() {
     );
 }
 
-// Given an env file holding an uncommented ASSISTANT_TOKEN line
+// Given an env file holding an uncommented BOSCO_TOKEN line
 // When `install-service` runs
 // Then it warns naming the variable and never prints its value
 #[test]
@@ -273,10 +274,10 @@ fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
     const VALUE: &str = "super-secret-bearer-value-0123456789";
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let env_path = config_home.join("withnav-assistant/env");
+    let env_path = config_home.join("bosco/env");
     write_file(
         &env_path,
-        format!("# ASSISTANT_TELEGRAM_BOT_TOKEN=\nASSISTANT_TOKEN={VALUE}\n").as_bytes(),
+        format!("# BOSCO_TELEGRAM_BOT_TOKEN=\nBOSCO_TOKEN={VALUE}\n").as_bytes(),
         0o600,
     );
     let home = home_with_provider(root.path(), "assistant-home");
@@ -292,7 +293,7 @@ fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(combined.contains("ASSISTANT_TOKEN"), "{combined}");
+    assert!(combined.contains("BOSCO_TOKEN"), "{combined}");
     assert!(
         combined.to_lowercase().contains("uncommented"),
         "{combined}"
@@ -307,8 +308,8 @@ fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
 fn install_service_leaves_an_existing_env_file_untouched() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let env_path = config_home.join("withnav-assistant/env");
-    write_file(&env_path, b"ASSISTANT_TOKEN=already-set\n", 0o640);
+    let env_path = config_home.join("bosco/env");
+    write_file(&env_path, b"BOSCO_TOKEN=already-set\n", 0o640);
     let home = home_with_provider(root.path(), "assistant-home");
 
     let output = install(&home, &config_home, &[]);
@@ -319,7 +320,7 @@ fn install_service_leaves_an_existing_env_file_untouched() {
     );
     assert_eq!(
         std::fs::read(&env_path).unwrap(),
-        b"ASSISTANT_TOKEN=already-set\n"
+        b"BOSCO_TOKEN=already-set\n"
     );
     #[cfg(unix)]
     {
@@ -333,8 +334,8 @@ fn install_service_leaves_an_existing_env_file_untouched() {
 fn install_service_refuses_an_existing_unit_until_forced() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let unit_path = config_home.join("systemd/user/withnav-assistant.service");
-    let env_path = config_home.join("withnav-assistant/env");
+    let unit_path = config_home.join("systemd/user/bosco.service");
+    let env_path = config_home.join("bosco/env");
     write_file(&unit_path, b"[Unit]\nDescription=old\n", 0o644);
     let home = home_with_provider(root.path(), "assistant-home");
     let home_abs = std::path::absolute(&home).unwrap();
@@ -381,7 +382,7 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let unit_path = config_home.join("systemd/user/withnav-assistant.service");
+    let unit_path = config_home.join("systemd/user/bosco.service");
     let unit = std::fs::read_to_string(&unit_path).unwrap();
     let binary_arg = format!("\"{}\"", pointer_binary(&home_abs));
     let expected = format!(
@@ -389,20 +390,17 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
         home_abs.display()
     );
     assert!(unit.contains(&expected), "{unit}\nexpected:\n{expected}");
-    assert!(unit.contains(&format!(
-        "Description=WithNav Assistant ({})\n",
-        home_abs.display()
-    )));
+    assert!(unit.contains(&format!("Description=Bosco ({})\n", home_abs.display())));
 
-    let env_path = config_home.join("withnav-assistant/env");
+    let env_path = config_home.join("bosco/env");
     let env = std::fs::read_to_string(&env_path).unwrap();
-    assert!(env.starts_with("# ASSISTANT_TOKEN=\n"), "{env}");
+    assert!(env.starts_with("# BOSCO_TOKEN=\n"), "{env}");
 }
 
 // Given a home without a launch pointer
 // When `install-service` runs
 // Then `<home>/bin/current` points at the folder of the binary that ran it, and the unit starts
-//   `<home>/bin/current/assistant`; a second forced install keeps a pointer the updater moved
+//   `<home>/bin/current/bosco`; a second forced install keeps a pointer the updater moved
 #[cfg(unix)]
 #[test]
 fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
@@ -433,8 +431,7 @@ fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
             .mode();
         assert_eq!(mode & 0o777, 0o700, "bin is private");
     }
-    let unit = std::fs::read_to_string(config_home.join("systemd/user/withnav-assistant.service"))
-        .unwrap();
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/bosco.service")).unwrap();
     assert!(
         unit.contains(&format!(
             "ExecStart={} --home {} serve --listen 127.0.0.1:8711\n",
@@ -476,9 +473,275 @@ fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
         stderr.contains("bin/current exists and is not a symlink"),
         "{stderr}"
     );
+    assert!(!config_home.join("systemd/user/bosco.service").exists());
+}
+
+/// The unit's `ExecStart` after `serve`.
+fn serve_line(config_home: &Path) -> String {
+    let unit = std::fs::read_to_string(config_home.join("systemd/user/bosco.service")).unwrap();
+    let line = unit
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap();
+    line.split_once(" serve ").unwrap().1.to_owned()
+}
+
+/// The unit's `serve` options after the listen address.
+fn serve_options(config_home: &Path) -> String {
+    let line = serve_line(config_home);
+    let options = line.strip_prefix("--listen ").unwrap();
+    options
+        .split_once(' ')
+        .map_or(String::new(), |(_, options)| options.to_owned())
+}
+
+// Given a home
+// When `install-service` takes a public address and trusted proxies, is run again with `--force`
+//   alone, then with one of them, then with `--from-settings`
+// Then the unit carries them, keeps those not given again, and drops both at last
+#[test]
+fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let run = |extra: &[&str]| {
+        let output = install(&home, &config_home, extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let first = run(&[
+        "--public-origin",
+        "https://Bosco.example/",
+        "--trusted-proxy",
+        "127.0.0.1",
+        "--trusted-proxy",
+        "10.9.8.7/16",
+    ]);
+    let both = "--public-origin https://bosco.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    assert_eq!(serve_options(&config_home), both);
     assert!(
-        !config_home
-            .join("systemd/user/withnav-assistant.service")
-            .exists()
+        first.contains("public address: https://bosco.example"),
+        "{first}"
     );
+    assert!(
+        first.contains("trusted proxies: 127.0.0.1, 10.9.0.0/16"),
+        "{first}"
+    );
+    run(&["--force"]);
+    assert_eq!(serve_options(&config_home), both);
+    run(&["--force", "--trusted-proxy", "::1"]);
+    assert_eq!(
+        serve_options(&config_home),
+        "--public-origin https://bosco.example --trusted-proxy ::1"
+    );
+    run(&["--force", "--from-settings"]);
+    assert_eq!(serve_options(&config_home), "");
+}
+
+// Given a unit whose options were written by hand, in the forms systemd accepts
+// When `install-service --force` is run
+// Then they are kept
+#[test]
+fn install_service_keeps_options_written_by_hand() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    for options in [
+        "--public-origin=https://bosco.example --trusted-proxy=127.0.0.1",
+        "\"--public-origin\" 'https://bosco.example' --trusted-proxy \"127.0.0.1\"",
+        "--public-origin https://bosco.example \\\n  --trusted-proxy 127.0.0.1",
+    ] {
+        let text = format!(
+            "[Service]\nExecStart=/x/bosco --home \"/a b\" serve --listen 127.0.0.1:8711 {options}\n"
+        );
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config_home, &["--force"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serve_options(&config_home),
+            "--public-origin https://bosco.example --trusted-proxy 127.0.0.1",
+            "{options}"
+        );
+    }
+}
+
+// Given wrong options, or an existing unit that holds one
+// When `install-service` runs
+// Then it refuses, names the option and leaves the unit as it was
+#[test]
+fn install_service_refuses_a_wrong_public_address_or_proxy() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    for (option, value) in [
+        ("--public-origin", "https://bosco.example/app"),
+        ("--trusted-proxy", "0.0.0.0/0"),
+    ] {
+        let output = install(&home, &config_home, &[option, value]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        assert!(!unit.exists());
+
+        let text = format!("[Service]\nExecStart=/x/bosco serve {option} {value}\n");
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config_home, &["--force"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+        // The right one on the command line replaces it.
+        let right = if option == "--public-origin" {
+            "https://bosco.example"
+        } else {
+            "127.0.0.1"
+        };
+        let output = install(&home, &config_home, &["--force", option, right]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(serve_options(&config_home), format!("{option} {right}"));
+        std::fs::remove_file(&unit).unwrap();
+    }
+}
+
+/// What systemd says of `unit`, whose program must not exist.
+fn systemd_says(unit: &Path) -> Option<String> {
+    let output = Command::new("systemd-analyze")
+        .args(["--user", "verify"])
+        .arg(unit)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+// Given units whose `ExecStart` is written in the forms systemd accepts
+// When `install-service --force` is run without options, then with some
+// Then the address, the public address and the proxies are kept as systemd reads them, each one
+//   given on the command line replacing its own
+#[test]
+fn reinstall_reads_the_unit_as_systemd_does() {
+    let root = tempfile::tempdir().unwrap();
+    let config = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config.join("systemd/user/bosco.service");
+    let kept = "--listen 100.64.0.10:9000 --public-origin https://site.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    let plain = "--trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
+    for line in [
+        format!(
+            r#"ExecStart = /x/bosco serve "--public-origin=https://site.example" --listen=100.64.0.10:9000 {plain}"#
+        ),
+        format!(
+            r"  ExecStart=/x/bosco --home=/y serve --listen 100.64.0.10:9\x3000 --public-origin https://site\x2eexample {plain}"
+        ),
+        format!(
+            r#"ExecStart=-/x/bosco --home '/a "b' serve --public-ori"gin" https://site\056exampl\u0065 --listen 100.64.0.10:9000 {plain}"#
+        ),
+        format!(
+            "ExecStart=/x/bosco --home %h/bosco serve \\\n# a comment\n; another\n  --listen 100.64.0.10:9000 \\\n  --public-origin https://site.example {plain}"
+        ),
+        format!(
+            "ExecStart=/x/other serve --listen 1.2.3.4:5\nExecStart=\n[Install]\nExecStart=/x/none\n[Service]\nExecStart=@/x/bosco name serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain}"
+        ),
+        format!(
+            "Environment=A=b\\\\\nExecStart=/x/bosco serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain} --home ${{HOME}}/y\r"
+        ),
+    ] {
+        write_file(&unit, format!("[Service]\n{line}\n").as_bytes(), 0o644);
+        if let Some(said) = systemd_says(&unit) {
+            // It names the program it does not find, and has nothing else to say of the line.
+            assert!(
+                said.contains("Command /x/bosco is not executable") || line.contains("=-"),
+                "{said}"
+            );
+            assert!(
+                !said.contains("escape") && !said.contains("quoting"),
+                "{said}"
+            );
+        }
+        let output = install(&home, &config, &["--force"]);
+        assert!(output.status.success(), "{line}\n{output:?}");
+        assert_eq!(serve_line(&config), kept, "{line}");
+    }
+    let run = |options: &[&str]| {
+        let output = install(&home, &config, &[&["--force"], options].concat());
+        assert!(output.status.success(), "{output:?}");
+        serve_line(&config)
+    };
+    assert_eq!(
+        run(&["--listen", "127.0.0.1:8000"]),
+        kept.replace("100.64.0.10:9000", "127.0.0.1:8000")
+    );
+    assert_eq!(run(&["--from-settings"]), "--listen 127.0.0.1:8000");
+}
+
+// Given units systemd starts with options that cannot be known from the unit, or that it refuses
+// When `install-service --force` is run
+// Then nothing is written, and the message quotes the line and names the options to give; giving
+//   them all is enough
+#[test]
+fn reinstall_refuses_a_unit_it_cannot_read_with_certainty() {
+    let root = tempfile::tempdir().unwrap();
+    let config = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "assistant-home");
+    let unit = config.join("systemd/user/bosco.service");
+    for line in [
+        "ExecStart=/x/bosco serve $OPTIONS",
+        "ExecStart=/x/bosco serve --public-origin ${ORIGIN}",
+        "ExecStart=/x/bosco serve --public-origin https://%H.example",
+        "ExecStart=/x/bosco $HOME_OPTION serve",
+        r"ExecStart=/x/bosco serve --public-origin https://a\qb.example",
+        r"ExecStart=/x/bosco serve --public-origin https://a\x2",
+        "ExecStart=/x/bosco serve \"--public-origin https://site.example",
+        "ExecStart=/bin/sh -c 'exec /x/bosco serve --public-origin https://site.example'",
+        "ExecStart=/x/bosco serve --public-origin",
+        "ExecStart=/x/bosco serve --public-origin https://a.example --public-origin https://b.example",
+        "ExecStart=/x/bosco serve --a-later-option",
+        "ExecStart=/x/bosco serve\nExecStart=/x/bosco serve --listen 127.0.0.1:9000",
+        "ExecStart=/x/bosco serve ; /x/other",
+        "ExecStart=|/x/bosco serve",
+    ] {
+        let text = format!("[Service]\n{line}\n");
+        write_file(&unit, text.as_bytes(), 0o644);
+        let output = install(&home, &config, &["--force"]);
+        assert!(!output.status.success(), "{line}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        for part in [
+            "--listen",
+            "--public-origin",
+            "--trusted-proxy",
+            "--from-settings",
+        ] {
+            assert!(said.contains(part), "{line}: {said}");
+        }
+        let shown = line.lines().last().unwrap().split_once('=').unwrap().1;
+        assert!(said.contains(shown), "{line}: {said}");
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+    }
+    for options in [
+        &["--listen", "127.0.0.1:9000", "--from-settings"][..],
+        &[
+            "--listen",
+            "127.0.0.1:9000",
+            "--public-origin",
+            "https://site.example",
+            "--trusted-proxy",
+            "127.0.0.1",
+        ],
+    ] {
+        write_file(
+            &unit,
+            b"[Service]\nExecStart=/x/bosco serve $OPTIONS\n",
+            0o644,
+        );
+        let output = install(&home, &config, &[&["--force"], options].concat());
+        assert!(output.status.success(), "{output:?}");
+    }
 }

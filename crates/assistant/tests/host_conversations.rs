@@ -35,7 +35,7 @@ struct ServingSettings {
     declarations: Option<Value>,
     global_mcp: Option<Value>,
     judged: bool,
-    assistant_json: Option<Value>,
+    bosco_json: Option<Value>,
     /// The engine's clock, when a test moves time by hand.
     clock: Option<Arc<dyn assistant_engine::ports::clock::Clock>>,
 }
@@ -64,7 +64,7 @@ fn configure_provider(dirs: &AssistantDirs, base: &str, judged: bool) {
     let mut models = json!({
         "providers": {"mock": {
             "base_url": format!("{base}/v1"),
-            "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+            "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
             "headers": {},
             "connect_timeout_ms": 2000,
             "request_timeout_ms": 20000
@@ -117,7 +117,7 @@ impl Host {
     }
 
     /// A host serving `personas`, with its `persona-mcp.json`, global `mcp` and optional
-    /// `assistant.json` written before any persona starts.
+    /// `bosco.json` written before any persona starts.
     async fn serving(
         provider: MockServer,
         base: &str,
@@ -153,7 +153,7 @@ impl Host {
             declarations,
             global_mcp,
             judged,
-            assistant_json,
+            bosco_json,
             clock,
         } = settings;
         let root = tempfile::tempdir().unwrap();
@@ -171,12 +171,8 @@ impl Host {
             )
             .unwrap();
         }
-        if let Some(assistant) = assistant_json {
-            std::fs::write(
-                dirs.config_dir.join("assistant.json"),
-                assistant.to_string(),
-            )
-            .unwrap();
+        if let Some(assistant) = bosco_json {
+            std::fs::write(dirs.config_dir.join("bosco.json"), assistant.to_string()).unwrap();
         }
         let dirs = dirs.configured().unwrap();
         let engine_db = dirs.data_dir.join("engine.db");
@@ -382,9 +378,13 @@ impl Host {
     }
 
     /// A paired browser's read.
+    /// A read of the owner's page, with the header it gives to those that act.
     async fn read(&self, path: &str) -> Response {
-        self.send("GET", path, "", &[("cookie", &self.cookie)])
-            .await
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("x-assistant-request", "1"),
+        ];
+        self.send("GET", path, "", &headers).await
     }
 
     /// A paired browser's mutation, with its CSRF header and Origin.
@@ -464,6 +464,12 @@ impl Host {
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "text/event-stream"
+        );
+        // Nginx would otherwise hold the events back, and a compressing proxy group them.
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store, no-transform"
         );
         response.into_body()
     }
@@ -2915,11 +2921,11 @@ async fn the_loop_leaves_a_workflow_created_task_to_do_when_an_owner_task_arrive
     host.personas.close().await;
 }
 
-// Given a home whose assistant.json allows two automatic starts per hour and Budget switched on
+// Given a home whose bosco.json allows two automatic starts per hour and Budget switched on
 // When the owner creates three tasks for Budget
 // Then two run to done and the third stays to do
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_loop_honors_the_hourly_bound_from_assistant_json() {
+async fn the_loop_honors_the_hourly_bound_from_bosco_json() {
     let provider = support::scripted_model().await;
     let base = provider.uri();
     let host = Host::serving_with(
@@ -2927,7 +2933,7 @@ async fn the_loop_honors_the_hourly_bound_from_assistant_json() {
         &base,
         &[Persona::Coordinator, Persona::Budget],
         ServingSettings {
-            assistant_json: Some(json!({"auto_tasks": {"per_hour": 2}})),
+            bosco_json: Some(json!({"auto_tasks": {"per_hour": 2}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -3283,7 +3289,7 @@ async fn a_todo_task_while_the_total_bound_is_full_says_total_bound_and_is_not_c
         &base,
         &[Persona::Coordinator, Persona::Budget],
         ServingSettings {
-            assistant_json: Some(json!({"auto_tasks": {"total": 1}})),
+            bosco_json: Some(json!({"auto_tasks": {"total": 1}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -3338,7 +3344,7 @@ async fn a_todo_task_after_the_hourly_bound_says_hourly_bound_and_is_not_claimed
         &base,
         &[Persona::Coordinator, Persona::Budget],
         ServingSettings {
-            assistant_json: Some(json!({"auto_tasks": {"per_hour": 1}})),
+            bosco_json: Some(json!({"auto_tasks": {"per_hour": 1}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -3386,9 +3392,7 @@ async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
         &base,
         &[Persona::Coordinator, Persona::Budget, Persona::Ops],
         ServingSettings {
-            assistant_json: Some(
-                json!({"auto_tasks": {"per_persona": 2, "total": 3, "per_hour": 9}}),
-            ),
+            bosco_json: Some(json!({"auto_tasks": {"per_persona": 2, "total": 3, "per_hour": 9}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -3477,9 +3481,7 @@ async fn a_personas_hourly_auto_task_limit_holds_its_task_while_another_persona_
         &base,
         &[Persona::Coordinator, Persona::Budget, Persona::Ops],
         ServingSettings {
-            assistant_json: Some(
-                json!({"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}}),
-            ),
+            bosco_json: Some(json!({"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -3609,7 +3611,7 @@ async fn a_restart_fails_a_running_automatic_task_and_never_runs_it_again() {
     assert_eq!(failed["state"], "failure", "{failed}");
     assert_eq!(
         failed["result"],
-        json!({"error": "the assistant stopped before the delegated turn ended"}),
+        json!({"error": "Bosco stopped before the delegated turn ended"}),
         "{failed}"
     );
     let worker = host.start_auto_tasks();
@@ -8375,7 +8377,7 @@ fn callable_workflow(id: &str, allow: &[&str], pin: &[&str]) -> Value {
 }
 
 /// A host serving Budget, Ops and Shopper over a scripted model, whose engine's call runs are
-/// driven by the host's own event-run loop, as `assistant serve` does.
+/// driven by the host's own event-run loop, as `bosco serve` does.
 async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinHandle<()>) {
     let base = provider.uri();
     let host = Host::serving(

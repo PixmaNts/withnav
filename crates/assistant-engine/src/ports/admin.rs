@@ -131,8 +131,9 @@ pub trait AdminEnvironment: Send + Sync {
     /// Store `key` for `provider` in the host's private credential store.
     fn store_key(&self, provider: &str, key: &str) -> Result<bool, String>;
 
-    /// Remove `provider`'s stored key; `false` when none was stored.
-    fn clear_key(&self, provider: &str) -> Result<bool, String>;
+    /// Remove `provider`'s stored key, or only the key `only` when it is given, in one operation:
+    /// a key stored meanwhile is never lost. `false` when there was no such key.
+    fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<bool, String>;
 
     /// The models `provider` announces, read from its catalogue endpoint. A failure is a message
     /// for the operator that never quotes the key or the upstream body.

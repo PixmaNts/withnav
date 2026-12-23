@@ -45,6 +45,12 @@ for (const early of [false, true]) test(`R2 skill admission followed by refusal 
   assert.equal(results.at(-1).restoreDraft, true);
   if (early) assert.equal(results.some(m => m.accepted), false);
 });
+test('a watchdog notice shows its message, not a finished command', () => {
+  const { event, messages } = backend();
+  event('command.result', { name: 'watchdog', ok: true, data: { message: 'Instinct cannot run: no such model' } });
+  event('command.result', { name: 'watchdog', ok: true, data: { captain_committed: true, message: 'Fresh captain instruction checkpointed' } });
+  assert.deepEqual(messages.filter(m => m.type === 'notice').map(m => m.text), ['Instinct cannot run: no such model']);
+});
 test('R3 watchdog command result removes host pause authority', async () => {
   const { b, event } = backend();
   const token = { incarnation: 'I', hold_id: 'H' };

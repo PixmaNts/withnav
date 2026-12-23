@@ -168,8 +168,8 @@ impl Home {
         names
     }
 
-    fn assistant_json(&self) -> Option<Value> {
-        let text = std::fs::read(self.root.path().join("config/assistant.json")).ok()?;
+    fn bosco_json(&self) -> Option<Value> {
+        let text = std::fs::read(self.root.path().join("config/bosco.json")).ok()?;
         Some(serde_json::from_slice(&text).unwrap())
     }
 
@@ -270,11 +270,7 @@ async fn one_backup_a_night_is_written_by_default_and_seven_are_kept() {
     assert_eq!(automatic["last_success"], "2026-12-09T02:00:00Z");
     assert_eq!(automatic["last_failure"], Value::Null);
     assert_eq!(automatic["next"], "2026-12-10T02:00:00Z");
-    assert_eq!(
-        home.assistant_json(),
-        None,
-        "no key an older release refuses"
-    );
+    assert_eq!(home.bosco_json(), None, "no key an older release refuses");
     let restored = elsewhere.path().join("home");
     assistant::restore::restore(&home.backups().join(&names[6]), &restored).unwrap();
 }
@@ -570,12 +566,12 @@ async fn the_nightly_backup_waits_for_the_one_made_by_hand() {
     assert!(waited.is_err());
     assert!(home.names().is_empty(), "nothing while one is written");
     let outside = tempfile::tempdir().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_assistant"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bosco"))
         .arg("--home")
         .arg(home.root.path())
         .arg("backup")
         .arg(outside.path().join("cli"))
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -631,7 +627,7 @@ async fn a_setting_changed_while_one_runs_is_the_one_applied_at_its_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed() {
     let home = Home::new("2026-12-01T01:00:00Z").await;
-    let file = home.root.path().join("config/assistant.json");
+    let file = home.root.path().join("config/bosco.json");
     std::fs::write(&file, r#"{"timezone":"Europe/Paris"}"#).unwrap();
     let stale = home.automatic().await["revision"].clone();
     assert_eq!(home.save(true, "03:00", 7).await.status(), StatusCode::OK);
@@ -643,7 +639,7 @@ async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed()
     assert_eq!(saved["at"], "02:15");
     assert_eq!(saved["next"], "2026-12-01T01:15:00Z");
     assert_eq!(
-        home.assistant_json().unwrap(),
+        home.bosco_json().unwrap(),
         json!({"timezone": "Europe/Paris",
             "backups": {"enabled": true, "at": "02:15", "keep": 2}})
     );
@@ -679,14 +675,14 @@ async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed()
     assert_eq!(home.names().len(), 1);
     home.save(true, "03:00", 7).await;
     assert_eq!(
-        home.assistant_json().unwrap(),
+        home.bosco_json().unwrap(),
         json!({"timezone": "Europe/Paris"})
     );
     home.look("2026-12-02T12:00:00Z").await;
     assert_eq!(home.names().len(), 2);
 }
 
-// Given an assistant.json written by hand with a wrong `backups` value
+// Given a bosco.json written by hand with a wrong `backups` value
 // When the host starts
 // Then it is refused, naming the file and the field
 #[test]
@@ -701,13 +697,13 @@ fn a_wrong_backups_value_is_refused_at_start() {
         (json!(true), "backups"),
     ] {
         std::fs::write(
-            dirs.config_dir.join("assistant.json"),
+            dirs.config_dir.join("bosco.json"),
             json!({"backups": value}).to_string(),
         )
         .unwrap();
         let error = dirs.clone().configured().unwrap_err().to_string();
         assert!(
-            error.contains("assistant.json") && error.contains(field),
+            error.contains("bosco.json") && error.contains(field),
             "{error}"
         );
     }
@@ -743,11 +739,11 @@ async fn health_carries_the_last_success() {
     home.look("2026-12-01T02:00:00Z").await;
     let detail = body(home.send("GET", health, None).await).await;
     assert_eq!(detail["last_automatic_backup"], "2026-12-01T02:00:00Z");
-    let output = Command::new(env!("CARGO_BIN_EXE_assistant"))
+    let output = Command::new(env!("CARGO_BIN_EXE_bosco"))
         .arg("--home")
         .arg(home.root.path())
         .arg("health")
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -775,7 +771,7 @@ impl Phone {
             dirs.models_path(),
             json!({
                 "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
-                    "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {},
+                    "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {},
                     "connect_timeout_ms": 2000, "request_timeout_ms": 20000}},
                 "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
                     "reasoning_history": "preserve", "context_window": 128000,

@@ -1568,6 +1568,8 @@ pub enum Session {
     },
     /// The service's read-only bearer token.
     Bearer,
+    /// Authentication is off: whoever reaches the host is the owner.
+    NoAuthentication { timezone: String },
 }
 
 /// `POST /api/v1/pair/exchange` body.
@@ -1575,6 +1577,41 @@ pub enum Session {
 #[serde(deny_unknown_fields)]
 pub struct PairExchange {
     pub code: String,
+}
+
+/// `GET /api/v1/sign-in`: the ways a browser can sign in now, and nothing about the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SignInWays {
+    pub ways: Vec<SignInWay>,
+}
+
+/// One way to sign in; one that needs more than its name to be shown carries it here.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SignInWay {
+    /// A single-use pairing link: always open.
+    Link,
+    Password,
+    /// The owner's OpenID Connect provider, under the name the owner gave it.
+    Oidc {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+/// `POST /api/v1/sign-in/oidc`, or `/api/v1/admin/sign-in/oidc/link`: where the page sends the
+/// browser.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcDeparture {
+    pub location: String,
+}
+
+/// `POST /api/v1/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordSignIn {
+    pub email: String,
+    pub password: String,
 }
 
 /// One validation failure inside a `422 invalid` problem.

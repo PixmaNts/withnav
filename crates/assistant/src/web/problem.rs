@@ -1,7 +1,7 @@
 //! RFC 9457 problem responses with the web API's stable codes.
 
 use assistant_api::web::{CardItem, Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 /// A problem response: `application/problem+json`, never cached.
@@ -53,6 +53,30 @@ pub(crate) fn unauthenticated() -> Response {
 
 pub(crate) fn forbidden(code: &str) -> Response {
     problem(StatusCode::FORBIDDEN, code, vec![])
+}
+
+/// `403 origin`: the page is open at an address the host does not accept. The usual cause is a
+/// setting, so the refusal names it, with what the browser sent.
+pub(crate) fn origin(headers: &HeaderMap) -> Response {
+    let received = match headers.get(header::ORIGIN).map(HeaderValue::to_str) {
+        Some(Ok(origin)) => format!("{:?}", origin.chars().take(256).collect::<String>()),
+        Some(Err(_)) => "an unreadable Origin".to_owned(),
+        None => "no Origin".to_owned(),
+    };
+    problem(
+        StatusCode::FORBIDDEN,
+        "origin",
+        vec![Diagnostic {
+            code: "origin".to_owned(),
+            path: String::new(),
+            step_id: None,
+            message: format!(
+                "received {received}, which is not the address this host accepts changes from: \
+                 set public_access.public_origin in config/bosco.json, or start serve with \
+                 --public-origin"
+            ),
+        }],
+    )
 }
 
 pub(crate) fn malformed() -> Response {

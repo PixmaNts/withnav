@@ -133,7 +133,7 @@ pub(super) async fn store_key(
             "key_refused",
             vec![diagnostic("", message)],
         ),
-        Ok(AdminKeyOutcome::Cleared) => problem::malformed(),
+        Ok(AdminKeyOutcome::Cleared | AdminKeyOutcome::Changed) => problem::malformed(),
         Ok(AdminKeyOutcome::Unavailable) => unavailable(),
         Err(error) => {
             tracing::error!(%error, "storing an administration key failed");
@@ -142,15 +142,30 @@ pub(super) async fn store_key(
     }
 }
 
-/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key.
+/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key; with a body
+/// `{"api_key"}`, only while that key is the one stored.
 pub(super) async fn clear_key(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let Ok(Path(id)) = id else {
         return problem::not_found();
     };
-    match state.engine.clear_admin_key(&id) {
+    let only = match body {
+        Ok(body) if body.is_empty() => None,
+        Ok(body) if body.len() <= MAX_KEY_BYTES && json_object(&body) => {
+            match serde_json::from_slice::<AdminKeyRequest>(&body) {
+                Ok(request) => Some(request.api_key),
+                Err(_) => return problem::malformed(),
+            }
+        }
+        _ => return problem::malformed(),
+    };
+    match state.engine.clear_admin_key(&id, only.as_deref()) {
+        Ok(AdminKeyOutcome::Changed) => {
+            problem::problem(StatusCode::CONFLICT, "key_changed", vec![])
+        }
         Ok(AdminKeyOutcome::Cleared) => StatusCode::NO_CONTENT.into_response(),
         Ok(AdminKeyOutcome::Missing) => problem::not_found(),
         Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
@@ -181,7 +196,10 @@ pub(super) async fn list_secrets(State(state): State<HostState>) -> Response {
     };
     match crate::secrets::list(config_dir) {
         Ok(items) => Json(AdminSecrets {
-            items,
+            items: items
+                .into_iter()
+                .filter(|item| crate::secrets::reserved(&item.name).is_none())
+                .collect(),
             state: status.state.as_str().to_owned(),
         })
         .into_response(),
@@ -206,6 +224,9 @@ pub(super) async fn put_secret(
     };
     if !crate::secrets::valid_name(&name) {
         return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    if let Some(why) = crate::secrets::reserved(&name) {
+        return invalid_secret_field("name", why);
     }
     let Ok(body) = body else {
         return problem::malformed();
@@ -248,6 +269,9 @@ pub(super) async fn delete_secret(
     };
     if !crate::secrets::valid_name(&name) {
         return invalid_secret_field("name", "the secret name must match [a-z0-9_]{1,40}");
+    }
+    if let Some(why) = crate::secrets::reserved(&name) {
+        return invalid_secret_field("name", why);
     }
     match crate::secrets::remove(config_dir, &name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

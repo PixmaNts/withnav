@@ -23,7 +23,7 @@ pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// The most time one fetch may take, from the start of resolution to the last body byte.
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// The User-Agent the broker sends with its one GET.
-pub(crate) const USER_AGENT: &str = "WithNav-source/1";
+pub(crate) const USER_AGENT: &str = "Bosco-source/1";
 
 /// One body chunk read from the transport.
 type ChunkFuture<'a> =
@@ -322,7 +322,7 @@ impl Transport for LoopbackHttp {
             let response = client
                 .get(format!("http://{}{}", self.addr, path))
                 .header(reqwest::header::ACCEPT, "application/json")
-                .header(reqwest::header::USER_AGENT, "WithNav-source/1")
+                .header(reqwest::header::USER_AGENT, "Bosco-source/1")
                 .send()
                 .await
                 .map_err(|_| FetchRefusal::Transport("the test request failed".into()))?;

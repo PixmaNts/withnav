@@ -2,6 +2,7 @@
 //! browser mints and cancels pairing links, lists the browsers, and disconnects one or all the
 //! others. Also what a disconnection needs elsewhere: closing the event streams already open.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use assistant_api::admin::{
@@ -18,9 +19,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::handlers::{now_ms, rfc3339};
+use super::no_authentication::no_session;
 use super::{Caller, HostState, browser, problem};
 use crate::auth;
-use crate::pairing::{Disconnected, Minted, PairingStore};
+use crate::pairing::{Disconnected, Minted, Newcomer, PairingStore};
 
 /// How often an open stream checks its session: a revocation from the command line, another
 /// process, and the session's own expiry are seen only this way.
@@ -57,7 +59,7 @@ const SYSTEMS: [(&str, &str); 7] = [
 
 /// A short name for the browser behind `headers`, made only of the words above: nothing the
 /// browser sent is kept or shown.
-pub(super) fn browser_name(headers: &HeaderMap) -> Option<String> {
+fn browser_name(headers: &HeaderMap) -> Option<String> {
     let agent = headers.get(header::USER_AGENT)?.to_str().ok()?;
     if agent.len() > MAX_USER_AGENT {
         return None;
@@ -76,17 +78,29 @@ pub(super) fn browser_name(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// What is kept of the browser behind `headers`, whose client address is `address`.
+pub(super) fn newcomer(headers: &HeaderMap, address: Option<IpAddr>) -> Newcomer {
+    Newcomer {
+        name: browser_name(headers),
+        address,
+    }
+}
+
 fn seconds_left(expires_at: i64, now: i64) -> i64 {
     (expires_at - now).max(0) / 1000
 }
 
 /// Runs `operation` with the caller's session secret. `None` from it is a session revoked since
-/// the credential check: `401`, as for any other request of that browser.
-async fn as_owner<T: Send + 'static>(
+/// the credential check: `401`, as for any other request of that browser. While authentication is
+/// off nobody has a session: `409 authentication_off`.
+pub(super) async fn as_owner<T: Send + 'static>(
     state: &HostState,
     headers: &HeaderMap,
     operation: impl FnOnce(&mut PairingStore, &str, i64) -> anyhow::Result<Option<T>> + Send + 'static,
 ) -> Result<T, Box<Response>> {
+    if state.open_as.is_some() {
+        return Err(Box::new(no_session()));
+    }
     let Some(secret) = auth::session_cookie(headers).map(str::to_owned) else {
         return Err(Box::new(problem::unauthenticated()));
     };
@@ -115,6 +129,9 @@ pub(super) async fn list(State(state): State<HostState>, headers: HeaderMap) -> 
                     last_used_at: device.last_used_at.map(rfc3339),
                     expires_at: rfc3339(device.expires_at),
                     current: device.current,
+                    opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
+                    opened_from: device.opened_from,
+                    last_from: device.last_from,
                 })
                 .collect(),
             pending_links: listing

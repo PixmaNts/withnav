@@ -7,7 +7,7 @@
 //! for is refused, and the assistant can only answer in text.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use withnav_harness::agent::definitions::{
     AgentAccess, AgentDefinition, AgentId, AgentMode, AgentSource, Agents,
@@ -15,11 +15,14 @@ use withnav_harness::agent::definitions::{
 use withnav_harness::agent::host::{HostComposition, ToolCeiling, ToolGate};
 use withnav_harness::flows::profile::FlowProfile;
 
+/// Triggers raised by an editor, which the assistant has none of.
+const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save"];
+
 /// The one primary agent sessions run as.
 pub const AGENT: &str = "assistant";
 
 /// The first system message of every request.
-pub const CONTRACT: &str = "You are the owner's personal assistant. You keep track of their \
+pub const CONTRACT: &str = "You are Bosco, the owner's personal assistant. You keep track of their \
 recurring follow-up (mail, bills, reminders) and propose what to do next; the owner decides. \
 You have no tool in this version: answer in text, say plainly what you do not know, and never \
 claim to have done something you could not do.";
@@ -31,10 +34,6 @@ when. Keep names, amounts and dates exact.";
 
 const PERSONA: &str = "Answer briefly. When a request needs information you were not given, \
 ask one question.";
-
-/// Triggers raised by an editor, which the assistant has none of.
-#[cfg(test)]
-const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save"];
 
 /// The assistant's composition: no tool, and a gate that refuses every action.
 pub fn composition() -> Arc<HostComposition> {
@@ -77,10 +76,37 @@ pub(crate) fn compose(
 }
 
 /// The shared flow catalogue without its editor triggers, its editor and intent inputs and the
-/// editor remark action. It contains permission flows and bounded assistant decisions; no
-/// workspace file is read into a flow and no legacy pipeline is converted.
+/// editor remark action. Its only built-ins are the permission flows; no workspace file is read
+/// into a flow and no legacy pipeline is converted.
 pub fn flows() -> Arc<FlowProfile> {
-    crate::decision_flows::flow_profile()
+    static PROFILE: LazyLock<Arc<FlowProfile>> = LazyLock::new(|| {
+        let mut catalogue = withnav_harness::flows::catalogue::catalogue();
+        catalogue
+            .triggers
+            .retain(|t| !EDITOR_TRIGGERS.contains(&t.name.as_str()));
+        catalogue
+            .inputs
+            .retain(|i| !matches!(i.source.as_str(), "editor" | "intent"));
+        for input in &mut catalogue.inputs {
+            input
+                .triggers
+                .retain(|t| !EDITOR_TRIGGERS.contains(&t.as_str()));
+        }
+        catalogue.actions.retain(|a| a.name != "remark");
+        for action in &mut catalogue.actions {
+            action
+                .allowed_triggers
+                .retain(|t| !EDITOR_TRIGGERS.contains(&t.as_str()));
+        }
+        catalogue.validate().expect("valid flow catalogue");
+        Arc::new(FlowProfile {
+            catalogue,
+            builtins: withnav_harness::flows::builtin::permission_definitions,
+            files: Arc::from([]),
+            legacy_pipeline: false,
+        })
+    });
+    Arc::clone(&PROFILE)
 }
 
 #[cfg(test)]
@@ -141,5 +167,15 @@ mod tests {
             builtins.iter().all(|name| !name.starts_with("navigator")),
             "{builtins:?}"
         );
+        assert!(builtins.iter().any(|name| name == "permission-default"));
+        for (definition, templates) in (flows.builtins)() {
+            definition
+                .validate(
+                    &flows.catalogue,
+                    &instinct_flow::Capabilities { images: false },
+                    &templates,
+                )
+                .unwrap();
+        }
     }
 }

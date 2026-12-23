@@ -87,6 +87,31 @@ pub(crate) enum StoreError {
     Lock(std::io::Error),
 }
 
+impl StoreError {
+    /// Whether the cause is a disk with no room left. `SQLITE_IOERR_SHMSIZE` is how SQLite says
+    /// it when the shared memory file beside the database cannot grow, which any first read or
+    /// write after a start needs (seen in a virtual machine, 2026-12-22).
+    pub(crate) fn disk_full(&self) -> bool {
+        use migrations::MigrationError;
+        match self {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+            | Self::Migration(MigrationError::Database(rusqlite::Error::SqliteFailure(
+                failure,
+                _,
+            ))) => {
+                failure.code == rusqlite::ErrorCode::DiskFull
+                    || failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHMSIZE
+            }
+            Self::Lock(error)
+            | Self::Thread(error)
+            | Self::Migration(MigrationError::File { source: error, .. }) => {
+                error.kind() == std::io::ErrorKind::StorageFull
+            }
+            _ => false,
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, StoreError>;
 type Operation = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -186,7 +211,7 @@ impl Store {
         let metrics = Arc::new(Metrics::default());
         let thread_metrics = Arc::clone(&metrics);
         let writer = std::thread::Builder::new()
-            .name("assistant-sqlite-writer".into())
+            .name("bosco-sqlite-writer".into())
             .spawn(move || {
                 let mut held = held;
                 while let Some(job) = receiver.blocking_recv() {

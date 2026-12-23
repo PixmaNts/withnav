@@ -1677,7 +1677,8 @@ export class CognitionBackend implements ChatBackend {
       this.state.currentTurn = undefined;
       this.emit({ type: "status", state: "ready" });
     }
-    if (envelope.kind === "command.result") {
+    // A watchdog notice is not a command's result: `eventView` shows its message.
+    if (envelope.kind === "command.result" && payload.name !== "watchdog") {
       this.settleCommand(payload, envelope.seq);
       const name = String(payload.name ?? "command");
       // The tracked command's progress row becomes its single durable result.
@@ -1950,7 +1951,8 @@ export class CognitionBackend implements ChatBackend {
           /* keep the status-line detail */
         }
       }
-      const message = `cognition server: ${detail}`;
+      // A rule's refusal is the Captain's own decision, shown to him as the server says it.
+      const message = reason === "mcp_permission_denied" ? detail : `cognition server: ${detail}`;
       if (scope !== "operation") this.emit({ type: "status", state: "error", message });
       throw new HttpError(response.status, message, reason, question);
     }

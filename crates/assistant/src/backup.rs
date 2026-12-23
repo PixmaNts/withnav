@@ -1,4 +1,4 @@
-//! `assistant backup <dir>`: a consistent, private copy of a home, with its manifest.
+//! `bosco backup <dir>`: a consistent, private copy of a home, with its manifest.
 //!
 //! Every SQLite database is copied with `VACUUM INTO` through a read-only connection, so a
 //! backup taken while `serve` runs is transaction-consistent and never a raw copy of a live
@@ -28,7 +28,7 @@ const LIVE_NOTE: &str =
     "a backup taken while the host runs may miss the last seconds of a JSON state file";
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What `assistant backup <dir>` prints.
+/// What `bosco backup <dir>` prints.
 #[derive(Debug, Serialize)]
 pub struct BackupReport {
     pub directory: PathBuf,
@@ -95,7 +95,7 @@ fn backup_at(
     ] {
         if absolute.starts_with(source) {
             bail!(
-                "backup directory {} must be outside the assistant's home directories",
+                "backup directory {} must be outside Bosco's home directories",
                 target.display()
             );
         }
@@ -483,7 +483,7 @@ fn recorded_path(path: &Path) -> String {
         .into_owned()
 }
 
-/// The folders a backup copies, each with its place in the backup. `assistant.json` may move the
+/// The folders a backup copies, each with its place in the backup. `bosco.json` may move the
 /// persona definitions out of `config/`; they keep their logical place there, so a restore has
 /// one place for the configuration.
 fn copied_trees(dirs: &AssistantDirs) -> Vec<(&Path, &'static str)> {
@@ -918,10 +918,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut dirs = AssistantDirs::under(root.path()).unwrap();
         assert_eq!(page_backups_dir(&dirs), root.path().join("backups"));
-        dirs.data_dir = root.path().join("share/assistant");
+        dirs.data_dir = root.path().join("share/bosco");
         assert_eq!(
             page_backups_dir(&dirs),
-            root.path().join("share/assistant-backups")
+            root.path().join("share/bosco-backups")
         );
     }
 }

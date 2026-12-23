@@ -288,6 +288,21 @@ describe("transcript projection", () => {
     expect(view.items).toEqual([{ kind: "notice", key: "n:0", text: "/agent · the agent is working", tone: "error" }]);
   });
 
+  it("shows a watchdog notice, and the limit of steps that paused a turn", () => {
+    seq = 0;
+    const view = reduceAll(emptyView(), [
+      env("command.result", { operation_id: "o", name: "watchdog", ok: true, data: { message: "Instinct cannot run: no such model" } }),
+      env("command.result", { operation_id: "p", name: "watchdog", ok: true, data: { captain_committed: true, message: "Fresh captain instruction checkpointed" } }),
+      env("agent.yield", { kind: "budget", question: "step budget exhausted", details: { limit: 500 } }),
+      env("agent.yield", { kind: "budget", question: "step budget exhausted" }),
+    ]);
+    expect(view.items).toEqual([
+      { kind: "notice", key: "n:0", text: "Instinct cannot run: no such model", tone: "info" },
+      { kind: "notice", key: "n:2", text: "Paused: this turn used all its steps (limit: 500).", tone: "info" },
+      { kind: "notice", key: "n:3", text: "Paused: this turn used all its steps.", tone: "info" },
+    ]);
+  });
+
   it("tells the Captain which MCP tools a refresh added or removed", () => {
     seq = 0;
     const view = reduceAll(emptyView(), [

@@ -1,5 +1,5 @@
 //! The owner's timers and notices through the web host's router, with the host's timer worker
-//! running on a wall clock the test moves, as `assistant serve` runs it. Every directory is
+//! running on a wall clock the test moves, as `bosco serve` runs it. Every directory is
 //! temporary and no port is opened.
 
 use std::sync::Arc;

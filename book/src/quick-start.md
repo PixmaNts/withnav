@@ -72,9 +72,9 @@ variable.
 nav doctor --offline
 ```
 
-`--offline` makes no network call. With the files above you should see warnings that the Reflex,
-Instinct and Metacognition layers are not assigned. That is expected. There must be no `✕ failed`
-line. See [Troubleshooting](troubleshooting.md) for how to read the output.
+`--offline` makes no network call. Before the first start, warnings (`⚠`) are expected: the Reflex,
+Instinct and Metacognition layers are not assigned, no server is running yet to give the permission
+rules, and the project has no `.withnav/` folder. There must be no `✕ failed` line. See [Troubleshooting](troubleshooting.md) for how to read the output.
 
 ## 5. Start
 
@@ -82,7 +82,10 @@ In a project folder, pick one:
 
 - **VS Code:** open the folder and click the WithNav icon in the secondary side bar (the one on the
   right by default) to open the Nav chat, or run **WithNav: Focus Nav Chat**.
-  See [VS Code extension](vscode.md).
+  See [VS Code extension](vscode.md). The folder must be trusted: in Restricted Mode, VS Code
+  turns the extension off and there is no WithNav icon or command. Choose **Manage** in the banner
+  and trust the folder. If the side bar then still shows another chat, WithNav is behind the `…`
+  menu at the top of that bar, next to the **Chat** tab.
 - **Terminal:** run `nav` (or `nav tui`).
 - **Browser:** run `nav web`.
 - **One task:** `nav run -p "explain what this repository does"`.

@@ -177,7 +177,7 @@ fn sample_runtime_file() -> Value {
         "providers": {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
-                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "api_key_env": "BOSCO_OMNIROUTE_KEY",
                 "catalog_format": "omniroute"
             }
         },

@@ -7,7 +7,7 @@
 //! signature covers the file signature and the trusted comment together, so a release's trusted
 //! comment cannot be edited without the private key. Releases carry the trusted comment
 //! `version:<version> target:<target> file:<archive name>` (release workflow and
-//! `scripts/sign-assistant-release.sh`), so the version and target read from it are signed too.
+//! `scripts/sign-bosco-release.sh`), so the version and target read from it are signed too.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -174,8 +174,9 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     const KEY_ID: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-    const ARCHIVE: &[u8] = b"assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz contents";
-    const TRUSTED: &str = "timestamp:1766300000\tfile:assistant-0.2.0-x86_64-unknown-linux-musl.tar.gz\tversion:0.2.0";
+    const ARCHIVE: &[u8] = b"bosco-0.2.0-x86_64-unknown-linux-musl.tar.gz contents";
+    const TRUSTED: &str =
+        "timestamp:1766300000\tfile:bosco-0.2.0-x86_64-unknown-linux-musl.tar.gz\tversion:0.2.0";
 
     fn signing_key() -> SigningKey {
         let mut seed = [0u8; 32];

@@ -32,7 +32,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod clock;
 use clock::HandClock;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 /// An outside service with one tool, `mail/send`. It records every message it receives; the one
 /// named `slow` is answered only once the gate opens.
@@ -178,7 +178,7 @@ fn pairs(expected: [(&str, &str); 3]) -> Vec<(String, String)> {
 }
 
 fn run_bin(command: &mut Command) -> String {
-    let output = command.env_remove("ASSISTANT_HOME").output().unwrap();
+    let output = command.env_remove("BOSCO_HOME").output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -759,7 +759,7 @@ async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
         dirs.models_path(),
         json!({
             "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {},
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {},
                 "connect_timeout_ms": 2000, "request_timeout_ms": 20000}},
             "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
                 "reasoning_history": "preserve", "context_window": 128000, "supports_tools": true}}
@@ -856,10 +856,10 @@ async fn the_server_settles_a_restored_home_before_its_workers() {
         .arg("--home")
         .arg(copy.home())
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ASSISTANT_TOKEN", "0123456789abcdef0123456789abcdef")
+        .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef")
         .env("XDG_CONFIG_HOME", copy.root.path().join("xdg"))
-        .env_remove("ASSISTANT_HOME")
-        .env_remove("ASSISTANT_TELEGRAM_BOT_TOKEN")
+        .env_remove("BOSCO_HOME")
+        .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();

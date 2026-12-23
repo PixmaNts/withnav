@@ -6,6 +6,109 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
+### Added
+
+- Bosco, Administration › Réglages › Adresse publique: the address browsers open through an HTTPS
+  proxy and the proxies you trust are settings, read at the next start. The page asks for a
+  confirmation before an address other than its own, and says how to come back. `serve` and
+  `install-service` take `--public-origin` and a repeatable `--trusted-proxy`, which win over the
+  page; `install-service --force` keeps those of the unit it replaces, and its `--listen` instead of
+  going back to `127.0.0.1:8711`; `--from-settings` drops the two settings. The guide has a page for
+  Caddy, Nginx and Traefik.
+- Bosco: behind a trusted proxy, the request limit counts each browser at its own address,
+  read from `X-Forwarded-For`. From anyone else this header is ignored, `Forwarded` always is, and no
+  header ever signs anyone in.
+- Bosco, Administration › Appareils: the address each browser was opened from and the last one it
+  was seen at.
+- Bosco, Administration › Connexion: you can turn on an e-mail and a password to sign in from a
+  new browser without asking for a link. **Off by default**, and links work as before. Changing the
+  password disconnects the other browsers; a forgotten one is replaced within ten minutes of opening a
+  link printed by `bosco pair`. It is refused over plain HTTP at a public address, and a direct
+  visit beside your HTTPS proxy gets the link only; the proxy must forward `Host` and, once declared as
+  trusted, say `X-Forwarded-Proto: https`. Appareils says which browsers signed in with it, and health
+  says only whether it is on (`password_sign_in`).
+- Bosco, Administration › Connexion: you can sign in with your account at an OpenID Connect provider,
+  such as Authelia. **Off by default**, with or without the password, and links work as before. The page
+  shows the callback address to register and checks the provider's address; you then link one identity, the
+  only one that gets in. The client's secret is in the vault (`oidc_client_secret`). A provider that is
+  down holds up neither the start, the link nor the password. Health gives `oidc_sign_in` and, when the
+  secret cannot be read, `oidc_problem`. The guide has the Authelia client to copy.
+- Bosco: authentication can be turned off entirely. **Dangerous: whoever reaches the address then
+  controls Bosco, its tools, its files and its secrets.** Only for a home behind something that
+  already asks for a login, or on a private network of one person. Set
+  `"authentication": "off-anyone-can-take-control"` in `config/bosco.json`, or pass
+  `serve --dangerously-disable-authentication` for one run; the page cannot do it. Every start prints a
+  warning, the page shows it on every screen and `bosco health` says it. Bosco then answers
+  only under its own addresses, so that a website cannot reach it through your browser. Sessions, links
+  and the password are kept for the day you turn it back on.
+- Bosco on NixOS: the flake has a package `bosco` and a module, `services.bosco`, with the public address,
+  the trusted proxies, the vault's key, the backups and the folders open to personas. `sudo bosco pair`
+  gives the first link. A backup is written before a new version starts. The guide has a page.
+
+### Changed
+
+- First use of `nav` and the VS Code extension: an Instinct layer that is not configured raises no
+  notice, and one that cannot run says why, once in each conversation, also when a subagent met it
+  first; without a `models.json`, the error names the file to create and the quick start; VS Code
+  says why the extension is off in an untrusted folder. The button is "Allow once" everywhere
+  outside the terminal, the limit is named when a turn has used all its steps, the browser and VS
+  Code show what the watchdog says, a rule's refusal reads "Denied by your rule", an MCP App closed
+  while its question waits is recorded as cancelled (with an extension or a `nav` older than 0.12.0,
+  as your refusal or not at all; the call never runs), and the byte counter appears once you type. The
+  site draws no ligatures in commands and file names, and the guide gives the commands to install
+  `nav` and to trust a folder.
+- **The assistant is now called Bosco**, on its page, in Telegram, in the terminal and in its guide. The
+  Coordinator keeps its name. Its technical names follow: the programs `bosco` and `bosco-n1-worker`, the
+  archives `bosco-…`, the service `bosco.service`, the folders `~/.config/bosco`, `~/.local/share/bosco`
+  and `~/.bosco`, the variables `BOSCO_*` and the file `config/bosco.json`. **A 0.11 installation is not
+  carried over**: it sees no update, and nothing under an old name is read.
+- Bosco: **a restored home keeps no signed-in browser and no pending link**. A browser
+  disconnected since the backup was accepted again until now. Pair yours after a restore. `pair` makes
+  no link until that home has finished its first start, which would cancel it.
+- Bosco: a change refused because of the address of the page says which setting to correct, in
+  the page and in the answer of the API. `serve` prints the public address and the trusted proxies,
+  and warns when the first is set without the second.
+- Bosco: `--public-origin` is checked at start: `https://` or `http://` and a host, without a
+  path. Any other value never accepted a change.
+- Bosco API: three `GET` routes that do more than read now need the header `X-Assistant-Request: 1`,
+  as a change does: `/api/v1/admin/providers/{id}/models`, `/api/v1/admin/update` and
+  `/api/v1/personas/{persona}/definition`. A script that reads them with the browser's cookie must send it.
+
+### Fixed
+
+- Bosco: Nginx with its default configuration held a conversation back until its end; the
+  stream now tells it to pass each event on.
+- Bosco: a systemd credential given to a system service that runs as its own user was refused, because
+  systemd leaves the file to root and opens it with an access rule.
+- Bosco: the log of a service or in a file no longer holds colour codes.
+- Bosco, first start: when your provider does not say how much a model can read at once, the page asks
+  for this size instead of letting the first message fail. A model without one is marked in
+  Administration › Modèles, and the error of a conversation is in French and leads to the field. The
+  size is now read from Mistral, Anthropic, vLLM and llama.cpp too; OpenAI, Gemini, Ollama and
+  LM Studio state none, nor does LiteLLM for a model it does not know.
+- Bosco and nav: a provider that names no key (`api_key_env` left out: Ollama, llama.cpp, LM Studio)
+  works without one, and its requests carry no `Authorization` header. Until now its test and its
+  conversations failed with « no key is available ». `OMNIROUTE_API_KEY` is read for the provider
+  `omniroute` alone when it names no variable, and no longer sent to any other. **If a provider under
+  another name relied on it, write `"api_key_env": "OMNIROUTE_API_KEY"` in its entry of `models.json`.**
+- Bosco, first start: the page scrolls in a small window, as do the pages to sign in and to ask for a
+  link. A failed test of a provider says why in French and leaves nothing saved.
+- Bosco: the helper of an update says in its journal how it ended, with both versions and the reason.
+- Bosco: a full disk is named, in the page and in the journal, instead of « internal » and
+  « disk I/O error ». The service waits longer and longer between two failed starts, up to five
+  minutes, instead of five seconds each time.
+  The error of a cause that lasts is written once, then once an hour.
+- Bosco, Administration: each screen has its address, so a reload comes back to it. After an update
+  started from the menu, the page says the version you now use.
+- Bosco: a reply cut because the service stopped or was killed keeps the text received, says that it was
+  interrupted, and no longer leaves « Arrêter » on. nav keeps the text of a reply you interrupt too.
+
+### Removed
+
+- Bosco: `bosco health` no longer lists the built-in invoice and receipt decision flows nor their triggers, which nothing ran.
+
 ## [0.11.1] - 2026-12-22
 
 ### Fixed

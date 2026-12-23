@@ -1,7 +1,7 @@
 //! The webhook source from the owner's page: `POST /api/v1/sources/webhook` creates it or
 //! replaces its token. The token is in that one answer and nowhere else: the engine keeps its
 //! SHA-256 alone, and nothing here logs it or puts it in an error. The same source can also be
-//! provisioned offline with `assistant webhook provision`, which writes the token to a file.
+//! provisioned offline with `bosco webhook provision`, which writes the token to a file.
 
 use assistant_api::web::{WebhookCreate, WebhookCreated};
 use assistant_engine::{EngineError, WebhookProvisioned};

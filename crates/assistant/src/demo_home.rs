@@ -1,4 +1,4 @@
-//! `assistant seed-demo`: demonstration data in a home made for it, never in the owner's data.
+//! `bosco seed-demo`: demonstration data in a home made for it, never in the owner's data.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -24,7 +24,7 @@ pub struct DemoSeeded {
 /// A home whose data folder is missing or empty becomes a demo home (a `demo-home` marker file);
 /// a home already holding anything else without that marker is refused, so the owner's real
 /// data never receives demonstration records. The engine checks the marker again at its write
-/// entry and refuses while `assistant serve` holds the home. Seeding again adds nothing.
+/// entry and refuses while `bosco serve` holds the home. Seeding again adds nothing.
 pub async fn seed(dirs: AssistantDirs) -> anyhow::Result<DemoSeeded> {
     dirs.check_apart_from_withnav()?;
     let marker = dirs.demo_marker();
@@ -42,7 +42,7 @@ pub async fn seed(dirs: AssistantDirs) -> anyhow::Result<DemoSeeded> {
         dirs.create()?;
         std::fs::write(
             &marker,
-            "This home holds demonstration data written by `assistant seed-demo`.\n",
+            "This home holds demonstration data written by `bosco seed-demo`.\n",
         )?;
     }
     let report = demo::seed(&dirs.engine_db(), SystemTime::now()).await?;

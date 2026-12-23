@@ -116,8 +116,8 @@ const RUN_STATES: &[(&str, RunState)] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// Another process (a running `assistant serve`) holds this engine.db.
-    #[error("{0} is in use by another process; stop `assistant serve` on this home first")]
+    /// Another process (a running `bosco serve`) holds this engine.db.
+    #[error("{0} is in use by another process; stop `bosco serve` on this home first")]
     InUse(String),
     /// Demonstration data goes only into a home marked as a demo home.
     #[error("{0} is not a demo home: its demo marker is missing")]
@@ -134,6 +134,8 @@ impl From<crate::store::StoreError> for EngineError {
     fn from(error: crate::store::StoreError) -> Self {
         match error {
             crate::store::StoreError::InUse(path) => Self::InUse(path.display().to_string()),
+            // SQLite's own words can name something else: « disk I/O error ».
+            other if other.disk_full() => Self::Store(format!("the disk is full ({other})")),
             other => Self::Store(other.to_string()),
         }
     }

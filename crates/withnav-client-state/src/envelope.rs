@@ -450,7 +450,8 @@ mod tests {
                 (
                     1,
                     EventKind::AgentYield,
-                    json!({"question":"step budget exhausted", "kind":kind}),
+                    json!({"question":"step budget exhausted", "kind":kind,
+                        "details":{"limit":500}}),
                 ),
                 (2, EventKind::TurnEnd, json!({"outcome":"yielded"})),
                 (3, EventKind::AgentState, json!({"to":"yielded"})),
@@ -468,7 +469,9 @@ mod tests {
             assert_eq!(
                 state.conversation.blocks[0].kind,
                 if kind == Some("budget") {
-                    BlockKind::Notice("Out of steps · send a message to continue".into())
+                    BlockKind::Notice(
+                        "Out of steps (limit: 500) · send a message to continue".into(),
+                    )
                 } else {
                     BlockKind::YieldQuestion("step budget exhausted".into())
                 }
@@ -911,14 +914,16 @@ pub fn apply_envelope(
             s.conversation.blocks.push(block(
                 e.seq.to_string(),
                 if budget {
-                    BlockKind::Notice(
-                        if child {
-                            "Out of steps · alt+c continue"
-                        } else {
-                            "Out of steps · send a message to continue"
-                        }
-                        .into(),
-                    )
+                    let limit = v["details"]["limit"]
+                        .as_u64()
+                        .map(|limit| format!(" (limit: {limit})"))
+                        .unwrap_or_default();
+                    let next = if child {
+                        "alt+c continue"
+                    } else {
+                        "send a message to continue"
+                    };
+                    BlockKind::Notice(format!("Out of steps{limit} · {next}"))
                 } else if v["kind"] == "watchdog" {
                     BlockKind::Notice(format!("Watchdog pause · {}", strip_controls(q)))
                 } else if let (Some(call_id), Some(request)) = (

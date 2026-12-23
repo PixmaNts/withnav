@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
 use withnav_harness::permission::store::PermissionStore;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 fn backup(home: &Path, target: &Path) -> Output {
     Command::new(BIN)
@@ -17,7 +17,7 @@ fn backup(home: &Path, target: &Path) -> Output {
         .arg(home)
         .arg("backup")
         .arg(target)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap()
 }
@@ -28,7 +28,7 @@ fn restore(backup_dir: &Path, home: &Path) -> Output {
         .arg(backup_dir)
         .arg("--home")
         .arg(home)
-        .env_remove("ASSISTANT_HOME")
+        .env_remove("BOSCO_HOME")
         .output()
         .unwrap()
 }

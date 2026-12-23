@@ -1,4 +1,4 @@
-# Assistant technical specification
+# Bosco technical specification
 
 How the engine specified in [assistant-engine.md](../assistant-engine.md) works, for someone who changes
 it. Each document describes one part as it is in the code; what is planned or postponed is said so. The

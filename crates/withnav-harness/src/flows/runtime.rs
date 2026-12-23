@@ -1998,7 +1998,10 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
         }
-        fn instinct_unavailable(&self) {
+        fn audience(&self) -> Option<ulid::Ulid> {
+            Some(ulid::Ulid::nil())
+        }
+        fn instinct_unavailable(&self, _: &str) {
             self.unavailable.fetch_add(1, Ordering::SeqCst);
         }
         fn instinct_rejected(&self, status: u16, reason: Option<&str>) {
@@ -2063,6 +2066,22 @@ mod tests {
             0,
             "a refusal is never reported as an outage"
         );
+    }
+    // Given a call that failed on the remembered outage, and an answer that came while it ran
+    // When the call ends, then Instinct really fails again
+    // Then the call says nothing, since the outage is over, and the new one is told
+    #[test]
+    fn a_call_that_ends_after_the_recovery_does_not_use_up_the_next_notice() {
+        let outage = Outage::new(Duration::from_secs(30));
+        let reader = Some(ulid::Ulid::nil());
+        assert_eq!(outage.failed(Some("no answer"), None), None);
+        outage.clear();
+        assert_eq!(outage.failed(None, reader), None);
+        assert_eq!(
+            outage.failed(Some("no answer"), reader).as_deref(),
+            Some("no answer")
+        );
+        assert_eq!(outage.failed(Some("no answer"), reader), None);
     }
     // A refusal fails at once, so remembering it saves no wait; a window would
     // only keep a configuration that was just fixed from being tried for the
@@ -2354,7 +2373,10 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), ApplyError>> {
             Box::pin(async { Ok(()) })
         }
-        fn instinct_unavailable(&self) {
+        fn audience(&self) -> Option<ulid::Ulid> {
+            Some(ulid::Ulid::nil())
+        }
+        fn instinct_unavailable(&self, _: &str) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -2991,10 +3013,18 @@ pub trait FlowEffects: Send + Sync {
         action: &'a ProposedAction,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ApplyError>>;
-    fn instinct_unavailable(&self) {}
+    /// The conversation that reads the two notices below, or `None` when nobody does: a failure
+    /// is then left for the next conversation that meets it, not counted as told.
+    fn audience(&self) -> Option<ulid::Ulid> {
+        None
+    }
+    /// Instinct did not answer, or cannot run at all: `message` says which and why. Raised once
+    /// per episode and conversation by [`Outage::observe`], never when the layer is not
+    /// configured.
+    fn instinct_unavailable(&self, _message: &str) {}
     /// Instinct refused a decision request (HTTP 4xx): a configuration fault
-    /// the Captain can fix (model id, API, key), raised once per episode by
-    /// [`Outage::observe`]. `reason` is the provider's own text, already
+    /// the Captain can fix (model id, API, key), raised once per episode and conversation
+    /// by [`Outage::observe`]. `reason` is the provider's own text, already
     /// bounded and credential-free; `None` when it gave none.
     fn instinct_rejected(&self, _status: u16, _reason: Option<&str>) {}
 }
@@ -3138,15 +3168,17 @@ const OUTAGE_COOLDOWN: Duration = Duration::from_secs(30);
 struct OutageState {
     /// End of the window in which no evaluation dials Instinct.
     until: Option<Instant>,
-    /// Whether this episode was already reported, so the notice is sent once per
-    /// outage and not once per call: a second failure inside the window renews it
-    /// silently, and only an answer from Instinct reports the next one.
-    notified: bool,
-    /// Whether a refused request (HTTP 4xx) was already reported since Instinct
+    /// What failed when the window was last opened; `None` while Instinct answers.
+    why: Option<String>,
+    /// The conversations that were told of this episode, so the notice is sent once
+    /// to each and not once per call: a second failure renews the window silently,
+    /// and only an answer from Instinct lets the next one be told.
+    told: std::collections::HashSet<ulid::Ulid>,
+    /// The conversations that were told of a refused request (HTTP 4xx) since Instinct
     /// last answered. A refusal never touches `until`: it fails at once, so a
     /// window would save no wait and would keep a configuration that was just
     /// fixed from being tried for the whole cooldown.
-    rejection_notified: bool,
+    told_rejection: std::collections::HashSet<ulid::Ulid>,
 }
 
 /// Keeps an Instinct outage between evaluations, so a turn whose first decision
@@ -3169,65 +3201,81 @@ impl Outage {
 
     /// Whether an evaluation must not dial Instinct right now.
     fn active(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.until.is_some_and(|until| Instant::now() < until)
+        self.lock()
+            .until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Keep the memory of the endpoint from one evaluation's outcome. An answer
     /// proves Instinct spoke, so it clears the outage; a timeout or a provider
-    /// outage opens the window again, reporting it only once per episode. A
-    /// refused request (HTTP 4xx) is reported once per episode too, without a
-    /// window: every Instinct call was refused for three days (2026-11-23..25)
+    /// outage opens the window again. A refused request (HTTP 4xx) opens none, and is
+    /// reported too: every Instinct call was refused for three days (2026-11-23..25)
     /// and no notice was raised, because only outages were watched.
     ///
     /// `suppressed` marks a run whose decisions never left the process: its
-    /// failure is this window's own echo, not new evidence, so it neither renews
+    /// failure is this window's own echo, not new evidence, so it does not renew
     /// the window (that would push the probe back on every call and hide a
-    /// recovered endpoint for as long as the turn keeps calling) nor reports it.
-    fn observe(&self, outcome: &RunOutcome, effects: &dyn FlowEffects, suppressed: bool) {
-        if suppressed {
-            return;
-        }
+    /// recovered endpoint for as long as the turn keeps calling). A conversation that
+    /// first meets the outage this way is still told: its call was not judged.
+    fn observe(
+        &self,
+        outcome: &RunOutcome,
+        effects: &dyn FlowEffects,
+        instinct: &InstinctSetup,
+        suppressed: bool,
+    ) {
         if outcome.trace.nodes.iter().any(|n| n.answer.is_some()) {
             self.clear();
         }
-        if (matches!(
+        let timed_out = matches!(
             outcome.result,
             RunResult::Failure {
                 kind: FailureKind::Timeout,
                 ..
             }
-        ) || outcome.provider_outage)
-            && self.record()
-        {
-            effects.instinct_unavailable();
+        );
+        if timed_out || outcome.provider_outage {
+            let new = (!suppressed).then_some(match &outcome.result {
+                RunResult::Failure { message, .. } => message.as_str(),
+                _ => "a decision failed",
+            });
+            match (instinct, self.failed(new, effects.audience())) {
+                (InstinctSetup::Unset, _) | (_, None) => {}
+                (InstinctSetup::Broken(reason), Some(_)) => {
+                    effects.instinct_unavailable(&format!("Instinct cannot run: {reason}"))
+                }
+                (InstinctSetup::Ready, Some(why)) => {
+                    effects.instinct_unavailable(&format!("Instinct did not answer: {why}"))
+                }
+            }
         }
         if let Some(rejection) = &outcome.provider_rejection
-            && self.record_rejection()
+            && let Some(reader) = effects.audience()
+            && self.lock().told_rejection.insert(reader)
         {
             effects.instinct_rejected(rejection.status, rejection.reason.as_deref());
         }
     }
 
-    /// True when this is the first refusal since Instinct last answered.
-    fn record_rejection(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !std::mem::replace(&mut state.rejection_notified, true)
+    fn lock(&self) -> std::sync::MutexGuard<'_, OutageState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Open the window for the configured cooldown; true when this is the first
-    /// failure reported in the episode.
-    fn record(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let first = !state.notified;
-        state.notified = true;
-        state.until = Some(Instant::now() + self.cooldown);
-        first
+    /// A decision failed: for the reason `new`, which opens the window for the configured
+    /// cooldown, or because of the window. Returns why Instinct is out when `reader` was not
+    /// told yet; it now is. An outage that ended meanwhile is told to nobody.
+    fn failed(&self, new: Option<&str>, reader: Option<ulid::Ulid>) -> Option<String> {
+        let mut state = self.lock();
+        if let Some(why) = new {
+            state.why = Some(why.to_owned());
+            state.until = Some(Instant::now() + self.cooldown);
+        }
+        let why = state.why.clone()?;
+        state.told.insert(reader?).then_some(why)
     }
 
     fn clear(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        *state = OutageState::default();
+        *self.lock() = OutageState::default();
     }
 }
 
@@ -3253,7 +3301,19 @@ impl DecisionClient for OutageClient {
     }
 }
 
+/// Whether Instinct can be dialled, which decides what a failed decision tells the Captain.
+#[derive(Clone, Default)]
+pub enum InstinctSetup {
+    #[default]
+    Ready,
+    /// No model is assigned to the layer: nothing failed, so nothing is said.
+    Unset,
+    /// A model is assigned and no client could be built for it, for this reason.
+    Broken(String),
+}
+
 pub struct FlowRuntime {
+    instinct: InstinctSetup,
     pub store: Arc<FlowStore>,
     client: Arc<dyn DecisionClient>,
     effects: std::sync::RwLock<Arc<dyn FlowEffects>>,
@@ -3269,7 +3329,12 @@ impl FlowRuntime {
             effects: std::sync::RwLock::new(effects),
             outage: self.outage.clone(),
             records: self.records.clone(),
+            instinct: self.instinct.clone(),
         })
+    }
+    pub fn with_instinct(mut self, instinct: InstinctSetup) -> Self {
+        self.instinct = instinct;
+        self
     }
     /// Editor hosts can replace the no-op sink without replacing the workspace runtime.
     pub fn set_effects(&self, effects: Arc<dyn FlowEffects>) {
@@ -3335,6 +3400,7 @@ impl FlowRuntime {
             effects: std::sync::RwLock::new(effects),
             outage: Arc::new(Outage::new(OUTAGE_COOLDOWN)),
             records: None,
+            instinct: InstinctSetup::Ready,
         }
     }
     pub fn with_records(mut self, records: Arc<super::records::Records>) -> Self {
@@ -3426,6 +3492,7 @@ impl FlowRuntime {
             let cancel = cancel.clone();
             let effects = effects.clone();
             let outage = self.outage.clone();
+            let instinct = self.instinct.clone();
             let name = name.clone();
             let records = self.records.clone();
             let profile = profile.clone();
@@ -3470,7 +3537,7 @@ impl FlowRuntime {
                         outcome.trace.fallback_actions = fallback_actions.clone();
                     }
                 }
-                outage.observe(&outcome, effects.as_ref(), suppressed);
+                outage.observe(&outcome, effects.as_ref(), &instinct, suppressed);
                 if !is_blocking && !cancel.is_cancelled() {
                     let actions = match &outcome.result {
                         RunResult::Success { actions } => actions,
@@ -3558,7 +3625,8 @@ impl FlowRuntime {
                 &cancel,
             )
             .await;
-            self.outage.observe(&outcome, effects.as_ref(), suppressed);
+            self.outage
+                .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
             outcomes.push(outcome);
         }
         outcomes.sort_by(|a, b| a.trace.flow_name.cmp(&b.trace.flow_name));
@@ -3897,7 +3965,8 @@ impl FlowRuntime {
             &cancel,
         )
         .await;
-        self.outage.observe(&outcome, effects.as_ref(), suppressed);
+        self.outage
+            .observe(&outcome, effects.as_ref(), &self.instinct, suppressed);
         let result = match &outcome.result {
             RunResult::Success { actions }
                 if actions.iter().any(|a| grants_protected(&outcome, a)) =>

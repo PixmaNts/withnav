@@ -1,7 +1,6 @@
 # Technical specification 8: N2 extensions
 
-Status: **postponed** by the owner on 2026-12-21. **None of this is built**: `assistant-launcher` only prints
-that it is not implemented. This is the design to start from, written on 2026-12-08. Product specification:
+Status: **postponed** by the owner on 2026-12-21. **None of this is built**. This is the design to start from, written on 2026-12-08. Product specification:
 [assistant-engine.md](../assistant-engine.md) (sections 2.2, 3.1, 7.4, 7.5, 8).
 
 It relies on four other documents, named below by one word: [execution](01-execution-core.md),
@@ -48,7 +47,7 @@ Three principles shape every section:
 
 ```mermaid
 flowchart LR
-    subgraph ENGINE["Engine process (user withnav-assistant)"]
+    subgraph ENGINE["Engine process (user bosco)"]
         caller["Workflow step or<br/>persona tool call"]
         guard["Guard<br/>final check at send"]
         broker["Broker<br/>descriptions, latch, limits"]
@@ -383,8 +382,8 @@ header values.
 ### 4.4 Review and cards
 
 Product spec 8: every command an extension runs is reviewed by the decision model (Jev through
-InstinctFlow). Here a command is each `net.fetch`: the only host call that leaves the
-assistant. Key-value writes stay inside the extension's own space and are bounded, so they are not
+InstinctFlow). Here a command is each `net.fetch`: the only host call that leaves
+Bosco. Key-value writes stay inside the extension's own space and are bounded, so they are not
 reviewed.
 
 **Input of the review.** The trusted part is built **only from hashed definition text**: for a
@@ -568,7 +567,7 @@ measured by the trial of section 6.4.
 
 ```mermaid
 sequenceDiagram
-    participant E as Engine (withnav-assistant)
+    participant E as Engine (bosco)
     participant L as Launcher (withnav-ext)
     participant P as Stub then payload (subordinate uid)
 
@@ -593,7 +592,7 @@ sequenceDiagram
     Note over L,P: lease lapses (engine gone): launcher kills every invocation
 ```
 
-- **Three identities.** The engine runs as `withnav-assistant`. The launcher runs as `withnav-ext`,
+- **Three identities.** The engine runs as `bosco`. The launcher runs as `withnav-ext`,
   is **non-dumpable** (its memory cannot be read or traced by processes of the same user) and has no
   login, no home and no access to the engine's data and credentials directories (mode 0700). The
   payload runs under a **user id from the launcher's subordinate range** (`/etc/subuid`), mapped
@@ -736,7 +735,7 @@ To set up there:
   ids;
 - the delegated cgroup subtree and the launcher's socket, which accepts the engine's user only.
 
-There is no NixOS module for the assistant yet; the launcher needs one. Neither a virtual machine nor a fake
+There is no NixOS module for Bosco yet; the launcher needs one. Neither a virtual machine nor a fake
 launcher can stand for this check: the fingerprint is the host's.
 
 ### 6.4 Trial before an ADR

@@ -38,7 +38,7 @@ export function McpAppQuestionCard({
   const card = useRef<HTMLDivElement>(null);
   const [read, setRead] = useState(false);
   const [whole, setWhole] = useState(false);
-  const label = `Permission: the app of ${asked.server} wants to use ${asked.tool}`;
+  const label = `Permission: the ${asked.server} app wants to use ${asked.tool}`;
   useEffect(() => {
     const timer = setTimeout(() => setRead(true), UNREAD_MS);
     return () => clearTimeout(timer);
@@ -62,7 +62,7 @@ export function McpAppQuestionCard({
     <div ref={card} tabIndex={-1} className="perm waiting" style={{ margin: 8, flexShrink: 0 }} role="group" aria-label={label}>
       <div className="perm-head">
         <ShieldCheck size={15} aria-hidden />
-        <span>The app of {asked.server} wants to use</span>
+        <span>The {asked.server} app wants to use</span>
         {/* Whole, unlike a path in the other cards: the end of the name can say what the tool does. */}
         <span className="mono path" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{asked.tool}</span>
       </div>

@@ -1,0 +1,138 @@
+@layer ui-sdk;
+@import "@ui-sdk/core/layer.css";
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./style-nova.css" layer(components);
+@import "./themes.css";
+/* The built page is not a source: scanning it would feed each build's classes into the next one. */
+@source not "../../dist-single";
+
+@custom-variant dark (&:is([data-theme$="dark"] *));
+
+@theme inline {
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-heading: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-surface: var(--surface);
+  --color-surface-foreground: var(--surface-foreground);
+  --color-code: var(--code);
+  --color-code-foreground: var(--code-foreground);
+  --color-code-highlight: var(--code-highlight);
+  --color-code-number: var(--code-number);
+  --color-selection: var(--selection);
+  --color-selection-foreground: var(--selection-foreground);
+  /* WithNav roles beyond shadcn's set */
+  --color-accent-text: var(--wn-at);
+  --color-ok: var(--wn-gr);
+  --color-warn: var(--wn-or);
+  --color-info: var(--wn-bl);
+  --color-sub: var(--wn-pu);
+  --color-tint: var(--tint);
+  --color-nav: var(--nav);
+  --color-lux: var(--lux);
+  --color-mou: var(--mou);
+  --color-vig: var(--vig);
+  --color-car: var(--car);
+  --color-son: var(--son);
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Mobile baseline (Emil's mobile-native) and native-first defaults (Modern Web Guidance). */
+@layer base {
+  /* The page itself never scrolls: the app shell fills the viewport and its main panel is the one scroll container. */
+  html, body { height: 100%; }
+  /* Only the shell, and the frame of the notice, scroll by themselves; any other screen is taller than a small window. */
+  html:has(.wn-shell, .wn-open), html:has(.wn-shell, .wn-open) body { overflow: hidden; }
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    interpolate-size: allow-keywords;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: var(--fs-body);
+    overflow-wrap: break-word;
+  }
+  * { border-color: var(--border); }
+  input, textarea, select { font-size: max(16px, 1em); }
+  @media (pointer: fine) { input, textarea, select { font-size: inherit; } }
+  button, a, [role="button"], summary { touch-action: manipulation; }
+  button, [role="button"], summary { -webkit-user-select: none; user-select: none; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: var(--selection); }
+  /* Native disclosure: animated open/close where the browser supports it; instant elsewhere. */
+  details::details-content { block-size: 0; overflow: clip; transition: block-size 220ms var(--ease-out-strong), content-visibility 220ms allow-discrete; }
+  details[open]::details-content { block-size: auto; }
+  summary { cursor: pointer; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    details::details-content { transition: none; }
+  }
+}
+
+@utility pressable {
+  transition: transform 160ms var(--ease-out-strong);
+  &:active:not(:disabled) { transform: scale(0.97); }
+  @media (prefers-reduced-motion: reduce) { &:active:not(:disabled) { transform: none; } }
+}
+@utility num { font-variant-numeric: tabular-nums; }
+
+/* v3 type scale: four named steps instead of eight arbitrary sizes (review, "Échelle typographique").
+   Touch screens move to a 15 px base in one place. */
+:root { --fs-meta: 12px; --fs-body: 13px; --fs-lead: 15px; --fs-title: 24px; }
+@media (pointer: coarse) { :root { --fs-meta: 13px; --fs-body: 15px; --fs-lead: 17px; --fs-title: 22px; } }
+@utility text-meta { font-size: var(--fs-meta); line-height: 1.4; }
+@utility text-body { font-size: var(--fs-body); line-height: 1.5; }
+@utility text-lead { font-size: var(--fs-lead); line-height: 1.35; }
+@utility text-title { font-size: var(--fs-title); line-height: 1.15; }
+
+/* 44 px for every touch target on touch screens (the smallest comfortable size for a finger). */
+@media (pointer: coarse) { .cn-button, [role="switch"], [role="checkbox"], [role="radio"], [role="tab"] { min-height: 44px; } }
+
+/* Press feedback on every shadcn button and our own pressables (Emil: scale 0.97, 160ms). */
+.cn-button { transition-property: color, background-color, border-color, box-shadow, transform; transition-duration: 150ms, 150ms, 150ms, 150ms, 160ms; transition-timing-function: ease, ease, ease, ease, var(--ease-out-strong); }
+.cn-button:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) { .cn-button:active:not(:disabled) { transform: none; } }
+
+.font-mono, code, pre, kbd { font-variant-ligatures: none; }

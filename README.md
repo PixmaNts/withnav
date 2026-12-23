@@ -25,7 +25,7 @@ Download the VSIX for your platform from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-<version>.vsix
+code --install-extension withnav-linux-x64-0.12.0.vsix   # the version you downloaded
 ```
 
 - `linux-x64` and `linux-arm64` packages bundle `nav`. Nothing else to install.
@@ -64,12 +64,12 @@ To work on the code, read [`ARCHITECTURE.md`](ARCHITECTURE.md) for how it is lai
 [`CONTEXT.md`](CONTEXT.md) for the vocabulary. [`docs/README.md`](docs/README.md) lists every document
 and says whether it is current, a specification or historical.
 
-## Personal assistant
+## Bosco, the personal assistant
 
-The WithNav assistant is a separate program from `nav`: it runs on your Linux machine, keeps a task list and runs
+Bosco is a separate program from `nav`: it runs on your Linux machine, keeps a task list and runs
 the workflows you approved, and you talk to it from a browser. It is still young. Its guide is in
-[English](https://withnav.dev/docs/assistant/en/introduction.html) and in
-[French](https://withnav.dev/docs/assistant/fr/introduction.html); the assistant's page is in French.
+[English](https://withnav.dev/docs/bosco/en/introduction.html) and in
+[French](https://withnav.dev/docs/bosco/fr/introduction.html); Bosco's page is in French.
 
 ## Status
 

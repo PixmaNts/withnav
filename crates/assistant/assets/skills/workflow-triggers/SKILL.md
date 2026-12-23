@@ -7,7 +7,7 @@ description: Load before writing a workflow subscription to a webhook, one-time 
 
 ## Wake on a webhook signal
 
-The owner prepares the source offline, with `assistant webhook provision`, and keeps the token it
+The owner prepares the source offline, with `bosco webhook provision`, and keeps the token it
 writes; you never create, read, replace or stop it. Ask for the source id and the generation the
 command printed, or read them in the sentence `workflows_read` shows for a workflow already woken by
 that source (« À chaque signal de la source webhook (génération 1), sans données ; peut démarrer
@@ -46,7 +46,7 @@ success. A missed instant is caught up once on return.
 
 ## Schedule recurring runs
 
-Confirm the schedule, the time zone and what to do about occurrences missed while the assistant
+Confirm the schedule, the time zone and what to do about occurrences missed while Bosco
 is stopped. Use a single subscription, for example
 `"subscribe":[{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}]`.
 `expression` has five fields: minute, hour, day of month, month, day of week. Every five

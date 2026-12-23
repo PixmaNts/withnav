@@ -4,6 +4,8 @@
 //! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
+//! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
+//!   they name.
 //! - [`demo_home`]: demonstration data for a home made for it.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
@@ -24,22 +26,25 @@ pub mod auth;
 pub mod auto_backup;
 pub mod backup;
 pub mod credentials;
-pub mod decision_flows;
 pub(crate) mod decision_models;
 pub mod delegation;
 pub mod demo_home;
 pub mod dirs;
+pub mod disk;
 pub mod engine_tools;
 pub mod grants;
 pub mod health;
 pub mod host;
 pub mod introspection;
+pub mod journal;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;
 pub mod n1;
 pub mod note_runs;
+pub mod oidc;
 pub mod pairing;
+pub(crate) mod password;
 pub(crate) mod persona_agents;
 pub mod persona_editor;
 pub(crate) mod persona_erase;
@@ -51,6 +56,7 @@ pub mod persona_memory;
 pub(crate) mod persona_tools;
 pub mod personas;
 pub mod profile;
+pub mod public_access;
 pub mod restore;
 pub mod restored;
 pub mod secrets;
@@ -67,4 +73,4 @@ pub mod webhook;
 pub mod workflow_tools;
 
 pub use dirs::AssistantDirs;
-pub use host::{Assistant, HostError, ObservationKind, Reply};
+pub use host::{Assistant, HostError, Reply};

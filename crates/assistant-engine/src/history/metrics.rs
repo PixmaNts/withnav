@@ -22,7 +22,7 @@ impl Metrics {
         self.runs.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-            "assistant run finished"
+            "run finished"
         );
     }
 
@@ -31,7 +31,7 @@ impl Metrics {
         self.nodes.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-            "assistant node finished"
+            "node finished"
         );
     }
 
@@ -83,8 +83,8 @@ mod tests {
         assert_eq!(
             &*lines,
             &[
-                "event message=assistant run finished duration_ms=120",
-                "event message=assistant node finished duration_ms=15"
+                "event message=run finished duration_ms=120",
+                "event message=node finished duration_ms=15"
             ]
         );
     }

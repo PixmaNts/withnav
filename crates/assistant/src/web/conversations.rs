@@ -268,12 +268,20 @@ pub(super) fn session_problem(error: ServerError) -> Response {
             return problem::internal();
         }
     };
+    // The page leads to this field; the message is `nav`'s own and names a file to edit.
+    let path = match &error {
+        ServerError::NoContextWindow { alias, .. }
+        | ServerError::ImpossibleBudget { alias, .. } => {
+            format!("/models/{alias}/context_window")
+        }
+        _ => String::new(),
+    };
     problem::problem(
         status,
         code,
         vec![assistant_api::web::Diagnostic {
             code: code.to_owned(),
-            path: String::new(),
+            path,
             step_id: None,
             message: error.to_string(),
         }],
@@ -325,7 +333,7 @@ pub(super) fn served_memory(
     Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
-/// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
+/// The Owner class never admits the bearer; kept here too, so the owner's words can only
 /// ever be built behind that guard.
 pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
     owner(caller)
@@ -333,7 +341,7 @@ pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
 
 fn owner(caller: Caller) -> Result<(), Refused> {
     match caller {
-        Caller::Cookie { .. } => Ok(()),
+        Caller::Cookie { .. } | Caller::Anyone => Ok(()),
         Caller::Bearer => Err(Box::new(problem::forbidden("owner_only"))),
     }
 }

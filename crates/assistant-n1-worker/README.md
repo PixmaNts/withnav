@@ -167,7 +167,7 @@ cargo test -p assistant-n1-worker
 ```
 
 The integration tests in `tests/banc.rs` spawn the real binary
-(`env!("CARGO_BIN_EXE_assistant-n1-worker")`) and take a few seconds: one test
+(`env!("CARGO_BIN_EXE_bosco-n1-worker")`) and take a few seconds: one test
 burns a full second of CPU, and the parent's kill tests wait for a deadline.
 
 ## Version

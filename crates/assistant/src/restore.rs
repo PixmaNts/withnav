@@ -1,11 +1,11 @@
-//! `assistant restore <dir> --home <new home>`: restore a backup into a fresh home.
+//! `bosco restore <dir> --home <new home>`: restore a backup into a fresh home.
 //!
 //! The manifest is checked before anything is written: every listed file must match its
 //! recorded size and SHA-256, and an engine schema newer than this binary can migrate is
-//! refused. `assistant.json`'s `personas_dir` and `persona_roots` overrides are dropped from
+//! refused. `bosco.json`'s `personas_dir` and `persona_roots` overrides are dropped from
 //! the restored file because the backup already holds those trees at the new home's default
 //! `config/personas` and `personas` locations. Directories are created 0700 and secret files
-//! and databases 0600.
+//! and databases 0600. No browser stays signed in.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
 use crate::dirs::{AssistantDirs, create_private};
 
-/// What `assistant restore <dir> --home <new home>` restored.
+/// What `bosco restore <dir> --home <new home>` restored.
 #[derive(Debug, Serialize)]
 pub struct RestoreReport {
     pub home: PathBuf,
@@ -64,7 +64,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     {
         bail!(
             "backup manifest engine schema version {version} is newer than this binary's latest \
-             schema version {latest}; upgrade assistant before restoring"
+             schema version {latest}; upgrade Bosco before restoring"
         );
     }
 
@@ -74,6 +74,7 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     // Marked first: a home that holds restored data is never without its mark.
     let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
         .and_then(|()| write_files(home, files))
+        .and_then(|()| crate::restored::sign_browsers_out(&home.join("data/browser.db")))
         .and_then(|()| move_conversations(home, &manifest))
         .and_then(|()| rewrite_project_rules(home, &manifest));
     let (rewritten_rules, unchanged_project_rules) = match rules {
@@ -361,7 +362,7 @@ fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<Ve
                 entry.path
             );
         }
-        let replacement = if entry.path == "config/assistant.json" {
+        let replacement = if entry.path == "config/bosco.json" {
             settings_without_overrides(&backup_path)?
         } else {
             None
@@ -408,9 +409,9 @@ fn validate_relative(text: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn settings_without_overrides(backup_path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-    let bytes = fs::read(backup_path).context("read config/assistant.json in backup")?;
+    let bytes = fs::read(backup_path).context("read config/bosco.json in backup")?;
     let mut value: serde_json::Value =
-        serde_json::from_slice(&bytes).context("parse config/assistant.json in backup")?;
+        serde_json::from_slice(&bytes).context("parse config/bosco.json in backup")?;
     let Some(object) = value.as_object_mut() else {
         return Ok(None);
     };

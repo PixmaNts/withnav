@@ -61,7 +61,7 @@ comment). N0 is a separate module that copies its limits.
 ## 2. N1 runtime
 
 **Monty**, Pydantic's interpreter for a Python subset, pinned and shipped with the release as
-`assistant-n1-worker`. Each program runs in **a new process**, never inside the engine: an interpreter that
+`bosco-n1-worker`. Each program runs in **a new process**, never inside the engine: an interpreter that
 aborts must not take the engine down.
 
 | Limit | Default | Ceiling | Enforced by |

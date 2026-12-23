@@ -1,4 +1,4 @@
-//! `assistant webhook provision`: the offline provisioning of the home's webhook source.
+//! `bosco webhook provision`: the offline provisioning of the home's webhook source.
 //!
 //! The command opens engine.db, so it is refused while `serve` holds the home (the engine's
 //! writer lock). It mints a 256-bit token, writes it to a new private file the administrator
@@ -68,7 +68,7 @@ fn token_path(path: &Path, dirs: &AssistantDirs) -> anyhow::Result<PathBuf> {
         let resolved = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
         if file.starts_with(&folder) || file.starts_with(&resolved) {
             bail!(
-                "{} lies in {}: keep the token outside the assistant's folders and the personas' roots",
+                "{} lies in {}: keep the token outside Bosco's folders and the personas' roots",
                 file.display(),
                 folder.display()
             );

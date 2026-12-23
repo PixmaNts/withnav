@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN_CREDENTIAL: &str = "credential-host-token-0123456789abcdef";
 const TOKEN_ENV: &str = "environment-host-token-0123456789abcdef";
 const PROVIDER_KEY_CREDENTIAL: &str = "sk-credential-provider-key-0123456789";
@@ -43,9 +43,9 @@ fn assistant(home: &Path, scratch: &Path) -> Command {
     command
         .arg("--home")
         .arg(home)
-        .env_remove("ASSISTANT_HOME")
-        .env_remove("ASSISTANT_TOKEN")
-        .env_remove("ASSISTANT_TELEGRAM_BOT_TOKEN")
+        .env_remove("BOSCO_HOME")
+        .env_remove("BOSCO_TOKEN")
+        .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")
         .env_remove(assistant::vault::KEY_FILE_ENV)
         .env_remove(assistant::vault::CREDENTIALS_ENV)
         .env("HOME", scratch.join("home"))
@@ -89,7 +89,7 @@ fn start_serve(mut command: Command) -> (ServeChild, SocketAddr, Receiver<String
         let line = received
             .recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|_| panic!("serve did not listen; stderr: {lines:?}"));
-        if let Some(rest) = line.strip_prefix("assistant listening on http://") {
+        if let Some(rest) = line.strip_prefix("Bosco listening on http://") {
             break rest.trim().parse::<SocketAddr>().unwrap();
         }
         lines.push(line);
@@ -180,8 +180,8 @@ fn a_0400_vault_key_credential_unlocks_the_vault() {
     assert!(stderr.contains("vault-key"), "{stderr}");
 }
 
-// Given a host-token credential (with one trailing newline), once with ASSISTANT_TOKEN unset and
-//   once with ASSISTANT_TOKEN set to another token
+// Given a host-token credential (with one trailing newline), once with BOSCO_TOKEN unset and
+//   once with BOSCO_TOKEN set to another token
 // When `serve` starts and the owner API is read with each bearer
 // Then the credential token authenticates the host, wins over the environment, and never appears
 //   in the server's output
@@ -214,7 +214,7 @@ fn host_token_credential_serves_the_bearer_and_wins_over_the_env() {
     let mut command = assistant(&home, &scratch);
     command
         .env(assistant::vault::CREDENTIALS_ENV, &credentials)
-        .env("ASSISTANT_TOKEN", TOKEN_ENV);
+        .env("BOSCO_TOKEN", TOKEN_ENV);
     let (mut child, address, received, pre) = start_serve(command);
     let with_credential = health_detail(address, TOKEN_CREDENTIAL);
     assert!(
@@ -234,7 +234,7 @@ fn host_token_credential_serves_the_bearer_and_wins_over_the_env() {
 }
 
 // Given an opted-in Telegram config, a fake loopback Bot API, a telegram-bot-token credential and
-//   another ASSISTANT_TELEGRAM_BOT_TOKEN in the environment
+//   another BOSCO_TELEGRAM_BOT_TOKEN in the environment
 // When `serve` starts
 // Then the fake Bot API is called with the credential token and never with the environment one
 #[test]
@@ -296,9 +296,9 @@ fn telegram_bot_token_credential_wins_over_the_env() {
     let mut command = assistant(&home, &scratch);
     command
         .env(assistant::vault::CREDENTIALS_ENV, &credentials)
-        .env("ASSISTANT_TOKEN", TOKEN_CREDENTIAL)
-        .env("ASSISTANT_TELEGRAM_BOT_TOKEN", ENV_TOKEN)
-        .env("ASSISTANT_TELEGRAM_API", format!("http://{bot}"));
+        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
+        .env("BOSCO_TELEGRAM_BOT_TOKEN", ENV_TOKEN)
+        .env("BOSCO_TELEGRAM_API", format!("http://{bot}"));
     let (mut child, _address, received, pre) = start_serve(command);
     let request = seen_rx
         .recv_timeout(Duration::from_secs(20))
@@ -377,13 +377,13 @@ impl Drop for FakeProvider {
     }
 }
 
-// Given a home whose models.json names ASSISTANT_TEST_PROVIDER_KEY for its provider, a credential
+// Given a home whose models.json names BOSCO_TEST_PROVIDER_KEY for its provider, a credential
 //   holding one key, and the environment holding another
 // When `serve` starts and the owner tests the connection through the admin route
 // Then the provider receives the credential key and never the environment key
 #[test]
 fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
-    const API_KEY_ENV: &str = "ASSISTANT_TEST_PROVIDER_KEY";
+    const API_KEY_ENV: &str = "BOSCO_TEST_PROVIDER_KEY";
     let provider = FakeProvider::start();
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
@@ -429,7 +429,7 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let mut command = assistant(&home, &scratch);
     command
         .env(assistant::vault::CREDENTIALS_ENV, &credentials)
-        .env("ASSISTANT_TOKEN", TOKEN_CREDENTIAL)
+        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
         .env(API_KEY_ENV, PROVIDER_KEY_ENV);
     let (mut child, address, received, pre) = start_serve(command);
 
@@ -493,7 +493,7 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     );
 }
 
-// Given no CREDENTIALS_DIRECTORY and no ASSISTANT_TOKEN
+// Given no CREDENTIALS_DIRECTORY and no BOSCO_TOKEN
 // When the host is asked to serve
 // Then it exits 1 and names both places the bearer can come from
 #[test]
@@ -504,7 +504,7 @@ fn serving_without_a_token_names_both_sources() {
         .arg(root.path().join("assistant-home"))
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env_remove("CREDENTIALS_DIRECTORY")
-        .env_remove("ASSISTANT_TOKEN")
+        .env_remove("BOSCO_TOKEN")
         .env("HOME", root.path().join("home"))
         .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
         .env("TMPDIR", root.path())
@@ -513,7 +513,7 @@ fn serving_without_a_token_names_both_sources() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "error: the host-token credential or ASSISTANT_TOKEN must be set before serving\n"
+        "error: the host-token credential or BOSCO_TOKEN must be set before serving\n"
     );
 }
 
@@ -570,18 +570,18 @@ fn blank_token_values_leave_the_stored_one_and_serve_reports_the_channel_running
 
         let mut command = assistant(&home, &scratch);
         command
-            .env("ASSISTANT_TOKEN", TOKEN_ENV)
+            .env("BOSCO_TOKEN", TOKEN_ENV)
             .env(assistant::vault::KEY_FILE_ENV, &key)
             // Nothing answers there: the channel runs and retries.
-            .env("ASSISTANT_TELEGRAM_API", "http://127.0.0.1:1");
+            .env("BOSCO_TELEGRAM_API", "http://127.0.0.1:1");
         if blank_credential {
             let credentials = root.path().join("credentials");
             write_credential(&credentials, "telegram-bot-token", b" \n");
             command
                 .env(assistant::vault::CREDENTIALS_ENV, &credentials)
-                .env("ASSISTANT_TELEGRAM_BOT_TOKEN", "654321:environment");
+                .env("BOSCO_TELEGRAM_BOT_TOKEN", "654321:environment");
         } else {
-            command.env("ASSISTANT_TELEGRAM_BOT_TOKEN", "   ");
+            command.env("BOSCO_TELEGRAM_BOT_TOKEN", "   ");
         }
         let (mut child, address, received, pre) = start_serve(command);
         let state = telegram_setup(&home, &scratch, address);

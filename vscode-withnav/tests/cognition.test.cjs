@@ -847,6 +847,10 @@ test("an MCP App's tool call names its session, and a question for the Captain i
     ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 } }],
     ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 }, approval: "once" }],
   ]);
+  // The app shows a refusal to the Captain: it gets the server's words, without the client's prefix.
+  globalThis.fetch.mock.mockImplementation(async () =>
+    new Response(JSON.stringify({ error: "Denied by your rule mcp__draw__save *", reason: "mcp_permission_denied" }), { status: 403 }));
+  await assert.rejects(backend.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }), { message: "Denied by your rule mcp__draw__save *" });
   assert.deepEqual(events.filter(event => event.type === "status"), []);
   backend.dispose();
 });

@@ -237,6 +237,10 @@ pub struct AdminConnectionTest {
     pub models: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why it failed: `no_key`, `unusable`, `unreachable`, `timeout`, `status` (then `status` is
+    /// the server's) or `not_a_list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Milliseconds from the request to the first complete answer.
     pub elapsed_ms: u64,
 }
@@ -314,7 +318,7 @@ pub struct AdminTelegramSettings {
 pub enum TelegramTokenSource {
     /// The systemd credential `telegram-bot-token`.
     Credential,
-    /// The variable `ASSISTANT_TELEGRAM_BOT_TOKEN`.
+    /// The variable `BOSCO_TELEGRAM_BOT_TOKEN`.
     Environment,
     /// The named secret `telegram_bot_token`.
     Secret,
@@ -487,6 +491,42 @@ pub struct AdminTimeZoneWrite {
     pub timezone: String,
 }
 
+/// The public address and the trusted proxies, as saved and as the running host uses them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPublicAccess {
+    pub revision: String,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+    /// Why the saved values cannot be used, after a hand edit; they then read as absent.
+    pub problem: Option<String>,
+    pub running: AdminPublicAccessValues,
+    /// The settings the command line gives, which wins over the saved ones: `public_origin`,
+    /// `trusted_proxies`.
+    pub from_command: Vec<String>,
+    /// The address the host listens on.
+    pub listen: String,
+    /// The origins the page may be open at without a public address.
+    pub direct_origins: Vec<String>,
+    /// The next start would use other values than the running host.
+    pub restart_needed: bool,
+    pub applies: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPublicAccessValues {
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+}
+
+/// A write of both settings at the revision read; `null` and an empty list remove them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminPublicAccessWrite {
+    pub revision: String,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+}
+
 /// The settings state: its file revision, the two sections and when a save applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSettingsState {
@@ -575,7 +615,7 @@ pub struct AdminBackups {
     /// What a backup written now would leave out.
     pub not_included: Vec<NotIncluded>,
     pub backups: Vec<AdminBackup>,
-    /// The nightly backups; absent while `assistant.json` cannot be read.
+    /// The nightly backups; absent while `bosco.json` cannot be read.
     pub automatic: Option<AdminAutomaticBackups>,
 }
 
@@ -583,7 +623,7 @@ pub struct AdminBackups {
 /// RFC 3339 in UTC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdminAutomaticBackups {
-    /// The revision of `assistant.json` a write must name.
+    /// The revision of `bosco.json` a write must name.
     pub revision: String,
     pub enabled: bool,
     /// `HH:MM` in the owner's time zone.
@@ -652,6 +692,13 @@ pub struct AdminDevice {
     pub last_used_at: Option<String>,
     pub expires_at: String,
     pub current: bool,
+    /// `terminal_link`, `browser_link` or `password`; `null` for a session opened by a release that
+    /// did not keep it.
+    pub opened_with: Option<String>,
+    /// The IP address the browser was opened from and the one last seen, the latter written with
+    /// `last_used_at`; `null` for a session opened by a release that did not keep them.
+    pub opened_from: Option<String>,
+    pub last_from: Option<String>,
 }
 
 /// A pairing link not used yet; its code is only in the answer that minted it.
@@ -670,7 +717,105 @@ pub struct PairingLink {
     pub expires_in_seconds: i64,
 }
 
-/// `POST /api/v1/admin/devices/disconnect-others`: what was removed.
+/// `GET /api/v1/admin/sign-in`: the ways to sign in that the owner turns on, one field each.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminSignIn {
+    pub password: AdminPassword,
+    pub oidc: AdminOidc,
+}
+
+/// The state of the OpenID Connect provider: never its secret, nor the identity linked.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminOidc {
+    pub configured: bool,
+    /// The owner's identity is known: the way in exists, unless `problem` says why not.
+    pub linked: bool,
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub name: Option<String>,
+    /// `vault_locked`, `vault_error` or `secret_missing`.
+    pub problem: Option<String>,
+    /// As [`AdminPassword::allowed_here`].
+    pub allowed_here: bool,
+    /// The callback address to register at the provider; `null` when the host has no address where
+    /// this way may be used.
+    pub callback: Option<String>,
+}
+
+/// `PUT /api/v1/admin/sign-in/oidc` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcSettings {
+    pub issuer: String,
+    pub client_id: String,
+    /// Absent to keep the known one, for the same address and client only.
+    pub client_secret: Option<String>,
+    pub name: Option<String>,
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/oidc/check` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcCheck {
+    pub issuer: String,
+}
+
+/// What is wrong with a provider's address, `null` for nothing.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcChecked {
+    /// `address`, `plain_http`, `unreachable`, `certificate`, `not_a_provider` or `issuer_differs`.
+    pub problem: Option<String>,
+    /// Technical, in English.
+    pub detail: Option<String>,
+}
+
+/// The body of `POST /api/v1/admin/sign-in/oidc/link` and `/off`. No `Debug`, as above.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcProof {
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/oidc/off`.
+#[derive(Clone, Debug, Serialize)]
+pub struct OidcOff {
+    /// The client's secret could not be erased from the vault, which is locked.
+    pub secret_left: bool,
+}
+
+/// The state of the password, without the e-mail.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminPassword {
+    pub on: bool,
+    /// `false` where this request came to another address than the host's own, or to one where a
+    /// password would travel in clear: it can then be neither set nor used from there.
+    pub allowed_here: bool,
+    /// Changing it or turning it off asks this browser for the current one.
+    pub current_password_needed: bool,
+    /// Seconds during which this browser, opened by a link of the command line, may still replace
+    /// the password once without the current one; `null` without that right or that password.
+    pub replace_seconds_left: Option<i64>,
+}
+
+/// `PUT /api/v1/admin/sign-in/password` body. No `Debug`, so that it cannot be logged by accident.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordSet {
+    /// Needed the first time; absent afterwards to keep the same.
+    pub email: Option<String>,
+    pub password: String,
+    pub current_password: Option<String>,
+}
+
+/// `POST /api/v1/admin/sign-in/password/off` body. No `Debug`, as above.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordOff {
+    pub current_password: Option<String>,
+}
+
+/// What was removed: by `POST /api/v1/admin/devices/disconnect-others`, or by a changed password.
 #[derive(Clone, Debug, Serialize)]
 pub struct DevicesDisconnected {
     pub disconnected: usize,

@@ -1,4 +1,4 @@
-//! `assistant update-apply`: the detached helper that installs one release.
+//! `bosco update-apply`: the detached helper that installs one release.
 //!
 //! The host starts it in a transient systemd unit of its own, so it survives the restart of the
 //! assistant's unit, and it reports every step in the status file the host serves:
@@ -38,7 +38,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long the restarted host has to answer its health route from the new binary.
 pub const HEALTH_DEADLINE: Duration = Duration::from_secs(60);
 /// The binaries a release archive carries and the helper installs.
-const BINARIES: [&str; 2] = ["assistant", "assistant-n1-worker"];
+const BINARIES: [&str; 2] = ["bosco", "bosco-n1-worker"];
 
 /// The release to install.
 #[derive(Clone, Debug)]
@@ -90,12 +90,27 @@ pub(crate) trait Operations {
     /// Whether the host answers its health route from the binary in `release_dir`, within the
     /// deadline.
     async fn healthy(&mut self, release_dir: &Path) -> bool;
+    /// Says `line` in the journal of the helper's own unit.
+    fn say(&mut self, line: &str);
 }
 
 /// Applies `plan` and returns the final status, written to the status file at every step.
+/// Its end is one line of the journal, whatever it was.
 /// `own_release` is the helper's own [`super::RELEASE`]: it installs only a strictly newer stable
 /// release, whatever the host asked, so a stale or forged request can never downgrade.
 pub(crate) async fn apply(
+    plan: &Plan,
+    layout: &Layout,
+    key: &PublicKey,
+    own_release: &str,
+    ops: &mut impl Operations,
+) -> UpdateStatus {
+    let status = steps(plan, layout, key, own_release, ops).await;
+    ops.say(&ending(&status));
+    status
+}
+
+async fn steps(
     plan: &Plan,
     layout: &Layout,
     key: &PublicKey,
@@ -270,6 +285,34 @@ async fn roll_back(
     restored
 }
 
+/// How the update ended, in one line.
+fn ending(status: &UpdateStatus) -> String {
+    let unknown = || "an unknown version".to_owned();
+    let from = status.from.clone().unwrap_or_else(unknown);
+    let version = status.version.clone().unwrap_or_else(unknown);
+    if status.step == Step::Done {
+        return format!("update from {from} to {version} done");
+    }
+    let step = match status.failed_step {
+        Some(Step::Signature) => "signature",
+        Some(Step::Install) => "install",
+        Some(Step::Restart) => "restart",
+        Some(Step::Health) => "health",
+        _ => "download",
+    };
+    // One line whatever the reason holds: the error of `systemctl` can span several.
+    let reason = status.reason.as_deref().unwrap_or("no reason given");
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let running = match &status.restored {
+        Some(restored) if restored.previous_running => format!("; {from} runs again"),
+        _ if matches!(status.failed_step, Some(Step::Restart | Step::Health)) => {
+            format!("; {from} does not answer")
+        }
+        _ => format!("; {from} was left as it is"),
+    };
+    format!("update from {from} to {version} failed at {step}: {reason}{running}")
+}
+
 fn record(layout: &Layout, status: &UpdateStatus) {
     if let Err(error) = status::write(&layout.status_path, status) {
         tracing::error!(%error, "writing the update status failed");
@@ -286,7 +329,7 @@ pub(crate) struct TrustedComment {
 
 /// Reads exactly `version:<v> target:<t> file:<archive>`: single spaces, that order, each value
 /// non-empty. Any other comment is refused rather than searched for the three fields: the release
-/// workflow and `scripts/sign-assistant-release.sh` write only this form, so anything else was not
+/// workflow and `scripts/sign-bosco-release.sh` write only this form, so anything else was not
 /// signed for this updater.
 pub(crate) fn parse_trusted_comment(text: &str) -> Result<TrustedComment, String> {
     let refused = || {
@@ -353,7 +396,7 @@ fn install(archive: &[u8], plan: &Plan, bin_dir: &Path, release_dir: &Path) -> R
     let staging = bin_dir.join(format!(".staging-{}-{}", plan.version, std::process::id()));
     fs::create_dir(&staging)
         .map_err(|error| format!("creating {} failed: {error}", staging.display()))?;
-    let prefix = format!("assistant-{}-{}", plan.version, plan.target);
+    let prefix = format!("bosco-{}-{}", plan.version, plan.target);
     let moved = extract(archive, &prefix, &staging).and_then(|()| {
         if fs::symlink_metadata(release_dir).is_ok() {
             return Err(format!(
@@ -384,7 +427,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// Takes `<prefix>/assistant` and `<prefix>/assistant-n1-worker` out of the gzip tar archive, as
+/// Takes `<prefix>/bosco` and `<prefix>/bosco-n1-worker` out of the gzip tar archive, as
 /// regular files only, and nothing else: no path from the archive is ever joined to the disk.
 fn extract(archive: &[u8], prefix: &str, into: &Path) -> Result<(), String> {
     let mut found = BTreeSet::new();
@@ -537,7 +580,7 @@ impl SystemOperations {
             .https_only(!cfg!(debug_assertions))
             .timeout(DOWNLOAD_TIMEOUT)
             .connect_timeout(Duration::from_secs(15))
-            .user_agent(concat!("withnav-assistant/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("bosco/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         // The health probe asks this host's own listener; a redirect would send it elsewhere.
@@ -583,7 +626,17 @@ impl SystemOperations {
     }
 }
 
+/// Printed on stderr rather than logged: `BOSCO_LOG` keeps only warnings by default, and a success
+/// matters as much as a failure to whoever reads the journal later.
+fn say(line: &str) {
+    eprintln!("{line}");
+}
+
 impl Operations for SystemOperations {
+    fn say(&mut self, line: &str) {
+        say(line);
+    }
+
     async fn download(&mut self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         download(&self.client, url, limit).await
     }
@@ -692,6 +745,7 @@ pub async fn run(home: &Path, plan: Plan, health_url: String) -> anyhow::Result<
             status.reason = Some(error.to_string());
             status.restored = Some(Restored::default());
             record(&layout, &status);
+            say(&ending(&status));
             return Ok(false);
         }
     };

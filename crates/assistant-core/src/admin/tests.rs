@@ -13,7 +13,7 @@ fn proxy_catalogue() -> serde_json::Value {
         "providers": {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
-                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "api_key_env": "BOSCO_OMNIROUTE_KEY",
                 "catalog_format": "omniroute"
             },
             "local": {
@@ -570,7 +570,7 @@ fn a_default_variant_discovered_from_the_connection_is_accepted() {
 fn an_explicit_no_tools_survives_import_and_materialisation() {
     let file = json!({
         "providers": {"omniroute": {
-            "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+            "api_key_env": "BOSCO_OMNIROUTE_KEY",
             "base_url": "https://omniroute.example.test/v1",
             "catalog_format": "omniroute"
         }},

@@ -238,7 +238,7 @@ describe("the rendez-vous of an extension", () => {
     await open()
     const section = await screen.findByRole("region", { name: "Rendez-vous" })
     const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
-    expect(said).toContain("En cours : la page garde ce qu’elle montrait.")
+    expect(said).toContain("En cours : la page montre ce qui est déjà enregistré.")
     expect(said).toContain("En pause : rien ne part tout seul.")
     expect(said).toContain("Jamais passé encore.")
     expect((within(section).getAllByRole("button", { name: "Lancer maintenant" })[0] as HTMLButtonElement).disabled).toBe(true)
@@ -281,7 +281,7 @@ const DETAIL = {
 
 describe("the card of an extension", () => {
   it("says what came of running its rendez-vous once", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai, sans vos données : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
     render(<CardView card={card()} onAnswer={async () => {}} />)
     expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
   })

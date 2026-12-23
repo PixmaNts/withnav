@@ -1015,11 +1015,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
   `extensions/meetings.rs`: `before`, at most one request through the engine's `PersonaAgents` port (the
-  same tool-free turn as a workflow's `agent` step), `after`. Where a run stands and what waits for it are
+  same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
+  `after`. Where a run stands and what waits for it are
   in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
-  program's rows; a collection leaves only when `after` published it with a model that answered. A run is
+  program's rows; a collection leaves only when `after` published it with a model that answered, or with
+  none declared; until then it is offered again at the next scheduled run. At most fourteen wait, then the
+  oldest goes and the page says so. A run is
   tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
-  without `after`. It ends within the firing's lease, and a change of the owner's zone moves the deadlines
+  without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the navigation reads.

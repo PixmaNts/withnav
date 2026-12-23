@@ -94,7 +94,8 @@ requests land in `develop`.
   owner's zone, have a model answer once in a closed form without any tool, and publish. The card says when,
   which model and at most how many calls a day; the Coordinator may run it in a trial, ten model calls a day at most. Nothing new
   means no model call; hours missed while Bosco slept make one run; a failed model or a silent source is
-  said and loses nothing that was collected; a stored answer is not asked for again after a stop. The extension's page
+  said. A malformed answer is asked for once more. A collection no model has answered for waits and is
+  offered again at the next scheduled run; at most fourteen wait, then the oldest goes and the page says so; a stored answer is not asked for again after a stop. The extension's page
   shows last run, next run and trouble, with « Lancer maintenant », pause and resume.
 - Bosco, page: a month alone (« 2026-11 ») reads « novembre 2026 ».
 - Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,

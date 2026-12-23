@@ -3082,6 +3082,10 @@ fn format_extension(
             if !dropped.is_empty() {
                 text.push_str(&format!("\nElle ne pourra plus : {}.", dropped.join(" ; ")));
             }
+            abilities.splice(
+                0..0,
+                assistant_core::extension::renamed_meetings(old, manifest),
+            );
             let files = |files: &Option<assistant_core::extension::Files>| {
                 files.clone().unwrap_or_default()
             };

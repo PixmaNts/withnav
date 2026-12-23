@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use assistant_core::extension::Manifest;
 use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::data::{Data, Mode};
 
@@ -264,13 +264,15 @@ impl Host<'_> {
         Ok(())
     }
 
+    /// `key` is the whole request, `asked` what the author reads of it.
     fn noted(
         &mut self,
+        key: String,
         asked: String,
         name: String,
         answer: impl FnOnce(&mut dyn World, Instant) -> Outside,
     ) -> Outside {
-        self.trace.push(asked.clone());
+        self.trace.push(asked);
         let sent = Instant::now();
         let answer = answer(self.world, self.until);
         self.trace.push(match &answer {
@@ -281,13 +283,13 @@ impl Host<'_> {
             ),
             Err((_, why)) => format!("  → {why}"),
         });
-        self.failed.retain(|(had, _)| *had != asked);
+        self.failed.retain(|(had, _)| *had != key);
         // A refusal of Bosco's own is not a source that is silent.
         if answer
             .as_ref()
             .is_err_and(|(raise, _)| !matches!(raise, Raise::Permission))
         {
-            self.failed.push((asked, name));
+            self.failed.push((key, name));
         }
         answer
     }
@@ -315,7 +317,8 @@ impl Host<'_> {
             return self.outside_reach(message);
         }
         let site = super::reach::site(url).to_owned();
-        self.noted(format!("fetch {url}"), site, |world, until| {
+        let key = json!(["fetch", url, form]).to_string();
+        self.noted(key, format!("fetch {url}"), site, |world, until| {
             world.fetch(url, form.as_deref(), until)
         })
     }
@@ -334,7 +337,10 @@ impl Host<'_> {
         let args = ask.named.clone();
         let asked = format!("tool {name} {}", short(&Value::Object(args.clone())));
         let words = super::real::tool_words(name);
-        self.noted(asked, words, |world, until| world.tool(name, args, until))
+        let key = json!(["tool", name, args]).to_string();
+        self.noted(key, asked, words, |world, until| {
+            world.tool(name, args, until)
+        })
     }
 }
 

@@ -81,7 +81,7 @@ La carte dit alors, en phrases écrites par Bosco, quand elle part, si un modèl
 
 Sur la page de l’extension, **Rendez-vous** montre pour chacun son dernier passage, le prochain et ce qui n’a pas marché :
 
-- « Lancer maintenant » le lance tout de suite. Pendant qu’il tourne, la page garde ce qu’elle montrait ;
+- « Lancer maintenant » le lance tout de suite. Pendant qu’il tourne, la page montre ce qui est déjà enregistré : ce qui vient d’être collecté apparaît sans attendre le modèle ;
 - « Mettre en pause » et « Reprendre ». Rien de ce qui a été manqué pendant la pause n’est rattrapé.
 
 S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. Si Bosco dormait, un seul passage rattrape, pas un par jour manqué. Si le modèle ne répond pas ou si une source se tait, la page le dit, et ce qui a été collecté est proposé de nouveau au modèle au passage prévu suivant, même sans rien de neuf, dans la limite du jour. Quatorze collectes au plus attendent ; au-delà, la plus ancienne part et la page le dit.

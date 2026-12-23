@@ -12,6 +12,7 @@ use assistant_engine::ports::clock::{Clock, Wait};
 use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::super::call::{Call, Outside, World, run};
 use super::super::meetings::Dies;
 use super::*;
 
@@ -52,6 +53,9 @@ struct Model {
     asked: Mutex<Vec<AgentRequest>>,
     replies: Mutex<VecDeque<Reply>>,
     now: Mutex<Option<&'static str>>,
+    /// Asked as each request starts; what it said, one per request.
+    probe: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
+    probed: Mutex<Vec<bool>>,
 }
 
 impl Model {
@@ -80,6 +84,9 @@ impl PersonaAgents for Model {
     }
     fn run(&self, request: AgentRequest) -> AgentFuture<'_> {
         self.asked.lock().unwrap().push(request);
+        if let Some(probe) = self.probe.lock().unwrap().as_ref() {
+            self.probed.lock().unwrap().push(probe());
+        }
         let reply = self.replies.lock().unwrap().pop_front();
         Box::pin(async move {
             match reply {
@@ -445,9 +452,9 @@ async fn hours_missed_asleep_make_one_run() {
 
 // Given a run under way
 // When the owner launches it again
-// Then he is told it is already running, and the page keeps what it showed
+// Then he is told it is already running, and the page shows what was last published
 #[tokio::test]
-async fn two_runs_never_overlap_and_the_page_keeps_the_old_data() {
+async fn two_runs_never_overlap() {
     let rdv = Rdv::new(true).await;
     assert_eq!(rdv.run().await, Ok(Outcome::Published));
     let shown = rdv.editions().await;
@@ -623,7 +630,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
     assert_eq!(
         card.evidence.rehearsals,
         [
-            "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."
+            "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai, sans vos données : le modèle a répondu et le résultat a été publié dans les données d’essai."
         ]
     );
     let said: Vec<&str> = card.abilities.iter().map(|a| a.text.as_str()).collect();
@@ -735,7 +742,7 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
     let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
     assert!(
         card.evidence.rehearsals[0]
-            .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai : "),
+            .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai, sans vos données : "),
         "{:?}",
         card.evidence.rehearsals
     );
@@ -960,14 +967,39 @@ async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous()
     assert!(text.contains(CHANGED), "{text}");
     rdv.home.answer(&card, APPROVE).await;
 
+    // Renamed and nothing else: one sentence, and no right said to come or go.
     let mut renamed = veille(&rdv.feed.origin, "v2", true);
     let toml = renamed["extension.toml"].replace("meetings.digest", "meetings.matin");
-    renamed.insert("extension.toml".into(), toml);
+    renamed.insert("extension.toml".into(), toml.clone());
+    let card = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
+    let (seen, text) = read(&card);
+    let now = "Le rendez-vous « digest » s’appelle maintenant « matin ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.";
+    assert!(
+        seen.abilities.iter().any(|a| a.text == now),
+        "{:?}",
+        seen.abilities
+    );
+    assert_eq!(
+        (seen.added, seen.dropped),
+        (Vec::<String>::new(), Vec::<String>::new())
+    );
+    assert!(text.contains(now), "{text}");
+    assert!(
+        !text.contains("Elle ne pourra plus") && !text.contains("en plus de"),
+        "{text}"
+    );
+
+    // Renamed with another instruction: both are named.
+    renamed.insert(
+        "extension.toml".into(),
+        toml.replace("Pick the lines", "Send the lines"),
+    );
     let card = rdv.home.propose(Some(renamed), &[APPROVE]).await;
     let (seen, text) = read(&card);
     let runs = "lancer seule « Veille du matin » chaque jour à 07:30";
     assert!(seen.added.iter().any(|a| a == runs), "{:?}", seen.added);
     assert!(seen.dropped.iter().any(|a| a == runs), "{:?}", seen.dropped);
+    assert!(!seen.abilities.iter().any(|a| a.text == now));
     assert!(
         text.contains("permet en plus de : lancer seule « Veille du matin »"),
         "{text}"
@@ -976,7 +1008,6 @@ async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous()
         text.contains("Elle ne pourra plus : lancer seule « Veille du matin »"),
         "{text}"
     );
-    assert!(!warned(&seen));
 }
 
 // Given a digest and the model its persona has today
@@ -1002,4 +1033,216 @@ async fn the_model_that_reads_is_named_as_configured_now() {
     assert_eq!(rdv.item().model.as_deref(), Some(now));
     *rdv.model.now.lock().unwrap() = Some("claude-5");
     assert!(rdv.item().model.unwrap().contains("claude-5"));
+}
+
+// Given a rendez-vous about to ask its model
+// When the request starts
+// Then no approval can come in between the check of its rights and that start, and one can while
+//   the answer is awaited
+#[tokio::test]
+async fn the_request_starts_under_the_guard_of_the_version_it_was_checked_on() {
+    let rdv = Rdv::new(true).await;
+    let extensions = Arc::clone(&rdv.home.extensions);
+    *rdv.model.probe.lock().unwrap() = Some(Box::new(move || {
+        extensions.locks("garden").file.try_write().is_err()
+    }));
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 1).await;
+    assert_eq!(*rdv.model.probed.lock().unwrap(), [true]);
+    until(|| rdv.home.extensions.locks("garden").file.try_write().is_ok()).await;
+    go.notify_one();
+    until(|| !rdv.item().running).await;
+}
+
+/// Refuses the calls whose argument ends in « a ».
+struct Half;
+
+impl World for Half {
+    fn fetch(&mut self, _: &str, _: Option<&str>, _: Instant) -> Outside {
+        Ok("\"\"".to_owned())
+    }
+    fn tool(&mut self, _: &str, args: Map<String, Value>, _: Instant) -> Outside {
+        if args["q"].as_str().is_some_and(|q| q.ends_with('a')) {
+            Err((assistant_n1_worker::call::Raise::Os, "no".to_owned()))
+        } else {
+            Ok("1".to_owned())
+        }
+    }
+}
+
+// Given a program that calls a tool twice, the arguments differing only after 200 characters
+// When the first fails and the second succeeds
+// Then the failure stays known
+#[tokio::test(flavor = "multi_thread")]
+async fn a_success_takes_off_only_the_failure_of_the_same_request() {
+    let files = Files::from([
+        (
+            "extension.toml".to_owned(),
+            "id = \"garden\"\ntitle = \"T\"\napi = 1\n[reach]\nread = [\"demo__find\"]\n[views.page]\nplace = \"bar\"\n".to_owned(),
+        ),
+        (
+            PROGRAM.to_owned(),
+            "def page():\n    for end in [\"a\", \"b\"]:\n        try:\n            tool(\"demo__find\", q=\"x\" * 300 + end)\n        except OSError:\n            pass\n".to_owned(),
+        ),
+    ]);
+    let manifest = assistant_core::extension::read("garden", &files).unwrap();
+    let home = Home::new();
+    let path = home.dirs.data_dir.join("one.sqlite");
+    drop(Data::open(&path).unwrap());
+    let worker = crate::n1::test_worker().worker().unwrap();
+    let call = Call {
+        worker: &worker,
+        manifest: &manifest,
+        source: &files[PROGRAM],
+        function: "page",
+        args: json!({}),
+        now: "2026-12-23T07:30:00+01:00",
+        writes: None,
+        root: home.dirs.data_dir.clone(),
+    };
+    let done = run(&call, &path, &mut Half);
+    assert_eq!(
+        done.silent,
+        ["l’outil « find » du serveur demo"],
+        "{:?}",
+        done.result
+    );
+}
+
+// Given a source that only `after` reads, and that is silent
+// When the run publishes
+// Then the page names it
+#[tokio::test]
+async fn a_source_that_failed_in_after_is_named() {
+    let rdv = Rdv::new(true).await;
+    let other = Feed::new("x\n").await;
+    let mut files = veille(&rdv.feed.origin, "v1", true);
+    let toml = files["extension.toml"].replace(
+        &format!("fetch = [\"{}\"]", rdv.feed.origin),
+        &format!("fetch = [\"{}\", \"{}\"]", rdv.feed.origin, other.origin),
+    );
+    files.insert("extension.toml".into(), toml);
+    let program = files[PROGRAM].replace(
+        "def publish(seen, answer, trouble):\n",
+        &format!("def publish(seen, answer, trouble):\n    try:\n        fetch(\"{}/x\")\n    except OSError:\n        pass\n", other.origin),
+    );
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+    other.set(None);
+    let outcome = rdv.run().await.unwrap();
+    let site = other.origin.trim_start_matches("http://").to_owned();
+    let said = rdv.item().trouble.unwrap_or_default();
+    assert!(
+        said.starts_with("Pas de réponse de ") && said.contains(&site),
+        "{said:?} {outcome:?}"
+    );
+    assert!(matches!(outcome, Outcome::Trouble(_)));
+}
+
+// Given a view of what was collected, already shown
+// When `before` has committed and the model has not answered
+// Then the next reading shows it
+#[tokio::test]
+async fn what_a_step_committed_is_shown_while_the_model_answers() {
+    let rdv = Rdv::new(true).await;
+    let mut files = veille(&rdv.feed.origin, "v1", true);
+    let program = files[PROGRAM].replace(
+        "str(len(rows))",
+        "str(sql(\"SELECT count(*) AS n FROM news\")[0][\"n\"])",
+    );
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+    let summary = async || {
+        let shown = rdv
+            .home
+            .extensions
+            .view("garden", "page", &Map::new(), false)
+            .await
+            .unwrap();
+        shown.display.unwrap().summary
+    };
+    assert_eq!(summary().await, "0");
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 1).await;
+    assert_eq!(summary().await, "2");
+    go.notify_one();
+    until(|| !rdv.item().running).await;
+}
+
+// Given a blank trial whose `before` reads a source shown a secret
+// When the card is made
+// Then it does not say that the trial was without his data
+#[tokio::test]
+async fn a_trial_that_read_something_private_is_not_said_without_his_data() {
+    let (home, _) = trial_home();
+    let feed = Feed::new("alpha\n").await;
+    let other = Feed::new("x\n").await;
+    let _key = crate::vault::install_test_key(&home.dirs.config_dir);
+    crate::secrets::set(&home.dirs.config_dir, "cle", "value").unwrap();
+    home.draft(&keyed(&feed.origin, &other.origin));
+    allow(&home, &[(&feed.origin, Some("cle")), (&other.origin, None)]);
+    attempt(&home, json!({"blank": true})).await;
+    let came = drafts::trial(&home.dirs, "garden").rehearsed["digest"]
+        .came
+        .clone();
+    assert!(came.starts_with("Dernier essai : "), "{came}");
+}
+
+// Given a count of the trials' requests that cannot be read
+// When a trial would call a model
+// Then it is refused in a sentence, and the count is left as it is
+#[tokio::test]
+async fn an_unreadable_count_gives_no_more_trial_requests() {
+    let (home, model) = trial_home();
+    let feed = Feed::new("alpha\n").await;
+    home.draft(&veille(&feed.origin, "v1", true));
+    allow(&home, &[(&feed.origin, None)]);
+    let at = drafts::root(&home.dirs).join(".calls-garden.json");
+    fs::write(&at, "{\"2026-03-02\": 1").unwrap();
+    let said = attempt(&home, json!({})).await;
+    assert_eq!(model.calls(), 0, "{said}");
+    assert!(
+        said.contains("Le compte des appels des essais de cette extension est illisible"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&at).unwrap(), "{\"2026-03-02\": 1");
+}
+
+// Given a run with little time, and the file of its extension held by someone else
+// When it starts, or comes back from its model
+// Then it gives up at its own deadline instead of waiting on
+#[tokio::test]
+async fn a_run_waits_for_the_file_no_longer_than_its_own_deadline() {
+    let rdv = Rdv::new(true).await;
+    rdv.home
+        .extensions
+        .set_budget(Duration::from_millis(1_500), Duration::from_millis(100));
+    let bounded = async |run: tokio::task::JoinHandle<Result<Outcome, String>>| {
+        let ended = tokio::time::timeout(Duration::from_secs(6), run).await;
+        ended.expect("it waits past its deadline").unwrap()
+    };
+    let start = |rdv: &Rdv| {
+        let extensions = Arc::clone(&rdv.home.extensions);
+        tokio::spawn(async move { extensions.meet("garden", "digest").await })
+    };
+    let held = rdv.home.extensions.locks("garden").file.write_owned().await;
+    let said = bounded(start(&rdv)).await.unwrap_err();
+    assert!(said.contains("occupée trop longtemps"), "{said}");
+    assert_eq!(rdv.feed.hits.load(Ordering::SeqCst), 0);
+    drop(held);
+
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    let run = start(&rdv);
+    until(|| rdv.model.calls() == 1).await;
+    let held = rdv.home.extensions.locks("garden").file.write_owned().await;
+    go.notify_one();
+    let said = bounded(run).await.unwrap_err();
+    assert!(said.contains("occupée trop longtemps"), "{said}");
+    drop(held);
+    assert!(rdv.editions().await.is_empty());
 }

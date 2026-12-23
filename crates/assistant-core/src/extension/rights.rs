@@ -69,17 +69,60 @@ fn reads_for(meeting: &Meeting) -> Option<String> {
     ))
 }
 
+/// The rendez-vous that only changed their name: each old one with the one new one that is equal
+/// to it in all the rest.
+fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
+    let mut left: Vec<&Meeting> = new
+        .meetings
+        .iter()
+        .filter(|meeting| old.meeting(&meeting.name).is_none())
+        .collect();
+    old.meetings
+        .iter()
+        .filter(|meeting| new.meeting(&meeting.name).is_none())
+        .filter_map(|had| {
+            let at = left.iter().position(|now| {
+                let mut same = (*now).clone();
+                same.name.clone_from(&had.name);
+                same == *had
+            })?;
+            Some((had, left.remove(at)))
+        })
+        .collect()
+}
+
+/// What the card says of a rendez-vous that only changed its name: no right comes or goes, but its
+/// clock is a new one. Unsaid, a rendez-vous the owner had paused ran again (found on 2026-12-23).
+pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
+    renamed_alone(old, new)
+        .into_iter()
+        .map(|(had, now)| Ability {
+            about: "meeting".to_owned(),
+            text: format!(
+                "Le rendez-vous « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
+                had.name, now.name
+            ),
+            warn: true,
+        })
+        .collect()
+}
+
 /// What [`rights`] cannot tell of the rendez-vous, compared as whole versions: the rights added and
 /// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
 /// keeps its words and does something else is said to change.
 pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
     let said = |meeting: &Meeting| [Some(runs(meeting)), reads_for(meeting)];
+    let alone: Vec<&str> = renamed_alone(old, new)
+        .into_iter()
+        .flat_map(|(had, now)| [had.name.as_str(), now.name.as_str()])
+        .collect();
     // Those of another name whose words the other version had too: comparing words misses them.
     let renamed = |from: &Manifest, other: &Manifest| -> Vec<String> {
         let had: Vec<String> = other.meetings.iter().flat_map(said).flatten().collect();
         from.meetings
             .iter()
             .filter(|meeting| other.meeting(&meeting.name).is_none())
+            .filter(|meeting| !alone.contains(&meeting.name.as_str()))
             .flat_map(said)
             .flatten()
             .filter(|right| had.contains(right))
@@ -101,11 +144,12 @@ pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
 /// The warning of a version whose program changed while something of it runs alone: the manifest
 /// may say nothing of it.
 pub fn changed_program(old: (&Manifest, &Files), new: (&Manifest, &Files)) -> Option<Ability> {
-    let stays = new
-        .0
-        .meetings
-        .iter()
-        .any(|meeting| old.0.meeting(&meeting.name).is_some());
+    let stays = !renamed_alone(old.0, new.0).is_empty()
+        || new
+            .0
+            .meetings
+            .iter()
+            .any(|meeting| old.0.meeting(&meeting.name).is_some());
     (stays && old.1.get(PROGRAM) != new.1.get(PROGRAM)).then(|| Ability {
         about: "meeting".to_owned(),
         text: "Le programme que ce rendez-vous lance seul a changé.".to_owned(),

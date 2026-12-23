@@ -129,6 +129,8 @@ pub struct Extensions {
     running_meetings: Mutex<HashSet<(String, String)>>,
     #[cfg(test)]
     dies: Mutex<Option<meetings::Dies>>,
+    #[cfg(test)]
+    budget: Mutex<Option<(Duration, Duration)>>,
 }
 
 impl std::fmt::Debug for Extensions {
@@ -183,6 +185,8 @@ impl Extensions {
             running_meetings: Mutex::default(),
             #[cfg(test)]
             dies: Mutex::default(),
+            #[cfg(test)]
+            budget: Mutex::default(),
         }
     }
 
@@ -559,13 +563,7 @@ impl Extensions {
         let fresh = view.every.is_some_and(|every| (0..every).contains(&age))
             && had["stamp"] == stamp
             && had["error"].is_null();
-        // While a rendez-vous runs the page keeps what it showed: what it collects on the way is
-        // published only by `after` (trial of 2026-12-23: the page was empty for the whole run).
-        let held = self.meeting_under_way(id)
-            && had["stamp"][0] == stamp[0]
-            && had["error"].is_null()
-            && !had["display"].is_null();
-        let entry = if (fresh || held) && !again {
+        let entry = if fresh && !again {
             had
         } else {
             let data = self.data(id);

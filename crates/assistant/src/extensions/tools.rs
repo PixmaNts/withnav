@@ -739,8 +739,10 @@ impl ExtensionTool {
             Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
             Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
-        let on = if blank { ", sans vos données" } else { "" };
         let mut kept = drafts::trial(&extensions.dirs, &id);
+        // By what the tables hold now, whatever the trial was started with.
+        let his = if blank { kept.blank_his } else { kept.his };
+        let on = if his { "" } else { ", sans vos données" };
         let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
         had.runs += 1;
         had.calls += seen.calls;

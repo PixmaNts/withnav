@@ -29,11 +29,6 @@ const PREFACE: &str = "A program collected what follows for a rendez-vous the ow
 const INPUT: usize = 64 << 10;
 const MAX_OUTPUT_TOKENS: u64 = 4_000;
 const MAX_ANSWER_BYTES: usize = 16 << 10;
-/// A firing's task is claimed for [`TURN_TIMEOUT`] and a margin. A run ends within the first: each
-/// of its two programs has [`PATIENCE`], and the requests to the model, the retry included, share
-/// what is left.
-const MODEL: Duration = TURN_TIMEOUT.saturating_sub(PATIENCE.saturating_mul(2));
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// `before` returned nothing and nothing waited: no model, no `after`.
@@ -79,7 +74,9 @@ pub(super) struct Run {
     /// The owner launched it himself: a pause lets it pass.
     forced: bool,
     install: String,
+    /// Every wait of the run ends by then, and each program leaves its own time before it.
     deadline: Instant,
+    program: Duration,
 }
 
 /// What a run saw on the way, for whoever tries it.
@@ -91,6 +88,13 @@ pub(super) struct Seen {
     pub withheld: Vec<String>,
     /// The requests made to the model.
     pub calls: u32,
+}
+
+/// `wait`, given up at `deadline`.
+async fn within<T>(deadline: Instant, wait: impl Future<Output = T>) -> Result<T, String> {
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait)
+        .await
+        .map_err(|_| "L’extension est restée occupée trop longtemps.".to_owned())
 }
 
 /// Whether what a run began with is still in service.
@@ -143,6 +147,21 @@ impl Extensions {
         *self.dies.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
     }
 
+    /// Shortens the time of a run and of each of its programs.
+    #[cfg(test)]
+    pub(super) fn set_budget(&self, lease: Duration, program: Duration) {
+        *self.budget.lock().unwrap_or_else(PoisonError::into_inner) = Some((lease, program));
+    }
+
+    /// The time of a whole run, and the part of it each of its programs may take.
+    fn budget(&self) -> (Duration, Duration) {
+        #[cfg(test)]
+        if let Some(budget) = *self.budget.lock().unwrap_or_else(PoisonError::into_inner) {
+            return budget;
+        }
+        (TURN_TIMEOUT, PATIENCE)
+    }
+
     #[cfg(test)]
     fn dies_at(&self, at: Dies) -> bool {
         *self.dies.lock().unwrap_or_else(PoisonError::into_inner) == Some(at)
@@ -152,11 +171,6 @@ impl Extensions {
         self.running_meetings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether a rendez-vous of `id` is under way.
-    pub(super) fn meeting_under_way(&self, id: &str) -> bool {
-        self.busy().iter().any(|(running, _)| running == id)
     }
 
     fn take(self: &Arc<Self>, id: &str, name: &str) -> Result<Busy, String> {
@@ -241,7 +255,9 @@ impl Extensions {
                 continue;
             };
             for meeting in &version.manifest.meetings {
-                let state = self.standing(&known.id, self.data(&known.id), &meeting.name);
+                let deadline = Instant::now() + self.budget().0;
+                let data = self.data(&known.id);
+                let state = self.standing(deadline, &known.id, data, &meeting.name);
                 if state
                     .await
                     .is_ok_and(|state| pending(&state) && state.version == Some(version.version))
@@ -255,12 +271,13 @@ impl Extensions {
 
     async fn standing(
         self: &Arc<Self>,
+        deadline: Instant,
         id: &str,
         path: PathBuf,
         name: &str,
     ) -> Result<MeetingState, String> {
         let name = name.to_owned();
-        let file = self.locks(id).file.read_owned().await;
+        let file = within(deadline, self.locks(id).file.read_owned()).await?;
         holding(file, async {
             blocking(move || Data::existing(&path)?.meeting(&name))
                 .await
@@ -302,7 +319,7 @@ impl Extensions {
         run: &Run,
         work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
     ) -> Result<Option<T>, String> {
-        let file = self.locks(&run.version.id).file.read_owned().await;
+        let file = within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?;
         holding(file, async {
             if !matches!(self.since(run), Since::Same) {
                 return Ok(None);
@@ -330,7 +347,8 @@ impl Extensions {
             path,
             trial: true,
             forced: true,
-            deadline: Instant::now() + TURN_TIMEOUT,
+            deadline: Instant::now() + self.budget().0,
+            program: self.budget().1,
         })
     }
 
@@ -351,7 +369,9 @@ impl Extensions {
         name: &str,
         forced: bool,
     ) -> Result<Outcome, String> {
-        self.catch_up(id).await?;
+        let (lease, program) = self.budget();
+        let deadline = Instant::now() + lease;
+        within(deadline, self.catch_up(id)).await??;
         if !forced && self.paused(id, name) {
             return Ok(Outcome::Paused);
         }
@@ -362,7 +382,7 @@ impl Extensions {
             .ok_or_else(|| format!("elle n’a pas de rendez-vous « {name} »"))?
             .clone();
         let path = self.live(id)?;
-        let state = self.standing(id, path.clone(), name).await?;
+        let state = self.standing(deadline, id, path.clone(), name).await?;
         // A stored answer is published as it is. A collection a stop left before its answer is
         // taken up as it is, unless the owner asks for a run: that one collects again too.
         let resume = (pending(&state)
@@ -377,7 +397,8 @@ impl Extensions {
             path,
             trial: false,
             forced,
-            deadline: Instant::now() + TURN_TIMEOUT,
+            deadline,
+            program,
         };
         self.run_meeting(&run, resume, &mut Seen::default()).await
     }
@@ -407,17 +428,14 @@ impl Extensions {
         // In the order an approval takes them; a trial already holds its draft. Waited for no
         // longer than leaves the program its time within the run's.
         let locks = self.locks(id);
-        let until = tokio::time::Instant::from_std(run.deadline - PATIENCE);
-        let held = tokio::time::timeout_at(until, async {
+        let held = within(run.deadline - run.program, async {
             let write = match run.trial {
                 false => Some(locks.write.lock_owned().await),
                 true => None,
             };
             (write, locks.file.read_owned().await)
         });
-        let held = held
-            .await
-            .map_err(|_| "L’extension est restée occupée trop longtemps.".to_owned())?;
+        let held = held.await?;
         let done = holding(held, async {
             if !matches!(self.since(run), Since::Same) {
                 return Ok::<_, String>(None);
@@ -559,9 +577,13 @@ impl Extensions {
         let Some(published) = published else {
             return self.halted(run);
         };
-        let trouble = match published.result {
-            Ok(_) => trouble,
+        let late = match published.result {
+            Ok(_) => silence(&published.silent),
             Err(why) => Some(format!("La publication a échoué : {}", told(&why))),
+        };
+        let trouble = match (trouble, late) {
+            (Some(had), Some(late)) if !had.contains(&late) => Some(format!("{had} {late}")),
+            (had, late) => had.or(late),
         };
         Ok(match self.ran(run, trouble).await? {
             Outcome::Nothing => Outcome::Published,
@@ -614,9 +636,12 @@ impl Extensions {
             data: json!({"collected": collected}).to_string(),
             max_output_tokens: MAX_OUTPUT_TOKENS,
             max_answer_bytes: MAX_ANSWER_BYTES,
-            timeout: MODEL,
+            timeout: Duration::ZERO,
         };
-        let until = (Instant::now() + MODEL).min(run.deadline - PATIENCE);
+        // The requests to the model, the retry included, share what the two programs leave.
+        let (lease, _) = self.budget();
+        let model = lease.saturating_sub(run.program.saturating_mul(2));
+        let until = (Instant::now() + model).min(run.deadline - run.program);
         for _ in 0..2 {
             if !run.forced && self.paused(&run.version.id, &run.meeting.name) {
                 return Ok(Asked::Paused);
@@ -638,35 +663,62 @@ impl Extensions {
                 ));
             }
             request.timeout = until.saturating_duration_since(Instant::now());
-            if request.timeout < Duration::from_secs(1) {
+            if request.timeout.is_zero() {
                 return failed("Le modèle n’a pas fini à temps.");
             }
+            // Under one guard: the version and installation are checked, the request counted and
+            // started. An approval that takes the model away then comes before or after, never
+            // in between. The guard goes before the answer is awaited.
+            let guard = match run.trial {
+                false => {
+                    Some(within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?)
+                }
+                true => None,
+            };
             let day = self.now()[..10].to_owned();
             if run.trial {
-                if !drafts::count_call(&self.dirs, &run.version.id, &day)? {
-                    return failed(&format!(
-                        "La limite de {} appels au modèle par jour pour les essais de cette extension est atteinte.",
-                        drafts::TRIAL_CALLS
-                    ));
-                }
-            } else {
-                let (name, most) = (run.meeting.name.clone(), run.meeting.calls_a_day());
-                let counted = self
-                    .kept_state(run, move |data| data.count_call(&name, &day, most))
-                    .await?;
-                match counted {
-                    None => return Ok(Asked::Halted),
-                    Some(false) => {
+                match drafts::count_call(&self.dirs, &run.version.id, &day) {
+                    Ok(true) => {}
+                    Ok(false) => {
                         return failed(&format!(
-                            "La limite de {most} appels au modèle est atteinte pour aujourd’hui."
+                            "La limite de {} appels au modèle par jour pour les essais de cette extension est atteinte.",
+                            drafts::TRIAL_CALLS
                         ));
                     }
-                    Some(true) => {}
+                    Err(why) => return failed(&why),
+                }
+            } else {
+                if !matches!(self.since(run), Since::Same) {
+                    return Ok(Asked::Halted);
+                }
+                let (name, most) = (run.meeting.name.clone(), run.meeting.calls_a_day());
+                let path = run.path.clone();
+                let counted =
+                    blocking(move || Data::existing(&path)?.count_call(&name, &day, most));
+                if !counted
+                    .await
+                    .map_err(|_| "le rendez-vous s’est arrêté".to_owned())??
+                {
+                    return failed(&format!(
+                        "La limite de {most} appels au modèle est atteinte pour aujourd’hui."
+                    ));
                 }
             }
             seen.calls += 1;
-            let asked = tokio::time::timeout(request.timeout, agents.run(request.clone()));
-            let said = match asked.await.unwrap_or(Err(AgentFailure::TimedOut)) {
+            let mut asked = std::pin::pin!(tokio::time::timeout(
+                request.timeout,
+                agents.run(request.clone())
+            ));
+            let started = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(asked.as_mut().poll(context))
+            })
+            .await;
+            drop(guard);
+            let answered = match started {
+                std::task::Poll::Ready(answered) => answered,
+                std::task::Poll::Pending => asked.await,
+            };
+            let said = match answered.unwrap_or(Err(AgentFailure::TimedOut)) {
                 Ok(said) => said,
                 Err(
                     AgentFailure::Rejected(_)

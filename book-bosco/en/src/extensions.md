@@ -81,7 +81,7 @@ The card then says, in Bosco’s sentences, when it runs, whether a model reads 
 
 On the extension’s page, **Rendez-vous** shows for each one its last run, its next one and what went wrong:
 
-- « Lancer maintenant » (start now) runs it at once. While it runs, the page keeps what it showed;
+- « Lancer maintenant » (start now) runs it at once. While it runs, the page shows what is already saved: what was just collected appears without waiting for the model;
 - « Mettre en pause » (pause) and « Reprendre » (resume). Nothing missed during a pause is run.
 
 If there is nothing new and nothing waiting, no model is called. If Bosco was asleep, one run catches up, not one per missed day. If the model does not answer, or a source is silent, the page says so, and what was collected is offered to the model again at the next scheduled run, even if nothing new came, within the day’s limit. At most fourteen collections wait; past that, the oldest goes and the page says so.

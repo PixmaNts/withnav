@@ -101,10 +101,15 @@ pub(super) const TRIAL_CALLS: u32 = 10;
 /// caller holds the draft.
 pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bool, String> {
     let at = root(dirs).join(format!(".calls-{id}.json"));
-    let mut days: std::collections::BTreeMap<String, u32> = fs::read(&at)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    // Only a count never begun starts at nothing: a damaged one would give the day again.
+    let unreadable = || {
+        "Le compte des appels des essais de cette extension est illisible : Bosco n’appelle pas de modèle pour un essai.".to_owned()
+    };
+    let mut days: std::collections::BTreeMap<String, u32> = match fs::read(&at) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unreadable())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(_) => return Err(unreadable()),
+    };
     let made = days.entry(day.to_owned()).or_default();
     if *made >= TRIAL_CALLS {
         return Ok(false);

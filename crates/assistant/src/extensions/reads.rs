@@ -118,6 +118,9 @@ impl Extensions {
                 .as_ref()
                 .map(|manifest| {
                     let mut all = rules::abilities(manifest, &proposed.tools, &models);
+                    if let Some(old) = &old {
+                        all.splice(0..0, rules::renamed_meetings(old, manifest));
+                    }
                     if let Some(old) = &old
                         && let Some(warning) =
                             rules::changed_program((old, &old_files), (manifest, &new_files))

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
 pub use meeting::{Form, MAX_MEETINGS, Meeting, ModelStep, When};
-pub use rights::{abilities, changed_meetings, changed_program, reader, rights};
+pub use rights::{abilities, changed_meetings, changed_program, reader, renamed_meetings, rights};
 pub use schema::steps;
 
 /// The model a persona answers with now, as the owner reads it.

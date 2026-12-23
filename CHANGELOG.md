@@ -6,6 +6,24 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
+  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
+  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
+  the conversation first, or refuses the turn. What the provider's model list reported when the
+  conversation opened still stays.
+
+### Fixed
+
+- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
+  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
+  limits of one request.
+- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
+  answer.
+- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
+  since the first prototype was removed. It says what it cannot do and what you can do yourself.
+
 ## [0.12.1] - 2026-12-23
 
 ### Added

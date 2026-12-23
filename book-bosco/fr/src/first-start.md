@@ -31,7 +31,7 @@ La **taille du contexte** est tout ce que le modèle peut lire en une fois, comp
 
 Sous `8192`, le Coordinateur ne peut pas répondre : relancez votre serveur avec un contexte plus grand.
 
-Vous pourrez la corriger dans « Administration », « Modèles », champ « Contexte ».
+Vous pourrez la corriger dans « Administration », « Modèles », champ « Contexte ». Une conversation ouverte prend la nouvelle taille à votre prochain message.
 
 Un seul modèle suffit. Prenez un modèle qui sait utiliser des outils : Bosco en a besoin pour créer des tâches et proposer des workflows.
 

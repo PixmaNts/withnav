@@ -37,8 +37,8 @@ pub use compact::{
     deferred_wire,
 };
 pub use model::{
-    BoxFuture, Install, ModelReply, ModelRequest, ModelSwitch, ModelSwitcher, ModelTarget,
-    PENDING_MODEL_ERROR,
+    BoxFuture, Install, ModelReply, ModelRequest, ModelSettings, ModelSwitch, ModelSwitcher,
+    ModelTarget, PENDING_MODEL_ERROR,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -1328,6 +1328,18 @@ impl RuntimeStatus {
             .and_then(|t| t.set_variant(variant).cloned())
     }
 
+    /// Applies the bounds of the model's settings to the gauge; the new snapshot when they
+    /// changed.
+    fn set_context_budget(
+        &self,
+        budget: crate::agent::context::Budget,
+        source: String,
+    ) -> Option<ContextSnapshot> {
+        self.lock_context()
+            .as_mut()
+            .and_then(|t| t.set_budget(budget, source).cloned())
+    }
+
     /// Records the provider's count for `step`.
     fn record_usage(&self, step: Ulid, usage: crate::provider::Usage) {
         if let Some(tracker) = self.lock_context().as_mut() {
@@ -1373,6 +1385,8 @@ struct TurnPublisher {
     /// The tool call being dispatched and when it started; native tools run
     /// one at a time, so one slot is enough.
     pending_tool: Option<(String, Instant)>,
+    /// The images the next `llm.response` names as not shown to the model.
+    images_not_sent: Vec<crate::agent::images::UnsentImage>,
     error: Option<crate::error::BusError>,
 }
 
@@ -1386,6 +1400,7 @@ impl TurnPublisher {
             step_id: Ulid::generate(),
             message_id: Ulid::generate(),
             pending_tool: None,
+            images_not_sent: Vec::new(),
             error: None,
         }
     }
@@ -1429,18 +1444,25 @@ impl TurnPublisher {
                 self.publish(EventKind::LlmDelta, payload);
             }
             AgentEvent::ContextEstimated(breakdown) => self.publish_context(breakdown),
+            AgentEvent::ImagesNotSent(images) => self.images_not_sent = images.to_vec(),
             AgentEvent::Response(message) => {
                 if let Some(usage) = message.usage {
                     self.status.record_usage(self.step_id, usage);
                 }
                 self.message_id = Ulid::generate();
-                let payload = to_value(&crate::bus::event::LlmResponse {
+                let mut payload = to_value(&crate::bus::event::LlmResponse {
                     turn_id: self.turn_id,
                     step_id: self.step_id,
                     message: message.clone(),
                     usage: message.usage,
                     finish_reason: message.finish_reason.clone(),
                 });
+                // A field of the answer, not an event of its own: nav's clients show an event
+                // they do not know as raw JSON, and skip a field they do not know.
+                let images = std::mem::take(&mut self.images_not_sent);
+                if !images.is_empty() {
+                    payload["images_not_sent"] = to_value(&images);
+                }
                 self.publish(EventKind::LlmResponse, payload);
             }
             AgentEvent::PreCall {
@@ -1983,6 +2005,13 @@ async fn runtime_loop(
         status
             .budget_parked
             .store(false, std::sync::atomic::Ordering::Release);
+        // A held call that goes on is still its turn: it keeps the settings it started with.
+        let unusable = match &resume {
+            None => model::refresh_settings(&mut actor, &status, &sequencer)
+                .await
+                .err(),
+            Some(_) => None,
+        };
         // A request that would not fit this budget is compacted first.
         actor.input_budget = status.context_snapshot().map(|s| s.input_budget);
 
@@ -2048,9 +2077,13 @@ async fn runtime_loop(
                 turn.observe(event);
             };
             let turn_fut = async {
-                let first = match resume {
-                    None => run_agent(&mut actor, &mut observe).await,
-                    Some((request_id, decision, origin)) => {
+                let first = match (resume, unusable) {
+                    (_, Some(error)) => {
+                        actor.state = AgentState::Idle;
+                        Err(AgentError::Server(error))
+                    }
+                    (None, None) => run_agent(&mut actor, &mut observe).await,
+                    (Some((request_id, decision, origin)), None) => {
                         match crate::agent::run_loop::resolve_permission_with_origin(
                             &mut actor,
                             request_id,

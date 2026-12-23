@@ -3174,8 +3174,9 @@ impl Service {
             .await
             .map_err(ServerError::History)?;
         if prepared.save_late {
-            self.save_legacy_snapshot(prepared.session_id, &prepared.snapshot)
-                .await?;
+            self.save_snapshot(prepared.session_id, &prepared.snapshot)
+                .await
+                .map_err(ServerError::History)?;
         }
         Ok(())
     }
@@ -3599,6 +3600,7 @@ impl Service {
             session_id,
             workspace.clone(),
             selected_model.clone(),
+            child_parent.is_some(),
         ));
         let limits = limits.with_sources(&actor.rules, &actor.skills);
         // The role is on the actor before the first estimate: a session that

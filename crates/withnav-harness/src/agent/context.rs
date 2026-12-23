@@ -392,6 +392,24 @@ impl ContextTracker {
         Some(&self.current)
     }
 
+    /// Applies the bounds the model's settings give now. Returns the new snapshot when they
+    /// changed (the revision goes up), `None` when they did not.
+    pub fn set_budget(&mut self, budget: Budget, source: String) -> Option<&ContextSnapshot> {
+        if self.limits.budget == budget && self.limits.window_source == source {
+            return None;
+        }
+        self.limits.budget = budget;
+        self.limits.window_source = source;
+        self.current = context_snapshot(
+            &self.limits,
+            self.current.breakdown,
+            self.last_usage.clone(),
+            self.incarnation,
+            self.current.revision + 1,
+        );
+        Some(&self.current)
+    }
+
     /// Moves to a new estimate. Returns the new snapshot when the estimate or
     /// the last usage changed (the revision goes up), `None` when nothing did.
     pub fn update(&mut self, breakdown: Breakdown) -> Option<&ContextSnapshot> {

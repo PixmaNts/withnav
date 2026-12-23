@@ -39,6 +39,20 @@ fn marked(value: &Value) -> Option<(&str, &str)> {
     file.starts_with(HANDLE).then_some((file, form))
 }
 
+/// The arguments as they leave: a reference stays only where it hands the file over, and is the
+/// file's name anywhere else.
+pub(super) fn outgoing(
+    args: Map<String, Value>,
+    issued: &[(String, String)],
+) -> Map<String, Value> {
+    args.into_iter()
+        .map(|(name, value)| match marked(&value) {
+            Some(_) => (name, value),
+            None => (name, scrub(value, issued)),
+        })
+        .collect()
+}
+
 /// Whether these arguments hand a file over.
 pub(super) fn holds(args: &Map<String, Value>) -> bool {
     args.values().any(|value| marked(value).is_some())

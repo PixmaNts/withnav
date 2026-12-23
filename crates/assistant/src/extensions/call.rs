@@ -313,6 +313,17 @@ impl Host<'_> {
             Some(_) => return Err((Raise::Type, SHAPE.to_owned())),
         };
         self.may_ask()?;
+        // The trace alone was cleaned: the address itself left with the reference in it.
+        let issued = handover::issued(&self.call.args);
+        let written = format!("{url}{}", form.as_deref().unwrap_or_default());
+        if issued.iter().any(|(handle, _)| written.contains(handle)) {
+            self.trace.push(format!("fetch {url}\n  → refused"));
+            return Err((
+                Raise::Permission,
+                "nothing was asked: a file's reference goes to a tool, never in an address"
+                    .to_owned(),
+            ));
+        }
         if !self.call.manifest.reach.covers(url) {
             let message = format!(
                 "{url} is outside the reach; fetch, under [reach], holds {:?}",
@@ -350,9 +361,9 @@ impl Host<'_> {
                 "tool {name} receives no file: add it to files, under [reach]"
             ));
         }
-        let args = ask.named.clone();
-        // Before it is cut short: half a reference would not be found again.
         let issued = handover::issued(&self.call.args);
+        let args = handover::outgoing(ask.named.clone(), &issued);
+        // Before it is cut short: half a reference would not be found again.
         let shown = handover::scrub(Value::Object(args.clone()), &issued);
         let asked = format!("tool {name} {}", short(&shown));
         let words = super::real::tool_words(name);

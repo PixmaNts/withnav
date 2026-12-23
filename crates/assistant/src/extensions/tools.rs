@@ -357,9 +357,11 @@ impl ExtensionTool {
         } else if let Some(path) = args["file"].as_str() {
             let mut file = extensions.given_path(path)?.value;
             if file.get("text").is_none() {
-                file["ref"] = file["name"].clone();
+                if let Some(file) = file.as_object_mut() {
+                    file.remove("ref");
+                }
                 return Err(format!(
-                    "{path} is no text: the program receives {file} and a tool reads it. Give `id`, `tool` and the argument that takes it in `args`"
+                    "{path} is no text: the program receives {file} and, as ref, a reference good for that call, which it hands to a tool. Give `id`, `tool` and the argument that takes it in `args`"
                 ));
             }
             (

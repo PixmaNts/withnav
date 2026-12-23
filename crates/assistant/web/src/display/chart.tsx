@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { cn } from "cn"
 import { More } from "../ui"
 import type { ChartBlock, Scalar, State, Zone } from "./read"
+import { Touch } from "./display"
 import { number, typo, words } from "./values"
 
 /**
@@ -25,7 +26,7 @@ export function Chart({ chart, values }: { chart: ChartBlock; values: ReactNode 
   return (
     <>
       <Legend chart={chart} />
-      {chart.kind === "bar" ? <Bars chart={chart} /> : <><Line chart={chart} /><More label="Les valeurs" className="mt-1">{values}</More></>}
+      {chart.kind === "bar" ? <Bars chart={chart} /> : <><Line chart={chart} /><More label="Les valeurs" className="mt-1" open={!!chart.open}>{values}</More></>}
     </>
   )
 }
@@ -48,7 +49,7 @@ function Legend({ chart: { series, kind, goal, zone, unit } }: { chart: ChartBlo
   )
 }
 
-function Bars({ chart: { x, series, unit, goal, zone } }: { chart: ChartBlock }) {
+function Bars({ chart: { x, series, unit, goal, zone, open } }: { chart: ChartBlock }) {
   const known = [...series.flatMap((s) => s.y).filter((y) => y !== null), ...(goal ? [goal.value] : [])]
   const low = Math.min(0, ...known), high = Math.max(0, ...known), span = high - low || 1
   const said = series.map((s) => x.map((_, i) => (s.y[i] === null || s.y[i] === undefined ? "—" : number(s.y[i]!, unit))))
@@ -60,7 +61,7 @@ function Bars({ chart: { x, series, unit, goal, zone } }: { chart: ChartBlock })
       {x.map((name, i) => (
         <li key={i} className="flex flex-col gap-1">
           <span className="flex flex-wrap items-baseline justify-between gap-x-3">
-            <span className="min-w-0 [overflow-wrap:anywhere]">{typo(at(name))}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]"><Touch open={open?.[i]}>{typo(at(name))}</Touch></span>
             <span className="ml-auto flex flex-wrap justify-end gap-x-3">
               {series.map((s, k) => (
                 <span key={k} className={cn("num text-right", k ? "text-muted-foreground" : "font-medium")} style={{ minWidth: column[k] }}>

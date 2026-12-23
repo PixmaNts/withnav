@@ -32,6 +32,7 @@ pub mod demo_home;
 pub mod dirs;
 pub mod disk;
 pub mod engine_tools;
+pub mod extensions;
 pub mod grants;
 pub mod health;
 pub mod host;

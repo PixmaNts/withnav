@@ -24,7 +24,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         ]
     };
     let before = kept(&db);
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..32]).unwrap();
     assert_eq!(version(&db), 32);
     assert_eq!(kept(&db), before);
     assert!(rows(&db, "SELECT * FROM run_erasure").is_empty());

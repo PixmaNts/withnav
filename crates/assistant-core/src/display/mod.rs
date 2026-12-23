@@ -15,10 +15,10 @@ mod words;
 
 pub use assistant_api::display::Display;
 pub use data::of_data;
-pub use read::read;
+pub use read::{read, read_view};
 pub use schema::schema;
 pub use text::{literal_text, text};
-pub use words::{instant, number, visible, words};
+pub use words::{dated, instant, number, visible, words};
 
 /// The bounds of the format, in characters or in entries. The reader and the schema both use them.
 pub mod limits {

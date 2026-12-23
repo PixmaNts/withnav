@@ -441,7 +441,7 @@ async fn source_propose_returns_the_pending_card_with_its_network_right() {
     assert_eq!(body["version"], 1);
     assert_eq!(body["binding_short"], &card.binding[..8]);
     let change = card.change.as_ref().unwrap();
-    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
         change.rights_delta,

@@ -10,6 +10,7 @@ import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
+import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { NoticeCard } from "./reminder-views"
 
@@ -129,6 +130,8 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
           {remindersError && <Tile><p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p></Tile>}
           {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}
         </section>
+
+        <TodayViews />
 
         {stuck.length > 0 && (
           <Tile><section aria-labelledby="e-stuck" className="flex flex-col gap-2">

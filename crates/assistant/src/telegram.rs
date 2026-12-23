@@ -1699,7 +1699,12 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let message = format_ask(&card, self.zone());
+            let message = match self.engine.get() {
+                Some(engine) if of_extension(&card) => {
+                    format_extension(engine, &card, self.zone())?
+                }
+                _ => format_ask(&card, self.zone()),
+            };
             let silent = !card.urgent && self.quiet_now();
             let body = ask_body(&card, &message, &target, silent);
             if let Err(error) = self.send_ask(&body).await {
@@ -1814,7 +1819,8 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
-        if card.state != "pending" || !matches!(card.subject, CardSubject::Step { .. }) {
+        let answerable = matches!(card.subject, CardSubject::Step { .. }) || of_extension(&card);
+        if card.state != "pending" || !answerable {
             self.clear_keyboard(message).await;
             self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
                 .await;
@@ -1846,6 +1852,11 @@ impl Inner {
             }
             CardAnswered::UnknownOption | CardAnswered::Missing => {
                 self.answer_callback(&query_id, None).await;
+            }
+            // Nothing changed and the card still waits: he may answer it again.
+            CardAnswered::Rejected(why) => {
+                let why = why.first().map_or("", |problem| problem.message.as_str());
+                self.answer_callback(&query_id, Some(&clip(why, 180))).await;
             }
             _ => {
                 self.clear_keyboard(message).await;
@@ -2974,7 +2985,85 @@ fn is_new(text: &str) -> bool {
     command == "/new" || command.starts_with("/new@")
 }
 
-/// The pending cards of `ask` steps, oldest deadline first, urgent first.
+/// Whether `card` proposes, changes or removes an extension: its options are ways to approve, and
+/// what it shows fits a message, so he may answer it here.
+fn of_extension(card: &CardItem) -> bool {
+    card.change
+        .as_ref()
+        .is_some_and(|change| change.target_kind == assistant_engine::extensions::KIND)
+}
+
+/// The message of an extension's card: what it does, what it may do in Bosco's own sentences, a
+/// figure he can compare and what going back would take. The rest is on the page.
+fn format_extension(
+    engine: &Engine,
+    card: &CardItem,
+    zone: (&str, &dyn Zone),
+) -> Result<AskMessage, ChannelError> {
+    let read = engine.proposed_extension(&card.id);
+    let proposed = read.map_err(|error| ChannelError::Alerts(error.to_string()))?;
+    let (Some(proposed), Some(change)) = (proposed, &card.change) else {
+        return Ok(AskMessage {
+            text: "Une extension attend votre réponse, mais ce qu’elle propose est illisible : ouvrez Bosco.".to_owned(),
+            data: (0, 0),
+        });
+    };
+    let units = |text: &str| text.encode_utf16().count();
+    let mut text = format!("{}\n", change.starts);
+    // The author's words, never to be taken for Bosco's.
+    let from = units(&text);
+    let does = clip(&change.does, 400);
+    text.push_str(&does);
+    let data = (from, units(&does));
+    let manifest = proposed
+        .files
+        .as_ref()
+        .and_then(|files| assistant_core::extension::read(&proposed.id, files).ok());
+    if let Some(manifest) = manifest {
+        text.push_str("\n\nCe qu’elle peut faire :");
+        for ability in assistant_core::extension::abilities(&manifest, None) {
+            let mark = if ability.warn { "⚠️" } else { "•" };
+            text.push_str(&format!(
+                "\n{mark} {}",
+                clip(&display::visible(&ability.text), 300)
+            ));
+        }
+    }
+    for total in &proposed.evidence.totals {
+        text.push_str(&format!(
+            "\n\nÀ comparer avec ce que vous savez : {}",
+            clip(&display::visible(total), 200)
+        ));
+    }
+    for loss in &proposed.evidence.losses {
+        text.push_str(&format!("\n⚠️ {}", clip(loss, 300)));
+    }
+    text.push_str(&format!(
+        "\n\nSes écrans et son code sont dans Bosco. Répondez avant {}.",
+        deadline_text(&card.expires_at, zone)
+    ));
+    Ok(AskMessage { text, data })
+}
+
+/// The words of a card's option. An extension's options are fixed words of the engine.
+fn option_text(card: &CardItem, option: &str) -> String {
+    use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED};
+    if !of_extension(card) {
+        return button_text(option);
+    }
+    let several = card.options.len() > 1;
+    let removal = card.options.iter().any(|option| option == APPROVE_ERASE);
+    match option {
+        APPROVE_TRIED => "Approuver, avec les données déjà lues",
+        APPROVE_ERASE => "Retirer et effacer ses données",
+        _ if removal => "Retirer, garder ses données de côté",
+        _ if several => "Approuver, sans aucune donnée",
+        _ => "Approuver",
+    }
+    .to_owned()
+}
+
+/// The pending cards of `ask` steps and of extensions, oldest deadline first, urgent first.
 fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let page = engine
         .cards(&CardQuery {
@@ -2985,7 +3074,7 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let mut cards: Vec<CardItem> = page
         .items
         .into_iter()
-        .filter(|card| matches!(card.subject, CardSubject::Step { .. }))
+        .filter(|card| matches!(card.subject, CardSubject::Step { .. }) || of_extension(card))
         .collect();
     cards.sort_by(|a, b| {
         b.urgent
@@ -3090,7 +3179,7 @@ fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
         .enumerate()
         .map(|(index, option)| {
             vec![json!({
-                "text": button_text(option),
+                "text": option_text(card, option),
                 "callback_data": format!("ask:{}:{index}", card.id),
             })]
         })
@@ -3375,6 +3464,81 @@ mod tests {
             "display": of_data(&json!({"montant": 42, "fournisseur": "EDF"}))
         }))
         .unwrap()
+    }
+
+    // Given an extension proposed with a figure the owner can check, that reads a site and his files
+    // When its card is written for Telegram
+    // Then he reads what it is, the author's sentence as a quotation, what it may do in Bosco's own
+    //   words and the figure, and each button says which data it starts with; no code is in it
+    #[tokio::test]
+    async fn an_extension_is_answered_from_telegram() {
+        use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, NewExtension};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("e.db")).unwrap();
+        let toml = "id = \"budget\"\ntitle = \"Budget\"\napi = 1\n[reach]\nfetch = [\"https://taux.example\"]\n[views.page]\nplace = \"bar\"\n[tools.load]\nlabel = \"Importer\"\ndescription = \"Lit un relevé.\"\ninput = { file = \"file\" }\nlabels = { file = \"Relevé\" }\n";
+        let program = "def page():\n    pass\ndef load(file):\n    pass\n";
+        let new = NewExtension {
+            id: "budget".into(),
+            title: "Budget".into(),
+            files: Some(
+                [("extension.toml", toml), ("main.py", program)]
+                    .map(|(n, t)| (n.to_owned(), t.to_owned()))
+                    .into(),
+            ),
+            sentence: "Suit vos dépenses par mois.".into(),
+            evidence: assistant_api::extension::Evidence {
+                totals: vec!["Novembre : 12,50 €".into()],
+                ..Default::default()
+            },
+            options: vec![
+                APPROVE_TRIED.into(),
+                assistant_engine::cards::APPROVE.into(),
+            ],
+            conversation: None,
+        };
+        engine.propose_extension(new.clone()).await.unwrap();
+        let card = pending_asks(&engine).unwrap().remove(0);
+        let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
+        assert_eq!(quoted(&message), "Suit vos dépenses par mois.");
+        for part in [
+            "Nouvelle extension « Budget »",
+            "⚠️ Elle reçoit vos fichiers",
+            "Lit taux.example.",
+            "Novembre : 12,50 €",
+        ] {
+            assert!(message.text.contains(part), "{part}: {}", message.text);
+        }
+        assert!(!message.text.contains("def "));
+        let words = |card: &CardItem| -> Vec<String> {
+            ask_keyboard(card)
+                .iter()
+                .flatten()
+                .map(|b| b["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            words(&card),
+            [
+                "Approuver, avec les données déjà lues",
+                "Approuver, sans aucune donnée",
+                "Refuser"
+            ]
+        );
+        let gone = NewExtension {
+            files: None,
+            options: vec!["approve".into(), APPROVE_ERASE.into()],
+            ..new
+        };
+        engine.propose_extension(gone).await.unwrap();
+        let card = pending_asks(&engine).unwrap().remove(0);
+        assert_eq!(
+            words(&card),
+            [
+                "Retirer, garder ses données de côté",
+                "Retirer et effacer ses données",
+                "Refuser"
+            ]
+        );
     }
 
     #[test]

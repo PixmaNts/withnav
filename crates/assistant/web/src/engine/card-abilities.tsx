@@ -36,7 +36,7 @@ const ceilings = (ask: AgentAsk) =>
   `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s`
 
 function abilities(change: CardChange): Ability[] {
-  if (change.target_kind === "extension") {
+  if (change.target_kind === "source") {
     const source = sourceCard(change)
     return source ? [
       { key: "read", icon: BookOpenIcon, text: <>Lit <B>{source.url}</B>, sans rien y envoyer.</> },
@@ -110,7 +110,7 @@ function abilities(change: CardChange): Ability[] {
 export function CardAbilities({ change }: { change: CardChange }) {
   const found = abilities(change)
   if (!found.length) return null
-  const title = change.target_kind === "extension" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
+  const title = change.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
   return (
     <section aria-label={title} className="flex flex-col gap-1.5">
       <p className="m-0 font-medium">{title}</p>

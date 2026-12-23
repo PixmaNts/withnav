@@ -3790,6 +3790,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     assert_eq!(
         names,
         [
+            "extension-authoring",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",
@@ -5889,10 +5890,18 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 14] = [
+/// tools, the engine's four reads and four writes and the eight of the extensions.
+const COORDINATOR_OFFERED: [&str; 22] = [
     "cards_read",
     "edit",
+    "extension_allow",
+    "extension_look",
+    "extension_propose",
+    "extension_read",
+    "extension_sources",
+    "extension_try",
+    "extension_use",
+    "extension_write",
     "glob",
     "grep",
     "read",
@@ -6337,6 +6346,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
 }
 
 /// Every permission rule of the shared store, revoked ones included.
+/// The saved rules, but the host's own for the extension tools.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6345,6 +6355,9 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
             scope: None,
         })
         .unwrap()
+        .into_iter()
+        .filter(|rule| !rule.action.starts_with("extension_"))
+        .collect()
 }
 
 impl Host {
@@ -6358,6 +6371,45 @@ impl Host {
         )
         .await
     }
+}
+
+// Given a permission flow whose judge finds no call requested or read-only
+// When the Coordinator's model looks at what exists, writes a faulty draft, then asks for an
+//   address of the home network and the owner answers Always
+// Then the first two run without a question and the draft's fault is told, the third waits for the
+//   owner, and Always is refused for it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let sources = single_result(
+        &host
+            .turn("coordinator", &id, "call extension_sources {}")
+            .await,
+    );
+    assert!(sources.to_string().contains("not_available"), "{sources}");
+    let draft = json!({"id": "notes", "files": {
+        "extension.toml": "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[views.page]\nplace = \"bar\"\n",
+        "main.py": "def other():\n    pass\n"
+    }});
+    let written = host
+        .turn("coordinator", &id, &format!("call extension_write {draft}"))
+        .await;
+    let said = single_result(&written).to_string();
+    assert!(said.contains("main.py has no function"), "{said}");
+    let home = json!({"id": "notes", "origin": "http://192.168.1.4"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call extension_allow {home}"))
+        .await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "extension_allow");
+    let response = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(json_body(response).await["code"], "permission_once_only");
+    host.personas.close().await;
 }
 
 // Given a permission flow whose judge finds no call requested or read-only
@@ -6743,7 +6795,7 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
     )
     .await;
     assert_eq!(card["state"], "pending", "{card}");
-    assert_eq!(card["change"]["target_kind"], "extension", "{card}");
+    assert_eq!(card["change"]["target_kind"], "source", "{card}");
     assert_eq!(card["change"]["target_id"], "source.prices", "{card}");
     assert_eq!(
         card["change"]["rights_delta"],
@@ -9513,9 +9565,15 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     );
 
     let listed = host.rights().await;
-    let rules = listed["rules"].as_array().unwrap();
+    // Beside the host's own rules for the extension tools, which he sees and withdraws there too.
+    let rules: Vec<&Value> = listed["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
     assert_eq!(rules.len(), 1, "{listed}");
-    let rule = &rules[0];
+    let rule = rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
         rule["pattern"].as_str().unwrap().contains("note.md"),
@@ -9551,7 +9609,13 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         host.withdraw_rule(rule).await.status(),
         StatusCode::NOT_FOUND
     );
-    assert_eq!(host.rights().await["rules"], json!([]));
+    let left = host.rights().await;
+    let left = left["rules"].as_array().unwrap();
+    assert!(
+        left.iter()
+            .all(|rule| rule["action"].as_str().unwrap().starts_with("extension_")),
+        "{left:?}"
+    );
     let again = host.turn("coordinator", &id, &said).await;
     assert_eq!(
         payloads(&again, "permission.requested").len(),

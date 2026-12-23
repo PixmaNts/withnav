@@ -1,0 +1,67 @@
+//! What the engine says of an extension to its host.
+
+use assistant_api::extension::Evidence;
+use assistant_core::extension::Files;
+
+/// The kind extensions are stored under, and the `target_kind` of their cards.
+pub const KIND: &str = "extension";
+
+/// The card's other approvals, beside [`crate::cards::APPROVE`]. Approving a first version starts
+/// it empty; with this, it starts with what the trials collected.
+pub const APPROVE_TRIED: &str = "approve_tried";
+/// Approving a removal sets the data aside; with this, it is erased.
+pub const APPROVE_ERASE: &str = "approve_erase";
+
+/// A version to propose. `files` is `None` to propose that the extension be taken away.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewExtension {
+    pub id: String,
+    pub title: String,
+    pub files: Option<Files>,
+    /// What it does, or what this version changes, in one sentence for the owner.
+    pub sentence: String,
+    pub evidence: Evidence,
+    /// The approvals the card offers, the one Bosco advises first.
+    pub options: Vec<String>,
+    /// The conversation it was proposed in.
+    pub conversation: Option<String>,
+}
+
+/// What an extension's card holds, checked against its digests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposedExtension {
+    pub card_id: String,
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    pub base: Option<i64>,
+    pub sentence: String,
+    pub evidence: Evidence,
+    /// `None` for a removal.
+    pub files: Option<Files>,
+    /// The files of the version it replaces.
+    pub old: Option<Files>,
+}
+
+/// One version of an extension with its files, empty when they are no longer the approved bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveExtension {
+    pub id: String,
+    pub version: i64,
+    pub hash: String,
+    pub files: Files,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownExtension {
+    pub id: String,
+    pub title: String,
+    /// The version in service; `None` for one that is only proposed.
+    pub version: Option<i64>,
+    pub suspended: bool,
+    pub reason: Option<String>,
+    /// Its pending card.
+    pub card_id: Option<String>,
+    /// The build of Bosco its tests last passed with.
+    pub checked_with: Option<String>,
+}

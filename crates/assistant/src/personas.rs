@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 13] = [
+pub const TOOL_GROUPS: [ToolGroup; 14] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -252,6 +252,13 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
         id: "missions",
         members: &crate::mission_tools::TOOLS,
         whole: false,
+        coordinator_only: true,
+    },
+    // Writes, tries and proposes extensions; only the owner's card puts one in service.
+    ToolGroup {
+        id: "extensions",
+        members: &crate::extensions::TOOLS,
+        whole: true,
         coordinator_only: true,
     },
     // Runs one approved workflow on one note of the owner's: granted by name only.
@@ -328,6 +335,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator()).then(|| {
             format!("{name} runs the owner's workflows, granted to the Coordinator only")
         });
+    }
+    if crate::extensions::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} makes extensions, granted to the Coordinator only"));
     }
     if crate::mission_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
@@ -1155,6 +1166,7 @@ mod tests {
                     "source_propose",
                 ]
                 .into_iter()
+                .chain(crate::extensions::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1573,6 +1585,7 @@ mod tests {
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
+                    .chain(crate::extensions::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

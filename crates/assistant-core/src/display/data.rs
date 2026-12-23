@@ -156,6 +156,7 @@ fn entries_of(label: Option<String>, entries: &[Value]) -> Block {
             label,
             columns,
             rows,
+            open: Vec::new(),
         });
     }
     let items = objects

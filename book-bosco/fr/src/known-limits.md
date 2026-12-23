@@ -25,6 +25,14 @@ Ce qui peut surprendre dans la version 0.12.0, et quoi faire à la place.
 **Une étape de décision demande un modèle spécial.** Sans modèle de type « Décision » dans « Rôles », la proposition est refusée.\
 → Demandez au Coordinateur une condition simple, ou une étape confiée au persona.
 
+## Extensions
+
+**Une extension ne fait rien toute seule.** Elle ne part pas à une heure donnée et n’envoie rien à l’extérieur.\
+→ Pour une heure précise, demandez un workflow.
+
+**Une extension ne lit pas les PDF.**\
+→ Donnez le CSV du même relevé, ou demandez un bouton qui reçoit le texte collé.
+
 ## Personas
 
 **Les personas ont peu de droits au départ.** Ils ne lisent pas le web et ne lisent pas les PDF. Le Coordinateur ne sait ni ajouter un modèle, ni préparer un persona, ni poser un rappel, même si certains écrans le laissent croire.\

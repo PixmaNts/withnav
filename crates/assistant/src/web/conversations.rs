@@ -98,6 +98,11 @@ pub(super) struct Chat {
 }
 
 impl Conversations {
+    /// The extensions of the host these conversations run on.
+    pub(super) fn extensions(&self) -> std::sync::Arc<crate::extensions::Extensions> {
+        std::sync::Arc::clone(&self.host.extensions)
+    }
+
     /// Every conversational persona `host` started, in roster order.
     pub fn from_host(host: &PersonaHost) -> Self {
         let roster = host.roster();
@@ -1051,6 +1056,7 @@ fn once_only(tool: &str) -> bool {
         || matches!(tool, "write" | "edit")
         || crate::personas::OUTSIDE_TOOLS.contains(&tool)
         || crate::note_runs::TOOLS.contains(&tool)
+        || crate::extensions::OWNER_ASKED.contains(&tool)
 }
 
 fn lasting(decision: DecisionKind) -> bool {

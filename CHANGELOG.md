@@ -24,8 +24,19 @@ requests land in `develop`.
   and stay one list on a phone. The first ones to answer make the top of the columns, and a card keeps
   its column when another opens or arrives.
 
+- Bosco, extensions: the Coordinator writes a page, a card of Aujourd'hui or both from the owner's request,
+  looks at his files and at the web, tries it, and puts it on one card: what he will see, a figure he can
+  check, what it may do in Bosco's own sentences, then the code. He answers on the page or on Telegram.
+  A change shows its differences and keeps the data; going back and removing are cards too. A touch
+  on a figure opens its detail, a file is dropped on the page, a button asks for what it lacks. The data
+  of each extension is a SQLite file of its own, in the backups and exported as SQLite or CSV. A broken
+  extension is suspended and named. `bosco ext check` and `bosco ext propose` do the same from an editor.
+- Bosco, page: a month alone (« 2026-11 ») reads « novembre 2026 ».
+
 ### Changed
 
+- Bosco: the change cards and definitions of an HTTP source have the target kind `source`, no longer
+  `extension`. A home is upgraded at its first start.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
   sentences; the definition, or its differences, the rights as written and the version's digits are
   folded under « Le détail exact ». A modification recalls what the current version does. What the

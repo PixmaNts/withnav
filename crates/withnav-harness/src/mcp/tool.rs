@@ -1038,10 +1038,22 @@ pub enum UnknownOutcome {
 }
 
 impl McpTool {
+    /// The server that offers this tool, the tool's own name there and what it says of itself;
+    /// `None` for the two resource tools WithNav adds.
+    pub fn described(&self) -> Option<(&str, &str, &Value)> {
+        (self.kind == Kind::Call).then(|| {
+            (
+                self.server.id.as_str(),
+                self.original.as_str(),
+                &self.schema,
+            )
+        })
+    }
+
     /// Calls this server tool once with `arguments`, outside any conversation, under the
     /// server's call timeout and `cancel`: the same request, deadline and cancellation a
     /// session's call sends. Deciding whether the call may run is the caller's.
-    pub(crate) async fn call_direct(
+    pub async fn call_direct(
         &self,
         arguments: serde_json::Map<String, Value>,
         cancel: &CancellationToken,

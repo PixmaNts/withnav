@@ -313,6 +313,8 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** Why an approval changed nothing, in the words the server wrote for the owner. */
+  told?: string
   /** For a try refused for now, the seconds the server asks to wait. */
   retryAfter?: number
   /** For a refused invoice, each field out of bounds. */
@@ -621,6 +623,8 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
   if (answered) return answered
   const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
   error.card = (problem && cardOf(problem.card)) ?? undefined
+  const first: unknown = problem?.code === "change_rejected" && Array.isArray(problem.errors) ? problem.errors[0] : undefined
+  if (isObject(first) && first.code === "extension_data") error.told = str(first.message)
   // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
   error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
   throw error
@@ -1199,7 +1203,7 @@ function sourceOrigin(raw: string): string | null {
 
 /** The source a change card would install, or null when its definition is outside the source shape. */
 export function sourceCard(change: CardChange): SourceDefinition | null {
-  if (change.target_kind !== "extension") return null
+  if (change.target_kind !== "source") return null
   let parsed: unknown
   try { parsed = JSON.parse(change.definition) } catch { return null }
   if (!isObject(parsed) || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
@@ -1351,7 +1355,7 @@ export function callableCheck(c: EngineCard): CallableCheck {
  */
 export const activatable = (c: EngineCard) => {
   if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
-  if (c.change.target_kind === "extension") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
+  if (c.change.target_kind === "source") return sourceCard(c.change) !== null && sourceRightsCheck(c).kind === "ok"
   return c.change.target_kind === "workflow"
     && ["none", "tools"].includes(rightsCheck(c).kind) && callableCheck(c).kind === "ok" && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && seenSteps(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 }

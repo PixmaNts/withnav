@@ -747,6 +747,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
         .list(&RuleFilter::default())
         .unwrap()
         .into_iter()
+        .filter(|rule| !rule.action.starts_with("extension_"))
         .map(|rule| format!("{:?}", rule.scope))
         .collect();
     assert_eq!(left.len(), 2, "{left:?}");

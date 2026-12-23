@@ -368,10 +368,26 @@ impl Engine {
             answer,
             surface,
         };
+        // An extension's data is tried first, and held until the answer is recorded.
+        let prepared = match self.prepare_extension(card_id, binding, option).await? {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                return Ok(CardAnswered::Rejected(vec![Diagnostic {
+                    code: "extension_data".into(),
+                    path: String::new(),
+                    step_id: None,
+                    message,
+                }]));
+            }
+        };
         let AnswerResult { answered, card } = self
             .store
             .answer_restoring(answering, restores, self.clock.clone(), self.host())
             .await?;
+        if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) = (prepared, &answered)
+        {
+            prepared.commit();
+        }
         // Committed: a workflow activated now may wait for a clock instant the worker does not
         // know yet.
         self.clocks.notify_one();
@@ -416,7 +432,7 @@ impl Engine {
     }
 }
 
-fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
+pub(super) fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
     match proposed {
         Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
         Proposed::Card {
@@ -465,6 +481,9 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         || item.request["proposed_hash"] != change.stored_hash.as_str()
     {
         return None;
+    }
+    if change.target_kind == crate::extensions::KIND {
+        return extension_view(item, change, &value);
     }
     let base = change
         .base_definition
@@ -524,6 +543,42 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
         base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
+        test_report: None,
+    })
+}
+
+/// An extension's change in a list of cards: its sentence. Its files, its rights and its displays
+/// are read apart ([`Engine::proposed_extension`]): they weigh up to a quarter of a megabyte.
+fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Option<CardChange> {
+    let title = value["title"].as_str().unwrap_or_default();
+    let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
+    let removed = value["removed"] == true;
+    let starts = match (removed, change.base_version) {
+        (true, _) => format!("Retire l’extension « {} ».", display::visible(title)),
+        (_, None) => format!("Nouvelle extension « {} ».", display::visible(title)),
+        (_, Some(base)) => format!(
+            "Extension « {} », version {} à la place de la {base}.",
+            display::visible(title),
+            change.version
+        ),
+    };
+    Some(CardChange {
+        target_kind: change.target_kind,
+        target_id: change.target_id,
+        version: u64::try_from(change.version).ok()?,
+        base_version: change.base_version.and_then(|v| u64::try_from(v).ok()),
+        proposed_hash: change.proposed_hash,
+        rights_delta: Value::Null,
+        affected_readers: None,
+        sentence: format!("{starts} {does}"),
+        does,
+        starts,
+        base_sentence: None,
+        retired: false,
+        schedule: None,
+        definition: serde_json::to_string_pretty(value).ok()?,
+        withdrawn_rights: Vec::new(),
+        base_definition: None,
         test_report: None,
     })
 }

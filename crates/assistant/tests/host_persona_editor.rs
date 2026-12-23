@@ -994,6 +994,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "introspection",
             "delegation",
             "missions",
+            "extensions",
             "workflow_notes",
             "workflows",
             "system"

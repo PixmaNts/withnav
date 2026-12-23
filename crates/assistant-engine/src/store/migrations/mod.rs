@@ -175,7 +175,16 @@ const MIGRATIONS: &[Migration] = &[
         version: 32,
         sql: include_str!("run_retention.sql"),
     },
+    Migration {
+        version: 33,
+        sql: include_str!("extension.sql"),
+    },
 ];
+
+/// The migrations that rebuild a table others refer to. SQLite would refuse to drop it, or drop
+/// what refers to it: the foreign keys are off while they run, and every one is checked before
+/// the commit.
+const REBUILDS: &[i64] = &[33];
 
 /// The highest schema version this build's migrations define.
 pub(super) fn latest_version() -> i64 {
@@ -337,6 +346,13 @@ fn apply_with_before_commit(
             Authorization::Allow
         }
     }))?;
+    let rebuilds = migrations
+        .iter()
+        .any(|m| m.version > current && REBUILDS.contains(&m.version));
+    let enforced: bool = connection.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
+    if rebuilds {
+        connection.pragma_update(None, "foreign_keys", false)?;
+    }
     let result = (|| {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let locked_version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -352,10 +368,22 @@ fn apply_with_before_commit(
             result?;
             tx.pragma_update(None, "user_version", migration.version)?;
         }
+        if rebuilds
+            && tx
+                .prepare("SELECT 1 FROM pragma_foreign_key_check")?
+                .exists([])?
+        {
+            return Err(MigrationError::Registry(
+                "a rebuilt table left a reference without its row",
+            ));
+        }
         before_commit();
         tx.commit()?;
         Ok(())
     })();
+    if rebuilds {
+        connection.pragma_update(None, "foreign_keys", enforced)?;
+    }
     connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
     result?;
     fs::remove_file(&marker).map_err(|e| file_error(&marker, e))?;

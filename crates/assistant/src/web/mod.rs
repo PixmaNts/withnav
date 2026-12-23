@@ -34,6 +34,7 @@ mod conversation_search;
 mod conversations;
 mod devices;
 mod events;
+mod extensions;
 mod handlers;
 mod limit;
 mod mcp;
@@ -194,6 +195,18 @@ const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
+const CARD_EXTENSION: &str = "/api/v1/cards/{id}/extension";
+const EXTENSIONS: &str = "/api/v1/extensions";
+const EXTENSION: &str = "/api/v1/extensions/{id}";
+const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
+const EXTENSION_PRESS: &str = "/api/v1/extensions/{id}/press";
+const EXTENSION_RETRY: &str = "/api/v1/extensions/{id}/retry";
+const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
+const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
+const EXTENSION_EXPORT: &str = "/api/v1/extensions/{id}/export";
+const EXTENSION_TABLE: &str = "/api/v1/extensions/{id}/export/{table}";
+const EXTENSION_FILES: &str = "/api/v1/extension-files";
+const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -314,6 +327,18 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/sources/webhook", Class::Read),
     route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
+    route("GET", CARD_EXTENSION, Class::Owner),
+    route("GET", EXTENSIONS, Class::Owner),
+    route("GET", EXTENSION, Class::Owner),
+    route("POST", EXTENSION_VIEW, Class::Owner),
+    route("POST", EXTENSION_PRESS, Class::Owner),
+    route("POST", EXTENSION_RETRY, Class::Owner),
+    route("POST", EXTENSION_BACK, Class::Owner),
+    route("POST", EXTENSION_REMOVAL, Class::Owner),
+    route("GET", EXTENSION_EXPORT, Class::Owner),
+    route("GET", EXTENSION_TABLE, Class::Owner),
+    route("POST", EXTENSION_FILES, Class::Owner),
+    route("GET", EXTENSION_MEDIA, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
@@ -760,6 +785,20 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/sources/webhook") => get(events::status),
         ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
+        ("GET", CARD_EXTENSION) => get(extensions::card),
+        ("GET", EXTENSIONS) => get(extensions::list),
+        ("GET", EXTENSION) => get(extensions::detail),
+        ("POST", EXTENSION_VIEW) => post(extensions::view),
+        ("POST", EXTENSION_PRESS) => post(extensions::press),
+        ("POST", EXTENSION_RETRY) => post(extensions::retry),
+        ("POST", EXTENSION_BACK) => post(extensions::back),
+        ("POST", EXTENSION_REMOVAL) => post(extensions::removal),
+        ("GET", EXTENSION_EXPORT) => get(extensions::export),
+        ("GET", EXTENSION_TABLE) => get(extensions::export_table),
+        ("POST", EXTENSION_FILES) => {
+            post(extensions::file).layer(DefaultBodyLimit::max(crate::extensions::MAX_GIVEN))
+        }
+        ("GET", EXTENSION_MEDIA) => get(extensions::media),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),

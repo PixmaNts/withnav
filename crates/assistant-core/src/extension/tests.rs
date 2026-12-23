@@ -1,0 +1,383 @@
+use super::*;
+use serde_json::{Value, json};
+
+const TOML: &str = r#"
+id = "garden"
+title = "Jardin"
+api = 1
+[reach]
+fetch = ["https://api.example.org"]
+[views.page]
+place = "bar"
+input = { plant = "integer?" }
+[views.today]
+place = "today"
+title = "Arrosage"
+every = "6h"
+[tools.add]
+label = "Ajouter"
+description = "Une plante de plus."
+input = { name = "string", place = ["balcon", "salon"], bought = "date?", price = "money?" }
+labels = { name = "Nom", place = "Où", bought = "Achetée le", price = "Prix" }
+"#;
+const PY: &str = "def page(plant=None):\n    pass\ndef today():\n    pass\ndef add(name, place, bought, price):\n    pass\n";
+
+fn files(toml: &str) -> Files {
+    Files::from([
+        (MANIFEST.to_owned(), toml.to_owned()),
+        (PROGRAM.to_owned(), PY.to_owned()),
+    ])
+}
+
+fn faults(toml: &str) -> String {
+    super::read("garden", &files(toml)).unwrap_err().join("\n")
+}
+
+// Given a whole manifest
+// When it is read
+// Then its views, tools and inputs keep the order they were written in, which is the order the
+//   owner reads them
+#[test]
+fn a_manifest_keeps_the_order_of_its_author() {
+    let manifest = super::read("garden", &files(TOML)).unwrap();
+    let names: Vec<_> = manifest.views.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["page", "today"]);
+    assert_eq!(manifest.views[1].every, Some(21_600));
+    let fields: Vec<_> = manifest.tools[0]
+        .input
+        .iter()
+        .map(|input| (input.name.as_str(), input.field().kind))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("name", "string".to_owned()),
+            ("place", "choice".to_owned()),
+            ("bought", "date".to_owned()),
+            ("price", "money".to_owned())
+        ]
+    );
+}
+
+// Given manifests that ask for what Bosco cannot do yet
+// When they are read
+// Then each is refused with what to do instead, not as a misspelt key
+#[test]
+fn what_does_not_exist_yet_is_refused_in_plain_words() {
+    let meeting = format!(
+        "{TOML}[meetings.morning]\nwhen = \"07:30\"\nlabel = \"Matin\"\nbefore = \"gather\"\n"
+    );
+    let said = faults(&meeting);
+    assert!(
+        said.contains("a rendez-vous") && said.contains("cannot run yet"),
+        "{said}"
+    );
+    assert!(!said.contains("is not known"), "{said}");
+    let act = TOML.replace(
+        "[reach]\n",
+        "[reach]\nact = [\"POST https://api.example.org/off\"]\n",
+    );
+    assert!(faults(&act).contains("it only reads"), "{}", faults(&act));
+    let mut with_page = files(TOML);
+    with_page.insert("page.html".to_owned(), "<p>".to_owned());
+    let said = super::read("garden", &with_page).unwrap_err().join("\n");
+    assert!(said.contains("HTML page yet"), "{said}");
+}
+
+// Given a manifest with several faults
+// When it is read
+// Then all are told at once, each with its place
+#[test]
+fn every_fault_is_told_at_once() {
+    let said = faults(
+        "id = \"other\"\ntitle = \"\"\napi = 2\ncolour = \"red\"\n[reach]\nfetch = [\"https://api.example.org/path\"]\nread = [\"search\"]\n[reach.headers.\"https://api.example.org\"]\nX-Key = \"abc\"\n[views.gone]\nplace = \"left\"\nevery = \"soon\"\n[tools.add]\nlabel = \"Ajouter\"\ninput = { name = \"text!\" }\n",
+    );
+    for part in [
+        "id must be \"garden\"",
+        "title is one line",
+        "api must be 1",
+        "\"colour\" is not known",
+        "without a path",
+        "server__tool",
+        "must name a secret",
+        "this origin is not in fetch",
+        "place is \"bar\"",
+        "is not a delay",
+        "\"description\" is missing",
+        "the type of \"name\"",
+        "labels = { name",
+        "no function \"gone\"",
+        "needs a view with a place",
+    ] {
+        assert!(said.contains(part), "{part} is not told in:\n{said}");
+    }
+}
+
+// Given origins, one with a star
+// When addresses are compared to them
+// Then only the named host or the hosts under the star are covered, whatever is written before or
+//   after the host
+#[test]
+fn an_origin_covers_its_host_alone() {
+    let origins = ["https://*.example.org".to_owned(), "http://nas".to_owned()];
+    assert!(within(&origins, "https://a.example.org/x?y"));
+    for other in [
+        "https://example.org/",
+        "https://badexample.org/",
+        "http://a.example.org/",
+        "http://nas2/",
+        "http://nas@evil.test/",
+        "http://nas:81/",
+        "http://evil.test\\.nas/",
+    ] {
+        assert!(!within(&origins, other), "{other}");
+    }
+}
+
+// Given the inputs of a tool
+// When values are given for them
+// Then a missing optional one is null, a wrong one is named with what it wants, an unknown one is
+//   refused, and money is whole cents
+#[test]
+fn arguments_are_checked_against_the_declared_inputs() {
+    let manifest = super::read("garden", &files(TOML)).unwrap();
+    let inputs = &manifest.tools[0].input;
+    let read = |given: Value| arguments(inputs, given.as_object().unwrap());
+    assert_eq!(
+        read(json!({"name": "Basilic", "place": "balcon", "bought": "", "price": 250})).unwrap(),
+        json!({"name": "Basilic", "place": "balcon", "bought": null, "price": 250})
+    );
+    let said = read(json!({"place": "cave", "bought": "2026-02-30", "price": 2.5, "size": 1}))
+        .unwrap_err()
+        .join("\n");
+    for part in [
+        "\"size\" is not an input",
+        "name is missing",
+        "one of balcon, salon",
+        "a date such as",
+        "whole number of cents",
+    ] {
+        assert!(said.contains(part), "{part} is not told in:\n{said}");
+    }
+}
+
+// Given a schema in steps
+// When it is read
+// Then the steps come in order, and a gap, a missing first line or SQLite's own clock is refused
+#[test]
+fn a_schema_is_numbered_steps_without_a_clock() {
+    let two = "-- a note\n-- step 1\nCREATE TABLE a(x);\n-- step 2: more\nALTER TABLE a ADD y;\n";
+    assert_eq!(
+        steps(two).unwrap(),
+        ["CREATE TABLE a(x);", "ALTER TABLE a ADD y;"]
+    );
+    assert!(steps("").unwrap().is_empty());
+    assert!(
+        steps("CREATE TABLE a(x);")
+            .unwrap_err()
+            .contains("must begin")
+    );
+    assert!(
+        steps("-- step 2\nSELECT 1;")
+            .unwrap_err()
+            .contains("numbered")
+    );
+    let clock = "-- step 1\nCREATE TABLE a(day TEXT DEFAULT CURRENT_DATE);";
+    assert!(steps(clock).unwrap_err().contains("no clock"));
+}
+
+// Given queries that read the present moment in every way SQLite offers, and others that do not
+// When each is looked at
+// Then the first are refused and the second kept
+#[test]
+fn a_query_has_no_clock_and_no_chance() {
+    for query in [
+        "SELECT date('now')",
+        "SELECT date ( ' now' )",
+        "SELECT date()",
+        "SELECT strftime('%Y')",
+        "SELECT CURRENT_TIMESTAMP",
+        "SELECT * FROM a ORDER BY random()",
+    ] {
+        assert!(no_clock(query).is_err(), "{query}");
+    }
+    for query in [
+        "SELECT date(?, '-30 days')",
+        "SELECT strftime('%Y-%m', day) FROM a",
+        "SELECT random_name FROM a",
+        "SELECT julianday(?1) - julianday(day) FROM a",
+    ] {
+        assert!(no_clock(query).is_ok(), "{query}");
+    }
+}
+
+// Given two versions, the second without one of the sites
+// When their rights are compared
+// Then nothing is announced as added
+#[test]
+fn a_site_taken_away_is_no_new_right() {
+    let of = |sites: &str| {
+        rights(
+            &super::read(
+                "garden",
+                &files(&TOML.replace("\"https://api.example.org\"", sites)),
+            )
+            .unwrap(),
+        )
+    };
+    let had = of("\"https://a.example\", \"https://b.example\"");
+    let has = of("\"https://a.example\"");
+    assert_eq!(had, ["lire a.example", "lire b.example"]);
+    assert!(has.iter().all(|right| had.contains(right)));
+}
+
+// Given an extension that takes files and also reaches the web
+// When its abilities are written
+// Then the first sentence says that what it reads could leave
+#[test]
+fn private_files_beside_the_outside_come_first() {
+    let toml = TOML.replace("input = { name = \"string\",", "input = { name = \"file\",");
+    let said = abilities(&super::read("garden", &files(&toml)).unwrap(), None);
+    assert!(
+        said[0].warn && said[0].text.contains("pourrait partir"),
+        "{said:?}"
+    );
+    let alone = toml.replace("[reach]\nfetch = [\"https://api.example.org\"]\n", "");
+    let said = abilities(&super::read("garden", &files(&alone)).unwrap(), None);
+    assert!(said.iter().all(|a| !a.warn));
+    assert!(said.iter().any(|a| a.text == "N’a aucun accès à Internet."));
+}
+
+fn view(value: Value) -> Result<assistant_api::display::Display, String> {
+    let manifest = super::read("garden", &files(TOML)).unwrap();
+    crate::display::read_view(&value, &manifest).map_err(|problems| {
+        problems
+            .iter()
+            .map(|p| format!("{}: {}", p.path, p.message))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+// Given a view whose button leaves out inputs, offers choices from the data, and whose rows open
+//   another view
+// When it is read
+// Then the button names what Bosco has to ask, with those choices, and keeps what it gives
+// And the same display from a model in a conversation is refused: an answer has no button
+#[test]
+fn a_button_asks_for_the_inputs_it_leaves_out() {
+    let shown = json!({
+        "title": "Jardin", "summary": "Deux plantes.", "do": [{"tool": "add", "with": {"place": "salon", "price": null}, "choices": {"name": ["Basilic", "Menthe"]}}],
+        "blocks": [
+            {"type": "list", "items": [{"title": "Basilic", "open": {"view": "page", "with": {"plant": 1}}, "do": [{"task": {"title": "Arroser", "due": "2026-12-24"}}]}]},
+            {"type": "table", "columns": [{"label": ""}, {"label": "Jours"}], "rows": [["Menthe", 2]], "open": [{"view": "page", "with": {"plant": 2}}]},
+            {"type": "chart", "kind": "bar", "x": ["a", "b"], "series": [{"name": "n", "y": [1, 2]}], "open": [null, {"view": "page"}]}
+        ]
+    });
+    let read = view(shown.clone()).unwrap();
+    let asks: Vec<_> = read.press[0]
+        .asks
+        .iter()
+        .map(|field| {
+            (
+                field.name.as_str(),
+                field.kind.as_str(),
+                field.choices.len(),
+            )
+        })
+        .collect();
+    assert_eq!(asks, [("name", "choice", 2), ("bought", "date", 0)]);
+    assert_eq!(read.press[0].label.as_deref(), Some("Ajouter"));
+    let said = crate::display::read(&shown).unwrap_err();
+    assert!(
+        said.iter().filter(|p| p.code == "unknown_field").count() >= 5,
+        "{said:?}"
+    );
+}
+
+// Given a button and a touch that name what the manifest does not have
+// When the view is read
+// Then both are refused with the names there are
+#[test]
+fn a_button_calls_only_what_the_manifest_declares() {
+    let said = view(
+        json!({"title": "Jardin", "summary": "…", "blocks": [], "do": [
+            {"tool": "water"}, {"tool": "add", "with": {"place": "cave", "colour": 1}}
+        ]}),
+    )
+    .unwrap_err();
+    for part in [
+        "a tool of the manifest: add",
+        "one of balcon, salon",
+        "only takes name",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    let said = view(json!({"title": "J", "summary": "s", "blocks": [{"type": "list", "items": [{"title": "a", "open": {"view": "gone"}}]}]})).unwrap_err();
+    assert!(
+        said.contains("a view of the manifest: page, today"),
+        "{said}"
+    );
+}
+
+// Given a view on data nobody foresaw: a title of three hundred letters with a tab, an empty one,
+//   an address that is none, two hundred lines, a chart without a figure and one with a single one
+// When it is read
+// Then the page keeps its other lines, what is too long is cut and what cannot be drawn left out
+#[test]
+fn unforeseen_data_does_not_cost_the_owner_his_page() {
+    let mut items: Vec<Value> = (0..200)
+        .map(|n| json!({"title": format!("ligne {n}")}))
+        .collect();
+    items[0] =
+        json!({"title": format!("a\t{}", "b".repeat(300)), "text": "", "url": "pas une adresse"});
+    items[1] = json!({"title": " "});
+    let read = view(json!({"title": "Compte", "summary": "Deux cents lignes.", "blocks": [
+        {"type": "list", "items": items},
+        {"type": "chart", "kind": "line", "x": [], "series": [{"name": "n", "y": []}]},
+        {"type": "chart", "kind": "line", "x": ["2026-12"], "series": [{"name": "n", "y": [3]}, {"name": "vide", "y": [null]}]}
+    ]}))
+    .unwrap();
+    assert_eq!(read.blocks.len(), 2);
+    let assistant_api::display::Block::List(list) = &read.blocks[0] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(list.items[0].title.chars().count(), 200);
+    assert!(list.items[0].title.starts_with("a b") && list.items[0].title.ends_with('…'));
+    assert_eq!((&list.items[0].text, &list.items[0].url), (&None, &None));
+    assert_eq!((list.items[1].title.as_str(), list.items.len()), ("…", 200));
+    let assistant_api::display::Block::Chart(chart) = &read.blocks[1] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(chart.series.len(), 1);
+}
+
+// Given a view that writes days and months as a program keeps them, inside its sentences
+// When it is read
+// Then the sentences say them in French; a text that is only a date, an address, a quotation and a
+//   reference that looks like one stay as they are
+#[test]
+fn dates_inside_a_sentence_are_written_in_french() {
+    let read = view(json!({"title": "Budget", "summary": "2026-11 : complet au 2026-12-01.", "blocks": [
+        {"type": "list", "label": "Lu le 2026-12-23", "items": [
+            {"title": "2026-11", "text": "facture FA-2026-11 du 2026-02-30", "quote": "le 2026-11-02", "url": "https://a.example/2026-11/x"}
+        ]}
+    ]}))
+    .unwrap();
+    assert_eq!(
+        read.summary,
+        "novembre 2026 : complet au 1er décembre 2026."
+    );
+    let assistant_api::display::Block::List(list) = &read.blocks[0] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(list.label.as_deref(), Some("Lu le 23 décembre 2026"));
+    let item = &list.items[0];
+    assert_eq!(item.title, "2026-11");
+    assert_eq!(
+        item.text.as_deref(),
+        Some("facture FA-2026-11 du 2026-02-30")
+    );
+    assert_eq!(item.quote.as_deref(), Some("le 2026-11-02"));
+    assert_eq!(item.url.as_deref(), Some("https://a.example/2026-11/x"));
+}

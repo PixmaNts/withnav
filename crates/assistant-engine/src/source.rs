@@ -2,7 +2,7 @@
 //! built by the server from the declared object payload schema, and the `http_input` source row
 //! whose active version and generation each approval writes.
 //!
-//! The definition stays in `definition_version` under `target_kind='extension'` and the
+//! The definition stays in `definition_version` under `target_kind='source'` and the
 //! namespaced target id `source.<id>`; the source row carries the current active version, the
 //! generation (advanced on every approval) and whether the owner stopped it. Health lives in the
 //! existing `source` columns and is never touched by an approval.
@@ -17,7 +17,7 @@ use crate::store::demo::StoredDefinition;
 /// The kind of a source definition document, as `assistant-core` validates it.
 pub(crate) const KIND: &str = "source";
 /// The `definition_version` and `definition_change` target kind a source is stored under.
-pub(crate) const TARGET_KIND: &str = "extension";
+pub(crate) const TARGET_KIND: &str = "source";
 /// The `source.kind` of an installed HTTP input.
 pub(crate) const SOURCE_KIND: &str = "http_input";
 /// The one version of a source's event kind: `source.<id>@1`.

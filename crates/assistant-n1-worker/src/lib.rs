@@ -9,16 +9,21 @@
 //!   long it may run and how many bytes it may produce, kills it on a breach and
 //!   always reaps it.
 //!
+//! [`call`] is the same process for one function of an extension: it asks its host
+//! for each thing outside, one line at a time.
+//!
 //! The protocol is in [`protocol`], the sandboxed execution in [`engine`], the
 //! OS limits in [`limits`], the JSON/`MontyObject` bridge in [`convert`].
 //!
 //! What this crate guarantees, and what it does not, is written in `README.md`
 //! and in `docs/adr/0021-n1-worker-monty-supervised-process.md`. In short:
 //! language-level confinement (no file, socket, process, clock, entropy or
-//! environment capabilities) plus `setrlimit` on the process. There is no OS
-//! namespace isolation.
+//! environment capabilities) plus `setrlimit` on the process, plus, where the kernel
+//! offers them, Landlock and seccomp ([`deny`]).
 
+pub mod call;
 pub mod convert;
+pub mod deny;
 pub mod engine;
 pub mod limits;
 pub mod protocol;

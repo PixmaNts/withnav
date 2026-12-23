@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { EngineCard } from "../engine/api"
+import { CardView, answerAndDescribe } from "../engine/cards"
+import { MoreTab, useOwnPages } from "../engine/pages"
+import { forgetExtensions } from "./client"
+import { ExtensionScreen, pageOf } from "./screen"
+import { TodayViews, pageHref } from "./view"
+
+const FILE = { name: "file", label: "Relevé", kind: "file" }
+const BUDGET = {
+  id: "budget", title: "Budget", state: "active", version: 1,
+  views: [{ name: "page", title: "Budget", place: "bar" }, { name: "today", title: "Ce mois", place: "today" }],
+  drops: [{ name: "load", label: "Importer", description: "Lit un relevé.", fields: [FILE] }],
+}
+const PAGE = {
+  title: "Budget", summary: "Novembre : 12,50 €.", do: [
+    { tool: "add", label: "Ajouter une dépense", with: {}, asks: [{ name: "amount", label: "Montant", kind: "money" }, { name: "what", label: "Rayon", kind: "choice", choices: ["Courses", "Loyer"] }, { name: "day", label: "Jour", kind: "date", optional: true }] }],
+  blocks: [{ type: "chart", kind: "bar", x: ["2026-11"], series: [{ name: "Dépenses", y: [12.5] }], open: [{ view: "page", with: { month: "2026-11" } }] }],
+}
+
+type Sent = { path: string; body: unknown }
+let sent: Sent[]
+let answers: Record<string, (body: unknown) => { status?: number; body?: unknown } | Error>
+const reply = (status: number, body: unknown) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
+
+beforeEach(() => {
+  sent = []
+  answers = {
+    "/api/v1/extensions": () => ({ body: { items: [BUDGET] } }),
+    "/api/v1/extensions/budget/view": () => ({ body: { version: 1, display: PAGE, at: "2026-12-23T06:30:00Z" } }),
+  }
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} })
+  Element.prototype.getAnimations = () => []
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body
+    if (init?.method === "POST") sent.push({ path, body })
+    const answer = answers[path.split("?")[0]]?.(body) ?? { status: 404, body: { code: "not_found" } }
+    if (answer instanceof Error) throw answer
+    return reply(answer.status ?? 200, answer.body)
+  })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); forgetExtensions(); location.hash = "" })
+
+// A dialog and a sheet are top-layer popovers, which jsdom does not show: what is in one is found among the hidden.
+const popup = (part: string) => waitFor(() => { const found = document.querySelector<HTMLElement>(part); if (!found) throw new Error(`no ${part}`); return within(found) })
+const hidden = true
+
+const open = async (hash = "#page/budget/page") => {
+  location.hash = hash
+  await act(async () => { render(<ExtensionScreen />) })
+}
+
+describe("a page of an extension", () => {
+  it("shows its view, and a touch opens its detail at an address of its own", async () => {
+    await open()
+    expect(await screen.findByRole("heading", { level: 1, name: "Budget" })).toBeTruthy()
+    expect(sent[0].body).toEqual({ view: "page", with: {}, again: false })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "novembre 2026" })) })
+    expect(pageOf(decodeURIComponent(location.hash.slice(6)))).toEqual({ id: "budget", view: "page", given: { month: "2026-11" } })
+    await waitFor(() => expect(sent.at(-1)!.body).toEqual({ view: "page", with: { month: "2026-11" }, again: false }))
+    expect(screen.getByRole("link", { name: "Retour" })).toBeTruthy()
+  })
+
+  it("asks for what a button leaves out, in euros and with its choices, and says what came of it", async () => {
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { said: "12,50 € notés." } })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter une dépense" }))
+    const dialog = await popup("[role=dialog]")
+    fireEvent.click(dialog.getByRole("button", { name: "Ajouter une dépense", hidden }))
+    expect((await dialog.findByRole("alert", { hidden })).textContent).toBe("« Montant » est vide.")
+    fireEvent.change(dialog.getByLabelText("Montant"), { target: { value: "1 012,50 €" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Courses", hidden }))
+    expect(dialog.getByText("(facultatif)")).toBeTruthy()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Ajouter une dépense", hidden })) })
+    const press = sent.find((s) => s.path.endsWith("/press"))!.body as Record<string, unknown>
+    expect(press).toMatchObject({ tool: "add", with: { amount: 101250, what: "Courses", day: null } })
+    expect((await screen.findByText(/notés/)).textContent).toContain("12,50")
+    expect(document.querySelector("[role=dialog]")).toBeNull()
+  })
+
+  it("sends a press again under the same name when the reply was lost", async () => {
+    let times = 0
+    answers["/api/v1/extensions/budget/press"] = () => (times++ ? { body: { said: "Noté." } } : new TypeError("network"))
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { title: "Budget", summary: "s", blocks: [], do: [{ tool: "add", label: "Noter", with: { id: 1 }, asks: [] }] } } })
+    await open()
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Noter" })) })
+    await screen.findByText("Noté.")
+    const calls = sent.filter((s) => s.path.endsWith("/press")).map((s) => (s.body as { call: string }).call)
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toBe(calls[1])
+    expect(calls[0]).toMatch(/^[0-9a-f]{24}$/)
+  })
+
+  it("takes a file dropped anywhere on it, through the tool that reads files", async () => {
+    answers["/api/v1/extension-files"] = () => ({ body: { token: "t1" } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ body: { said: "45 lignes lues." } })
+    await open()
+    const page = (await screen.findByRole("heading", { level: 1 })).closest("[data-extension]")!
+    fireEvent.drop(page, { dataTransfer: { files: [new File(["a;b"], "novembre.csv")], types: ["Files"] } })
+    const dialog = await popup("[role=dialog]")
+    expect(dialog.getByText("novembre.csv")).toBeTruthy()
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Importer", hidden })) })
+    expect(await screen.findByText("45 lignes lues.")).toBeTruthy()
+    expect(sent.find((s) => s.path.endsWith("/press"))!.body).toMatchObject({ tool: "load", with: { file: "t1" } })
+  })
+
+  it("keeps the last good display when a reading fails, and says of when it is", async () => {
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: PAGE, at: "2026-12-20T06:30:00Z", error: "Traceback\nOSError: pas de réponse de a.example" } })
+    await open()
+    expect(await screen.findByText(/vous voyez l’état de 20 décembre à/)).toBeTruthy()
+    expect(screen.getByText("pas de réponse de a.example")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "novembre 2026" })).toBeTruthy()
+  })
+})
+
+describe("Aujourd’hui", () => {
+  it("shows the cards of extensions, nothing for one with nothing to say, and names a suspended one", async () => {
+    answers["/api/v1/extensions"] = () => ({ body: { items: [BUDGET, { ...BUDGET, id: "vide", title: "Vide" }, { ...BUDGET, id: "casse", title: "Voitures", state: "suspended", reason: "Ses données ne s’ouvrent pas." }] } })
+    answers["/api/v1/extensions/vide/view"] = () => ({ body: { version: 1 } })
+    await act(async () => { render(<TodayViews />) })
+    expect(await screen.findByRole("region", { name: "Budget" })).toBeTruthy()
+    expect(screen.queryByText(/Extension Vide/)).toBeNull()
+    expect(screen.getByText("L’extension « Voitures » est suspendue")).toBeTruthy()
+    expect(screen.getByText("Ses données ne s’ouvrent pas.")).toBeTruthy()
+    expect(sent.some((s) => s.path.includes("casse"))).toBe(false)
+  })
+})
+
+const card = (more: object = {}): EngineCard => ({
+  id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve_tried", "approve"], urgent: false, binding: "b".repeat(64),
+  created_at: "2026-12-23T06:00:00Z", expires_at: "2099-12-30T06:00:00Z",
+  change: { target_kind: "extension", target_id: "budget", version: 2, base_version: 1, proposed_hash: "a".repeat(64), sentence: "", does: "Range les restaurants à part.", starts: "", definition: "{}", affected_readers: null },
+  ...more,
+} as unknown as EngineCard)
+const DETAIL = {
+  card_id: "card-1", id: "budget", title: "Budget", version: 2, base_version: 1, sentence: "Range les restaurants à part.",
+  abilities: [{ about: "risk", text: "Elle reçoit vos fichiers et peut aussi joindre l’extérieur.", warn: true }, { about: "web", text: "Lit taux.example." }],
+  added: ["lire taux.example"], dropped: [],
+  evidence: { shows: [{ label: "Au début", view: "page", from: "empty", display: { ...PAGE, title: "Vide" } }, { label: "Vrai", view: "page", from: "real", display: PAGE }], tests: ["Deux relevés"], totals: ["Novembre : 12,50 €"], tried: true },
+  files: [{ name: "main.py", text: "a\nc\n", old: "a\nb\n" }],
+}
+
+describe("the card of an extension", () => {
+  it("shows what he will see, the figure he can check, what it may do, then each way to approve", async () => {
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: DETAIL })
+    const chosen: string[] = []
+    render(<CardView card={card()} onAnswer={async (_, choice) => { chosen.push(choice) }} />)
+    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
+    fireEvent.click(await screen.findByRole("button", { name: "Approuver, avec les données déjà lues" }))
+    expect(chosen).toEqual(["approve_tried"])
+    const read = document.body.textContent!
+    expect(read).toContain("Range les restaurants à part.")
+    expect(read).toContain("Ce changement lui permet en plus de : lire taux.example.")
+    expect(read).toContain("Attention : Elle reçoit vos fichiers")
+    expect(read).toContain("Calculé à l’instant avec vos vraies sources et les fichiers déjà lus")
+    expect(screen.getByRole("heading", { name: "À comparer avec ce que vous savez" }).parentElement!.textContent!.replace(/\u00a0/g, " ")).toContain("Novembre : 12,50")
+    // The page as he will see it, and none of its buttons can be pressed from here.
+    expect(screen.getByRole("heading", { name: "Budget" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Ajouter une dépense" })).toBeNull()
+    expect([...document.querySelectorAll("pre span")].map((s) => s.textContent)).toEqual(["  a", "- b", "+ c"])
+  })
+
+  it("lets him choose among many examples in one line, each under its own name", async () => {
+    const empty = (view: string, title: string) => ({ label: "Au début, sans données", view, from: "empty", display: { title, summary: "Rien.", blocks: [] } })
+    const evidence = { ...DETAIL.evidence, made_up: true, shows: [DETAIL.evidence.shows[1], { label: "Deux relevés qui se chevauchent, un paiement remplacé", view: "page", from: "test", display: { title: "Essai", summary: "s", blocks: [] } }, empty("page", "Budget"), empty("today", "Relevés du mois")] }
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
+    render(<CardView card={card()} onAnswer={async () => {}} />)
+    const choice = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Exemples" })
+    expect([...choice.options].map((o) => o.textContent)).toEqual(["Votre page", "Deux relevés qui se chevauchent, un paiement remplacé", "Au début, sans données : Budget", "Au début, sans données : Relevés du mois"])
+    // Bosco knows that the model typed it, not that it is false: here it had copied a statement (2026-12-23).
+    expect(document.body.textContent).toContain("une partie des données a été saisie par le Coordinateur, pas lue dans un fichier")
+    fireEvent.change(choice, { target: { value: "1" } })
+    expect(screen.getByRole("heading", { name: "Essai" })).toBeTruthy()
+  })
+
+  it("offers nothing but a refusal when it could not be read", async () => {
+    render(<CardView card={card()} onAnswer={async () => {}} />)
+    expect(await screen.findByText("Ce que la carte propose n’a pas pu être lu")).toBeTruthy()
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Refuser"])
+  })
+
+  it("asks about the data when it takes the extension away", async () => {
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, removal: true, files: [], evidence: {} } })
+    render(<CardView card={card({ options: ["approve", "approve_erase"] })} onAnswer={async () => {}} />)
+    expect(await screen.findByRole("button", { name: "Retirer, garder ses données de côté" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Retirer et effacer ses données" })).toBeTruthy()
+  })
+
+  it("says why the owner’s data could not follow, in the server’s own words", async () => {
+    answers["/api/v1/cards/card-1/answer"] = () => ({ status: 409, body: { code: "change_rejected", errors: [{ code: "extension_data", message: "Vos données ne peuvent pas prendre cette forme, rien n’a changé." }] } })
+    const outcome = await answerAndDescribe(card(), "approve", () => {})
+    expect(outcome).toMatchObject({ bad: true })
+    expect(outcome!.text).toContain("rien n’a changé.")
+  })
+})
+
+describe("the owner’s own pages", () => {
+  it("are one list, that the last tab of a phone opens", async () => {
+    const Probe = () => <MoreTab pages={useOwnPages()} on={false} className="" />
+    await act(async () => { render(<Probe />) })
+    fireEvent.click(screen.getByRole("button", { name: "Plus" }))
+    expect((await screen.findByRole("link", { name: "Budget", hidden })).getAttribute("href")).toBe("#page/budget/page")
+    expect(pageHref("budget", "page", { month: null })).toBe("#page/budget/page")
+  })
+})

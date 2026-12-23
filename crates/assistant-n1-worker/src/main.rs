@@ -1,4 +1,6 @@
-//! One N1 transform per process: one JSON task on stdin, one JSON reply on stdout.
+//! One N1 transform per process: one JSON task on stdin, one JSON reply on stdout. With `call`,
+//! one function of an extension, which asks its host for what it needs ([`call`]); with `probe`,
+//! what the kernel refuses such a process.
 //!
 //! The process is deliberately short-lived and stateless. It reads a task, bounds
 //! itself with `setrlimit`, arms the allocator's ceiling, runs the program under a
@@ -15,7 +17,7 @@ use std::{
 };
 
 use assistant_n1_worker::{
-    ErrorCode, engine, limits,
+    ErrorCode, call, deny, engine, limits,
     protocol::{Limits, MAX_REQUEST_BYTES, Reply, Task},
     supervisor::{RequestError, check_limits, read_request},
 };
@@ -32,13 +34,39 @@ static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 const EXIT_INTERNAL: u8 = 70;
 
 fn main() -> ExitCode {
-    match serve() {
+    let mode = std::env::args().nth(1);
+    let served = match mode.as_deref() {
+        None => serve(),
+        Some("call") => serve_call(),
+        Some("probe") => {
+            deny::everything();
+            serde_json::to_string(&deny::probe())
+                .map(|held| println!("{held}"))
+                .map_err(|error| error.to_string())
+        }
+        Some(other) => Err(format!("unknown mode {other}")),
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("bosco-n1-worker: {reason}");
             ExitCode::from(EXIT_INTERNAL)
         }
     }
+}
+
+/// Runs one call of an extension's function, bounded before a line of it is parsed.
+fn serve_call() -> Result<(), String> {
+    let mut stdin = io::BufReader::new(io::stdin());
+    let call = call::read_call(&mut stdin)?;
+    // The process parses, compiles and copies answers beside the program's own two seconds.
+    limits::apply(Limits {
+        cpu_ms: call.limits.cpu_ms.saturating_mul(4),
+        ..call.limits
+    })?;
+    arm_allocator(call.limits)?;
+    deny::everything();
+    call::serve(&call, &mut stdin, &mut io::stdout().lock())
 }
 
 /// Runs one task. An `Err` means the sandbox never started or the reply could not
@@ -75,6 +103,7 @@ fn serve() -> Result<(), String> {
     // can run.
     limits::apply(task_limits)?;
     arm_allocator(task_limits)?;
+    deny::everything();
 
     write_reply(&engine::run(&task, task_limits))
 }

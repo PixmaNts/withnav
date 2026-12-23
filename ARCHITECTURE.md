@@ -81,9 +81,9 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `assistant` | Bosco, the personal assistant: the `bosco` program, whose `serve` runs the engine host and one session service per conversational persona on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's conversations under `/api/v1/personas/{persona}/`, nav's session operations from `withnav-session-http` over that persona's own service and root, a conversation of another persona `404`, the grants of the persona's definition read-only at `.../tools`, with what one of its conversations offers its model while it runs (`?conversation=`, from `Service::advertised_tools`; informational, never authority), problems instead of nav's error bodies; browser pairing in `pairing.rs`, by a link minted in the terminal or by a browser already paired (`web/devices.rs`), the shared assistant UI embedded from `crates/assistant/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`; `health` also checks the persona definitions and roots); `persona_host.rs` starts one session service per persona (`start_only` for a subset), in the persona's root, whose tool ceiling is the grants of its definition (`personas.rs`: the `Roster` read from `<personas_dir>/<id>.md`, nav agent files parsed by the harness (`AgentDefinition::from_file_text`) with `mcp` and `root` header keys and the body as contract, built-ins embedded and written when absent, strict: tool names checked against `session::native_tool_names` and the engine tools (Coordinator only), refusing excluded tools; native names and exact MCP server/tool pairs, entered as exact wire names; mail extraction compiled and tool-less) and whose tool gate checks each action against the grants read at that moment (`grants.rs`: one composition constructor requires it; the roster backs it), and each file call (`read`, `grep`, `glob`, `write`, `edit`) on the target the harness bound it to before its decision (`Confinement`, over `assistant-core::confinement`: never a credential, Bosco's configuration, definitions or data, WithNav's directories or the earlier `bosco` ones; inside the root; outside it only in an owner conversation (`Presence`), through the harness's usual decision), with a session hook giving every session of the service its root as only writable root and no scratch or temporary folder and whose MCP servers are the granted ones `persona-mcp.json` declares, plain HTTP or wrapped in `"withnav"` for stdio and authenticated HTTP (`persona_mcp.rs`); `engine_tools.rs`: the Coordinator's native engine tools (`tasks_read`, `workflows_read`, `runs_read`, `cards_read` in every Coordinator session, `task_create` and `workflow_propose` only in the owner's conversations), installed by the Coordinator service's session hook over the engine the web routes share. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
 | `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard, displays; no I/O | `assistant-api` |
+| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, guard, displays, extensions; no I/O | `assistant-api` |
 | `assistant-engine` | Bosco's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
-| `bosco-n1-worker` | the process that runs one small transform program under limits, and the supervisor that starts and stops it | `assistant-api` |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -993,6 +993,21 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   rotates its own (`docs/adr/0040-automatic-backups.md`). A restored home is settled by
   `store/restored.rs` before any worker starts: anything new that acts by itself must be stopped
   there too, or a restore repeats what the source home already did.
+
+- Extensions: the format is `assistant-core::extension` (manifest, inputs, rights in words, schema steps)
+  and only grows; versions, cards and approvals are the engine's (`store/extensions.rs`,
+  `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
+  the SQLite file, `call.rs` one call, `real.rs` and `reach.rs` the outside, `check.rs` the checks,
+  `proposal.rs` a draft's card, `tools.rs` the Coordinator's tools). An approval crosses the two through
+  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine records the answer,
+  the host puts the file in place, and finishes that at the next start if it was stopped. A new function
+  for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
+  goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
+  a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
+  backup sees one moment.
+
+- A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
+  of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the navigation reads.
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept

@@ -78,7 +78,7 @@ pub fn monty_to_json(value: &MontyObject) -> Result<Value, String> {
     object_to_json(value.as_ref(), 0)
 }
 
-fn object_to_json(value: ObjectRef<'_>, depth: usize) -> Result<Value, String> {
+pub(crate) fn object_to_json(value: ObjectRef<'_>, depth: usize) -> Result<Value, String> {
     if depth > MAX_DEPTH {
         return Err(format!("result is nested deeper than {MAX_DEPTH} levels"));
     }

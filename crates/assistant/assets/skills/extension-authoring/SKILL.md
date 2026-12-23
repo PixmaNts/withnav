@@ -1,0 +1,208 @@
+---
+name: extension-authoring
+description: Write or change an extension of Bosco for the owner - a page, a card on Aujourd'hui, a tool that reads his files, a list or figures kept over time. Load it before extension_write.
+---
+# Writing an extension for Bosco
+
+An extension is a small program you write for one owner, who reads French. Bosco runs it, draws what it returns and keeps its data in a SQLite file of its own. Texts he sees are in French; code and test names in English.
+
+## The way of working
+
+1. **Understand.** `extension_sources` says what exists here. Ask him only what changes the design and that you cannot find out: one question at a time, with your proposal in it. Choose the rest yourself and say so in a sentence at the end. If he already said enough, ask nothing.
+2. **Look.** `extension_look` on each real source and each file he gave before writing code for it: its real fields, its real sizes, its first and last lines. Never guess an address or a format. A source that refuses robots or answers nothing: say so, take another one.
+3. **Write** with `extension_write`: all the files in one call. It checks and runs the tests; correct with `edits`.
+4. **Try** with `extension_try`: each tool on his real files, then each page. Read it as he would: is the first sentence the answer? Is something missing, repeated, unreadable? If you typed made-up data in a tool, end with `reset: true` and one clean run on his files alone: the card shows that data and he may start with it.
+5. **Propose** with `extension_propose`, then tell him in a few lines, in his own manner (« tu » if he says « tu »), what you chose for him and what it cannot do. The card already shows the rest: no list of what it contains, no word on code, files or tests.
+
+To change one: `extension_read` first, then `edits`. Change only what he asked; the past stays as it is unless he says otherwise. If his sentence can be read in two ways (from when? the old ones too?), ask.
+
+## A whole example
+
+`extension.toml`
+```toml
+id = "garden"
+title = "Jardin"
+api = 1
+
+[reach]                                          # everything it may read outside; nothing else is possible
+fetch = ["https://api.open-meteo.com"]           # origins: no path, no final slash
+
+[views.page]                                     # calls page(plant=…)
+place = "bar"                                    # "bar": a page in the bar; "today": a card on Aujourd'hui
+input = { plant = "integer?" }                   # what a touch may choose; always optional for a view with a place
+
+[views.today]                                    # calls today()
+place = "today"
+title = "Arrosage"
+every = "6h"                                     # read again after this delay, or when its data changes
+
+[tools.water]                                    # calls water(id=…, day=…): a button
+label = "Arrosé"
+description = "Note qu’une plante a été arrosée."
+input = { id = "integer", day = "date?" }
+labels = { id = "Plante", day = "Jour (aujourd’hui si vide)" }
+
+[tools.add]
+label = "Ajouter une plante"
+description = "Une plante de plus à suivre."
+input = { name = "string", every = "integer", place = ["balcon", "salon"] }
+labels = { name = "Nom", every = "Tous les combien de jours", place = "Où" }
+
+[tools.import_list]                              # a file input: he may drop the file anywhere on the page
+label = "Importer une liste"
+description = "Lit un CSV « nom;jours ». Une plante déjà suivie n’est pas ajoutée deux fois."
+input = { file = "file" }
+labels = { file = "Fichier CSV" }
+```
+
+`schema.sql`
+```sql
+-- step 1
+CREATE TABLE plant(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, place TEXT NOT NULL, every INTEGER NOT NULL);
+CREATE TABLE watering(plant INTEGER NOT NULL REFERENCES plant(id), day TEXT NOT NULL, UNIQUE(plant, day));
+```
+
+`main.py`
+```python
+import csv
+from datetime import date
+
+WEATHER = "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=precipitation_sum&timezone=Europe/Paris"
+
+def rain():
+    try:
+        d = fetch(WEATHER)["daily"]
+    except OSError as e:                         # a source that is silent is said, never hidden
+        return None, f"Météo indisponible : {e}"
+    return [{"day": day, "mm": mm} for day, mm in zip(d["time"], d["precipitation_sum"])], None
+
+def due(today):
+    rows = sql("""SELECT p.id, p.name, p.place, p.every, max(w.day) AS last
+        FROM plant p LEFT JOIN watering w ON w.plant = p.id GROUP BY p.id ORDER BY p.place, last""")
+    for r in rows:
+        r["late"] = (date.fromisoformat(today) - date.fromisoformat(r["last"])).days - r["every"] if r["last"] else 0
+    return [r for r in rows if r["late"] >= 0]
+
+def row(r):
+    return {"title": r["name"], "text": f"dernier arrosage {r['last']}" if r["last"] else "jamais arrosée",
+            "group": r["place"], "state": "warn" if r["late"] > 1 else "info",
+            "open": {"view": "page", "with": {"plant": r["id"]}},                 # a touch: the page of this plant
+            "do": [{"tool": "water", "with": {"id": r["id"], "day": None}}]}      # None: do not ask him
+
+def today():
+    rows = due(now()[:10])
+    if not rows:
+        return None                              # a card with nothing to say disappears; a page never returns None
+    thirsty = "1 plante a soif." if len(rows) == 1 else f"{len(rows)} plantes ont soif."
+    return {"title": "Arrosage", "summary": thirsty, "blocks": [{"type": "list", "items": [row(r) for r in rows]}]}
+
+def page(plant=None):
+    if plant is not None:
+        p = sql("SELECT * FROM plant WHERE id = ?", plant)[0]
+        days = sql("SELECT day FROM watering WHERE plant = ? ORDER BY day DESC LIMIT 60", plant)
+        return {"title": p["name"], "summary": f"{len(days)} arrosages notés, un tous les {p['every']} jours.",
+                "blocks": [{"type": "list", "label": "Arrosages", "items": [{"title": d["day"]} for d in days]}]}
+    add = [{"tool": "add"}, {"tool": "import_list"}]   # inputs left out: Bosco asks him for them
+    counts = sql("SELECT p.id, p.name, count(w.day) AS n FROM plant p LEFT JOIN watering w ON w.plant = p.id GROUP BY p.id ORDER BY n DESC")
+    if not counts:
+        return {"title": "Jardin", "summary": "Aucune plante pour le moment : ajoutez la première.", "blocks": [], "do": add}
+    blocks, (weather, silent) = [], rain()
+    if silent:
+        blocks.append({"type": "text", "tone": "warning", "text": silent})
+    else:
+        blocks.append({"type": "chart", "kind": "bar", "label": "Pluie à venir", "unit": "mm",
+                       "x": [w["day"] for w in weather], "series": [{"name": "Pluie", "y": [w["mm"] for w in weather]}]})
+    rows = due(now()[:10])
+    if rows:
+        blocks.append({"type": "list", "label": "À arroser", "items": [row(r) for r in rows]})
+    blocks.append({"type": "chart", "kind": "bar", "label": "Arrosages par plante", "x": [c["name"] for c in counts],
+                   "series": [{"name": "Arrosages", "y": [c["n"] for c in counts]}],
+                   "open": [{"view": "page", "with": {"plant": c["id"]}} for c in counts]})  # one per bar
+    return {"title": "Jardin", "summary": f"{len(counts)} plantes suivies, {len(rows)} à arroser.", "blocks": blocks, "do": add}
+
+def water(id, day):
+    sql("INSERT OR IGNORE INTO watering VALUES(?, ?)", id, day or now()[:10])
+    return f"{sql('SELECT name FROM plant WHERE id = ?', id)[0]['name']} : arrosage noté."
+
+def add(name, every, place):
+    if every < 1:
+        raise ValueError("Il faut au moins un jour entre deux arrosages.")       # shown to him as it is
+    sql("INSERT INTO plant(name, place, every) VALUES(?, ?, ?)", name.strip(), place, every)
+    return f"{name} est suivie."
+
+def import_list(file):
+    read = [r for r in csv.reader(file["text"].splitlines(), delimiter=";") if r][1:]     # its first line names the columns
+    new = sum(sql("INSERT OR IGNORE INTO plant(name, place, every) VALUES(?, 'balcon', ?)", r[0].strip(), int(r[1])) for r in read)
+    return f"{len(read)} plantes lues dans {file['name']}, {new} de plus."
+```
+
+`tests/week.json`: the calls of a story, in order, on one database that starts empty.
+```json
+{"title": "Une semaine au jardin", "steps": [
+  {"call": "page", "expect": {"shows": ["Aucune plante"], "buttons": ["add"]}},
+  {"call": "import_list", "args": {"file": {"name": "a.csv", "text": "nom;jours\nBasilic;2\nMenthe;5\n"}}, "expect": {"says": "2 de plus"}},
+  {"call": "import_list", "args": {"file": {"name": "a.csv", "text": "nom;jours\nBasilic;2\nMenthe;5\n"}}, "expect": {"says": "0 de plus"}},
+  {"call": "water", "args": {"id": 1, "day": "2026-06-01"}},
+  {"call": "add", "args": {"name": "Aloès", "every": 0, "place": "salon"}, "expect": {"raises": "au moins un jour"}},
+  {"call": "today", "now": "2026-06-08T09:00:00+02:00", "expect": {"shows": ["2 plantes ont soif"], "order": ["Menthe", "Basilic"], "buttons": ["water"]}},
+  {"call": "page", "now": "2026-06-08T09:00:00+02:00", "fetch": {"*": {"$timeout": true}},
+   "expect": {"shows": ["Météo indisponible", "2 plantes suivies"], "hides": ["Pluie à venir"]}},
+  {"sql": "SELECT count(*) AS n FROM plant", "rows": [{"n": 2}]}]}
+```
+
+## The four functions Bosco answers (nothing to import)
+
+- `sql(query, value, …)`: a SELECT or a RETURNING gives a list of dictionaries; anything else the number of rows. Values go after the query, one `?` each. `sql("INSERT …", [[…], […]])` inserts many rows. Let SQL do the sums and the sorts. SQL has no clock: pass the day as a value. A view only reads.
+- `fetch(url, form=None)`: reads one address; it sends nothing. JSON comes decoded. **An RSS or Atom feed comes as `{"title", "items": [{"title", "url", "date", "text"}]}`**, dates in ISO, text without tags. Anything else is a string; `form="markdown"` makes a web page readable. A status of 400 or more, or silence, raises an `OSError` whose text says why. At most 40 requests and 3 minutes per call, 5 MiB each. Encode a query with `text.replace(" ", "+")`.
+- `tool("server__tool", key=value)`: a tool of an MCP server, listed under `read = ["server__tool"]` in `[reach]`. It raises `OSError` too.
+- `now()`: `"2026-12-23T07:00:00+01:00"`, his time zone. `now()[:10]` is today. There is no other clock.
+
+Anything outside `[reach]` raises `PermissionError`: correct the manifest. A key: `[reach.headers."https://host"]` then `Authorization = "Bearer {secret:name}"`; he writes the secret in Administration, you never see it. Before a first approval, `extension_allow` asks him whether a trial may present it, or reach his home network.
+
+## The display
+
+`{"title", "summary", "blocks", "do"?}`. `summary` is one sentence that answers alone. No title or label repeats another. Write a real plural (« 1 annonce », « 3 annonces »), never « annonce(s) ». Write dates as `2026-12-23` or `2026-12`: Bosco writes them in French. Numbers stay numbers, with their unit apart: `"value": 12.5, "unit": "€"`; inside a sentence, format them yourself.
+
+| type | keys |
+| --- | --- |
+| `text` | `text` (`**bold**`, lines starting with `- `), `tone`: `"warning"` for what he must not miss |
+| `list` | `items`: `{title, text?, quote?, value?, unit?, state?, state_text?, image?, url?, group?, do?, open?}`; `numbered`? |
+| `table` | `columns`: two to eight `{label, unit?}`; `rows`: lists of cells; `open`?: one per row |
+| `chart` | `kind` `"bar"` (40 at most) or `"line"`, `x`, `series`: one to four `{name, y}`, `unit`?, `goal`? `{value, label}`, `zone`? `{from?, to?, label, state?}`, `open`?: one per x |
+| `drawing` | `svg` with a viewBox, `alt` |
+
+Each block may have a `label`. `state` is `ok`, `warn`, `bad`, `info` or `off`, a colour; `state_text` says it in one or two words (« 2 jours de retard »). `quote` is for words copied from outside. `image` and `url` are whole addresses; always give the `url` of what comes from the web. `group` puts neighbours under one heading: sort by it. At most 500 items or rows: use LIMIT, and say what is left out.
+
+- `open`: `{"view": name, "with": {…}}`: a touch shows that view with these inputs, for the detail of a bar, a row, a month. Bosco adds the way back. **Every figure he may doubt opens on the lines it is made of.**
+- `do`: buttons, on an item or on the whole display. `{"tool": name, "with": {…}}` calls a tool. An input left out of `with` is asked by Bosco in its own dialog; give `None` to an optional one you do not want asked. `label` replaces the tool's own. `choices: {"input": ["a", "b"]}` offers choices that come from the data, for an input of type `string`. `{"task": {"title": …, "due": "2026-12-31"}}` offers « Ajouter à mes tâches ».
+
+## Inputs and files
+
+`string`, `text` (several lines), `number`, `integer`, `boolean`, `date`, `money` (he types euros, the program gets a whole number of cents), `file`, or a fixed list of choices. `?` at the end: optional, `None` when empty; Bosco writes « facultatif » itself. Every declared input is an argument of the function.
+
+A `file` arrives as `{"name": …, "text": …}`: he drops it on the page, or gives it in the conversation (`{"path": "pieces-jointes/…"}` in extension_try and extension_use). French banks use `;` and decimal commas, and each its own columns and signs: look first, recognise the form by its header, refuse one you do not know with a sentence. The file is not kept: keep what matters in rows. Bosco does not read PDF yet: ask for the CSV.
+
+## What he must be able to trust
+
+- **Never a false calm.** Nothing found, nobody answered and a part that could not be read are different sentences. Catch `OSError` around each source, so that a silent one does not hide the others, and say it on the page.
+- **A total says what it covers**: which accounts, from which day to which day. A month that is not whole says so. Money is a whole number of cents, never a float.
+- **The same thing never counts twice**, whether a file is given twice, overlaps the one before, or a transfer goes from one of his accounts to another. But two equal lines on one day may both be real: count how many the file holds, and keep the larger of what you have and what it brings. What you cannot tell apart is shown, not decided in silence.
+- **A digest reads the pages behind the links** (`fetch(url, form="markdown")`, or yourself with extension_look) and says what they say, with the link as a source; a list of titles is not a digest.
+
+Nothing runs alone at an hour yet, and a program calls no model. For a summary that comes back, give the extension a tool that keeps your summaries; when he asks for the day's, you read the pages, write it in with extension_use, and the page shows it. Tell him so.
+
+## Schema and data
+
+Tables are made in `schema.sql` only, by numbered steps. A step already approved never changes, not even a comment: add `-- step 2` after it, with `ALTER TABLE … ADD COLUMN …`, a new table or an `UPDATE`. Dates are ISO text.
+
+## The language: a subset of Python
+
+Functions, classes, comprehensions, f-strings, `try`, `match`, `sorted`, `lambda`, and the modules base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, fnmatch, functools, hashlib, itertools, json, math, re, statistics, tomllib, typing, unicodedata. `csv.reader` takes a list of lines.
+
+It lacks every other module (no `zoneinfo`, `calendar`, `locale`, `urllib`, `html`, `io`, `random`), `yield`, `del` (use `d.pop(k)`), your own exception classes, `@property`, `date.isocalendar`, `datetime.now()`, and `next()` on a comprehension (build a list, take `[0]`). `strftime` gives English names. One call computes for 2 seconds at most. `print()` shows in the results of extension_write and extension_try only.
+
+## Tests
+
+One story per file, `{"title": <French, shown on the card>, "steps": […]}`. A step: `call` (a view or a tool), `args`, `now`, `fetch` (`{"<address>": <answer>}`; an answer may be `{"$status": 503}` or `{"$timeout": true}`; the address `"*"` answers for all the others), `tool` (`{"server__tool": <answer>}`), `expect`. Or `{"sql": "SELECT …", "rows": […]}`. `expect` holds any of: `shows`, `hides`, `order` (texts and figures of the display, as the program gave them), `says` (a tool's sentence), `buttons`, `none`, `raises`.
+
+Test what could be wrong and silent: a figure he will trust, the same thing twice, a source that does not answer, the second month. Bosco already tries every view on an empty database, and a change on a copy of his data. Two or three stories are enough; copy the form of his real files, with small invented lines.

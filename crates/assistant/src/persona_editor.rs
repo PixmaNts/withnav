@@ -322,6 +322,11 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
+    /// The tools of every server that is ready now.
+    pub(crate) fn tools(&self) -> Vec<withnav_harness::mcp::McpTool> {
+        self.manager.snapshot()
+    }
+
     pub(crate) async fn close(self) {
         self.manager.shutdown().await;
     }

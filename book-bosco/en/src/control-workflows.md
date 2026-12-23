@@ -61,4 +61,4 @@ Ask the Coordinator, for example: `limit this workflow to 5 runs per day`. The c
 
 Bosco erases the details of a run 30 days after it ends. The line stays in the list. To change this duration: **« Administration »** (administration), **« Réglages »** (settings), **« Conservation des exécutions »** (run retention).
 
-Next: [follow tasks](tasks.md).
+Next: [add a page of your own](extensions.md).

@@ -216,12 +216,15 @@ impl Home {
             .count()
     }
 
+    /// The rules an answer saved; the host's own for the extension tools are not among them.
     fn rules(&self) -> usize {
         PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
             .list(&Default::default())
             .unwrap()
-            .len()
+            .iter()
+            .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
+            .count()
     }
 
     #[cfg(unix)]

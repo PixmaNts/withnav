@@ -11,6 +11,7 @@ pub mod cron;
 pub mod demo;
 pub mod effects;
 mod engine;
+pub mod extensions;
 mod guard;
 pub mod history;
 pub mod kanban;

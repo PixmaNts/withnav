@@ -200,6 +200,8 @@ pub(crate) struct HostCore {
     /// Each persona's active remembered facts, newest first, as its next sessions read them
     /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
     pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
+    /// The extensions the Coordinator writes and the owner approves.
+    pub(crate) extensions: Arc<crate::extensions::Extensions>,
 }
 
 impl PersonaHost {
@@ -295,6 +297,7 @@ impl PersonaHost {
         let history = dirs.data_dir.join("personas");
         crate::dirs::create_private(&history)?;
         install_skills(dirs, &roster, &roots)?;
+        allow_extension_tools(dirs)?;
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         // Filled once the host exists: the Coordinator's introspection tools read it through a
@@ -395,7 +398,16 @@ impl PersonaHost {
             catalog: tokio::sync::Mutex::new(None),
             memory,
             facts: std::sync::RwLock::new(facts),
+            extensions: Arc::new(crate::extensions::Extensions::new(
+                dirs,
+                engine.clone(),
+                crate::n1::HostTransform::next_to_exe().worker(),
+            )),
         });
+        core.extensions.attach(&core);
+        engine.set_extensions(Arc::new(crate::extensions::Port(Arc::downgrade(
+            &core.extensions,
+        ))));
         let _ = introspected.set(Arc::downgrade(&core));
         // The engine's tool and agent steps run through these services from now on; the ports
         // hold the host weakly, so the engine never keeps it alive.
@@ -940,6 +952,16 @@ impl SessionHooks for PersonaHooks {
                 crate::delegation::install(host, engine, session, actor);
                 crate::mission_tools::install(engine, actor);
                 crate::note_runs::install(engine, actor);
+                let owner = self.engine.as_ref().is_some_and(|hooks| {
+                    hooks
+                        .granted(session)
+                        .contains(&crate::engine_tools::WORKFLOW_PROPOSE)
+                });
+                // Where the owner is not, nobody answers a card nor a question.
+                if owner && let Some(core) = host.get().and_then(std::sync::Weak::upgrade) {
+                    let conversation = session.id.to_string();
+                    crate::extensions::install(&core.extensions, &conversation, actor);
+                }
             }
         }
         // Only a registry that already holds bash (granted, not read-only) gets it, under the
@@ -980,7 +1002,11 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 5] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 6] = [
+    (
+        "extension-authoring",
+        include_str!("../assets/skills/extension-authoring/SKILL.md"),
+    ),
     (
         "workflow-authoring",
         include_str!("../assets/skills/workflow-authoring/SKILL.md"),
@@ -1082,6 +1108,40 @@ pub(crate) fn resync_skills(
         &settings,
     );
     validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
+}
+
+/// Lets the Coordinator look, write drafts and try without a question at each call: ten questions
+/// hid the one card that decides (trial of 2026-12-23). Each is an ordinary permission rule, seen
+/// and withdrawn in Administration › Droits; one the owner withdrew is not written again. The tool
+/// that lets a trial reach his home network or carry a secret has none: he answers it each time.
+fn allow_extension_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
+    use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
+    let failed = |e: withnav_harness::permission::store::Error| {
+        HostError::Skills(format!("the rules of the extension tools: {e}"))
+    };
+    let store = withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
+        .map_err(failed)?;
+    let filter = RuleFilter {
+        include_revoked: true,
+        scope: None,
+    };
+    let known = store.list(&filter).map_err(failed)?;
+    for tool in crate::extensions::TOOLS {
+        let asked = crate::extensions::OWNER_ASKED.contains(&tool);
+        if asked || known.iter().any(|rule| rule.action == tool) {
+            continue;
+        }
+        store
+            .add(
+                tool,
+                "*",
+                Effect::Allow,
+                RuleScope::Agent(Persona::Coordinator.id().to_owned()),
+                RuleOrigin::Manual,
+            )
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// Writes each persona's shipped skills ([`sync_skills`]), then checks for every
@@ -1311,6 +1371,7 @@ mod tests {
                 assert_eq!(
                     names,
                     [
+                        "extension-authoring",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -1470,6 +1531,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "extension-authoring",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

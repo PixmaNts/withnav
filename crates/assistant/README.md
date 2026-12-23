@@ -306,7 +306,7 @@ task (`task_create`, recorded as created by the Coordinator), propose a new work
 an existing one (`workflow_propose`, which only stores a version and a card the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
 (`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
-only; the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+only, and write extensions there too (the eight `extension_*` tools, see Extensions); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
@@ -768,6 +768,42 @@ The confirmation is built from the same facts as the action.
 It works on a paused, retired or invalidated workflow and under a paused persona. The cancelled run
 counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
 created stay. Its history says that the owner cancelled it and when it ended.
+
+## Extensions: pages and cards written for the owner
+
+An **extension** is a small program (a subset of Python, run by Monty) that adds pages, cards on
+Aujourd'hui and buttons, with a SQLite file of its own. The Coordinator writes it from the owner's
+request (the `extensions` tools and the `extension-authoring` skill), or the owner does in his editor:
+
+```sh
+bosco ext check <folder>                         # manifest, schema, views, tests; needs no running Bosco
+bosco ext propose <folder> --sentence "…"        # the same check, then a card in the Bosco serving this home
+```
+
+- **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
+  `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
+  author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
+- **Approval**: one version, one hash, one card, on the page or on Telegram. The card is bound to the
+  digest of the files, the sentence and what it shows. It waits for seven days. Nothing runs on the
+  owner's data before.
+- **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
+  socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
+  that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool` and `now`; Bosco refuses
+  what the approved `[reach]` does not name, follows no redirect out of it and adds the secrets, which
+  no program sees.
+- **Data**: `data/extensions/<id>/data.sqlite`. A call is one transaction, kept with its name in a
+  register, so the same press sent twice counts once. A change of version is made on a copy that takes
+  the place of the file once the approval is recorded; the last five copies are in `copies/`. A backup
+  holds every extension still while it copies the engine's database and their files, or fails saying so.
+- **Trials** run on their own data in `data/extension-drafts/<id>/`. They read the public web; an
+  address of the home network, or a secret, needs the owner's answer to `extension_allow` each time.
+- **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
+  Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
+- **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
+  broken one is suspended with its reason and Bosco goes on.
+
+Not yet: anything at an hour (rendez-vous), sending outside, PDF text, personas and free HTML pages in
+an extension. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule
 

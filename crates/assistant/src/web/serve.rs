@@ -241,6 +241,12 @@ pub async fn serve(
     // whatever started it: resumed as soon as its question is answered or the workflow it called
     // ends. Overdue questions expire on the same tick.
     let events = tokio::spawn(engine.clone().run_event_runs());
+    // A broken extension is suspended there, after the start: it never holds Bosco up.
+    let extensions = std::sync::Arc::clone(&personas.core().extensions);
+    let extensions = tokio::spawn(async move {
+        std::sync::Arc::clone(&extensions).start().await;
+        extensions.watch_inbox().await;
+    });
     let missions = tokio::spawn(personas.run_missions(engine));
     // What the owner's finished conversations teach about him; its own task, so a slow model
     // delays nothing else.
@@ -313,6 +319,7 @@ pub async fn serve(
     .await?;
     timers.abort();
     missions.abort();
+    extensions.abort();
     update_check.abort();
     if let Some(backups) = backups {
         backups.abort();

@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::extension::{Open, Press};
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     /// A few words. Empty only when the display was made from raw data, which has no author.
@@ -15,6 +17,9 @@ pub struct Display {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub blocks: Vec<Block>,
+    /// Buttons of the whole display. Only an approved extension's own views have any.
+    #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
+    pub press: Vec<Press>,
 }
 
 /// A display as an answer carries it: who wrote it, and for each block who gave its figures.
@@ -69,9 +74,8 @@ pub struct List {
     pub items: Vec<Item>,
 }
 
-/// One thing of a list. An item the owner can tick, and a button, would be fields here: neither
-/// exists yet, and both are refused as unknown. A tick would have to be kept somewhere: in a
-/// conversation it would do nothing, and in a kept display the next reading would lose it.
+/// One thing of a list. `do` and `open` are read only in a view of an extension the owner approved:
+/// anywhere else an author who writes them is refused, so no answer of a model holds a button.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub title: String,
@@ -99,6 +103,11 @@ pub struct Item {
     /// The title this item and its neighbours stand under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
+    pub press: Vec<Press>,
+    /// What a touch on the item shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Open>,
 }
 
 /// The only colours an author names, with the series of a chart.
@@ -127,6 +136,9 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// One cell per column, `null` when the value is missing. The first names the row.
     pub rows: Vec<Vec<Option<Scalar>>>,
+    /// What a touch on each row shows, one per row; empty when no row opens anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<Option<Open>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -150,6 +162,9 @@ pub struct Chart {
     pub goal: Option<Goal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<Zone>,
+    /// What a touch on each `x` shows, one per `x`; empty when nothing opens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<Option<Open>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

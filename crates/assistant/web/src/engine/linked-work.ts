@@ -3,8 +3,8 @@ import type { EngineCard, EngineTask } from "./api"
 
 /**
  * What one conversation created in the engine, read from its own finished tool calls: `task_create` answers
- * `{result: {created, task}}` and `workflow_propose` and `source_propose` answer `{result: {card_id, version, sentence}}`
- * (crates/assistant/src/engine_tools.rs). Nothing else links a task or a card to a conversation: a task merely read
+ * `{result: {created, task}}`; `workflow_propose`, `source_propose` and `extension_propose` answer
+ * `{result: {card_id, version, sentence}}` (crates/assistant/src/engine_tools.rs, extensions/tools.rs). Nothing else links a task or a card to a conversation: a task merely read
  * there, or one with a similar title, is not this conversation's work and is never shown as linked.
  */
 export type Created =
@@ -34,7 +34,7 @@ export function createdIn(view: SessionView): Created[] {
       if (seen.has(key)) continue
       seen.add(key)
       out.push({ kind: "task", id: result.task.id, title: typeof result.task.title === "string" ? result.task.title : result.task.id })
-    } else if ((call.name === "workflow_propose" || call.name === "source_propose") && typeof result.card_id === "string") {
+    } else if ((call.name === "workflow_propose" || call.name === "source_propose" || call.name === "extension_propose") && typeof result.card_id === "string") {
       const key = `card:${result.card_id}`
       if (seen.has(key)) continue
       seen.add(key)

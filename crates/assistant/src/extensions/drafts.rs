@@ -1,0 +1,265 @@
+//! What is being written: `data/extension-drafts/<id>/` with `files/`, `trial.sqlite` (the data of
+//! the trials), `trial.json` (what Bosco knows of them), `blank.sqlite` (trials without anything of
+//! the owner's) and `proposed-<digest>.sqlite` (the trials' data as a card showed it). Nothing here is in service.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use assistant_core::extension::{Files, TESTS, file_refusal};
+use serde::{Deserialize, Serialize};
+
+use super::files::erase;
+use super::proposal::{InboxAnswer, InboxRequest};
+use crate::AssistantDirs;
+
+pub(super) fn root(dirs: &AssistantDirs) -> PathBuf {
+    dirs.data_dir.join("extension-drafts")
+}
+
+pub(super) fn dir(dirs: &AssistantDirs, id: &str) -> PathBuf {
+    root(dirs).join(id)
+}
+
+/// The data of the trials frozen for a card, named by its digest, which the card carries.
+pub(super) fn proposed(dirs: &AssistantDirs, id: &str, digest: &str) -> PathBuf {
+    dir(dirs, id).join(format!("proposed-{digest}.sqlite"))
+}
+
+/// The files of an extension in the folder `at`; what is not one of them is left out.
+pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
+    let mut out = Files::new();
+    for (prefix, dir) in [("", at.to_owned()), (TESTS, at.join("tests"))] {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let known =
+                file_refusal(&name).is_none() || name == "persona.md" || name == "page.html";
+            if known && entry.file_type()?.is_file() {
+                out.insert(name, fs::read_to_string(entry.path())?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replaces the files in the folder `at` by `files`, all or none.
+pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
+    let words = |error: &dyn std::fmt::Display| format!("the draft was not written: {error}");
+    let staged = at.with_extension("new");
+    let _ = fs::remove_dir_all(&staged);
+    crate::dirs::create_private(&staged.join("tests")).map_err(|error| words(&error))?;
+    for (name, text) in files {
+        fs::write(staged.join(name), text).map_err(|error| words(&error))?;
+    }
+    let _ = fs::remove_dir_all(at);
+    fs::rename(&staged, at).map_err(|error| words(&error))
+}
+
+/// What Bosco knows of the trials of a draft.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Trial {
+    /// A tool was called with values the model typed: the data is not all the owner's.
+    #[serde(default)]
+    pub made_up: bool,
+    /// It holds the owner's data: a copy of what he has, or what a file he gave left there. Such a
+    /// trial reaches only what he already approved.
+    pub his: bool,
+    /// The blank tables hold what a call read behind a secret, from an MCP tool or from a machine:
+    /// they are then treated as his until they are begun again (2026-12-23).
+    #[serde(default)]
+    pub blank_his: bool,
+    #[serde(default)]
+    pub allowed: Allowed,
+    /// The MCP tools that may act he let the trials use, with their declaration that day.
+    #[serde(default)]
+    pub acts: std::collections::BTreeMap<String, String>,
+}
+
+/// Where the owner let the trials go before any approval.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Allowed(Vec<Pair>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Pair {
+    origin: String,
+    #[serde(default)]
+    secret: Option<String>,
+}
+
+impl Allowed {
+    pub(super) fn add(&mut self, origin: &str, secret: Option<&str>) {
+        let pair = Pair {
+            origin: origin.to_owned(),
+            secret: secret.map(str::to_owned),
+        };
+        if !self.0.contains(&pair) {
+            self.0.push(pair);
+        }
+    }
+
+    pub(super) fn origins(&self) -> Vec<String> {
+        self.0.iter().map(|pair| pair.origin.clone()).collect()
+    }
+
+    pub(super) fn secret(&self, origin: &str, secret: &str) -> bool {
+        self.0
+            .iter()
+            .any(|pair| pair.origin == origin && pair.secret.as_deref() == Some(secret))
+    }
+}
+
+/// The tables of the trials that hold nothing of his.
+pub(super) const BLANK: &str = "blank.sqlite";
+
+/// Marks the data of one kind of trial of `id` as the owner's: a call of it read something private
+/// and may keep it, for a later call to send to a new address.
+pub(super) fn mark_private(dirs: &AssistantDirs, id: &str, blank: bool) -> Result<(), String> {
+    let mut state = trial(dirs, id);
+    let held = if blank {
+        &mut state.blank_his
+    } else {
+        &mut state.his
+    };
+    if std::mem::replace(held, true) {
+        return Ok(());
+    }
+    keep_trial(dirs, id, &state)
+}
+
+pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
+    let dir = dir(dirs, id);
+    fs::read(dir.join("trial.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| Trial {
+            his: dir.join("trial.sqlite").try_exists().unwrap_or(true),
+            // Fresh blank tables get their record as they are made: without a readable one, those
+            // there may hold private rows (observed 2026-12-23: a lost record freed them).
+            blank_his: dir.join(BLANK).try_exists().unwrap_or(true),
+            ..Trial::default()
+        })
+}
+
+pub(super) fn keep_trial(dirs: &AssistantDirs, id: &str, trial: &Trial) -> Result<(), String> {
+    let dir = dir(dirs, id);
+    crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(trial).map_err(|error| error.to_string())?;
+    crate::persona_editor::write_atomically(&dir.join("trial.json"), &bytes)
+        .map_err(|error| error.to_string())
+}
+
+/// Forgets a draft once a version is approved: left there, it would bring back in the next change
+/// what the owner just took out, and its old trial would hide his new rows (seen on 2026-12-23).
+pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
+    let _ = fs::remove_dir_all(dir(dirs, id));
+}
+
+/// Freezes the trials' data for a card to come; its digest. An older card keeps its own until this
+/// one is there ([`thaw`]).
+pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
+    let staged = dir(dirs, id).join("proposed.new");
+    super::files::copy(&dir(dirs, id).join("trial.sqlite"), &staged)?;
+    let digest = super::files::digest(&staged)?;
+    let to = proposed(dirs, id, &digest);
+    fs::rename(&staged, to).map_err(|error| error.to_string())?;
+    Ok(digest)
+}
+
+/// Forgets the data frozen for the cards that `digest`'s replaced.
+pub(super) fn thaw(dirs: &AssistantDirs, id: &str, digest: Option<&str>) {
+    let kept = digest.map(|digest| proposed(dirs, id, digest));
+    for entry in fs::read_dir(dir(dirs, id)).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("proposed-") && Some(entry.path()) != kept {
+            erase(&entry.path());
+        }
+    }
+}
+
+/// The folders of checks that a stop left behind.
+pub(super) fn forget_checks(dirs: &AssistantDirs) {
+    for entry in fs::read_dir(root(dirs)).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(".check-") {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub(super) const REQUEST: &str = "request.json";
+const ANSWER: &str = "answer.json";
+
+/// The id an extension's own manifest gives it.
+pub(super) fn id_in(files: &Files) -> Result<String, String> {
+    let text = files
+        .get(assistant_core::extension::MANIFEST)
+        .ok_or("extension.toml is missing")?;
+    let table: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| format!("extension.toml: {error}"))?;
+    table
+        .get("id")
+        .and_then(toml::Value::as_str)
+        .filter(|id| assistant_core::extension::valid_id(id))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            "extension.toml: id is 2 to 40 lowercase letters, digits or dashes".to_owned()
+        })
+}
+
+/// Leaves a request in the inbox; its folder. It is complete once it has its name.
+pub(super) fn ask(
+    dirs: &AssistantDirs,
+    request: &InboxRequest,
+    files: &Files,
+) -> Result<PathBuf, String> {
+    let words = |error: &dyn std::fmt::Display| format!("the request was not written: {error}");
+    let inbox = root(dirs).join(INBOX);
+    let staged = root(dirs).join(format!(".check-{}", super::token()));
+    crate::dirs::create_private(&staged).map_err(|error| words(&error))?;
+    crate::dirs::create_private(&inbox).map_err(|error| words(&error))?;
+    write(&staged.join("files"), files)?;
+    let bytes = serde_json::to_vec(request).map_err(|error| words(&error))?;
+    fs::write(staged.join(REQUEST), bytes).map_err(|error| words(&error))?;
+    let folder = inbox.join(super::token());
+    fs::rename(&staged, &folder).map_err(|error| words(&error))?;
+    Ok(folder)
+}
+
+const INBOX: &str = ".inbox";
+
+/// The requests nobody answered yet, oldest first.
+pub(super) fn inbox(dirs: &AssistantDirs) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(root(dirs).join(INBOX))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join(REQUEST).exists() && !path.join(ANSWER).exists())
+        .collect();
+    folders.sort();
+    folders
+}
+
+pub(super) fn answered(folder: &Path, answer: &InboxAnswer) {
+    let staged = folder.join("answer.new");
+    let bytes = serde_json::to_vec(answer).unwrap_or_default();
+    let kept = fs::write(&staged, bytes).and_then(|()| fs::rename(&staged, folder.join(ANSWER)));
+    if let Err(error) = kept {
+        // Left there, it would be proposed again every two seconds.
+        tracing::warn!(%error, "an answer of the extensions' inbox was not written");
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+/// The answer to the request in `folder`, which goes with it.
+pub(super) fn take_answer(folder: &Path) -> Option<InboxAnswer> {
+    let bytes = fs::read(folder.join(ANSWER)).ok()?;
+    let answer = serde_json::from_slice(&bytes).ok()?;
+    let _ = fs::remove_dir_all(folder);
+    Some(answer)
+}

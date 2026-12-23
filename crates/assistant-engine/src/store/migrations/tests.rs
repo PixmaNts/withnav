@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 33);
+    assert_eq!(latest, 34);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -1137,5 +1137,88 @@ fn version_24_adds_an_empty_dependency_table_and_keeps_every_earlier_row() {
                 [],
             )
             .is_err()
+    );
+}
+
+// Given a home of the release before extensions, with an approved HTTP source, its event kind and
+//   the card that approved it
+// When it is upgraded
+// Then the source keeps its versions, its change and its card under its own kind, every reference
+//   still finds its row, and foreign keys are enforced again
+#[test]
+fn a_source_takes_its_own_kind_and_leaves_the_word_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 32);
+    let hash = "a".repeat(64);
+    db.execute_batch(&format!(
+        "INSERT INTO definition_version VALUES ('extension','source.prices',1,'{hash}','{{}}');
+         INSERT INTO definition_version VALUES ('workflow','w',1,'{hash}','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1);
+         INSERT INTO definition_change VALUES ('c','extension','source.prices',NULL,1,'{hash}');
+         INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at)
+           VALUES ('k','r','c','{hash}','{{}}','[]',0,'pending',1,2);"
+    ))
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    let kinds: String = db
+        .query_row(
+            "SELECT v.target_kind || ' ' || d.target_kind || ' ' || k.id FROM card k
+             JOIN definition_change d ON d.id=k.change_id
+             JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kinds, "source source k");
+    let active: i64 = db
+        .query_row("SELECT active_version FROM workflow", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(active, 1);
+    assert!(
+        db.execute("DELETE FROM definition_version WHERE target_id='w'", [])
+            .is_err(),
+        "foreign keys are enforced again"
+    );
+}
+
+// Given a database of schema 33, as the previous release left it, whose definitions other rows
+//   refer to
+// When it is upgraded, the tables that hold them being rebuilt
+// Then every row is kept and foreign keys are enforced again
+#[test]
+fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 33);
+    let hash = "a".repeat(64);
+    db.execute_batch(&format!(
+        "INSERT INTO definition_version VALUES ('workflow','w',1,'{hash}','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('w','parallel','enabled',1);
+         INSERT INTO definition_change VALUES ('c','workflow','w',NULL,1,'{hash}');
+         INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at)
+           VALUES ('k','r','c','{hash}','{{}}','[]',0,'pending',1,2);"
+    ))
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 34);
+    let kept: String = db
+        .query_row(
+            "SELECT v.target_id || ' ' || d.id || ' ' || k.id || ' ' || w.id FROM card k
+             JOIN definition_change d ON d.id=k.change_id
+             JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
+             JOIN workflow w ON w.id=v.target_id AND w.active_version=v.version",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "w c k w");
+    assert!(
+        db.execute("DELETE FROM definition_version", []).is_err(),
+        "foreign keys are enforced again"
     );
 }

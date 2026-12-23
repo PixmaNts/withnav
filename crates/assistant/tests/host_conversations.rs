@@ -3791,6 +3791,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
         names,
         [
             "display-authoring",
+            "extension-authoring",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",
@@ -6100,12 +6101,20 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools and the engine's four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 16] = [
+/// tools, the engine tools, the display tools and the eight extension tools.
+const COORDINATOR_OFFERED: [&str; 24] = [
     "cards_read",
     "display",
     "display_keep",
     "edit",
+    "extension_allow",
+    "extension_look",
+    "extension_propose",
+    "extension_read",
+    "extension_sources",
+    "extension_try",
+    "extension_use",
+    "extension_write",
     "glob",
     "grep",
     "read",
@@ -6549,8 +6558,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Every permission rule of the shared store, revoked ones included, but the one Bosco ships for
-/// its own drawings.
+/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions and drawings.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6560,6 +6568,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         })
         .unwrap()
         .into_iter()
+        .filter(|rule| !rule.action.starts_with("extension_"))
         .filter(|rule| rule.action != "display*")
         .collect()
 }
@@ -6575,6 +6584,142 @@ impl Host {
         )
         .await
     }
+}
+
+// Given a permission flow whose judge finds no call requested or read-only
+// When the Coordinator's model looks at what exists, writes a faulty draft, then asks for an
+//   address of the home network and the owner answers Always
+// Then the first two run without a question and the draft's fault is told, the third waits for the
+//   owner, and Always is refused for it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let sources = single_result(
+        &host
+            .turn("coordinator", &id, "call extension_sources {}")
+            .await,
+    );
+    assert!(sources.to_string().contains("not_available"), "{sources}");
+    let draft = json!({"id": "notes", "files": {
+        "extension.toml": "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[views.page]\nplace = \"bar\"\n",
+        "main.py": "def other():\n    pass\n"
+    }});
+    let written = host
+        .turn("coordinator", &id, &format!("call extension_write {draft}"))
+        .await;
+    let said = single_result(&written).to_string();
+    assert!(said.contains("main.py has no function"), "{said}");
+    let home = json!({"id": "notes", "origin": "http://192.168.1.4"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call extension_allow {home}"))
+        .await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "extension_allow");
+    let response = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(json_body(response).await["code"], "permission_once_only");
+    host.personas.close().await;
+}
+
+// Given an MCP server with a tool it declares read-only and one it does not, and a file the owner
+//   attached beside one the Coordinator wrote
+// When the Coordinator looks at each, then asks for the second tool with words of its own, then
+//   with Bosco's
+// Then only the read-only tool is called and only the owner's file is read; the question he reads
+//   names the server, the tool and that it may act, and nothing is allowed under other words
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_never_acts_and_a_file_is_the_owners() {
+    let mcp = support::mcp_server_changing(&[support::READS, support::SEARCH], None).await;
+    let model = support::scripted_model_judging(Some(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    }))
+    .await;
+    let base = model.uri();
+    let declared = Some(support::declaration(&mcp));
+    let host = Host::serving(model, &base, &[Persona::Coordinator], declared, None, true).await;
+    // A look reads only what the Coordinator is granted.
+    let editor = host.personas.editor();
+    let coordinator = host
+        .personas
+        .roster()
+        .persona("coordinator")
+        .cloned()
+        .unwrap();
+    let mut edit = editor.view(&coordinator).await.unwrap().as_edit();
+    edit.mcp = vec![assistant::persona_editor::ServerEdit {
+        server: "searxng".into(),
+        whole: Some(false),
+        tools: vec![support::READS.into()],
+    }];
+    editor.save(&coordinator, edit).await.unwrap();
+    drop(editor);
+    let host = host.restart(&[Persona::Coordinator]).await;
+    let id = host.create_for("coordinator").await;
+    let (reads, acts) = (
+        format!("searxng__{}", support::READS),
+        format!("searxng__{}", support::SEARCH),
+    );
+    let look = async |args: Value| {
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_look {args}"))
+            .await;
+        single_result(&frames).to_string()
+    };
+    let said = look(json!({"tool": reads, "args": {"text": "lamp"}})).await;
+    assert!(said.contains("found"), "{said}");
+    let said = look(json!({"tool": acts, "args": {"text": "lamp"}})).await;
+    assert!(said.contains("may act outside"), "{said}");
+    assert_eq!(support::calls(&mcp).await, [support::READS]);
+
+    let stored = host
+        .upload(
+            &below("coordinator", &id, "/files?name=releve.csv"),
+            b"jour;montant\n".to_vec(),
+        )
+        .await;
+    let path = json_body(stored).await["path"].as_str().unwrap().to_owned();
+    assert!(look(json!({"file": path})).await.contains("jour;montant"));
+    let written = path.replace("releve", "invente");
+    let root = host.personas.workspace(Persona::Coordinator);
+    std::fs::write(root.join(&written), "jour;montant\n").unwrap();
+    let said = look(json!({"file": written})).await;
+    assert!(said.contains("received no file"), "{said}");
+
+    let ask = async |question: &str| {
+        let args = json!({"id": "notes", "tool": acts, "question": question});
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_allow {args}"))
+            .await;
+        let asked = payloads(&frames, "permission.requested")[0].clone();
+        assert!(asked.to_string().contains(question), "{asked}");
+        let answered = host.answer(&id, &asked, "allow_once").await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let rest = host
+            .frames(&id, frames.last().unwrap().id, |f| {
+                f.kind() == Some("turn.end")
+                    && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+            })
+            .await;
+        payloads(&rest, "tool.post_call")[0].to_string()
+    };
+    let trial = host.dirs.data_dir.join("extension-drafts/notes/trial.json");
+    let said = ask("Puis-je lire la météo ?").await;
+    assert!(said.contains("nothing is allowed"), "{said}");
+    assert!(!trial.exists());
+    let question = format!(
+        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
+        support::SEARCH
+    );
+    let said = ask(&question).await;
+    assert!(said.contains("He agreed"), "{said}");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&trial).unwrap()).unwrap();
+    assert_eq!(kept["acts"][&acts].as_str().unwrap().len(), 64);
+    host.personas.close().await;
 }
 
 // Given a permission flow whose judge finds no call requested or read-only
@@ -6960,7 +7105,7 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
     )
     .await;
     assert_eq!(card["state"], "pending", "{card}");
-    assert_eq!(card["change"]["target_kind"], "extension", "{card}");
+    assert_eq!(card["change"]["target_kind"], "source", "{card}");
     assert_eq!(card["change"]["target_id"], "source.prices", "{card}");
     assert_eq!(
         card["change"]["rights_delta"],
@@ -9730,11 +9875,17 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     );
 
     let listed = host.rights().await;
-    let rules = listed["rules"].as_array().unwrap();
+    // Beside the host's own rules for the extension tools, which he sees and withdraws there too.
+    let rules: Vec<&Value> = listed["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
     // Newest first; the last one is Bosco's own, for its drawings.
     assert_eq!(rules.len(), 2, "{listed}");
     assert_eq!(rules[1]["action"], "display*");
-    let rule = &rules[0];
+    let rule = rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
         rule["pattern"].as_str().unwrap().contains("note.md"),
@@ -9770,7 +9921,13 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         host.withdraw_rule(rule).await.status(),
         StatusCode::NOT_FOUND
     );
-    let left = host.rights().await["rules"].as_array().unwrap().clone();
+    let left = host.rights().await;
+    let left: Vec<&Value> = left["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["action"], "display*");
     let again = host.turn("coordinator", &id, &said).await;

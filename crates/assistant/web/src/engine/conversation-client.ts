@@ -151,7 +151,7 @@ export const searchConversations = (q: string, onUnauthorized: () => void, signa
  * sent it an Always label (a file in the persona's root), and is shown as it came. bash and fetch reach past the
  * persona's files; the server refuses a lasting decision on them the same way (`OUTSIDE_TOOLS` in personas.rs).
  */
-export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "source_propose", "timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note"]
+export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "source_propose", "timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note", "extension_allow"]
 
 /** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
 function withoutAlways(line: string): string {

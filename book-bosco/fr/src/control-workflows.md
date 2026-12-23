@@ -61,4 +61,4 @@ Demandez-le au Coordinateur, par exemple : `limite ce workflow à 5 exécutions
 
 Bosco efface le détail d’une exécution 30 jours après sa fin. La ligne reste dans la liste. Pour changer cette durée : « Administration », « Réglages », « Conservation des exécutions ».
 
-Suite : [suivre les tâches](tasks.md).
+Suite : [ajouter une page à vous](extensions.md).

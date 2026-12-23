@@ -33,6 +33,7 @@ mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
+mod extensions;
 mod grants;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]

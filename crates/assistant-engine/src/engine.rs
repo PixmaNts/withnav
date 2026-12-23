@@ -42,6 +42,7 @@ mod cron_wake;
 mod definitions;
 mod delegation;
 mod displays;
+mod extensions;
 mod missions;
 mod owner_done_wake;
 mod persona;
@@ -179,6 +180,8 @@ pub struct Engine {
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
+    /// The host's side of extensions, where their data is.
+    extensions: Arc<RwLock<Option<Arc<dyn crate::ports::extensions::ExtensionHost>>>>,
     /// Woken when a card is answered, so the clock worker reads the instants waiting again.
     clocks: Arc<tokio::sync::Notify>,
     /// Woken when a card is answered, so the recurring clock worker reads the schedules again.
@@ -297,6 +300,7 @@ impl Engine {
             admin_saves: Arc::new(tokio::sync::Mutex::new(())),
             replacement_undos: Default::default(),
             transforms: Arc::new(RwLock::new(None)),
+            extensions: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),
             cron_drive: Arc::new(tokio::sync::Notify::new()),

@@ -1217,7 +1217,7 @@ fn a_source_proposal_approves_into_its_event_kind_and_source_row() {
     assert_eq!(version, 1);
     assert_eq!(card.state, "pending");
     let change = card.change.as_ref().expect("a rendered change");
-    assert_eq!(change.target_kind, "extension");
+    assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
         change.rights_delta,

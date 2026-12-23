@@ -4,6 +4,8 @@ import { useState } from "react"
 import { ArrowRightIcon, CheckIcon, ClockIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
+import { ExtensionRequest } from "../extensions/card"
+import { refreshExtensions } from "../extensions/client"
 import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
@@ -520,7 +522,7 @@ function AskStepsRequest({ card, part }: RequestProps) {
 
 /** The source a change card would install: what it reads, its network access, schedule, program and event fields. */
 function SourceRequest({ card, part }: RequestProps) {
-  if (!card.change || card.change.target_kind !== "extension") return null
+  if (!card.change || card.change.target_kind !== "source") return null
   const source = sourceCard(card.change)
   if (!source) {
     return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette carte ne peut pas être activée.</p> : null
@@ -662,6 +664,8 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
         {change && (change.target_kind === "extension"
+          ? <Pill className={WRAP}>{change.base_version === undefined ? `nouvelle extension ${change.target_id}` : `extension ${change.target_id} · en service : version ${change.base_version}`} · version {change.version}</Pill>
+          : change.target_kind === "source"
           ? (change.base_version !== undefined
             ? <Pill className={WRAP}>modification de la source {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
             : <Pill className={WRAP}>nouvelle source {change.target_id} · version {change.version}</Pill>)
@@ -670,7 +674,9 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
             : <Pill className={WRAP}>nouveau workflow {change.target_id} · version {change.version}</Pill>))}
         {card.urgent && <Pill tone="bad">Urgent</Pill>}
       </div>
-      {change ? (
+      {change?.target_kind === "extension" ? (
+        <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />
+      ) : change ? (
         <ChangeRequest card={card} change={change} />
       ) : ask ? (
         <>
@@ -684,7 +690,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {ask ? (
+        {change?.target_kind === "extension" ? null : ask ? (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
             {card.options.map((option) => (
               <Button key={option} size="sm" data-ask-option={option} disabled={sending}
@@ -761,7 +767,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
-export type Outcome = { text: string; bad: boolean; workflow?: string }
+export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }
 
 /** Answers `card` with `choice` and says what happened; null when this browser is no longer paired. */
 export async function answerAndDescribe(card: EngineCard, choice: CardChoice, onSignedOut: () => void): Promise<Outcome | null> {
@@ -775,8 +781,14 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
           ? { text: "Refusée : l’exécution reprend sur le refus.", bad: false }
           : { text: `la carte : ${cardStateFr(answered)}.`, bad: false }
     }
+    if (card.change?.target_kind === "extension") {
+      void refreshExtensions()
+      const done = answered.state === "approved"
+      const gone = card.options.includes("approve_erase")
+      return { text: !done ? (answered.state === "refused" ? "Refusée : rien n’a changé." : `La carte : ${cardStateFr(answered)}.`) : gone ? "L’extension est retirée." : `${name} est en service.`, bad: false, page: done && !gone ? card.change.target_id : undefined }
+    }
     if (answered.state === "approved" && card.change) {
-      if (card.change.target_kind === "extension") {
+      if (card.change.target_kind === "source") {
         return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
       }
       // A retired workflow's new version starts nothing.
@@ -812,8 +824,9 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
       return { text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true, workflow }
     }
     const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
+    const told = e instanceof EngineError ? e.told : undefined
     const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
-    return { text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.${now}`, bad: true }
+    return { text: `Réponse non prise en compte pour ${name} : ${told ?? `${why ?? describe(e)}.`}${now}`, bad: true }
   }
 }
 
@@ -833,6 +846,7 @@ export function OutcomeLine({ outcome }: { outcome: Outcome }) {
     <p role="status" className={cn("m-0 [overflow-wrap:anywhere]", outcome.bad ? "text-destructive" : "text-muted-foreground")}>
       {outcome.text}
       {outcome.workflow && <> <a href={`#workflows/${encodeURIComponent(outcome.workflow)}`} data-action="workflow-open" className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir le workflow<ArrowRightIcon aria-hidden className="size-3.5" /></a></>}
+      {outcome.page && <> <a href={`#page/${outcome.page}`} className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir sa page<ArrowRightIcon aria-hidden className="size-3.5" /></a></>}
     </p>
   )
 }

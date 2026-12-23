@@ -11,6 +11,8 @@ import { MEMORY_HREF, learningFaultFr } from "./memory"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
+import { useExtensions } from "../extensions/client"
+import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
 import { NoticeCard } from "./reminder-views"
@@ -82,6 +84,8 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
   const { notices, error: remindersError } = useReminders()
   const count = cards.length + mine.length + notices.length
+  // An extension's card may well ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
+  const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
   const down = [
     ...outages.workflows.map((w) => ({ id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
@@ -115,7 +119,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
     <div className="mx-auto flex w-full max-w-[112rem] flex-col gap-7 p-4 @3xl:p-6 @5xl:p-8">
       <header className="flex flex-col gap-1">
         <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</p>
-        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? "Rien ne vous attend." : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
+        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? (kept ? "Aucune décision ne vous attend." : "Rien ne vous attend.") : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
         <p className="m-0 text-muted-foreground">
           {[stuck.length > 0 && `${plural(stuck.length, "tâche")} à débloquer`, `${plural(others, "tâche")} avec l’équipe ou en attente`].filter(Boolean).join(" ; ")}.
         </p>
@@ -133,6 +137,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
           {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}
         </section>
 
+        <TodayViews />
         <KeptToday />
 
         {stuck.length > 0 && (

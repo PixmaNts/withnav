@@ -18,6 +18,7 @@
 - [Créer votre premier workflow](first-workflow.md)
 - [Choisir ce qui lance un workflow](triggers.md)
 - [Répondre, corriger, arrêter un workflow](control-workflows.md)
+- [Ajouter une page à vous](extensions.md)
 - [Suivre les tâches](tasks.md)
 - [Poser un rappel ou une mission](reminders-missions.md)
 - [Utiliser Telegram](telegram.md)

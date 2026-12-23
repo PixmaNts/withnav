@@ -51,7 +51,7 @@ Bosco ticks the way that fits. When a way is closed, it says why:
 
 **« Relu à chaque fois »** (read again each time) shows what Bosco will do again for the way you chose. Dates written in a read stay the same.
 
-**« Lue le »** (read on) gives the date of the figures, not of the day you kept the answer. If a refresh fails, the old answer stays, with its date and the reason. The same happens when you take back a rule, or when an MCP server changed the tool. **« Renommer »** (rename), **« Donner une page »** (give it a page) and **« Retirer »** (remove) are under each kept answer.
+**« Lue le »** (read on) gives the date of the figures, not of the day you kept the answer. If a refresh fails, the old answer stays, with its date and the reason. The same happens when you take back a rule, or when an MCP server changed the tool or its configuration changed (address, command, environment or headers). **« Renommer »** (rename), **« Donner une page »** (give it a page) and **« Retirer »** (remove) are under each kept answer.
 
 ## Answer a permission request
 

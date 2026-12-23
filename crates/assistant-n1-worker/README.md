@@ -11,6 +11,11 @@ host's `TransformRunner` port (`crates/assistant/src/n1.rs` builds this crate's 
 engine itself never links it, so Monty never runs in the engine's process. This crate stays the
 worker binary plus the supervisor: one process per run, no pool, no in-process fallback.
 
+The same binary has two other modes. `call` runs one function of an extension: it reads the call on
+stdin, asks its host for each thing outside (`sql`, `fetch`, `tool`), one JSON line at a time, and
+writes what the function returned (`src/call.rs`). `probe` says which of files, sockets and programs
+this kernel refuses such a process.
+
 ## The contract
 
 `stdin`, one document:
@@ -114,8 +119,10 @@ process is left behind (a test scans `/proc` for zombie children after the fact)
 
 This is the honest half, and it matters more than the table above.
 
-- **No OS isolation.** There are no namespaces, no cgroups, no seccomp, no
-  separate user. Confinement is language-level (Monty has no filesystem, socket,
+- **OS isolation only where the kernel offers it.** Before a program runs, the process denies itself
+  files (Landlock) and every system call it does not need (seccomp), sockets and new programs included
+  (`src/deny.rs`). On a kernel without them it goes on with what follows. There are no namespaces, no
+  cgroups, no separate user. Confinement is language-level (Monty has no filesystem, socket,
   process or environment primitive available without a host that is not
   installed) plus process limits. A bug in Monty's interpreter, or in the
   capability policy above, is a bug in the confinement. Running one sandbox per

@@ -144,10 +144,31 @@ impl Service {
         call: UnattendedCall<'_>,
         cancel: &CancellationToken,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, false).await
+    }
+
+    /// Calls a declared read-only tool granted by the host, without prompting.
+    pub async fn call_mcp_granted_read(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, true).await
+    }
+
+    async fn call_mcp_with_rules(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+        granted_read: bool,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
         let tool = self
             .mcp
             .admitted_call(call.server, call.tool, call.wire)
             .ok_or(UnattendedRefusal::NotAdmitted)?;
+        if granted_read && !tool.declared().0 {
+            return Err(UnattendedRefusal::NotAdmitted);
+        }
         let host = self.host();
         if !host.permits(call.wire) {
             return Err(UnattendedRefusal::OutsideCeiling);
@@ -219,7 +240,13 @@ impl Service {
                 && !decision.trace.unconstrained => {}
             Verdict::Deny { message, .. } => return Err(UnattendedRefusal::Denied(message)),
             Verdict::AskCaptain { reason, .. } => {
-                return Err(UnattendedRefusal::NotAllowed(reason));
+                if !granted_read
+                    || decision.trace.rule_id.is_some()
+                    || decision.trace.effect.is_some()
+                    || decision.trace.floor.is_some()
+                {
+                    return Err(UnattendedRefusal::NotAllowed(reason));
+                }
             }
             Verdict::Run { approved_by } => {
                 return Err(UnattendedRefusal::NotAllowed(format!(

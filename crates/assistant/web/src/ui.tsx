@@ -18,9 +18,9 @@ export function H1({ children, sub, more }: { children: ReactNode; sub?: ReactNo
  * The longer explanation of a section (privacy, read-only, what goes to the model), one click away: a native
  * disclosure, so it is keyboard-operable and announced as a button with its state.
  */
-export function More({ children, label = "Détails", className }: { children: ReactNode; label?: string; className?: string }) {
+export function More({ children, label = "Détails", className, open }: { children: ReactNode; label?: string; className?: string; open?: boolean }) {
   return (
-    <details className={cn("more max-w-prose text-meta text-muted-foreground", className)}>
+    <details open={open} className={cn("more max-w-prose text-meta text-muted-foreground", className)}>
       <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">{label}</summary>
       <div className="flex flex-col gap-1.5 pt-1 pb-1 [&_p]:m-0 [&_ul]:m-0 [&_ul]:flex [&_ul]:list-disc [&_ul]:flex-col [&_ul]:gap-1 [&_ul]:pl-5">{children}</div>
     </details>

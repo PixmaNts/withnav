@@ -33,6 +33,7 @@ pub mod dirs;
 pub mod disk;
 pub mod displays;
 pub mod engine_tools;
+pub mod extensions;
 pub mod grants;
 pub mod health;
 pub mod host;

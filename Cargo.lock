@@ -259,6 +259,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "hex",
+ "htmd",
  "http-body-util",
  "include_dir",
  "instinct-flow",
@@ -267,6 +268,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "roxmltree 0.21.2",
  "rusqlite",
  "rustls",
  "serde",
@@ -311,6 +313,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2 0.11.3",
  "time",
+ "toml",
  "url",
 ]
 

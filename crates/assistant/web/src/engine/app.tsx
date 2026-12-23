@@ -12,7 +12,6 @@ import { EngineError, listPendingCards, listTasks, logout, reasonOf, type Engine
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { refreshKeptList } from "./kept"
-import { IN_BAR, MorePages, MoreTab, OwnPageScreen, useOwnPages } from "./pages"
 import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
@@ -25,6 +24,7 @@ import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
+import { IN_BAR, MorePages, MoreTab, OwnPageScreen, useOwnPages } from "./pages"
 import "./shell.css"
 
 export { PairingPrompt } from "./sign-in"
@@ -44,6 +44,7 @@ export const ENGINE_ITEMS: Item[] = [
 ]
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
+  // A page of the owner's own: its address says which (`pages.tsx`).
   if (head === "page" || head === MEMORY) return head
   return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
 }
@@ -105,7 +106,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     )
     return () => { live = false }
   }, [onSignedOut])
-  const at = useHashArg()
+  const at = useHashArg().split("?")[0]
   const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
   const label = screen === MEMORY ? "Ce que Bosco sait de vous" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
@@ -223,12 +224,15 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
   )
 }
 
+
 function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
   const tabs = variant === "tabs"
-  const pages = useOwnPages(), at = useHashArg()
+  const pages = useOwnPages(), at = useHashArg().split("?")[0]
   // Six tabs fill a phone: the first page moves Administration under « Plus » with it.
   const more = tabs && pages.length > 0
   const shown = tabs ? [] : variant === "bar" ? pages.slice(0, IN_BAR) : pages
+  const tab = (on: boolean) => cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
+  const entry = (on: boolean) => cn(variant === "bar" ? "flex min-h-9 items-center gap-2 rounded-md px-2.5" : "flex min-h-9 items-center gap-2.5 rounded-md px-2", "text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
       {(more ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
@@ -239,11 +243,7 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
         return (
           <li key={it.id} className={cn(tabs && "flex-1", variant === "bar" && "shrink-0")}>
             <a href={href} aria-current={on ? "page" : undefined}
-              className={cn(tabs
-                ? cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
-                : variant === "bar"
-                  ? cn("flex min-h-9 items-center gap-2 rounded-md px-2.5 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
-                  : cn("flex min-h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text"))}>
+              className={tabs ? tab(on) : entry(on)}>
               <it.icon aria-hidden weight={on ? "fill" : "regular"} className={tabs ? "size-5" : "size-4 shrink-0"} />
               {tabs ? (
                 <span className="relative">{it.tab}{badge > 0 && <span className="num absolute -top-6 left-[calc(50%+0.4rem)] rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}</span>

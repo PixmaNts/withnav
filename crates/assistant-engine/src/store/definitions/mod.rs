@@ -120,7 +120,7 @@ pub(crate) enum Answered {
     Rejected(Vec<Diagnostic>),
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1234,7 +1234,9 @@ fn answer(
         resume_step_run(tx, &answering.card_id)?;
         return Ok(Answered::Card(outcome));
     }
-    let approving = matches!(&answering.answer, Answer::Option(option) if option == APPROVE);
+    // `check` already refused an option that is not one of the card's: a workflow's or a source's
+    // has one, an extension's may offer two ways to approve.
+    let approving = matches!(&answering.answer, Answer::Option(_));
     if !approving {
         return Ok(Answered::Card(record(tx, answering, now_ms)?));
     }
@@ -1242,6 +1244,16 @@ fn answer(
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
+    if change.target_kind == crate::extensions::KIND {
+        let approved = super::extensions::approve(tx, answering, now_ms)?;
+        let reason = match &approved {
+            None => "invalidated",
+            Some(Answered::StaleBase) => "stale_base",
+            Some(_) => return Ok(approved.unwrap_or(Answered::Invalidated)),
+        };
+        withdraw(tx, &answering.card_id, reason)?;
+        return Ok(approved.unwrap_or(Answered::Invalidated));
+    }
     // A moved base comes first: the validator would otherwise report the new definition as a
     // conflict, which says less about what happened.
     let target_checked = change.target_kind == TARGET || change.target_kind == source::TARGET_KIND;

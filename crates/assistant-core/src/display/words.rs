@@ -156,19 +156,11 @@ pub fn instant(at: OffsetDateTime) -> String {
 
 /// `text`, or the month, day or instant it is when it is nothing else, on the clock of `zone`.
 pub fn words(text: &str, zone: &dyn Zone) -> String {
-    // Seven characters: the first day of that month tells whether there is one.
-    if let Some(first) = (text.len() == 7)
-        .then(|| calendar_day(&format!("{text}-01")))
-        .flatten()
-    {
-        return format!(
-            "{} {}",
-            MONTHS[usize::from(u8::from(first.month())) - 1],
-            first.year()
-        );
-    }
     if let Some(date) = calendar_day(text) {
         return day(date);
+    }
+    if let Some(month) = calendar_month(text) {
+        return month;
     }
     // A bare day is no instant, and anything shorter is not one either.
     // A leap second has no instant a browser knows, and stays as written like any impossible date.
@@ -186,10 +178,47 @@ pub fn words(text: &str, zone: &dyn Zone) -> String {
     text.to_owned()
 }
 
+/// The month `text` writes as `YYYY-MM`, « novembre 2026 », in the years an owner lives in: a
+/// reference such as « 1212-12 » stays one.
+fn calendar_month(text: &str) -> Option<String> {
+    let (year, month) = text.split_once('-').filter(|_| text.len() == 7)?;
+    let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let known = digits(year) && digits(month) && (year.starts_with("19") || year.starts_with("20"));
+    let at: usize = month.parse().ok().filter(|_| known)?;
+    Some(format!("{} {year}", MONTHS.get(at.checked_sub(1)?)?))
+}
+
+/// `text` with each day and month written inside it said in French: a program keeps « 2026-11 »
+/// and puts it in its sentences, where the page read it as it was (2026-12-23). A text that is one
+/// date alone stays, for [`words`] writes it; so does what is part of a reference or an address.
+pub fn dated(text: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ':');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(part) {
+        let length = rest[start..]
+            .find(|c| !part(c))
+            .unwrap_or(rest.len() - start);
+        let (word, after) = rest[start..].split_at(length);
+        out.push_str(&rest[..start]);
+        // The point that ends a sentence, or the colon after a date, is not part of it.
+        let date = word.trim_end_matches(['.', ':']);
+        match calendar_day(date).map(day).or_else(|| calendar_month(date)) {
+            Some(said) if date.len() < text.len() => {
+                out.push_str(&said);
+                out.push_str(&word[date.len()..]);
+            }
+            _ => out.push_str(word),
+        }
+        rest = after;
+    }
+    out + rest
+}
+
 /// Whether `text` is a month, a day or an instant and nothing else.
 pub(super) fn is_date(text: &str) -> bool {
     calendar_day(text).is_some()
-        || (text.len() == 7 && calendar_day(&format!("{text}-01")).is_some())
+        || calendar_month(text).is_some()
         || OffsetDateTime::parse(text, &Rfc3339).is_ok()
 }
 

@@ -35,6 +35,9 @@ requests land in `develop`.
 - Bosco: removing a fact from a persona's memory erases it, where it used to stay in the history.
 ### Changed
 
+- Bosco: the environment and HTTP headers of an MCP server are now part of what a kept answer, and an
+  extension, hold as approved, as written and never a secret's value. An answer kept from a server that
+  declares some says once that the tool changed: ask your question again.
 - `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
   `models.json` or in Administration reach a conversation already open on it at its next turn, and a
   stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
@@ -71,6 +74,23 @@ requests land in `develop`.
   fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
   columns, and a card keeps its column as long as their number does not change.
 
+- Bosco, extensions: the Coordinator writes a page, a card of Aujourd'hui or both from the owner's request,
+  looks at his files and at the web, tries it, and puts it on one card: whether his data could leave, what
+  he will see, a line whose exact amount he can check, what it may do in Bosco's own sentences, then the
+  code. He answers on the page or on Telegram. Before that answer, a trial that holds his data reaches
+  nothing new, and an MCP tool that is not declared read-only needs his word by name to be in a version:
+  it is sent only when he presses one of its buttons, never by a trial, a view or a conversation.
+  A change shows its differences and, table by table, what it removes, changes or adds in the data, with
+  some of the removed rows; the approval is refused when the data changed so that this is no longer
+  exact. The rows a program brings by itself are counted on the card, and a test that checks nothing is
+  not counted as passed. Going back and removing are cards too; Bosco cannot bring back yet the data of a
+  removed extension that was set aside. A touch
+  on a figure opens its detail, a file is dropped on the page, a button asks for what it lacks. The data
+  of each extension is a SQLite file of its own, in the backups and exported as SQLite or CSV. A broken
+  extension is suspended and named. `bosco ext check` and `bosco ext propose` do the same from an editor.
+  Not yet in an extension: anything at an hour, sources it would watch, use by a workflow or another
+  persona, sending to an address, PDF text, personas and HTML pages.
+- Bosco, page: a month alone (« 2026-11 ») reads « novembre 2026 ».
 - Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,
   lists, drawings. Bosco takes the figures itself from what was read for the request. The answer opens
   with its author and its model, and each block says whether its values were read by Bosco or given by
@@ -94,6 +114,8 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: the change cards and definitions of an HTTP source have the target kind `source`, no longer
+  `extension`. A home is upgraded at its first start.
 - Bosco, conversations: the questions about a call that repeats and about one that no rule covers are asked
   in French; the first also says what each answer does.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short

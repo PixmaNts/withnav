@@ -25,6 +25,14 @@ What may surprise you in version 0.12.1, and what to do instead.
 **A decision step needs a special model.** Without a model of type **« Décision »** (decision) in **« Rôles »** (roles), the proposal is refused.\
 → Ask the Coordinator for a simple condition, or a step given to the persona.
 
+## Extensions
+
+**An extension does nothing by itself.** It does not start at a given time, watches nothing, and no workflow or other persona can use it.\
+→ For a precise time, ask for a workflow.
+
+**An extension does not read PDFs.**\
+→ Give the CSV of the same statement, or ask for a button that takes the pasted text.
+
 ## Personas
 
 **Personas have few permissions at the start.** They do not read the web and do not read PDFs. The Coordinator cannot add a model, prepare a persona or set a reminder, even if some screens suggest it can.\

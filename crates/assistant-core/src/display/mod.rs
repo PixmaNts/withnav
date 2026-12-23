@@ -21,10 +21,10 @@ mod words;
 pub use assistant_api::display::{Answer, Display};
 pub use data::of_data;
 pub use from::{Filled, Held, Read, fill, values_only};
-pub use read::read;
+pub use read::{read, read_view};
 pub use schema::{schema, schema_with_reads};
 pub use text::{answer_text, literal_text, text};
-pub use words::{instant, number, origin, tool_name, visible, words};
+pub use words::{dated, instant, number, origin, tool_name, visible, words};
 
 /// The bounds of the format, in characters or in entries. The reader and the schema both use them.
 pub mod limits {

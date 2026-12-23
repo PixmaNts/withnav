@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { ConfirmDialog, HttpError, ImageView, MAX_IMAGE_BYTES, isRasterImage, type AttachmentLabels, type ComposerHandle, type ModelEntry, type ShownImage } from "@withnav/chat"
 import { folderUse, getDefinition, removeStoredFile, type DefinitionView, type FolderUse, type PersonaTools, type StoredFile } from "./conversation-client"
-import { otherReaders, readsAsIs } from "./file-reading"
+import { otherReaders, readsAsGiven, readsAsIs } from "./file-reading"
 import { looksLikeImage, redraw, type Redrawn } from "./image-reduce"
 import { nameOf } from "./persona"
 
@@ -55,18 +55,21 @@ function useFolderUse(persona: string, needed: boolean, onUnauthorized: () => vo
   return needed ? use : null
 }
 
-/** The files among `files` that `read` would show as gibberish, once their first bytes were looked at. */
-function useUnreadable(files: File[]): File[] {
-  const [seen, setSeen] = useState(() => new Map<File, boolean>())
+/**
+ * The files among `files` that nothing here is known to read, once their first bytes were looked at: `read` would show
+ * gibberish, and the extension tools, when the persona has them (`given`), take no such file either.
+ */
+function useUnreadable(files: File[], given: boolean): File[] {
+  const [seen, setSeen] = useState(() => new Map<File, { read: boolean; given: boolean }>())
   useEffect(() => {
     let live = true
     for (const file of files) {
       if (seen.has(file)) continue
-      void readsAsIs(file).then((plain) => { if (live) setSeen((all) => new Map(all).set(file, plain === false)) })
+      void Promise.all([readsAsIs(file), readsAsGiven(file)]).then(([plain, asGiven]) => { if (live) setSeen((all) => new Map(all).set(file, { read: plain !== false, given: asGiven })) })
     }
     return () => { live = false }
   }, [files, seen])
-  return files.filter((f) => seen.get(f))
+  return files.filter((f) => { const how = seen.get(f); return how && !how.read && !(given && how.given) })
 }
 
 /** What redrawing did to each image this page made. */
@@ -148,7 +151,7 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
   const images = files.filter(isRasterImage)
   const documents = files.filter((f) => !isRasterImage(f))
   const canRead = !tools || tools.tools.some((t) => t.name === "read")
-  const unreadable = useUnreadable(files).filter((f) => documents.includes(f))
+  const unreadable = useUnreadable(files, tools?.tools.some((t) => t.name === "extension_look") === true).filter((f) => documents.includes(f))
   const definition = useDefinition(persona, (images.length > 0 && !model) || unreadable.length > 0, onUnauthorized)
   const use = useFolderUse(persona, documents.length > 0 && canRead, onUnauthorized)
   const own = definition === undefined ? undefined : definition?.model?.effective ?? null

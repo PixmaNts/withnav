@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { fireEvent, act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DisplayView } from "./display"
 import { displayOf } from "./read"
@@ -107,9 +107,45 @@ describe("a display", () => {
   it("puts a chart beside a short list, and nothing else", () => {
     const chart = { type: "chart", kind: "bar", x: ["a"], series: [{ name: "s", y: [1] }] }
     const list = (n: number) => ({ type: "list", items: Array.from({ length: n }, (_, i) => ({ title: `t${i}` })) })
-    draw([chart, list(3), { type: "text", text: "x" }, chart, list(9)])
+    const long = { ...chart, x: Array.from({ length: 11 }, (_, i) => `c${i}`), series: [{ name: "s", y: Array(11).fill(1) }] }
+    draw([chart, list(3), { type: "text", text: "x" }, chart, list(9), long, list(3)])
     expect(document.querySelectorAll("[data-beside]")).toHaveLength(1)
     expect(document.querySelector("[data-beside]")!.querySelectorAll("section")).toHaveLength(2)
+  })
+})
+
+describe("a view of an extension", () => {
+  const view = displayOf({ title: "Budget", summary: "Deux mois.", do: [{ tool: "load", label: "Importer", asks: [{ name: "file", label: "Relevé", kind: "file" }] }], blocks: [
+    { type: "chart", kind: "bar", x: ["2026-11", "2026-12"], series: [{ name: "Dépenses", y: [10, 20] }], open: [{ view: "page", with: { month: "2026-11" } }, null] },
+    { type: "table", columns: [{ label: "" }, { label: "Prix" }], rows: [["Pain", 2]], open: [{ view: "line", with: { id: 7 } }] },
+    { type: "list", items: [{ title: "Loyer", image: "media:abc", open: { view: "line" }, do: [{ tool: "move", label: "Classer", with: { id: 1 } }, { task: { title: "Payer" } }] }] },
+  ] })!
+
+  it("hands each touch and each button to who can act, with what it carries", () => {
+    const opened: unknown[] = [], pressed: unknown[] = []
+    render(<DisplayView display={view} images={{ "media:abc": "/picture" }} acts={{ open: (o) => opened.push(o), press: (p) => pressed.push(p) }} />)
+    for (const name of ["novembre 2026", "Pain", "Loyer"]) fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }))
+    expect(opened).toEqual([{ view: "page", with: { month: "2026-11" } }, { view: "line", with: { id: 7 } }, { view: "line", with: {} }])
+    expect(screen.queryByRole("button", { name: /décembre/ })).toBeNull()
+    for (const name of ["Importer", "Classer", "Ajouter à mes tâches"]) fireEvent.click(screen.getByRole("button", { name }))
+    expect(pressed).toEqual([
+      { tool: "load", label: "Importer", with: {}, asks: [{ name: "file", label: "Relevé", kind: "file", choices: [], optional: false }] },
+      { tool: "move", label: "Classer", with: { id: 1 }, asks: [] }, { task: { title: "Payer" }, with: {}, asks: [] }])
+    expect(document.querySelector("img")!.getAttribute("src")).toBe("/picture")
+  })
+
+  it("shows its buttons as they will be, dead, where nothing may be pressed yet", () => {
+    render(<DisplayView display={view} />)
+    expect(screen.queryAllByRole("button")).toHaveLength(0)
+    expect(screen.getByText("Importer")).toBeTruthy()
+  })
+
+  it("folds a long list where there is little room, and says how much is folded", () => {
+    const items = Array.from({ length: 9 }, (_, i) => ({ title: `ligne ${i}` }))
+    render(<DisplayView display={displayOf({ title: "t", summary: "s", blocks: [{ type: "list", items }] })!} fold={6} />)
+    expect(screen.getAllByRole("listitem")).toHaveLength(6)
+    fireEvent.click(screen.getByRole("button", { name: "Voir les 3 autres" }))
+    expect(screen.getAllByRole("listitem")).toHaveLength(9)
   })
 })
 

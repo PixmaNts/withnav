@@ -57,6 +57,8 @@ function hours(value: number) {
   return `${sign}${plain(whole, true)}${HARD}h${rest ? `${HARD}${String(rest).padStart(2, "0")}` : ""}`
 }
 
+/** A month alone, in the years an owner lives in: a reference such as « 1212-12 » stays one. */
+const MONTH = /^(19|20)\d\d-(0[1-9]|1[0-2])$/
 const DAY = /^(\d{4})-(\d\d)-(\d\d)$/
 const INSTANT = /^(\d{4}-\d\d-\d\d)[Tt]([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$/
 /** The day `text` writes; a browser would read « 31 février » as another one. */
@@ -71,10 +73,9 @@ const dayFr = (d: Date, timeZone: string) =>
 
 /** `text`, or the month, day or instant it is when it is nothing else, on the owner's clock. */
 export function words(text: string): string {
-  const month = text.length === 7 ? dayOf(`${text}-01`) : null
-  if (month) return month.toLocaleDateString("fr-FR", { timeZone: "UTC", month: "long", year: "numeric" })
   const day = dayOf(text)
   if (day) return dayFr(day, "UTC")
+  if (MONTH.test(text)) return new Date(`${text}-01T00:00:00Z`).toLocaleDateString("fr-FR", { timeZone: "UTC", month: "long", year: "numeric" })
   const instant = INSTANT.exec(text)
   if (instant && dayOf(instant[1])) {
     const d = new Date(text)

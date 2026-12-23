@@ -576,4 +576,16 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
     let why = call(&home, "envoyer", true, false).await.unwrap_err();
     assert!(why.contains("NOT REACHED"), "{why}");
     assert_eq!(new.hits(), before);
+    // What a trial kept cannot be erased: it is not begun anew, and its record still says his.
+    for (blank, name) in [(false, "trial.sqlite-wal"), (true, "blank.sqlite-wal")] {
+        let (home, _key) = tried(true).await;
+        call(&home, "lire", blank, false).await.unwrap();
+        let stays = drafts::dir(&home.dirs, "garden").join(name);
+        let _ = std::fs::remove_file(&stays);
+        std::fs::create_dir(&stays).unwrap();
+        call(&home, "envoyer", blank, true).await.unwrap_err();
+        let state = drafts::trial(&home.dirs, "garden");
+        assert!(if blank { state.blank_his } else { state.his }, "{name}");
+        assert_eq!(new.hits(), before);
+    }
 }

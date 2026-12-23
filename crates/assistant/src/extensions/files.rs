@@ -72,9 +72,19 @@ fn with_companions(path: &Path) -> [PathBuf; 3] {
 }
 
 pub(super) fn erase(path: &Path) {
+    let _ = gone(path);
+}
+
+/// Erases `path`, and fails when something of it may be left.
+pub(super) fn gone(path: &Path) -> std::io::Result<()> {
+    let mut left = Ok(());
     for file in with_companions(path) {
-        let _ = fs::remove_file(file);
+        match fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => left = Err(error),
+            _ => {}
+        }
     }
+    left
 }
 
 /// A consistent copy of the file at `from`, or a new empty one when there is none.

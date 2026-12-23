@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::check::{check, opened, shown};
 use super::data::Data;
-use super::files::{copy, erase};
+use super::files::{copy, gone};
 use super::{Extensions, Running, blocking, changes, drafts, holding, total};
 
 /// A draft put before the owner.
@@ -110,16 +110,16 @@ impl Extensions {
         if !reset && path.exists() && migrate().is_ok() {
             return Ok(path);
         }
-        // Written before the data is there: a stop between them must not leave his rows in a trial
-        // that Bosco believes empty.
+        // Erased, then written down, then made: a stop or a failure between two of them must never
+        // leave his rows in a trial that its record calls empty of him (found by reading on
+        // 2026-12-23).
+        gone(&path).map_err(left)?;
         let mut trial = drafts::trial(&self.dirs, &draft.id);
         trial.made_up = false;
         trial.his = self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
         drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
         if self.running(&draft.id).is_ok() {
             copy(&self.live(&draft.id)?, &path)?;
-        } else {
-            erase(&path);
         }
         migrate()?;
         Ok(path)
@@ -135,7 +135,7 @@ impl Extensions {
                 .map(|_| ())
         };
         if reset || !path.exists() || migrate().is_err() {
-            erase(&path);
+            gone(&path).map_err(left)?;
             let mut trial = drafts::trial(&self.dirs, &draft.id);
             trial.blank_his = false;
             // Before the tables are there: without a record they count as the owner's.
@@ -489,6 +489,11 @@ struct Drawn {
 }
 
 /// The state of his machine is his too: a trial that reads it reaches nothing new.
+/// Why a trial is not begun anew.
+fn left(error: std::io::Error) -> String {
+    format!("what the last trial kept could not be erased, so nothing was tried: {error}")
+}
+
 fn reads_a_machine(manifest: &Manifest) -> bool {
     manifest.reach.machines().next().is_some()
 }

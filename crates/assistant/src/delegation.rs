@@ -140,6 +140,20 @@ fn refused(code: &str, message: String) -> Result<ToolResult, ToolError> {
     Ok(ToolResult::error(code, message))
 }
 
+/// A new home has nobody to delegate to.
+fn no_persona(asked: &str, ids: &[&str]) -> String {
+    if ids.is_empty() {
+        format!(
+            "no persona {asked:?}, and no other persona is installed: do it yourself; the owner can add one in Personas"
+        )
+    } else {
+        format!(
+            "no persona {asked:?}; delegate to one of: {}",
+            ids.join(", ")
+        )
+    }
+}
+
 async fn delegate(
     host: &Arc<HostCore>,
     engine: &Engine,
@@ -158,14 +172,7 @@ async fn delegate(
             .filter(|p| !p.is_coordinator())
             .map(Persona::id)
             .collect();
-        return refused(
-            "unknown_persona",
-            format!(
-                "no persona {:?}; delegate to one of: {}",
-                args.persona,
-                ids.join(", ")
-            ),
-        );
+        return refused("unknown_persona", no_persona(&args.persona, &ids));
     };
     if target.is_coordinator() {
         return refused(
@@ -681,6 +688,15 @@ async fn run_turn_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_home_with_no_other_persona_says_so_instead_of_naming_none() {
+        assert_eq!(
+            super::no_persona("budget", &["ops"]),
+            "no persona \"budget\"; delegate to one of: ops"
+        );
+        assert!(super::no_persona("budget", &[]).contains("no other persona is installed"));
+    }
+
     use super::{TaskStart, task_instruction};
     use assistant_api::web::{Party, Provenance, TaskDetail, TaskItem};
     use serde_json::{Value, json};

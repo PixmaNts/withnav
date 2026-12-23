@@ -116,6 +116,7 @@ async fn a_removed_extension_leaves_nothing_seen() {
             let opened = AppsSeen {
                 page: page.to_owned(),
                 keys: vec!["a".to_owned()],
+                install: String::new(),
             };
             crate::apps::mark_seen(data, &opened, Default::default).unwrap();
         }
@@ -129,4 +130,33 @@ async fn a_removed_extension_leaves_nothing_seen() {
         let seen: Vec<_> = crate::apps::seen(data).into_keys().collect();
         assert_eq!(seen, ["other/page"], "{option} {killed}");
     }
+}
+
+// Given a device that showed a page before its extension was removed
+// When it says what it saw, late, after the removal or after another installation
+// Then nothing is written: only the installation that is there is believed
+#[tokio::test]
+async fn keys_seen_before_a_removal_never_come_back() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    let shown = |install: Option<String>| AppsSeen {
+        page: "garden/page".to_owned(),
+        keys: vec!["a".to_owned()],
+        install: install.unwrap(),
+    };
+    let late = shown(home.page().await.install);
+    let seen = || crate::apps::seen(&home.dirs.data_dir).len();
+    assert!(home.extensions.seen(&late, Default::default).await.unwrap());
+    assert_eq!(seen(), 1);
+    let id = home.extensions.propose_removal("garden").await.unwrap();
+    let card = home.engine.card(&id).unwrap().unwrap();
+    home.answer(&card, APPROVE_ERASE).await;
+    assert!(home.extensions.seen(&late, Default::default).await.unwrap());
+    assert_eq!(seen(), 0);
+    home.approve(garden()).await;
+    assert!(home.extensions.seen(&late, Default::default).await.unwrap());
+    assert_eq!(seen(), 0);
+    let now = shown(home.page().await.install);
+    assert!(home.extensions.seen(&now, Default::default).await.unwrap());
+    assert_eq!(seen(), 1);
 }

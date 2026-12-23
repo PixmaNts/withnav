@@ -1024,6 +1024,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
   without `after`. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
+- A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
+  before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
+  that builds a host itself keeps the four.
+
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
   reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host

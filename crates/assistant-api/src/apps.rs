@@ -55,6 +55,8 @@ pub struct AppsWrite {
 pub struct AppsSeen {
     pub page: String,
     pub keys: Vec<String>,
+    /// Which installation of the extension showed them, as its view said.
+    pub install: String,
 }
 
 /// For each page whose view names what is new, how many of those keys he has not seen.

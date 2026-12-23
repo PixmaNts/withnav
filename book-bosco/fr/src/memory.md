@@ -44,7 +44,7 @@ Sur la même page :
 - « Apprendre de mes conversations » : éteint, Bosco ne relit plus rien, et une lecture en cours s’arrête. Ce que vous dites pendant ce temps ne sera jamais relu, même si vous rallumez.
 - « S’en servir dans les nouvelles conversations » : éteint, tout reste là, et aucune conversation ne le lit.
 
-Pour qu’un persona ne lise rien de tout cela, éteignez sa « Mémoire activée » dans « Personas ». Bosco relit quand même ses conversations. Les quatre personas d’origine l’ont allumée. Pour un persona que vous créez, c’est à vous de l’allumer.
+Pour qu’un persona ne lise rien de tout cela, éteignez sa « Mémoire activée » dans « Personas ». Bosco relit quand même ses conversations. Les personas fournis avec Bosco l’ont allumée. Pour un persona que vous créez, c’est à vous de l’allumer.
 
 ## Choisir le modèle qui relit
 

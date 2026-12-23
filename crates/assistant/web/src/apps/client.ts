@@ -54,11 +54,11 @@ async function readBadges() {
   } catch { /* no badge is better than an invented one; the last ones stay */ }
 }
 
-/** The owner saw these keys of `page`. */
-export async function markSeen(page: string, keys: string[]) {
+/** The owner saw these keys of `page`, as shown by this installation of its extension. */
+export async function markSeen(page: string, keys: string[], install: string) {
   openedAt.set(page, ++opened)
   if (state.badges[page]) emit({ badges: { ...state.badges, [page]: 0 } })
-  try { await call("/api/v1/apps/seen", "POST", { page, keys }) } catch { /* counted again at the next reading */ }
+  try { await call("/api/v1/apps/seen", "POST", { page, keys, install }) } catch { /* counted again at the next reading */ }
 }
 
 let queue: Promise<unknown> = Promise.resolve()

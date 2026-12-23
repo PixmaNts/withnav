@@ -157,6 +157,9 @@ pub struct ViewShown {
     /// Why the last reading failed, when it did: the display is then an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Which installation of the extension this is: a removal and a new install make another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
     /// A short key for each thing the view calls new, when it names any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<Vec<String>>,

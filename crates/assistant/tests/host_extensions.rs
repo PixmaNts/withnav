@@ -1101,9 +1101,12 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     assert_eq!(badges().await, json!({"notes/page": 2}));
     let page = server.page().await;
     assert_eq!(page["new"], json!(["Lait", "Pain"]));
-    let seen = json!({"page": "notes/page", "keys": page["new"]});
-    let (status, _) = server.post("/api/v1/apps/seen", seen.to_string()).await;
-    assert_eq!(status, 204);
+    let seen = json!({"page": "notes/page", "keys": page["new"], "install": page["install"]});
+    let other = json!({"page": "notes/page", "keys": page["new"], "install": "an-earlier-one"});
+    for (body, left) in [(other, 2), (seen, 0)] {
+        let (status, _) = server.post("/api/v1/apps/seen", body.to_string()).await;
+        assert_eq!((status, badges().await), (204, json!({"notes/page": left})));
+    }
     assert_eq!(badges().await, json!({"notes/page": 0}));
     server
         .press("add", json!({"text": "Sel"}), "press-0003")
@@ -1202,16 +1205,23 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
 
     let badge =
         || async { server.get("/api/v1/apps/badges").await["badges"]["notes/page"].clone() };
-    let seen = |page: String| {
-        let body = json!({"page": page, "keys": ["a", "b"]}).to_string();
+    let install = server.page().await["install"].clone();
+    let seen = |keys: Value| {
+        let body = json!({"page": "notes/page", "keys": keys, "install": install}).to_string();
         let server = &server;
         async move { server.post("/api/v1/apps/seen", body).await.0 }
     };
-    assert_eq!(seen("notes/page".into()).await, 204);
-    for gone in 0..500 {
-        assert_eq!(seen(format!("gone-{gone}/page")).await, 204);
-    }
+    // Five hundred pages that are gone: they are forgotten before one that is there.
+    let gone: serde_json::Map<String, Value> = (0..499)
+        .map(|n| (format!("gone-{n}/page"), json!(["a"])))
+        .chain([("z-gone/page".to_owned(), json!(["a"]))])
+        .collect();
+    let file = home.data().join("apps-seen.json");
+    std::fs::write(&file, Value::Object(gone).to_string()).unwrap();
+    assert_eq!(seen(json!(["a", "b"])).await, 204);
     assert_eq!(badge().await, json!(0));
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept, json!({"notes/page": ["a", "b"]}));
 
     let large = |bytes: usize, text: &str| format!("{text}{}", " ".repeat(bytes));
     let layout = large(2 << 20, r#"{"items": [], "looks": {}}"#);
@@ -1229,7 +1239,8 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
     );
     let write = json!({"revision": bar["revision"], "items": [], "looks": {}});
     assert_eq!(server.put("/api/v1/apps", &write).await.0, 200);
-    let body = json!({"page": "notes/page", "keys": ["a"]}).to_string();
+    let install = server.page().await["install"].clone();
+    let body = json!({"page": "notes/page", "keys": ["a"], "install": install}).to_string();
     assert_eq!(server.post("/api/v1/apps/seen", body).await.0, 204);
     for (name, old) in [("apps.json", layout), ("apps-seen.json", seen_file)] {
         let aside = std::fs::read_to_string(home.data().join(format!("{name}.damaged"))).unwrap();

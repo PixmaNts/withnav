@@ -11,7 +11,7 @@ export type ExtensionItem = { id: string; title: string; state: string; version?
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
-export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[] }
+export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string; new?: string[]; install?: string }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
@@ -55,7 +55,7 @@ const of = (id: string, what = "") => `/api/v1/extensions/${encodeURIComponent(i
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
   const o = await post(of(id, "/view"), { view, with: given, again }).then(read)
-  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined }
+  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined, install: str(o.install) }
 }
 
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */

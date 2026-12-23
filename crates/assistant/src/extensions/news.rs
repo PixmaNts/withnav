@@ -1,7 +1,8 @@
 //! What the pages of the bar call new, for their badges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use assistant_api::apps::AppsSeen;
 use tokio::task::JoinSet;
 
 use super::*;
@@ -31,6 +32,31 @@ impl Extensions {
             .into_iter()
             .filter_map(|(page, new)| Some((page, new?)))
             .collect())
+    }
+
+    /// Keeps the keys a page showed, if the installation that showed them is still the one there:
+    /// an old device answering after a removal would bring the erased keys back. The data is held
+    /// as for a reading, so that no removal passes between the check and the write.
+    pub(crate) async fn seen(
+        self: &Arc<Self>,
+        opened: &AppsSeen,
+        there: impl FnOnce() -> Option<BTreeSet<String>>,
+    ) -> Result<bool, String> {
+        // Only a view of an extension names keys.
+        let Some((id, _)) = opened.page.split_once('/') else {
+            return Ok(true);
+        };
+        if !rules::valid_id(id) {
+            return Ok(true);
+        }
+        let _file = self.locks(id).file.read_owned().await;
+        let install = self
+            .live(id)
+            .and_then(|path| Data::existing(&path)?.install());
+        if install.ok().as_ref() != Some(&opened.install) {
+            return Ok(true);
+        }
+        crate::apps::mark_seen(&self.dirs.data_dir, opened, there)
     }
 
     /// A view with a rhythm is read by that rhythm. One without is read at each opening of its

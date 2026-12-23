@@ -124,7 +124,11 @@ pub(super) async fn seen(
         }
         Some(pages)
     };
-    match crate::apps::mark_seen(data, &opened, there) {
+    let kept = match &state.conversations {
+        Some(conversations) => conversations.extensions().seen(&opened, there).await,
+        None => crate::apps::mark_seen(data, &opened, there),
+    };
+    match kept {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::malformed(),
         Err(error) => failed(error),

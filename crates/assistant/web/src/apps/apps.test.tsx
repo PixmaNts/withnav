@@ -277,9 +277,9 @@ describe("badges", () => {
 
   it("tells the host what was seen when a page is opened, and drops its badge", async () => {
     badges = { "budget/page": 2 }
-    views.budget = { version: 1, display: { title: "Budget", summary: "s", blocks: [] }, new: ["a", "b"] }
+    views.budget = { version: 1, display: { title: "Budget", summary: "s", blocks: [] }, new: ["a", "b"], install: "i1" }
     await open("page/budget/page")
-    expect(calls.filter((c) => c.path === "/api/v1/apps/seen").map((c) => c.body)).toEqual([{ page: "budget/page", keys: ["a", "b"] }])
+    expect(calls.filter((c) => c.path === "/api/v1/apps/seen").map((c) => c.body)).toEqual([{ page: "budget/page", keys: ["a", "b"], install: "i1" }])
     expect(column().querySelector("[data-badge]")).toBeNull()
     calls = []
     cleanup()
@@ -289,6 +289,13 @@ describe("badges", () => {
 })
 
 describe("what was seen", () => {
+  it("is nothing when there is no page to show", async () => {
+    views.budget = { version: 1, new: ["a"], install: "i1", error: "a silent site" }
+    await open("page/budget/page")
+    expect(await screen.findByText("Lecture impossible")).toBeTruthy()
+    expect(calls.some((c) => c.path === "/api/v1/apps/seen")).toBe(false)
+  })
+
   it("is nothing of a page left before it answered", async () => {
     let answer: (v: unknown) => void = () => {}
     views.budget = new Promise((resolve) => { answer = resolve })

@@ -8,6 +8,8 @@
 
 ## Who to talk to
 
+A new installation has the Coordinator only. The three others are added in **« Personas »**, under **« Ajouter un persona fourni »** (add a provided persona), and are served from Bosco’s next start.
+
 | Persona | What for |
 |---|---|
 | **« Coordinateur »** (Coordinator) | Almost everything: create tasks, propose workflows, read the state of the work. |

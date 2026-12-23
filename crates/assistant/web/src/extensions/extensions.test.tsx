@@ -7,7 +7,7 @@ import { useOwnPages } from "../engine/pages"
 import { EngineToday } from "../engine/today"
 import { forgetExtensions, refreshExtensions } from "./client"
 import { ExtensionScreen, pageOf } from "./screen"
-import { TodayViews, pageHref } from "./view"
+import { TodayViews, ViewBox, pageHref } from "./view"
 
 const FILE = { name: "file", label: "Relevé", kind: "file" }
 const BUDGET = {
@@ -394,5 +394,25 @@ describe("the owner’s own pages", () => {
     await act(async () => { render(<Probe />) })
     expect((await screen.findByTestId("pages")).textContent).toBe("Budget #page/budget/page")
     expect(pageHref("budget", "page", { month: null })).toBe("#page/budget/page")
+  })
+})
+
+describe("readings that cross", () => {
+  it("drops the older answer that arrives after the newer one", async () => {
+    const waiting: ((v: unknown) => void)[] = []
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (!path.endsWith("/view")) return reply(404, { code: "not_found" })
+      return reply(200, await new Promise((resolve) => waiting.push(resolve)))
+    })
+    const meeting = (last_at: string) => [{ name: "morning", label: "Matin", when: "07:30", running: false, waiting: 0, last_at }]
+    const of = (at: string) => ({ ...BUDGET, meetings: meeting(at) }) as never
+    const answer = (summary: string) => ({ version: 1, display: { title: "Budget", summary, blocks: [] } })
+    const { rerender } = render(<ViewBox of={of("1")} view="page" given={{}} page />)
+    await act(async () => { rerender(<ViewBox of={of("2")} view="page" given={{}} page />) })
+    expect(waiting).toHaveLength(2)
+    await act(async () => { waiting[1](answer("Après le rendez-vous.")) })
+    await act(async () => { waiting[0](answer("Avant.")) })
+    expect(await screen.findByText("Après le rendez-vous.")).toBeTruthy()
+    expect(screen.queryByText("Avant.")).toBeNull()
   })
 })

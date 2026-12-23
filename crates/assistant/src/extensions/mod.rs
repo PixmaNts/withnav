@@ -596,7 +596,9 @@ impl Extensions {
             keep_shown(&path, &key, &entry);
             entry
         };
+        let install = Data::existing(&self.data(id))?.install()?;
         Ok(ViewShown {
+            install: Some(install),
             version: u64::try_from(version.version).unwrap_or_default(),
             display: serde_json::from_value(entry["display"].clone()).unwrap_or_default(),
             at: entry["at"].as_str().map(str::to_owned),

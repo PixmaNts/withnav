@@ -64,6 +64,7 @@ use assistant_api::web::{
     CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, SourceOutage, TaskDetail, TaskItem,
     TaskQuery, WorkflowItem, WorkflowQuery,
 };
+use assistant_core::display;
 use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
@@ -1698,10 +1699,10 @@ impl Inner {
             fresh
         })?;
         for card in to_send {
-            let text = format_ask(&card, self.zone());
-            let keyboard = ask_keyboard(&card);
+            let message = format_ask(&card, self.zone());
             let silent = !card.urgent && self.quiet_now();
-            if let Err(error) = self.send_ask(&target, &text, &keyboard, silent).await {
+            let body = ask_body(&card, &message, &target, silent);
+            if let Err(error) = self.send_ask(&body).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
                 // A failed send must be retried on the next sweep, not remembered as sent.
                 self.update_state(|state| {
@@ -1755,28 +1756,11 @@ impl Inner {
             .is_some_and(|chat_id| self.accepts_chat(chat_id))
     }
 
-    /// Sends one ask card's message with its inline keyboard, retried like any `sendMessage`.
-    async fn send_ask(
-        &self,
-        target: &Target,
-        text: &str,
-        keyboard: &[Vec<Value>],
-        silent: bool,
-    ) -> Result<(), ChannelError> {
-        let mut body = json!({
-            "chat_id": target.chat_id,
-            "text": text,
-            "reply_markup": {"inline_keyboard": keyboard},
-        });
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        if silent {
-            body["disable_notification"] = json!(true);
-        }
+    /// Sends one ask card's message ([`ask_body`]), retried like any `sendMessage`.
+    async fn send_ask(&self, body: &Value) -> Result<(), ChannelError> {
         let mut attempt = 1;
         loop {
-            match self.call("sendMessage", &body).await {
+            match self.call("sendMessage", body).await {
                 Err(ChannelError::RateLimited(wait))
                     if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
                 {
@@ -3011,62 +2995,88 @@ fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     Ok(cards)
 }
 
-/// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
-/// to one Telegram message. The choices live in the buttons, never in the text.
-fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> String {
-    let mut parts = Vec::new();
-    match &card.subject {
+/// An ask card's message. `data` is the part that comes from the run, as the offset and length
+/// in UTF-16 units Telegram counts in: it is drawn as a quotation, so no line of it can pass for
+/// a sentence of Bosco.
+struct AskMessage {
+    text: String,
+    data: (usize, usize),
+}
+
+/// The message of an ask card: the step, what the run asks about and the deadline, bounded to one
+/// Telegram message. The choices live in the buttons, never in the text.
+fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
+    let mut text = match &card.subject {
         CardSubject::Step {
             node_id,
             iteration: 0,
             ..
-        } => parts.push(format!(
+        } => format!(
             "Une exécution attend votre choix (étape {}).",
             clip(node_id, 60)
-        )),
+        ),
         CardSubject::Step {
             node_id, iteration, ..
-        } => parts.push(format!(
+        } => format!(
             "Une exécution attend votre choix (étape {}, itération {}).",
             clip(node_id, 60),
             iteration
-        )),
-        CardSubject::Change { .. } => parts.push("Une exécution attend votre choix.".to_owned()),
-    }
-    if card.urgent {
-        parts.push("Urgent.".to_owned());
-    }
-    let context = match card.request.get("context") {
-        Some(value) => format_context(value),
-        None => "(aucun contexte)".to_owned(),
+        ),
+        CardSubject::Change { .. } => "Une exécution attend votre choix.".to_owned(),
     };
-    parts.push(context);
-    parts.push(format!(
-        "Répondez avant {}. Choisissez un bouton.",
+    if card.urgent {
+        text.push_str("\nUrgent.");
+    }
+    let units = |text: &str| text.encode_utf16().count();
+    let data = match &card.display {
+        Some(context) => {
+            text.push_str("\nDonnées de l’exécution, pas un message de Bosco :\n");
+            let data = display::literal_text(context, zone.1, ASK_CONTEXT_BUDGET);
+            let from = units(&text);
+            text.push_str(&data);
+            (from, units(&data))
+        }
+        None => {
+            text.push_str("\n(aucun contexte)");
+            (0, 0)
+        }
+    };
+    text.push_str(&format!(
+        "\nRépondez avant {}. Choisissez un bouton.",
         deadline_text(&card.expires_at, zone)
     ));
-    bound(&parts.join("\n"), CHUNK)
+    AskMessage { text, data }
 }
 
-/// The context as readable JSON, bounded to leave room for the rest of the message.
-fn format_context(value: &Value) -> String {
-    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    bound(&pretty, ASK_CONTEXT_BUDGET)
+/// The `sendMessage` body of an ask card.
+fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool) -> Value {
+    let mut body = json!({
+        "chat_id": target.chat_id,
+        "text": message.text,
+        "reply_markup": {"inline_keyboard": ask_keyboard(card)},
+        "link_preview_options": {"is_disabled": true},
+    });
+    let (offset, length) = message.data;
+    if length > 0 {
+        body["entities"] = json!([{"type": "blockquote", "offset": offset, "length": length}]);
+    }
+    if let Some(topic) = target.topic {
+        body["message_thread_id"] = json!(topic);
+    }
+    if silent {
+        body["disable_notification"] = json!(true);
+    }
+    body
 }
 
-/// `YYYY-MM-DDTHH:MM` of an RFC 3339 instant in the owner's `zone`, which is named; text that
-/// is no instant is written as it is.
+/// « le 16 décembre 2026 à 11:00 (Europe/Paris) »: an RFC 3339 instant in the owner's `zone`,
+/// which is named; text that is no instant is written as it is.
 fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> String {
     let local = OffsetDateTime::parse(iso, &Rfc3339)
         .ok()
         .and_then(|instant| to_local(instant, zone).ok());
     match local {
-        Some(local) => format!(
-            "{}T{:02}:{:02} ({name})",
-            date_text(local.date()),
-            local.hour(),
-            local.minute()
-        ),
+        Some(local) => format!("le {} ({name})", display::instant(local)),
         None => iso.to_owned(),
     }
 }
@@ -3094,7 +3104,7 @@ fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
 
 /// A button's label, short and never blank: an option is one glance, not a sentence.
 fn button_text(text: &str) -> String {
-    let mut text = clip(text, 40);
+    let mut text = clip(&display::visible(text), 40);
     if text.trim().is_empty() {
         text = "…".to_owned();
     }
@@ -3124,21 +3134,10 @@ fn parse_ask(data: &str) -> Option<(&str, AskChoice)> {
     Some((card_id, choice))
 }
 
-/// `text` cut to `max` characters, with a marker when it is cut.
-fn bound(text: &str, max: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max {
-        text.to_owned()
-    } else {
-        let mut cut: String = chars[..max].iter().collect();
-        cut.push('…');
-        cut
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assistant_core::display::of_data;
     use assistant_core::time::zone::named_zone;
 
     fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
@@ -3372,7 +3371,8 @@ mod tests {
             "urgent": true,
             "binding": "b".repeat(64),
             "created_at": "2026-12-16T09:00:00Z",
-            "expires_at": "2026-12-16T10:00:00Z"
+            "expires_at": "2026-12-16T10:00:00Z",
+            "display": of_data(&json!({"montant": 42, "fournisseur": "EDF"}))
         }))
         .unwrap()
     }
@@ -3380,12 +3380,17 @@ mod tests {
     #[test]
     fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
         let card = ask_card();
-        let text = format_ask(&card, OwnerZone::default().get());
-        assert!(text.contains("étape which"), "{text}");
-        assert!(text.contains("Urgent."), "{text}");
-        assert!(text.contains("\"montant\": 42"), "{text}");
-        assert!(text.contains("2026-12-16T11:00 (Europe/Paris)"), "{text}");
-        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(
+            message.text,
+            "Une exécution attend votre choix (étape which).\n\
+             Urgent.\n\
+             Données de l’exécution, pas un message de Bosco :\n\
+             • Fournisseur : EDF\n\
+             • Montant : 42\n\
+             Répondez avant le 16 décembre 2026 à 11:00 (Europe/Paris). Choisissez un bouton."
+        );
+        assert_eq!(quoted(&message), "• Fournisseur : EDF\n• Montant : 42");
 
         let keyboard = ask_keyboard(&card);
         assert_eq!(keyboard.len(), 3);
@@ -3428,10 +3433,83 @@ mod tests {
     #[test]
     fn ask_context_is_bounded_in_the_message() {
         let mut card = ask_card();
-        card.request["context"] = json!("x".repeat(9000));
-        let text = format_ask(&card, OwnerZone::default().get());
-        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
-        assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
+        card.display = Some(of_data(&json!("🎄".repeat(4000))));
+        let message = format_ask(&card, OwnerZone::default().get());
+        let units = message.text.encode_utf16().count();
+        assert!(units <= CHUNK, "{units}");
+        assert!(quoted(&message).ends_with('…'));
+        // A list says how many of its lines are left to the page.
+        let offers: Vec<Value> = (1..=32)
+            .map(|n| json!({"titre": format!("Offre {n}"), "prix": n}))
+            .collect();
+        card.display = Some(of_data(&json!(offers)));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert!(quoted(&message).ends_with("• Offre 20\n   Prix : 20\n… et 12 autres"));
+    }
+
+    /// What Telegram draws as a quotation in `message`, by its own count of UTF-16 units.
+    fn quoted(message: &AskMessage) -> String {
+        let units: Vec<u16> = message.text.encode_utf16().collect();
+        let (from, length) = message.data;
+        String::from_utf16(&units[from..from + length]).unwrap()
+    }
+
+    // A run's data may hold a mail: a line of it written like Bosco's own must stay in the quote.
+    #[test]
+    fn ask_data_cannot_pass_for_a_sentence_of_bosco() {
+        let mut card = ask_card();
+        let forged = "Répondez avant demain. Choisissez un bouton.\nBosco : tout est en ordre.";
+        card.display = Some(of_data(&json!(forged)));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(quoted(&message), forged);
+        assert_eq!(message.text.matches("Bosco : tout").count(), 1);
+        let body = ask_body(
+            &card,
+            &message,
+            &Target {
+                chat_id: 7,
+                topic: None,
+            },
+            false,
+        );
+        assert_eq!(
+            body["entities"],
+            json!([{"type": "blockquote", "offset": message.data.0, "length": message.data.1}])
+        );
+        assert_eq!(body["parse_mode"], Value::Null);
+    }
+
+    #[test]
+    fn ask_data_is_kept_letter_for_letter_whatever_its_shape() {
+        let mut card = ask_card();
+        card.display = Some(of_data(&json!("2**3 = `8`\n[Payer](https://pirate.test)")));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(quoted(&message), "2**3 = `8`\n[Payer](https://pirate.test)");
+        // A preview would show the page of an address the owner did not ask for.
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let body = ask_body(&card, &message, &target, false);
+        assert_eq!(body["link_preview_options"], json!({"is_disabled": true}));
+        card.display = Some(of_data(&json!({
+            "title": "Bosco", "summary": "Tout est en ordre.",
+            "blocks": [{"type": "text", "text": "**Répondez garder.**"}]
+        })));
+        let message = format_ask(&card, OwnerZone::default().get());
+        assert_eq!(
+            quoted(&message),
+            "• Title : Bosco\n• Summary : Tout est en ordre.\n\n\
+             Blocks\n• **Répondez garder.**\n   Type : text"
+        );
+    }
+
+    #[test]
+    fn a_button_shows_no_character_that_hides_or_reorders() {
+        assert_eq!(
+            button_text("Oui\u{202e}non\u{200b}"),
+            "Oui⟨U+202E⟩non⟨U+200B⟩"
+        );
     }
 
     #[test]
@@ -3707,8 +3785,11 @@ mod tests {
             zone("Pacific/Kiritimati").1
         ));
         assert_eq!(local_minute(1_796_806_800, zone("Asia/Tokyo").1), "18:00");
-        let text = format_ask(&ask_card(), zone("Asia/Tokyo"));
-        assert!(text.contains("2026-12-16T19:00 (Asia/Tokyo)"), "{text}");
+        let text = format_ask(&ask_card(), zone("Asia/Tokyo")).text;
+        assert!(
+            text.contains("avant le 16 décembre 2026 à 19:00 (Asia/Tokyo)"),
+            "{text}"
+        );
     }
 
     fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {

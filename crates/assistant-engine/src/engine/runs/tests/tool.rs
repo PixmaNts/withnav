@@ -262,7 +262,9 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
         json!({"added": ["mcp:catalogue/stock"], "removed": []})
     );
     assert!(
-        change.sentence.contains("appelle l’outil catalogue/stock"),
+        change
+            .sentence
+            .contains("appelle l’outil stock de catalogue"),
         "{}",
         change.sentence
     );
@@ -1478,7 +1480,8 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
         json!({"added": ["mcp:catalogue/notify", "mcp:catalogue/stock"], "removed": []})
     );
     assert!(
-        change.sentence.contains("catalogue/notify") && change.sentence.contains("catalogue/stock"),
+        change.sentence.contains("l’outil notify de catalogue")
+            && change.sentence.contains("l’outil stock de catalogue"),
         "{}",
         change.sentence
     );

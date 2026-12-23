@@ -77,7 +77,7 @@ Use `ask` when the run must pause for the owner to choose, such as whether to ke
 }}
 ```
 
-- `context` is one N0 value expression (scalar, list, object or date), evaluated against what the step sees and shown to the owner as untrusted data from the run; keep it to the one fact needed, and never read `event` without an approved payload schema.
+- `context` is one N0 value expression (scalar, list, object or date), evaluated against what the step sees and shown to the owner as untrusted data from the run; keep it to the one fact needed, and never read `event` without an approved payload schema. A text reads as it is, an object as facts named by its keys (`montant_ttc` reads « Montant ttc »), a list of objects as a table: choose keys the owner understands.
 - `options` are 1 to 4 short strings (1 to 120 characters, non-blank, unique), each a key of `on_answer`; `refuse` is reserved, and `on_refused` runs on refusal **and** expiry.
 - `urgent` (default false) only raises the card during quiet hours; a non-urgent card created then expires one hour after they end.
 - The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.

@@ -1,3 +1,4 @@
+import { displayOf, type DisplayData } from "../display/read"
 import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
 import { noteRefusal } from "./origin-refused-store"
@@ -94,6 +95,13 @@ export type CardChange = {
   /** The other workflows in service this change affects, as they stand now; null when they could not be read. */
   affected_readers: string[] | null
   sentence: string
+  /** The two halves of the sentence: what the version does and when it starts. */
+  does?: string
+  starts?: string
+  /** For a modification, the sentence of the active version. */
+  base_sentence?: string
+  /** Approving a version does not bring a retired workflow back. */
+  retired?: boolean
   /** For a source change, its schedule in plain French; absent for a workflow. */
   schedule?: string
   definition: string
@@ -131,6 +139,8 @@ export type EngineCard = {
   created_at: string
   expires_at: string
   change?: CardChange
+  /** For an `ask` step, its context laid out by the engine: data of the run, never words of Bosco. */
+  display?: DisplayData
 }
 
 /** One event's outcome in an offline preview of a pending workflow modification. */
@@ -546,7 +556,7 @@ function change(v: unknown): CardChange | undefined {
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
-    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
+    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", does: str(v.does), starts: str(v.starts), base_sentence: str(v.base_sentence), retired: v.retired === true, schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
 }
@@ -556,7 +566,7 @@ function cardOf(v: unknown): EngineCard | null {
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change),
+    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change), display: displayOf(v.display),
     answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
   }
 }
@@ -1357,12 +1367,6 @@ export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "
 
 /** A terminal task state: done, failure or cancelled. */
 export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
-
-/** What a card shows: its request's "shown" sentence, else the request as JSON text. */
-export function shown(c: EngineCard): string {
-  if (isObject(c.request) && typeof c.request.shown === "string") return c.request.shown
-  return JSON.stringify(c.request)
-}
 
 export type KindRef = { kind: string; version: number }
 export type WorkflowItem = {

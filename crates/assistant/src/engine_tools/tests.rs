@@ -658,6 +658,8 @@ async fn a_large_card_still_shows_its_decision() {
         let listed = items.iter().find(|c| c["id"] == id.as_str()).unwrap();
         for card in [listed, &alone["result"]] {
             assert_eq!(card["change"]["target_id"], name, "{card}");
+            // What is laid out for the page is not told to the model a second time.
+            assert!(card["change"].get("does").is_none(), "{card}");
             assert_eq!(card["change"]["version"], 1, "{card}");
             assert!(card["change"].get("definition").is_none(), "{card}");
             assert!(card["change"]["definition_omitted"].is_string(), "{card}");

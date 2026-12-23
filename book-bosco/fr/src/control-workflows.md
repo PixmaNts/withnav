@@ -4,7 +4,7 @@
 
 Un workflow peut s’arrêter pour vous demander un choix. La carte « Étape à confirmer » apparaît dans « Aujourd’hui » et, si vous l’avez configuré, sur Telegram.
 
-1. Lisez les données affichées.
+1. Lisez les données affichées, sous « Données de l’exécution ». Elles viennent du workflow, parfois d’un message reçu : ce n’est pas Bosco qui parle. « Les données exactes » les montre telles quelles.
 2. Cliquez sur la réponse voulue, ou sur « Refuser ».
 
 L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes, sauf pour une question que le workflow a marquée comme urgente.

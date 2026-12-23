@@ -1365,7 +1365,8 @@ ignored without an answer. Text only.
 
 A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
 button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
-press counts. A workflow or source proposal and a persona's permission card are answered on the page only.
+press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
+Bosco's own words. A workflow or source proposal and a persona's permission card are answered on the page only.
 
 The owner's message goes to the persona of the place it was written in (the Coordinator in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same

@@ -44,6 +44,7 @@ mod delegation;
 mod missions;
 mod owner_done_wake;
 mod persona;
+pub(crate) mod reading;
 mod restored;
 mod retention;
 mod retire;

@@ -7,6 +7,7 @@
 //! generation (advanced on every approval) and whether the owner stopped it. Health lives in the
 //! existing `source` columns and is never touched by an approval.
 
+use crate::engine::reading::quoted;
 use assistant_api::web::SourceItem;
 use assistant_core::time::cron::Schedule;
 use serde_json::{Value, json};
@@ -118,7 +119,33 @@ pub(crate) fn sentence(definition: &Value) -> String {
         .and_then(|(expression, timezone)| Schedule::parse(expression, timezone, None).ok())
         .map(|schedule| crate::cron::sentence(&schedule))
         .unwrap_or_default();
-    format!("{description} : GET {url} ({when})")
+    assistant_core::display::visible(&format!("{description} : GET {url} ({when})"))
+}
+
+/// When the source reads and what it does, each in one sentence of its card.
+pub(crate) fn reading(definition: &Value) -> (String, String) {
+    let host = definition["fetch"]["url"]
+        .as_str()
+        .and_then(|url| url.split("://").nth(1))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or("?");
+    let description = definition["description"].as_str().unwrap_or_default();
+    (
+        capitalised(&schedule_sentence(definition).unwrap_or_default()),
+        assistant_core::display::visible(&format!(
+            "Lit {host} et prévient les workflows qui l’attendent : {}.",
+            quoted(description.trim_end_matches('.'))
+        )),
+    )
+}
+
+/// `text` with its first letter in capitals.
+pub(crate) fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// Whether the source admits events.

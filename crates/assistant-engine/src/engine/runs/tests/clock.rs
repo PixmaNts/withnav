@@ -94,7 +94,7 @@ async fn a_clock_workflow_runs_once_at_its_instant() {
     };
     let sentence = &card.change.as_ref().unwrap().sentence;
     assert!(
-        sentence.starts_with(&format!("Une fois, à {at} :")),
+        sentence.starts_with("Une fois, le 9 décembre 2026 à 11:00 (UTC+01:00) :"),
         "{sentence}"
     );
     let expires = time::OffsetDateTime::parse(&card.expires_at, &Rfc3339).unwrap();

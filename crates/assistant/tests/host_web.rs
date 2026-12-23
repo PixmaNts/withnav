@@ -1776,7 +1776,7 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
         assert_eq!(list["watermark"], 0);
         assert_eq!(
             list["items"][1]["sentence"],
-            "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
+            "Quand un événement demo.reading@1 arrive : note le résultat morning."
         );
         assert_eq!(detail["id"], "demo-releve-matin");
         assert_eq!(detail["active_version"], 1);
@@ -1971,7 +1971,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert!(detail["subscriptions"].as_array().unwrap().is_empty());
     assert_eq!(
         detail["sentence"],
-        "Appelable par coordinator, budget (épinglé pour coordinator) : écrit matched = True."
+        "Appelable par coordinator, budget (épinglé pour coordinator) : note matched : vrai."
     );
     let stored = json_body(
         host.get("/api/v1/workflows/classeur/definition", &with)
@@ -2098,7 +2098,7 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
         assert_eq!(items[0]["base_version"], 1);
         assert!(items[1].get("base_version").is_none(), "{}", items[1]);
         assert_eq!(items[0]["hash"].as_str().unwrap().len(), 64);
-        assert!(items[0]["sentence"].as_str().unwrap().contains("< 11"));
+        assert!(items[0]["sentence"].as_str().unwrap().contains("morning"));
         assert!(items[0]["card_id"].is_string() && items[0]["created_at"].is_string());
         assert!(!body.to_string().contains("\"steps\""), "{body}");
     }

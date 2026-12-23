@@ -1,0 +1,168 @@
+//! Figures, dates and instants as they are read in French. The page writes them the same way
+//! (`display/values.ts`); `values.json` holds the cases both are tested on.
+
+use crate::time::zone::{Zone, to_local};
+use ::time::{Date, Month, OffsetDateTime, format_description::well_known::Rfc3339};
+
+/// Between groups of three digits, as browsers write French numbers.
+const THIN: char = '\u{202f}';
+/// Between a number and its unit, which a line break must not part.
+const HARD: char = '\u{a0}';
+
+/// `value` with its unit: « 1 008,40 € », « 7 h 11 », « 8,9 kg ». Rounded to the nearest from the
+/// exact value held, a tie to the even digit, so that Rust and a browser agree; a value that is not
+/// zero is never written as zero.
+pub fn number(value: f64, unit: Option<&str>) -> String {
+    match unit {
+        Some("h") => hours(value),
+        Some("€" | "EUR") => {
+            let places = if value.fract() == 0.0 { 0 } else { 2 };
+            format!("{}{HARD}€", decimal(value, places, true))
+        }
+        Some(unit) => format!("{}{HARD}{unit}", plain(value, true)),
+        // Without a unit, a number of four digits may be a year.
+        None => plain(value, value.abs() >= 10_000.0),
+    }
+}
+
+fn plain(value: f64, grouped: bool) -> String {
+    let places = if value.abs() >= 0.01 { 3 } else { 6 };
+    let text = decimal(value, places, grouped);
+    if text.contains(',') {
+        text.trim_end_matches('0').trim_end_matches(',').to_owned()
+    } else {
+        text
+    }
+}
+
+/// The most decimals given to a small value before it is only said to be smaller.
+const FINEST: usize = 12;
+
+fn decimal(value: f64, places: usize, grouped: bool) -> String {
+    let written = |places: usize| format!("{:.places$}", value.abs());
+    let zero = |text: &str| text.bytes().all(|b| matches!(b, b'0' | b'.'));
+    let sign = if value < 0.0 { "-" } else { "" };
+    // As many decimals as it takes for a value that is not zero to show.
+    let shown = (places..=FINEST.max(places))
+        .map(written)
+        .find(|text| value == 0.0 || !zero(text));
+    let Some(text) = shown else {
+        let least = if value < 0.0 { "> -" } else { "< " };
+        return format!("{least}0,{}1", "0".repeat(FINEST - 1));
+    };
+    let (whole, rest) = text.split_once('.').unwrap_or((&text, ""));
+    let mut out = String::from(sign);
+    for (index, digit) in whole.chars().enumerate() {
+        if grouped && index > 0 && (whole.len() - index).is_multiple_of(3) {
+            out.push(THIN);
+        }
+        out.push(digit);
+    }
+    if !rest.is_empty() {
+        out.push(',');
+        out.push_str(rest);
+    }
+    out
+}
+
+/// A duration in hours, in hours and minutes: nobody reads « 7,18 h ».
+fn hours(value: f64) -> String {
+    let minutes = (value.abs() * 60.0).round();
+    if minutes == 0.0 && value != 0.0 {
+        let least = if value < 0.0 { "> -" } else { "< " };
+        return format!("{least}1{HARD}min");
+    }
+    let (hours, rest) = ((minutes / 60.0).floor(), minutes % 60.0);
+    let sign = if value < 0.0 { "-" } else { "" };
+    match (hours == 0.0, rest == 0.0) {
+        (true, false) => format!("{sign}{rest}{HARD}min"),
+        (_, true) => format!("{sign}{}{HARD}h", plain(hours, true)),
+        _ => format!("{sign}{}{HARD}h{HARD}{rest:02}", plain(hours, true)),
+    }
+}
+
+const MONTHS: [&str; 12] = [
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+];
+
+fn day(date: Date) -> String {
+    let first = if date.day() == 1 { "er" } else { "" };
+    format!(
+        "{}{first} {} {}",
+        date.day(),
+        MONTHS[usize::from(u8::from(date.month())) - 1],
+        date.year()
+    )
+}
+
+/// An instant on the clock it carries: « 24 décembre 2026 à 19:05 ».
+pub fn instant(at: OffsetDateTime) -> String {
+    format!("{} à {:02}:{:02}", day(at.date()), at.hour(), at.minute())
+}
+
+/// `text`, or the day or instant it is when it is nothing else, on the clock of `zone`.
+pub fn words(text: &str, zone: &dyn Zone) -> String {
+    if let Some(date) = calendar_day(text) {
+        return day(date);
+    }
+    // A bare day is no instant, and anything shorter is not one either.
+    // A leap second has no instant a browser knows, and stays as written like any impossible date.
+    if text.len() >= 20
+        && text
+            .get(10..11)
+            .is_some_and(|t| t.eq_ignore_ascii_case("t"))
+        && text.get(17..19) != Some("60")
+        && let Some(local) = OffsetDateTime::parse(text, &Rfc3339)
+            .ok()
+            .and_then(|at| to_local(at, zone).ok())
+    {
+        return instant(local);
+    }
+    text.to_owned()
+}
+
+/// The day `text` writes as `YYYY-MM-DD`, when it writes nothing else.
+fn calendar_day(text: &str) -> Option<Date> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let part = |range| -> Option<u16> {
+        let digits: &str = text.get(range)?;
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let month = Month::try_from(u8::try_from(part(5..7)?).ok()?).ok()?;
+    Date::from_calendar_date(part(0..4)?.into(), month, u8::try_from(part(8..10)?).ok()?).ok()
+}
+
+/// A character that shows nothing, or changes how its neighbours read.
+pub(super) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// `text` with each such character written out (« ⟨U+202E⟩ »), for the sentences of a card: what a
+/// definition holds and does not show is part of what the owner approves. Line breaks stay.
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => "\n".to_owned(),
+            c if hidden(c) => format!("⟨U+{:04X}⟩", u32::from(c)),
+            c => c.to_string(),
+        })
+        .collect()
+}

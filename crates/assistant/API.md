@@ -369,8 +369,13 @@ A change card's `request` is the change it binds, hashed once into `binding` (SH
 "proposed_hash", "rights_delta": {"added": [], "removed": []}}`. The card also carries `change`,
 rendered from the stored version an approval activates: `target_kind`, `target_id`, `version`,
 `base_version` (absent for a new workflow), `proposed_hash`, `rights_delta`, `affected_readers`,
-`sentence`, `definition` (the whole definition, indented) and, for a modification,
-`base_definition` (the active version it would replace, indented). `affected_readers` lists, by id, the other
+`sentence`, its two halves `does` (what the version does) and `starts` (when), `definition` (the
+whole definition, indented) and, for a modification, `base_definition` (the active version it would
+replace, indented) and `base_sentence`. The sentences hold no expression: a title that is always the
+same is written as it will read, and a part known only when the workflow runs stands in brackets
+(« Payer [supplier] », by its whole path when two parts share a name), or is said to be « une valeur
+calculée ». `retired` is `true` on a pending card whose workflow is retired.
+`affected_readers` lists, by id, the other
 workflows whose behaviour the change can alter, as they stand when the card is read: for a workflow,
 those not retired whose active version calls it, as a step or as a persona step's tool; for a source,
 those not retired whose active version starts on its event. Empty when none does; absent when it
@@ -385,7 +390,35 @@ stored bytes no longer hash to `proposed_hash`.
  web and Telegram, or across a restart) only one applies, against the `binding` the owner saw (SHA-256
  of the subject, request and options). A pending card past its deadline is expired in the same
  transaction that requeues its run, so expiry counts as a refusal and the run resumes into
- `on_refused` without the owner.
+ `on_refused` without the owner. The card also carries `display`, the context laid out for reading
+ (see Displays), absent when the request holds no context: the page and Telegram both draw it, as
+ data of the run. The binding covers the subject, the request and the options, not `display`.
+
+**Displays.** Information as data, `{"title", "summary", "blocks"}`, that the page draws and
+Telegram receives as text. Five blocks, each with an optional `label`:
+
+| `type` | Fields (`?` may be left out) | Bounds |
+| --- | --- | --- |
+| `text` | `text`, `tone?` (`warning`) | 4,000 characters; only `**bold**`, `` `code` `` and `- ` lines are drawn, a link stays text |
+| `list` | `items` of `{title, text?, quote?, value?, unit?, state?, state_text?, image?, url?, group?}`, `numbered?` | 100 items; the items of a group follow each other |
+| `table` | `columns` of `{label, unit?}`, `rows` of cells (number, text or `null`) | 2 to 8 columns, 100 rows |
+| `chart` | `kind` (`bar`, `line`), `x`, `series` of `{name, y}`, `unit?`, `goal?` `{value, label}`, `zone?` `{from?, to?, label, state?}` | 1 to 4 series; 40 bars or 366 points |
+| `drawing` | `svg`, `alt` | 64 KiB; shapes and text in the theme's colours (`var(--foreground)`, `var(--chart-1)`, `var(--ok)`…), nothing that runs or refers outside; at most 1,500 elements and 5,000 points, numbers up to 10,000 without a unit, transforms that keep the scale between 0.05 and 20, text readable on a phone |
+
+`title` holds at most 120 characters, `summary` 400, `blocks` 12. A `state` is `ok`, `warn`, `bad`,
+`info` or `off`, the only colours there are besides the series. A value and its `unit` are apart,
+and Bosco writes them in French: `7.18` with `h` reads « 7 h 11 ». A `unit` needs a number beside
+it. A value that is not zero never reads as zero, and an impossible date stays the text it is.
+`image` names a picture Bosco holds (`media:…`), never an address. `url` is a whole `http` or
+`https` address of at most 2,000 characters, without a name or password: the page draws a link that
+shows its site and opens outside, Telegram receives the address. A display an author makes is
+refused with every problem, its path and its reason, when it holds an unknown block or field, or a
+character that hides or reorders others; the page draws what it knows of a newer one and says so for
+the rest. A question's context is data, never read as a display whatever its shape: the engine lays
+it out without title or summary (a text stays a text, an object becomes facts with their names, «
+Débit › Compte » when one holds another, a list of objects a table or a list), and it is drawn
+letter for letter, without marks, headings, links or pictures. On Telegram it is a quotation,
+without link previews.
 
 `rights_delta.added` lists each distinct MCP call the proposed version gains as
 `mcp:<server>/<original tool name>` in sorted order, including calls inside branches; `removed`
@@ -582,7 +615,7 @@ approval names it: the old token and the old approval stay dead.
 ```json
 {"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
   "subscriptions": [{"kind": "demo.reading", "version": 1}],
-  "sentence": "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.",
+  "sentence": "Quand un événement demo.reading@1 arrive : note le résultat morning.",
   "failure_streak": 0, "definition_hash": "…", "outputs": [{"name": "morning", "type": "boolean"}],
   "graph": {"nodes": [{"id": "event", "kind": "trigger", "label": "demo.reading@1"},
     {"id": "morning_check", "kind": "output", "label": "morning = dates.hour(now) < 12"}],

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type ComponentProps } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from "react"
 import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
-import { Page, useHashHead } from "../app"
+import { Page, useHashArg, useHashHead } from "../app"
 import { Loading } from "../ui"
 import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
@@ -11,6 +11,8 @@ import { needsFirstRun } from "./admin/shared"
 import { EngineError, listPendingCards, listTasks, logout, reasonOf, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
+import { refreshKeptList } from "./kept"
+import { IN_BAR, MorePages, MoreTab, OwnPageScreen, useOwnPages } from "./pages"
 import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
@@ -21,16 +23,16 @@ import { Brand } from "./mark"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
-import { setLayout, useLayout, useMedia } from "./layout"
+import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import "./shell.css"
 
 export { PairingPrompt } from "./sign-in"
 
 /**
- * The page's screens, in the order of the nav. Mail reading is not served by the engine, so it has no tab here.
+ * The page's own screens, in the order of the nav; the owner's pages (`page`) follow them (pages.tsx). Mail reading is not served by the engine, so it has no tab here.
  */
-type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "memoire" | "administration"
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "memoire" | "administration" | "page"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
@@ -42,7 +44,8 @@ export const ENGINE_ITEMS: Item[] = [
 ]
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
-  return head === MEMORY ? head : ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
+  if (head === "page" || head === MEMORY) return head
+  return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
 }
 /** What Bosco knows of the owner: opened from Personas, which holds its place in the nav, and from a conversation. */
 const MEMORY = "memoire"
@@ -70,6 +73,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const [chatWaiting, setChatWaiting] = useState(0)
   const refresh = useCallback(async () => {
     setBusy(true)
+    void refreshKeptList()
     try {
       const [tasks, cards] = await Promise.all([listTasks(), listPendingCards()])
       setLoad({ status: "ready", data: { tasks, cards, at: new Date() }, error: null })
@@ -101,7 +105,9 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     )
     return () => { live = false }
   }, [onSignedOut])
-  const label = screen === MEMORY ? "Ce que Bosco sait de vous" : ENGINE_ITEMS.find((i) => i.id === screen)!.label
+  const at = useHashArg()
+  const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
+  const label = screen === MEMORY ? "Ce que Bosco sait de vous" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
@@ -132,7 +138,8 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
   if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
-    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell"
+      style={layout.dockW ? { "--dock-w": `${layout.dockW}px` } as CSSProperties : undefined}>
       <RefusedHere />
       {side
         ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
@@ -218,9 +225,13 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
 
 function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
   const tabs = variant === "tabs"
+  const pages = useOwnPages(), at = useHashArg()
+  // Six tabs fill a phone: the first page moves Administration under « Plus » with it.
+  const more = tabs && pages.length > 0
+  const shown = tabs ? [] : variant === "bar" ? pages.slice(0, IN_BAR) : pages
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
-      {ENGINE_ITEMS.map((it) => {
+      {(more ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
         const on = placeOf(screen) === it.id
         const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
@@ -242,6 +253,19 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
           </li>
         )
       })}
+      {shown.map((p) => {
+        const on = screen === "page" && p.id === at
+        return (
+          <li key={p.id} className={cn(variant === "bar" && "shrink-0")}>
+            <a href={p.href} aria-current={on ? "page" : undefined} data-own-page={p.id}
+              className={cn("flex min-h-9 items-center rounded-md text-muted-foreground no-underline hover:bg-muted hover:text-foreground", variant === "bar" ? "max-w-44 gap-2 px-2.5" : "gap-2.5 px-2", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")}>
+              <p.icon aria-hidden weight={on ? "fill" : "regular"} className="size-4 shrink-0" /><span className="min-w-0 truncate">{p.label}</span>
+            </a>
+          </li>
+        )
+      })}
+      {variant === "bar" && pages.length > IN_BAR && <li className="shrink-0"><MorePages pages={pages.slice(IN_BAR)} at={screen === "page" ? at : ""} /></li>}
+      {more && <li className="flex-1"><MoreTab pages={pages} on={screen === "page" || screen === "administration"} /></li>}
     </ul>
   )
 }
@@ -257,6 +281,7 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
     <ChatContainer docked={docked}
       aria-label={docked ? "Conversation à côté" : "Conversation"} data-section={docked ? "chat-dock" : "chat-full"}
       className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
+      {docked && <DockEdge />}
       {docked && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
         <ChatsCircleIcon aria-hidden className="size-4" />
         <span className="font-semibold">Chat</span>
@@ -272,6 +297,75 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
   )
 }
 
+/** The frame back at the width kept, or at the stylesheet's. */
+const restore = (shell: HTMLElement | null | undefined) => {
+  const { dockW } = readLayout()
+  if (dockW) shell?.style.setProperty("--dock-w", `${dockW}px`)
+  else shell?.style.removeProperty("--dock-w")
+}
+
+/**
+ * The dock's edge: dragged, moved with the arrow keys, or double-clicked (Enter) for the usual width. The width follows
+ * the pointer in the stylesheet's variable alone and is kept once, when it is let go.
+ */
+function DockEdge() {
+  const { nav, dockW } = useLayout()
+  const edge = useRef<HTMLDivElement>(null)
+  const from = useRef<{ id: number; x: number; width: number } | null>(null)
+  // The chat sits on the right, except when the nav does: pulling its edge away from it widens it.
+  const sign = nav === "right" ? 1 : -1
+  const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
+  const frame = () => edge.current?.closest<HTMLElement>(".wn-shell")
+  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? frame()?.querySelector(".wn-nav")?.getBoundingClientRect().width ?? 0 : 0)
+  const [now, setNow] = useState({ width: dockW ?? DOCK_MIN_PX, max: DOCK_MIN_PX })
+  useLayoutEffect(() => {
+    const read = () => setNow({ width: Math.round(pane()), max: dockWidth(Infinity, room()) })
+    read()
+    window.addEventListener("resize", read)
+    return () => window.removeEventListener("resize", read)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, dockW])
+  // Taken off the screen in the middle of a gesture, the edge leaves the frame at the width kept.
+  useLayoutEffect(() => {
+    const shell = frame()
+    return () => { if (from.current) restore(shell) }
+  }, [])
+  const keep = (px: number) => setLayout({ dockW: dockWidth(px, room()) })
+  const moved = (e: PointerEvent) => from.current!.width + sign * (e.clientX - from.current!.x)
+  const drop = (e: PointerEvent, kept: boolean) => {
+    if (from.current?.id !== e.pointerId) return
+    const width = moved(e), started = from.current
+    from.current = null
+    delete edge.current!.dataset.dragging
+    if (kept && e.clientX !== started.x) return keep(width)
+    restore(frame())
+  }
+  return (
+    <div ref={edge} role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Largeur du chat" title="Glissez pour changer la largeur ; double-clic pour la largeur habituelle"
+      aria-valuenow={now.width} aria-valuemin={DOCK_MIN_PX} aria-valuemax={now.max} aria-valuetext={`${now.width} pixels`} className="wn-dock-edge" data-action="dock-resize"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || from.current) return
+        e.preventDefault()
+        e.currentTarget.focus()
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+        from.current = { id: e.pointerId, x: e.clientX, width: pane() }
+        e.currentTarget.dataset.dragging = ""
+      }}
+      onPointerMove={(e) => { if (from.current?.id === e.pointerId) frame()?.style.setProperty("--dock-w", `${dockWidth(moved(e), room())}px`) }}
+      onPointerUp={(e) => drop(e, true)} onPointerCancel={(e) => drop(e, false)} onLostPointerCapture={(e) => drop(e, false)}
+      onDoubleClick={() => setLayout({ dockW: undefined })}
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowLeft" ? -24 : e.key === "ArrowRight" ? 24 : 0
+        if (step) keep(pane() + sign * step)
+        else if (e.key === "Home") keep(DOCK_MIN_PX)
+        else if (e.key === "End") keep(room() - BESIDE_MIN_PX)
+        else if (e.key === "Enter") setLayout({ dockW: undefined })
+        else return
+        e.preventDefault()
+      }} />
+  )
+}
+
 // Keep the chat subtree intact when it moves between the workspace and the dock.
 function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: boolean }) {
   return <main {...props} id={docked ? undefined : "contenu"} role={docked ? "complementary" : undefined} tabIndex={docked ? undefined : -1} />
@@ -279,6 +373,7 @@ function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: 
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
   if (screen === MEMORY) return <MemoryPage onUnauthorized={onSignedOut} />
+  if (screen === "page") return <OwnPageScreen />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />

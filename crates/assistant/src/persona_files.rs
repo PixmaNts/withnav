@@ -186,6 +186,7 @@ fn reserved(stem: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn day() -> time::Date {
         time::Date::from_calendar_date(2026, time::Month::December, 5).unwrap()
     }

@@ -35,6 +35,7 @@ You are warned when a workflow fails or stops, when an automatic task finishes, 
 ## What you can do
 
 - Write to the Coordinator. One message is handled after another: wait for the answer.
+- Read a drawn answer: it arrives as text, with the same figures.
 - Send `/new` to start a new conversation.
 - Answer a workflow’s question with the buttons.
 - Ask the Coordinator to create a task and send you its result.
@@ -44,6 +45,7 @@ To talk to the other personas, create a Telegram group with topics, add the bot 
 ## What you must do in the page
 
 - Approve a workflow or a source.
+- Keep an answer: « garde ça » (keep this) written here prepares the box in the page.
 - Give a permission to a persona.
 - Send a photo, a file or a voice message: on Telegram, they are ignored without a reply.
 - Read an answer that takes more than five minutes.

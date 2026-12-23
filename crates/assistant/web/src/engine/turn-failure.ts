@@ -3,6 +3,10 @@ export function turnFailureFr(reason: string): string {
   if (reason.startsWith("the conversation outgrew the model's context window")) {
     return "La conversation ne tient plus dans le contexte du modèle. Commencez-en une nouvelle, choisissez un modèle au contexte plus grand, ou corrigez sa taille dans Administration › Modèles."
   }
+  const cramped = reason.match(/^Chat alias '(.+)' cannot be used: context window .* leaves no room for input/s)
+  if (cramped) {
+    return `Le contexte de « ${cramped[1]} » est trop petit : il ne laisse pas de place à votre message. Corrigez son champ « Contexte » ou « Sortie max » dans Administration › Modèles, ou choisissez un autre modèle.`
+  }
   switch (reason) {
     case "The model provider's quota is exhausted.":
       return "Quota du fournisseur épuisé. Choisissez un autre modèle pour ce persona ou attendez le renouvellement du quota."

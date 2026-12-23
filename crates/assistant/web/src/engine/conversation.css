@@ -148,6 +148,19 @@
   }
 }
 
+/* A drawn answer stands in the place of the call that drew it; the other calls of the same step keep their rows. */
+.tool-wrap:has(slot) > .tool-row-inline {
+  display: none;
+}
+.tools:has(> .tool-wrap > slot) {
+  border-color: transparent;
+  background: none;
+  overflow: visible;
+}
+.tools:has(> .tool-wrap > slot) > .tool-wrap {
+  border: 0;
+}
+
 /* The composer: a rounded box with its controls on one row, the send control filled. */
 .composer {
   border-color: color-mix(in srgb, var(--tx) 32%, var(--bd));

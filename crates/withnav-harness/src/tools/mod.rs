@@ -293,6 +293,13 @@ pub trait Tool: Send + Sync {
     fn is_memory_scope_control(&self) -> bool {
         false
     }
+    /// Whether making this call again with the same arguments is work in progress as long as it
+    /// brings another result, such as reading the next batch. Only for a call that acts on
+    /// nothing outside: the loop check then waits for a repeated result instead of asking at the
+    /// third call (an assistant's owner was asked five times in one answer, 2026-12-23).
+    fn repeat_is_progress(&self, _args: &Value) -> bool {
+        false
+    }
     fn name(&self) -> &str;
     fn schema(&self) -> Value;
     fn call<'a>(

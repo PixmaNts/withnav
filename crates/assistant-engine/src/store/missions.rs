@@ -8,6 +8,7 @@
 use assistant_api::web::{MissionItem, MissionTask};
 use assistant_core::kanban::task::Task;
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState};
+use assistant_core::time::cron::Cron;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::kanban::{check_task, insert_task, start_locked};
@@ -28,6 +29,26 @@ pub(crate) struct NewMissionRow {
     pub interval_ms: Option<i64>,
     pub first_due: i64,
     pub created_at: i64,
+    /// The kept display this mission asks again, and the clock it follows.
+    pub display: Option<DisplayClock>,
+}
+
+/// The occurrences of a display asked again: a cron expression in a zone.
+#[derive(Clone, Debug)]
+pub(crate) struct DisplayClock {
+    pub display_id: String,
+    pub cron: String,
+    pub zone: String,
+}
+
+/// The first occurrence of `cron` in `zone` after `now`.
+pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
+    let cron = Cron::parse(cron).ok()?;
+    let zone = assistant_core::time::zone::named_zone(zone)?.1;
+    let after =
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000).ok()?;
+    let next = cron.next_after(after, zone).ok()??;
+    Some(next.unix_timestamp().saturating_mul(1000))
 }
 
 /// A claimed firing: the mission as it is now (advanced) and the task running for it.
@@ -48,7 +69,7 @@ pub(crate) enum Stopped {
 }
 
 /// A due mission as a claim reads it: id, persona, title, goal, interval, deadline, and the
-/// state of its last task.
+/// state of its last task, then the clock of a display asked again.
 type DueRow = (
     String,
     String,
@@ -57,10 +78,13 @@ type DueRow = (
     Option<i64>,
     i64,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
-const COLUMNS: &str = "m.id,m.persona,m.title,m.goal,m.interval_ms,m.next_due,m.state,m.created_at,m.last_fired_at,m.last_task_id,t.state";
-const FROM: &str = "FROM mission m LEFT JOIN task t ON t.id = m.last_task_id";
+const COLUMNS: &str = "m.id,m.persona,m.title,m.goal,m.interval_ms,m.next_due,m.state,m.created_at,m.last_fired_at,m.last_task_id,t.state,d.display_id";
+const FROM: &str = "FROM mission m LEFT JOIN task t ON t.id = m.last_task_id
+    LEFT JOIN mission_display d ON d.mission_id = m.id";
 
 fn mission_item(row: &Row<'_>) -> rusqlite::Result<MissionItem> {
     let interval: Option<i64> = row.get(4)?;
@@ -83,6 +107,7 @@ fn mission_item(row: &Row<'_>) -> rusqlite::Result<MissionItem> {
             }),
             None => None,
         },
+        display_id: row.get(11)?,
     })
 }
 
@@ -95,6 +120,42 @@ fn mission_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Miss
     .optional()
 }
 
+/// Stores a new active mission, unless `max_active` missions are already active.
+pub(super) fn insert_mission(
+    tx: &Transaction<'_>,
+    mission: &NewMissionRow,
+    max_active: i64,
+) -> rusqlite::Result<Option<MissionItem>> {
+    let active: i64 = tx.query_row(
+        "SELECT count(*) FROM mission WHERE state='active'",
+        [],
+        |r| r.get(0),
+    )?;
+    if active >= max_active {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO mission(id,persona,title,goal,interval_ms,next_due,state,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,'active',?7)",
+        params![
+            mission.id,
+            mission.persona,
+            mission.title,
+            mission.goal,
+            mission.interval_ms,
+            mission.first_due,
+            mission.created_at
+        ],
+    )?;
+    if let Some(clock) = &mission.display {
+        tx.execute(
+            "INSERT INTO mission_display(mission_id,display_id,cron,zone) VALUES (?1,?2,?3,?4)",
+            params![mission.id, clock.display_id, clock.cron, clock.zone],
+        )?;
+    }
+    mission_by_id(tx, &mission.id)
+}
+
 impl Store {
     /// Stores a new active mission, unless `max_active` missions are already active.
     pub(crate) async fn create_mission(
@@ -102,31 +163,8 @@ impl Store {
         mission: NewMissionRow,
         max_active: i64,
     ) -> Result<Option<MissionItem>, StoreError> {
-        self.write(move |tx| {
-            let active: i64 = tx.query_row(
-                "SELECT count(*) FROM mission WHERE state='active'",
-                [],
-                |r| r.get(0),
-            )?;
-            if active >= max_active {
-                return Ok(None);
-            }
-            tx.execute(
-                "INSERT INTO mission(id,persona,title,goal,interval_ms,next_due,state,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,'active',?7)",
-                params![
-                    mission.id,
-                    mission.persona,
-                    mission.title,
-                    mission.goal,
-                    mission.interval_ms,
-                    mission.first_due,
-                    mission.created_at
-                ],
-            )?;
-            mission_by_id(tx, &mission.id)
-        })
-        .await
+        self.write(move |tx| insert_mission(tx, &mission, max_active))
+            .await
     }
 
     /// Stops mission `id`'s future firings if it is active; a task already started is left to
@@ -167,8 +205,10 @@ impl Store {
         self.write(move |tx| {
             let due: Vec<DueRow> = tx
                 .prepare(
-                    "SELECT m.id, m.persona, m.title, m.goal, m.interval_ms, m.next_due, t.state
+                    "SELECT m.id, m.persona, m.title, m.goal, m.interval_ms, m.next_due, t.state,
+                            d.cron, d.zone
                      FROM mission m LEFT JOIN task t ON t.id = m.last_task_id
+                     LEFT JOIN mission_display d ON d.mission_id = m.id
                      WHERE m.state='active' AND m.next_due <= ?1 ORDER BY m.next_due, m.id",
                 )?
                 .query_map([now], |r| {
@@ -180,13 +220,19 @@ impl Store {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
-            for (id, persona, title, goal, interval, next_due, last_state) in due {
+            for (id, persona, title, goal, interval, next_due, last_state, cron, zone) in due {
                 let following = interval.map(|interval| {
                     let missed = (now - next_due) / interval + 1;
-                    next_due.saturating_add(missed.saturating_mul(interval))
+                    let stepped = next_due.saturating_add(missed.saturating_mul(interval));
+                    cron.as_deref()
+                        .zip(zone.as_deref())
+                        .and_then(|(cron, zone)| next_occurrence(cron, zone, now))
+                        .unwrap_or(stepped)
                 });
                 match following {
                     Some(next) => tx.execute(
@@ -281,4 +327,19 @@ impl Store {
             .collect()
         })
     }
+}
+
+/// The last mission made to ask display `id` again, whatever its state.
+pub(super) fn mission_of_display(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<MissionItem>> {
+    tx.query_row(
+        &format!(
+            "SELECT {COLUMNS} {FROM} WHERE d.display_id=?1 ORDER BY m.created_at DESC LIMIT 1"
+        ),
+        [id],
+        mission_item,
+    )
+    .optional()
 }

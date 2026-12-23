@@ -148,6 +148,9 @@ pub struct AgentActor {
     /// Whether the model accepts images: models.json, else the provider's model list; `None`
     /// when neither says. Unless it is `Some(true)`, every image goes out as a text placeholder.
     pub images: Option<bool>,
+    /// The images the last answered request did not show the model: each is announced once
+    /// ([`crate::agent::run_loop::AgentEvent::ImagesNotSent`]), not again at every answer.
+    pub images_not_sent: Vec<crate::agent::images::UnsentImage>,
     /// Reads the bytes of the images a request sends. The session installs one bound to its own
     /// id; without one (a run outside a session, a child) images go out as `unavailable`
     /// placeholders.
@@ -356,6 +359,7 @@ impl AgentActor {
             model,
             reasoning_history,
             images: None,
+            images_not_sent: Vec::new(),
             attachment_loader: None,
             reasoning_floor: 0,
             max_tokens,

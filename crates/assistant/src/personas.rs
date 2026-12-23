@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 13] = [
+pub const TOOL_GROUPS: [ToolGroup; 14] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -216,6 +216,14 @@ pub const TOOL_GROUPS: [ToolGroup; 13] = [
         id: "memory",
         members: &crate::memory_tool::TOOLS,
         whole: false,
+        coordinator_only: false,
+    },
+    // Answers drawn in the conversation, and the box in which the owner keeps one: nothing is
+    // changed outside it.
+    ToolGroup {
+        id: "displays",
+        members: &crate::displays::tool::TOOLS,
+        whole: true,
         coordinator_only: false,
     },
     // The engine's task board: any persona may be granted it, none is by default.
@@ -321,7 +329,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
     }
-    if crate::memory_tool::TOOLS.contains(&name) {
+    if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
         return None;
     }
     if crate::note_runs::TOOLS.contains(&name) {
@@ -435,7 +443,7 @@ pub(crate) fn invalid_server(server: &str) -> Option<String> {
 /// (`<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
-    /// The persona's agent, as its file defines it, with the decision protocol as its prompt.
+    /// The persona's agent, as its file defines it, with [`BLOCKED_ACTION_RULE`] as its prompt.
     pub agent: AgentDefinition,
     /// The name the owner reads instead of the id, from `name`; nothing but display uses it.
     pub name: Option<String>,
@@ -969,7 +977,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
                 .into(),
         ));
     }
-    let contract = std::mem::replace(&mut agent.prompt, DECISION_PROTOCOL.to_owned());
+    let contract = std::mem::replace(&mut agent.prompt, BLOCKED_ACTION_RULE.to_owned());
     if contract.trim().is_empty() {
         return Err(refused(
             "body",
@@ -1116,16 +1124,13 @@ fn persona_auto_task_limit(
     Ok(Some(value))
 }
 
-/// How a conversational persona reports an action it may not take. Every persona of this
-/// version can use an optional search tool, but consequential actions beyond its ceiling need
-/// the owner: the runtime turns this line into a decision and does not perform the action.
-pub const DECISION_PROTOCOL: &str = "Use only your available tools. If the owner's request needs an action \
-(paying, ordering, sending, deleting, changing a service \
-or an account), say what you would do, never claim it is done, and end your answer with exactly \
-one line `NEEDS_DECISION: <the action, in one short sentence>`. Otherwise do not write that line.";
-
-/// The prefix of the line that carries a blocked action, see [`DECISION_PROTOCOL`].
-pub const DECISION_MARKER: &str = "NEEDS_DECISION:";
+/// What a conversational persona says of an action its tools do not allow. It says it to the owner
+/// and to nobody else: until 2026-12-23 it had to end with a marker line for a runtime that was
+/// removed on 2026-12-10, and the owner read that raw line, with nothing waiting for him behind it.
+pub const BLOCKED_ACTION_RULE: &str = "Use only your available tools. If the owner's request needs an \
+action they do not allow (paying, ordering, sending, deleting, changing a service or an account), \
+never claim it is done or that someone will do it: say plainly, in the owner's language, what you \
+cannot do and what the owner can do himself.";
 
 #[cfg(test)]
 mod tests {
@@ -1159,6 +1164,8 @@ mod tests {
                     "workflow_propose",
                     "workflow_test",
                     "source_propose",
+                    "display",
+                    "display_keep",
                 ]
                 .into_iter()
                 .chain(files)
@@ -1170,7 +1177,7 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(definition.tools, sorted, "{persona:?}");
             assert_eq!(definition.agent.mode, AgentMode::Primary);
-            assert_eq!(definition.agent.prompt, DECISION_PROTOCOL);
+            assert_eq!(definition.agent.prompt, BLOCKED_ACTION_RULE);
             assert_eq!(definition.root, None, "{persona:?}");
             let search: &[&str] = if persona == Persona::Shopper {
                 &["mcp__searxng__searxng_web_search"]
@@ -1578,6 +1585,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
+                    .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
                     .any(|t| t == tool);
                 assert!(

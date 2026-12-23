@@ -203,7 +203,7 @@ export function MissionLine({ mission: m }: { mission: EngineMission }) {
       <span className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
         <span className="font-medium [overflow-wrap:anywhere]">{m.title}</span>
         <span className="text-meta text-muted-foreground" data-section="mission-schedule">
-          {nameOf(m.persona)} · {m.kind === "every" && m.every_minutes ? everyFr(m.every_minutes) : "Une fois"}
+          {m.display_id ? "Réponse gardée, redemandée à " : ""}{nameOf(m.persona)} · {m.kind === "every" && m.every_minutes ? everyFr(m.every_minutes) : "Une fois"}
           {m.state === "active" && m.next_due_at ? ` · prochain tour ${inFr(m.next_due_at)} (${atFr(m.next_due_at)})` : ` · ${SCHEDULE_FR[m.state] ?? m.state}`}
         </span>
         {last ? (

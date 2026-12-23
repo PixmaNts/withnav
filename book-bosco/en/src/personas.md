@@ -14,6 +14,7 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 | You want to | Group | Tool |
 |---|---|---|
 | Read a web page | **« Web »** (web) | `fetch` |
+| Draw its answers | **« Réponses dessinées »** (drawn answers) | the whole group |
 | Run commands | **« Shell »** (shell) | `bash` |
 | Set reminders for you | **« Rappels »** (reminders) | `timer_create` |
 | Prepare missions for you | **« Missions »** (missions) | `mission_draft`, Coordinator only |

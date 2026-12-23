@@ -112,6 +112,11 @@ pub struct AdmittedMcpTool {
     pub wire: String,
     /// The input schema the server advertises, as a session's model is given it.
     pub input_schema: Value,
+    /// Its server declares that it changes nothing (`readOnlyHint: true`): the server's word.
+    pub read_only: bool,
+    /// SHA-256 of its server (id, command, address) and of the declaration that server sent, to
+    /// tell a changed tool from the same one.
+    pub declaration: String,
 }
 
 impl Service {
@@ -126,6 +131,8 @@ impl Service {
         Some(AdmittedMcpTool {
             wire: admitted.name().to_owned(),
             input_schema,
+            read_only: admitted.declared.read_only,
+            declaration: admitted.declared.digest.clone(),
         })
     }
 

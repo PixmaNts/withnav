@@ -28,7 +28,9 @@ Les deux sont en bas de « Travail », sous « Rappels et missions ».
 
 « Arrêter les prochains » met fin à une mission répétée. « Annuler » retire une mission unique.
 
-## Mission ou workflow ?
+Une réponse que vous avez gardée « Redemandée » figure aussi dans cette liste : l’arrêter ici cesse de reposer la question, et la réponse reste.
+
+## Mission ou workflow ?
 
 Prenez une mission pour une demande simple et ouverte, dont chaque réponse peut différer. Prenez un [workflow](first-workflow.md) pour une heure fixe chaque jour, ou pour des étapes précises : il fait la même chose à chaque fois, et ne paie le modèle que si une étape l’utilise.
 

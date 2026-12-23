@@ -216,12 +216,15 @@ impl Home {
             .count()
     }
 
+    /// How many rules there are beside the one Bosco ships for its own drawings.
     fn rules(&self) -> usize {
         PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
             .list(&Default::default())
             .unwrap()
-            .len()
+            .iter()
+            .filter(|rule| rule.action != "display*")
+            .count()
     }
 
     #[cfg(unix)]

@@ -81,6 +81,49 @@ fn hours(value: f64) -> String {
     }
 }
 
+/// What a tool reads, for the owner: `tasks_read` is « vos tâches », and the tool `totals` of the
+/// server `budget` « totals (budget) ». The page says the same (`toolName` in `values.ts`).
+pub fn tool_name(tool: &str) -> String {
+    let known = match tool {
+        "tasks_read" => "vos tâches",
+        "workflows_read" => "vos workflows",
+        "runs_read" => "les passages de vos workflows",
+        "cards_read" => "vos cartes",
+        "timers_read" => "vos rappels",
+        "missions_read" => "vos missions",
+        "read" | "grep" | "glob" => "vos fichiers",
+        "fetch" => "le web",
+        _ => {
+            let server = tool
+                .strip_prefix("mcp__")
+                .and_then(|rest| rest.split_once("__"));
+            return server.map_or_else(
+                || tool.to_owned(),
+                |(server, tool)| format!("{tool} ({server})"),
+            );
+        }
+    };
+    known.to_owned()
+}
+
+/// Who gave a block of an answer. `named`: the model chose its names; `unit`: it has a unit, which
+/// is always the model's, also in an answer read again without it.
+pub fn origin(read: Option<&str>, named: bool, unit: bool) -> String {
+    match read.map(tool_name) {
+        // Not « écrit » : a figure may come from an answer Bosco cannot vouch for.
+        None => "donné par le modèle, non vérifié par Bosco".to_owned(),
+        Some(read) => {
+            let (read_by, given) = match (named, unit) {
+                (true, true) => ("valeurs lues", " ; noms et unités donnés par le modèle"),
+                (true, false) => ("valeurs lues", " ; noms donnés par le modèle"),
+                (false, true) => ("valeurs et noms lus", " ; unités données par le modèle"),
+                (false, false) => ("valeurs et noms lus", ""),
+            };
+            format!("{read_by} par Bosco : {read}{given}")
+        }
+    }
+}
+
 const MONTHS: [&str; 12] = [
     "janvier",
     "février",
@@ -111,8 +154,19 @@ pub fn instant(at: OffsetDateTime) -> String {
     format!("{} à {:02}:{:02}", day(at.date()), at.hour(), at.minute())
 }
 
-/// `text`, or the day or instant it is when it is nothing else, on the clock of `zone`.
+/// `text`, or the month, day or instant it is when it is nothing else, on the clock of `zone`.
 pub fn words(text: &str, zone: &dyn Zone) -> String {
+    // Seven characters: the first day of that month tells whether there is one.
+    if let Some(first) = (text.len() == 7)
+        .then(|| calendar_day(&format!("{text}-01")))
+        .flatten()
+    {
+        return format!(
+            "{} {}",
+            MONTHS[usize::from(u8::from(first.month())) - 1],
+            first.year()
+        );
+    }
     if let Some(date) = calendar_day(text) {
         return day(date);
     }
@@ -130,6 +184,13 @@ pub fn words(text: &str, zone: &dyn Zone) -> String {
         return instant(local);
     }
     text.to_owned()
+}
+
+/// Whether `text` is a month, a day or an instant and nothing else.
+pub(super) fn is_date(text: &str) -> bool {
+    calendar_day(text).is_some()
+        || (text.len() == 7 && calendar_day(&format!("{text}-01")).is_some())
+        || OffsetDateTime::parse(text, &Rfc3339).is_ok()
 }
 
 /// The day `text` writes as `YYYY-MM-DD`, when it writes nothing else.

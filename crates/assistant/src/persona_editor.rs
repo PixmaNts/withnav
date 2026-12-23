@@ -43,7 +43,7 @@ use crate::personas::{
 };
 
 /// What the role is, for the owner: the persona's contract, the first system message of each
-/// of its sessions. The decision protocol the host adds is not part of it.
+/// of its sessions. The rule the host adds is not part of it.
 const ROLE_NOTE: &str = "The persona's contract: the first system message of its new \
 conversations. The host's own rules (asking the owner before a consequential action) are added \
 apart and are not edited here.";

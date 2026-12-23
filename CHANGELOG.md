@@ -33,6 +33,23 @@ requests land in `develop`.
 - Bosco: deleting a conversation keeps what was learned from it and erases your words and the link. A
   deletion cut short by a stop is finished at the next start.
 - Bosco: removing a fact from a persona's memory erases it, where it used to stay in the history.
+### Changed
+
+- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
+  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
+  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
+  the conversation first, or refuses the turn. What the provider's model list reported when the
+  conversation opened still stays.
+
+### Fixed
+
+- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
+  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
+  limits of one request.
+- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
+  answer.
+- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
+  since the first prototype was removed. It says what it cannot do and what you can do yourself.
 
 ## [0.12.1] - 2026-12-23
 
@@ -47,9 +64,38 @@ requests land in `develop`.
   way everywhere, on a phone as on a computer, in the four palettes, and written as text for Telegram.
   An item of a list may link to a web page, shown by its site. The questions of a workflow are laid out
   with it.
+- Bosco, page: the chat beside a screen is as wide as wanted: its edge is dragged, or moved with the arrow
+  keys; a double-click gives the usual width back. A button hides or shows the personas and the
+  conversations, apart beside a screen and in full. This browser keeps both.
+- Bosco, Aujourd'hui: on a wide screen the cards stand in two or three columns, by the room there is, sometimes
+  fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
+  columns, and a card keeps its column as long as their number does not change.
+
+- Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,
+  lists, drawings. Bosco takes the figures itself from what was read for the request. The answer opens
+  with its author and its model, and each block says whether its values were read by Bosco or given by
+  the model, never both in one block. Words Bosco takes from outside are drawn as a quotation; a
+  warning written by the model is named as the model's and does not look like one of Bosco's. Only
+  Bosco's own reads, and the MCP tools whose server declares them read-only, can fill a figure. On
+  Telegram the same answer is text. New group « Réponses dessinées » in Personas; a Coordinator whose definition file
+  already exists is not granted it by itself: tick it once.
+- Bosco: « Garde ça », under a drawn answer or said in the conversation, keeps it on Aujourd'hui or on a
+  page of its own, in one of three ways: as it is, recomputed (the same reads, no model and none of its
+  words but a unit such as €, said to be its own; the box says what disappears) or asked again (the same reads, then up to five calls to the
+  model, every hour, day or week). Bosco proposes the one that fits and says why another is closed. A
+  read is made again only under a rule that always allows it; an MCP tool also needs its server to
+  declare it read-only, and is no longer called once that server or its declaration changed.
+  « Actualiser » replaces the whole answer, or leaves it with its date and the reason. That date is the
+  one of the figures, not of the day the answer was kept. One that can no longer be read is named and
+  can be removed. A kept answer can be renamed, moved and removed. On a
+  phone, the first page of its own moves Administration under « Plus ».
+- Bosco: `GET`, `POST`, `PATCH` and `DELETE /api/v1/displays`, and their `offer` and `refresh`. A mission
+  that asks a kept answer again carries `display_id`.
 
 ### Changed
 
+- Bosco, conversations: the questions about a call that repeats and about one that no rule covers are asked
+  in French; the first also says what each answer does.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
   sentences; the definition, or its differences, the rights as written and the version's digits are
   folded under « Le détail exact ». A modification recalls what the current version does. What the

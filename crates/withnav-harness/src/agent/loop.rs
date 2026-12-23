@@ -91,10 +91,13 @@ pub enum RunOutcome {
 /// fires immediately AFTER the normalized model response is appended to the
 /// transcript (the message already carries `usage` + `finish_reason`).
 /// `PreCall` / `PostCall` fire immediately around each `registry.dispatch`.
+/// `ImagesNotSent` comes just before the `Response` to the request that left the images out.
 /// `ContextEstimated` follows `Response` and the end of a step's tool calls.
 pub enum AgentEvent<'a> {
     Delta(StreamDelta),
     StepStarted,
+    /// Images the model was not shown, each named once while that stays true.
+    ImagesNotSent(&'a [crate::agent::images::UnsentImage]),
     Response(&'a AssistantMessage),
     /// The estimated size of the next request, right after the history
     /// changed: a response was appended, or a step's tool results were.
@@ -405,6 +408,9 @@ async fn run_steps_inner(
             );
         }
 
+        let images_not_sent =
+            image_plan.unsent(&transcript_history, |id| image_payloads.contains_key(id));
+
         observe(AgentEvent::StepStarted);
 
         let history_len = history.len();
@@ -486,6 +492,16 @@ async fn run_steps_inner(
             secrets.redact_message(&mut history);
         }
         actor.transcript.push(history);
+        let announced = std::mem::replace(&mut actor.images_not_sent, images_not_sent);
+        let news: Vec<_> = actor
+            .images_not_sent
+            .iter()
+            .filter(|image| !announced.contains(image))
+            .cloned()
+            .collect();
+        if !news.is_empty() {
+            observe(AgentEvent::ImagesNotSent(&news));
+        }
         // The event shows the calls' arguments with the stored secrets hidden too.
         match &actor.tool_context.secrets {
             Some(secrets) if !message.tool_calls.is_empty() => {
@@ -1410,7 +1426,21 @@ async fn run_calls(
             actor.state = AgentState::Idle;
             return Calls::Interrupted;
         }
-        let repeats = actor.doom.observe(&call);
+        let progresses = actor
+            .registry
+            .get(&call.name)
+            .is_some_and(|tool| tool.repeat_is_progress(&call.args));
+        let transcript = &actor.transcript;
+        let repeats = actor.doom.observe(&call, progresses, |id| {
+            transcript.iter().rev().find_map(|message| match message {
+                ChatMessage::Tool {
+                    tool_call_id,
+                    content,
+                    ..
+                } if tool_call_id == id => Some(content.clone()),
+                _ => None,
+            })
+        });
         match run_decided(actor, &call, observe, repeats, None).await {
             One::Settled => {}
             One::Ask(request, destination) => {

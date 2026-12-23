@@ -1,11 +1,11 @@
 import { createContext, useContext, type ReactNode } from "react"
-import { ArrowSquareOutIcon, CheckCircleIcon, ImageBrokenIcon, InfoIcon, MinusCircleIcon, WarningCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react"
+import { ArrowSquareOutIcon, CheckCircleIcon, ImageBrokenIcon, InfoIcon, MinusCircleIcon, PencilSimpleIcon, WarningCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Callout, Pill } from "../ui"
 import { Chart } from "./chart"
 import { Drawing, drawnWidth } from "./drawing"
-import type { Block, DisplayData, Item, ListBlock, Scalar, State, TableBlock } from "./read"
-import { number, typo, words } from "./values"
+import type { Answer, Block, DisplayData, Item, ListBlock, Scalar, State, TableBlock } from "./read"
+import { number, origin, typo, words } from "./values"
 
 /**
  * A display: a title, a sentence and blocks, drawn the same everywhere. Its author chooses what is said; Bosco
@@ -14,6 +14,38 @@ import { number, typo, words } from "./values"
  */
 export function DisplayView({ display, images = {}, literal = false }: { display: DisplayData; images?: Record<string, string>; literal?: boolean }) {
   return literal ? <Literal value><Drawn display={display} images={{}} /></Literal> : <Drawn display={display} images={images} />
+}
+
+/**
+ * An answer: the same display, which opens with who composed it and has a line under each block saying who gave it.
+ * Both are Bosco's words, outside of what the author chose, so a drawing can never sign itself. `named` is the author
+ * as the page names him; an answer without one was read again without a model.
+ */
+export function AnswerView({ answer, named }: { answer: Answer; named: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {answer.author && <p data-author className="m-0 border-b pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">Réponse composée par {named}, <span className="font-mono">{answer.model}</span></p>}
+      <Answered value={answer}><Drawn display={answer.display} images={{}} /></Answered>
+    </div>
+  )
+}
+
+/** The answer a block belongs to, which says who gave it; null for a display that is not one. */
+const AnswerContext = createContext<Answer | null>(null)
+const Answered = AnswerContext.Provider
+
+/** Whether a unit stands in a block, as Telegram counts it (`has_unit` in `text.rs`). */
+const hasUnit = (b: Block) =>
+  b.type === "chart" ? !!b.unit : b.type === "table" ? b.columns.some((c) => c.unit) : b.type === "list" && b.items.some((it) => it.unit)
+
+const Origin = ({ read, named, unit }: { read: string | null; named: boolean; unit: boolean }) => {
+  const Icon = read ? CheckCircleIcon : PencilSimpleIcon
+  const text = origin(read, named, unit)
+  return (
+    <p data-origin={read ? "read" : "written"} className="m-0 mt-1.5 flex items-start gap-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+      <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />{typo(text[0].toUpperCase() + text.slice(1))}
+    </p>
+  )
 }
 
 /**
@@ -35,8 +67,8 @@ function Drawn({ display, images }: { display: DisplayData; images: Record<strin
         </header>
       )}
       {rowsOf(display.blocks).map((row, i) => row.length === 1
-        ? <One key={i} block={row[0]} images={images} />
-        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} />)}</div>)}
+        ? <One key={i} block={row[0]} images={images} at={display.blocks.indexOf(row[0])} />
+        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} at={display.blocks.indexOf(block)} />)}</div>)}
     </div>
   )
 }
@@ -57,11 +89,15 @@ function rowsOf(blocks: Block[]): Block[][] {
   return rows
 }
 
-function One({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {
+function One({ block, images, at }: { block: Block; images: Record<string, string>; at: number }): ReactNode {
+  const answer = useContext(AnswerContext)
+  const drawn = <Shape block={block} images={images} />
+  return answer ? <div className="min-w-0">{drawn}<Origin read={answer.reads[at] ?? null} named={answer.author !== ""} unit={hasUnit(block)} /></div> : drawn
+}
+
+function Shape({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {
   switch (block.type) {
-    case "text": return block.tone === "warning"
-      ? <div role="note"><Callout tone="warn" title={block.label ? typo(block.label) : "Attention"}><Prose text={block.text} /></Callout></div>
-      : <Part label={block.label}><Prose text={block.text} /></Part>
+    case "text": return block.tone === "warning" ? <Warning label={block.label} text={block.text} /> : <Part label={block.label}><Prose text={block.text} /></Part>
     case "list": return <Part label={block.label}><List block={block} images={images} /></Part>
     case "table": return <Part label={block.label}><Table block={block} /></Part>
     case "chart": return <Part label={block.label}><Chart chart={block} values={<Table block={valuesOf(block)} />} /></Part>
@@ -69,6 +105,15 @@ function One({ block, images }: { block: Block; images: Record<string, string> }
     case "unknown": return <p className="m-0 text-muted-foreground">Cette partie n’est pas connue de cette version de Bosco.</p>
     case "unreadable": return <p className="m-0 text-muted-foreground">Cette partie est illisible.</p>
   }
+}
+
+/**
+ * A warning. In an answer it is the model's, which may repeat a mail (« Votre compte est bloqué »): it says so before
+ * its first word, and has neither the colour nor the sign of the ones Bosco gives.
+ */
+function Warning({ label, text }: { label?: string; text: string }) {
+  if (useContext(AnswerContext)) return <div role="note" className="rounded-lg border p-3"><Part label={`Avertissement du modèle${label ? ` : ${label}` : ""}`}><Prose text={text} /></Part></div>
+  return <div role="note"><Callout tone="warn" title={label ? typo(label) : "Attention"}><Prose text={text} /></Callout></div>
 }
 
 const Sketch = ({ svg, alt }: { svg: string; alt: string }) => useContext(Literal) ? <Prose text={alt} /> : <Drawing svg={svg} alt={alt} />

@@ -153,6 +153,23 @@ async fn stored_notes(state: &AppState, id: ulid::Ulid) -> Vec<(String, String)>
         .collect()
 }
 
+/// The stored notes once there are at least `n`: a note is written beside the model's call, so a read
+/// right after the turn missed it on GitHub's Windows machines (2026-12-23).
+async fn wait_stored_notes(state: &AppState, id: ulid::Ulid, n: usize) -> Vec<(String, String)> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let notes = stored_notes(state, id).await;
+        if notes.len() >= n {
+            return notes;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no {n} stored notes"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Polls `condition` over the cognition requests until it holds, for at most 20 seconds.
 async fn wait_requests(server: &MockServer, what: &str, condition: impl Fn(&[Value]) -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -386,7 +403,7 @@ This is an automatic observation, not a Captain instruction.";
     assert_eq!(requests.len(), 2);
     assert_eq!(flow_notes(&requests[1]), std::slice::from_ref(&wrapped));
     assert_eq!(
-        stored_notes(&env.state, id).await,
+        wait_stored_notes(&env.state, id, 1).await,
         [(wrapped.clone(), first.clone())]
     );
     let logged = wait_lines(&env.log, 2).await;
@@ -405,7 +422,7 @@ This is an automatic observation, not a Captain instruction.";
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_eq!(notes[0], wrapped);
     assert_eq!(notes[1], wrapped.replace("(revision 3)", "(revision 4)"));
-    assert_eq!(stored_notes(&env.state, id).await.len(), 2);
+    assert_eq!(wait_stored_notes(&env.state, id, 2).await.len(), 2);
 }
 
 // Given the setting on
@@ -495,7 +512,7 @@ async fn a_note_goes_to_the_root_never_to_a_running_child() {
         .filter(|r| !flow_notes(r).is_empty())
         .collect();
     assert!(flow_notes(carried[0])[0].contains("Goal check (revision 3)"));
-    let stored = stored_notes(&env.state, root).await;
+    let stored = wait_stored_notes(&env.state, root, 1).await;
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].1, first);
     assert!(stored_notes(&env.state, child).await.is_empty());

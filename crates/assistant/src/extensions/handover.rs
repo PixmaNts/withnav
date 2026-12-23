@@ -47,8 +47,8 @@ pub(super) fn outgoing(
 ) -> Map<String, Value> {
     args.into_iter()
         .map(|(name, value)| match marked(&value) {
-            Some(_) => (name, value),
-            None => (name, scrub(value, issued)),
+            Some(_) => (named(name, issued), value),
+            None => (named(name, issued), scrub(value, issued)),
         })
         .collect()
 }
@@ -394,6 +394,22 @@ mod tests {
             let why = read("docs__read", answer).unwrap_err().1;
             assert!(why.contains("plus de texte que Bosco n’en reçoit"), "{why}");
         }
+    }
+
+    // Given arguments that hold the reference in a name, in a value and where the file goes
+    // When they leave
+    // Then it stays only where the file is handed over
+    #[test]
+    fn a_reference_leaves_only_where_the_file_goes() {
+        let issued = [("bosco-file:01ab".to_owned(), "a.pdf".to_owned())];
+        let file = serde_json::json!({"file": "bosco-file:01ab", "as": "base64"});
+        let args =
+            serde_json::json!({"bosco-file:01ab": "x", "note": "de bosco-file:01ab", "data": file});
+        let left = outgoing(args.as_object().unwrap().clone(), &issued);
+        assert_eq!(
+            Value::Object(left),
+            serde_json::json!({"a.pdf": "x", "note": "de a.pdf", "data": file})
+        );
     }
 
     // Given a result holding the reference of this call, in a value and a key, and a text that only

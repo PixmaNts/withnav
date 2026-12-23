@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use assistant_api::input::Admission;
-use assistant_api::web::{Diagnostic, SourceItem};
+use assistant_api::web::{Diagnostic, SourceItem, SourceOutage};
 use assistant_core::time::cron::{Schedule, occurrence_text};
 use assistant_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -163,7 +163,65 @@ fn mark_checked(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Re
         "UPDATE source SET health='checked', last_success=?2, last_error=NULL WHERE id=?1",
         params![source_id, now],
     )?;
-    clear_last_error_at(tx, source_id)
+    clear_last_error_at(tx, source_id)?;
+    tx.execute(
+        "DELETE FROM kv_entry WHERE owner_kind='source.failing' AND owner_id=?1",
+        [source_id],
+    )?;
+    Ok(())
+}
+
+/// The failed checks in a row that make a source's outage one to tell the owner.
+const LASTING: i64 = 3;
+
+/// Keep `value` under `key` of the source's run of failed checks: `checks`, how many in a row, and
+/// `since`, when the first failed. They live in `kv_entry`, as the instant of the last failure.
+fn set_failing(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    key: &str,
+    value: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+         VALUES ('source.failing',?1,?2,length(?3),?3)
+         ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+         SET size=excluded.size, value=excluded.value",
+        params![source_id, key, value.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Count one more failed check. Release 0.12.0 kept only the last failure: a source already
+/// failing when this count first runs has failed at least that once.
+fn count_failure(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Result<()> {
+    let number = |kind: &str, key: &str| {
+        tx.query_row(
+            "SELECT CAST(value AS INTEGER) FROM kv_entry
+             WHERE owner_kind=?1 AND owner_id=?2 AND key=?3",
+            params![kind, source_id, key],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+    };
+    let (checks, since) = match number("source.failing", "checks")? {
+        Some(0) => (0, Some(now)),
+        Some(checks) => (checks, None),
+        None => match number("source.last_error_at", "at")? {
+            Some(at) => (1, Some(at)),
+            None => (0, Some(now)),
+        },
+    };
+    if let Some(since) = since {
+        set_failing(tx, source_id, "since", since)?;
+    }
+    set_failing(tx, source_id, "checks", checks.saturating_add(1))
+}
+
+/// A new version of a source starts its run of failed checks again: the old version's failures
+/// say nothing of it.
+pub(super) fn restart_failures(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Result<()> {
+    set_failing(tx, source_id, "checks", 0)
 }
 
 /// The instant of the last failed check lives in `kv_entry` beside the short reason, so the
@@ -385,6 +443,43 @@ pub(super) fn skip_missed(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result
 }
 
 impl Store {
+    /// The HTTP input sources in service that failed their last [`LASTING`] checks or more,
+    /// ordered by id.
+    pub(crate) fn source_outages(&self) -> Result<Vec<SourceOutage>, StoreError> {
+        self.read(|tx| {
+            let rows = tx
+                .prepare(
+                    "SELECT s.id, COALESCE(s.last_error,''), CAST(since.value AS INTEGER),
+                        s.configuration
+                     FROM source s
+                     JOIN kv_entry checks ON checks.owner_kind='source.failing'
+                       AND checks.owner_id=s.id AND checks.key='checks'
+                     LEFT JOIN kv_entry since ON since.owner_kind='source.failing'
+                       AND since.owner_id=s.id AND since.key='since'
+                     WHERE s.kind=?1 AND CAST(checks.value AS INTEGER)>=?2 ORDER BY s.id",
+                )?
+                .query_map(params![source::SOURCE_KIND, LASTING], |row| {
+                    Ok((
+                        SourceOutage {
+                            source_id: row.get(0)?,
+                            reason: row.get(1)?,
+                            since: row.get::<_, Option<i64>>(2)?.and_then(rfc3339_ms),
+                        },
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows
+                .into_iter()
+                .filter(|(_, text)| {
+                    Configuration::parse(text)
+                        .is_some_and(|configuration| configuration.state == SourceState::Active)
+                })
+                .map(|(outage, _)| outage)
+                .collect())
+        })
+    }
+
     /// The home's installed HTTP input sources, ordered by id.
     pub(crate) fn http_sources(&self) -> Result<Vec<SourceItem>, StoreError> {
         self.read(|tx| {
@@ -543,6 +638,7 @@ impl Store {
                 "UPDATE source SET health='could_not_check', last_error=?2 WHERE id=?1",
                 params![source_id, reason],
             )?;
+            count_failure(tx, &source_id, now)?;
             set_last_error_at(tx, &source_id, now)?;
             Ok(true)
         })

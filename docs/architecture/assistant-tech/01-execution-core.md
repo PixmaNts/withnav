@@ -172,7 +172,7 @@ one hour after quiet hours end. Expiry means refusal.
 | --- | --- |
 | failed or timed out | plus one; the third in a row makes the workflow invalid and records one incident, in the same transaction |
 | succeeded | back to zero |
-| cancelled, refused for a withdrawn right, or an MCP server that cannot be reached | none |
+| cancelled, refused for a withdrawn right, or an outside service that does not answer (an MCP server, a model, a `fetch` whose host is not found, refuses, cuts, times out or answers 429, 502, 503 or 504) | none |
 
 **Cancellation**, by the owner alone, happens between steps. A call already sent is not cut. A pending card
 is withdrawn, and a called workflow is asked to stop.

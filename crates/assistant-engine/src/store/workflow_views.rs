@@ -11,8 +11,10 @@ use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
 use assistant_api::web::{
     FinishedRun, ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, StalledRun,
+    WorkflowOutage,
 };
 use rusqlite::{OptionalExtension, Row, params, types::Type};
+use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -379,6 +381,55 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// The enabled workflows whose last finished run ended because an outside service did not
+    /// answer, ordered by id, each since the first run of that series. The runs are walked back
+    /// from the last finished, along the index of their finish order, until each workflow has a
+    /// run that ended otherwise: all of them are read only when an enabled workflow has none.
+    /// Run rows are never deleted, so an outage keeps its start through the retention purge.
+    pub(crate) fn workflow_outages(&self) -> Result<Vec<WorkflowOutage>, StoreError> {
+        self.read(|tx| {
+            let mut open = tx
+                .prepare("SELECT id FROM workflow WHERE state='enabled'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<HashSet<String>>>()?;
+            let mut down: BTreeMap<String, WorkflowOutage> = BTreeMap::new();
+            let mut runs = tx.prepare(
+                "SELECT workflow_id,state='failed' AND failure_cause IS 'outside_service_unavailable',
+                   next_node,finished_at
+                 FROM run WHERE finished_sequence IS NOT NULL ORDER BY finished_sequence DESC",
+            )?;
+            let mut runs = runs.query([])?;
+            while !open.is_empty()
+                && let Some(row) = runs.next()?
+            {
+                let workflow: String = row.get(0)?;
+                if !open.contains(&workflow) {
+                    continue;
+                }
+                if !row.get::<_, bool>(1)? {
+                    open.remove(&workflow);
+                    continue;
+                }
+                let since = instant(row, 3)?;
+                match down.get_mut(&workflow) {
+                    Some(outage) => outage.since = since,
+                    None => {
+                        let step = row.get(2)?;
+                        down.insert(
+                            workflow.clone(),
+                            WorkflowOutage {
+                                workflow_id: workflow,
+                                step,
+                                since,
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(down.into_values().collect())
         })
     }
 

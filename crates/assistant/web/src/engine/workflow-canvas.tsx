@@ -104,6 +104,8 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
       if (trace.reached.has(node.id)) return effect.text_truncated ? "Appel envoyé, texte coupé à la taille déclarée" : "Appel envoyé, résultat enregistré"
       if (["failed", "timed_out", "stopped"].includes(run.state)) return "Appel envoyé, réponse inutilisable : l’étape a échoué"
     }
+    // A call that got no answer from its service: the workflow is not at fault, and the run does not count as a failure.
+    if (effect.state === "failed" && trace.stopped === node.id && run.failure_cause === "outside_service_unavailable") return "Service extérieur indisponible : l’étape n’a pas eu de réponse"
     const words = TOOL_EFFECT[effect.state] ?? `appel : ${effect.state}`
     return words[0].toUpperCase() + words.slice(1)
   }

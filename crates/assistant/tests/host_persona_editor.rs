@@ -6018,6 +6018,212 @@ async fn an_outage_of_200_failed_runs_opens_one_line_and_a_success_recovers() {
     host.personas.close().await;
 }
 
+/// `le JJ/MM à HH:MM` in Europe/Paris for an RFC 3339 instant, as an alert says since when.
+fn paris_moment(iso: &str) -> String {
+    let instant =
+        time::OffsetDateTime::parse(iso, &time::format_description::well_known::Rfc3339).unwrap();
+    let local =
+        assistant_core::time::zone::to_local(instant, &assistant_core::time::zone::PARIS).unwrap();
+    format!(
+        "le {:02}/{:02} à {:02}:{:02}",
+        local.day(),
+        u8::from(local.month()),
+        local.hour(),
+        local.minute()
+    )
+}
+
+impl Host {
+    /// What the page reads of the services that do not answer.
+    async fn outages(&self) -> Value {
+        json_body(self.read("/api/v1/outages").await).await
+    }
+}
+
+// Given notify on and a workflow of Budget's fetching a page of a server that is down
+// When it runs, then again once the server is back
+// Then the first run is told at once as an outside service that is unavailable, as an outage of a
+//   model or an MCP server is, and the page shows it with its step; the next success says that the
+//   workflow works again, and the page shows nothing more
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_server_is_told_at_the_first_run_and_its_return_too() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let address = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.grant_outside().await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "fetch",
+            &format!("http://{address}/*"),
+            Effect::Allow,
+            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host.activate(&json!({
+        "lang": 1, "kind": "workflow", "id": "veille", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"body": {"type": "string"}},
+        "steps": [
+            {"id": "page", "tool": {"native": "fetch",
+                "arguments": {"url": format!("'http://{address}/'")},
+                "text": {"max_bytes": 200, "too_long": "refuse"}}},
+            {"id": "say", "output": {"body": "page.text"}}
+        ]
+    }))
+    .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("veille", "A", "note").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let since = host.state()["episodes"][0]["since"].as_u64().unwrap();
+    assert_eq!(
+        bot.sent().await,
+        [episode_line_text(
+            "veille",
+            1,
+            since,
+            "service extérieur indisponible"
+        )]
+    );
+    let shown = host.outages().await;
+    assert_eq!(shown["workflows"][0]["workflow_id"], "veille");
+    assert_eq!(shown["workflows"][0]["step"], "page");
+
+    let page = MockServer::builder()
+        .listener(std::net::TcpListener::bind(address).unwrap())
+        .start()
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("ok", "text/plain"))
+        .mount(&page)
+        .await;
+    let (_, state) = host.note_state("veille", "B", "note").await;
+    assert_eq!(state, "succeeded");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1], "veille fonctionne de nouveau");
+    assert_eq!(host.outages().await["workflows"], json!([]));
+    host.personas.close().await;
+}
+
+/// A source reading one public address every hour.
+fn price_source(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "source", "id": id, "description": "Lit le flux des prix",
+        "schedule": {"expression": "0 * * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {"type": "object", "properties": {"id": {"type": "string"}},
+                "required": ["id"]},
+            "id_field": "id"
+        }
+    })
+}
+
+impl Host {
+    async fn approve_source(&self, id: &str) {
+        let assistant_engine::Proposal::Proposed { card, .. } = self
+            .engine
+            .propose_source(serde_json::to_vec(&price_source(id)).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("the source is refused");
+        };
+        self.engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                assistant_engine::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Records `count` failed checks of a source.
+    async fn failed_checks(&self, source: &str, generation: i64, count: usize, reason: &str) {
+        for _ in 0..count {
+            self.clock.advance(Duration::from_secs(3600));
+            self.engine
+                .record_source_unhealthy(source, generation, reason)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+// Given notify on, a source that is on, and one the owner stops after its third failed check
+// When the first fails twice, then a third time and more, each poll by a new channel as after a
+//   restart; then answers, and fails three times again
+// Then the stopped one is never told; the other gives one line at the third failure with its
+//   reason in words and since when, nothing while it lasts nor at its return, and one line for the
+//   next episode
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_keeps_failing_is_told_once_per_episode() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 20}}));
+    host.approve_source("prix").await;
+    host.approve_source("ancien").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.failed_checks("source.ancien", 1, 3, "fetch:timeout")
+        .await;
+    host.engine.stop_source("source.ancien", 1).await.unwrap();
+    host.failed_checks("source.prix", 1, 2, "fetch:timeout")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    assert_eq!(host.outages().await["sources"], json!([]));
+
+    host.failed_checks("source.prix", 1, 1, "fetch:status_503")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let outages = host.outages().await;
+    assert_eq!(outages["sources"][0]["source_id"], "source.prix");
+    assert_eq!(outages["sources"][0]["reason"], "fetch:status_503");
+    let line = |since: &str| {
+        format!(
+            "source.prix : lecture impossible depuis {} (le serveur a répondu par une erreur \
+             HTTP 503)",
+            paris_moment(since)
+        )
+    };
+    let since = outages["sources"][0]["since"].as_str().unwrap().to_owned();
+    assert_eq!(bot.sent().await, [line(&since)]);
+    host.failed_checks("source.prix", 1, 5, "fetch:transport")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "said once while it lasts");
+    assert_eq!(host.outages().await["sources"][0]["since"], since.as_str());
+
+    host.engine
+        .admit_source_event("source.prix", 1, json!({"id": "i1"}), "i1")
+        .await
+        .unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "its return is not announced");
+    assert_eq!(host.outages().await["sources"], json!([]));
+
+    host.failed_checks("source.prix", 1, 3, "fetch:status_503")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 2, "a new episode is said");
+    host.personas.close().await;
+}
+
 // Given notify on and two different workflows each failing once
 // When the channel polls
 // Then one message carries one opening line per workflow, in finish order, with the French

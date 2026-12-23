@@ -119,6 +119,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/sources/webhook` | Read | the home's webhook source: `{"status", "configured", "listener_eligible", "accepting", "webhook"?}`. `status` is `unprovisioned` (no source: the event route answers `404`), `stopped`, `awaiting_approval` (no approval at this generation: `401`), `workflow_retired` (the owner retired the target workflow: `401`, as for a stopped source), `listener_ineligible` (this server listens beyond loopback or behind a public origin: `404`) or `accepting`; `webhook`, absent when none is provisioned, is `{"source": "webhook", "kind": "webhook.wake@1", "generation", "workflow", "state": "active"\|"stopped", "approved", "events"}` (`events`: admitted from every generation). Never the token or its verifier |
 | `POST /api/v1/sources/webhook` | Owner | `{workflow}` creates the home's webhook source for a new workflow; `{workflow, replace: true, generation}` gives it a new token at the next generation, for another new workflow, which needs its own approval. `201 {token, generation, workflow, path: "/api/v1/events"}`: the only answer that ever holds the token; engine.db keeps its SHA-256. `409 webhook_exists`, `409 workflow_exists`, `409 generation_changed`; `404 not_found` when there is nothing to replace; `400 invalid` for a workflow id that is not 1 to 128 visible ASCII characters |
 | `POST /api/v1/sources/webhook/stop` | Owner | body `{"generation": n}` exactly, the generation the owner saw: no event is admitted and no duplicate acknowledged from then on, and a restart never undoes it. `200` with the same object as `GET`, also when already stopped at that generation; `409 generation_changed` when the source is at another generation; `404 not_found` when none is provisioned; `400 malformed` for any other body |
+| `GET /api/v1/outages` | Read | what does not answer now: `{"workflows": [{"workflow_id", "step"?, "since"?}], "sources": [{"source_id", "reason", "since"?}]}`. A workflow is there while it is `enabled` and its last finished run ended as `outside_service_unavailable`: `step` is where it stopped, `since` when the first run of that series ended. A source is there while it is `active` and has failed three checks or more in a row: `reason` is its last failure's code, as `last_error` in `GET /api/v1/sources`, `since` the first failed check; a new approved version starts its count again |
 | `GET /api/v1/sources` | Read | the HTTP input sources: `{"sources": [{"id", "active_version", "generation", "state", "health", "last_success"?, "last_error"?, "last_error_at"?}]}` |
 | `POST /api/v1/sources/{id}/stop` | Owner | body `{"generation": n}` exactly: the source stops at that generation, persisted, no further fetch and no admission of a fetch in flight; `409 generation_changed` when another version was approved since; `404` unknown source |
 | `GET /api/v1/workflows/{id}/pause?action=pause\|resume` | Owner | previews the transition: `{revision, paused, preview_token, acknowledge, sentences, runs, clock_once?, cron_occurrences, cron_skipped, warnings, ...}`. `sentences` says, per trigger of the workflow, what a pause does (cron: missed occurrences caught up per `catch_up`; once: run once after resume; note: refused; task closure: missed, never replayed; webhook: kept, at most 100, run after resume). A resume preview lists what will start: queued runs, the overdue one-off instant, the cron occurrences the worker would admit now within the daily cap, and how many the cap skips. `404` unknown workflow; `503 unavailable` (store fault) |
@@ -369,7 +370,11 @@ A change card's `request` is the change it binds, hashed once into `binding` (SH
 rendered from the stored version an approval activates: `target_kind`, `target_id`, `version`,
 `base_version` (absent for a new workflow), `proposed_hash`, `rights_delta`, `affected_readers`,
 `sentence`, `definition` (the whole definition, indented) and, for a modification,
-`base_definition` (the active version it would replace, indented). `change` is absent when the
+`base_definition` (the active version it would replace, indented). `affected_readers` lists, by id, the other
+workflows whose behaviour the change can alter, as they stand when the card is read: for a workflow,
+those not retired whose active version calls it, as a step or as a persona step's tool; for a source,
+those not retired whose active version starts on its event. Empty when none does; absent when it
+could not be read. `change` is absent when the
 stored bytes no longer hash to `proposed_hash`.
 
  A step card is an `ask` step of a run (`{"kind": "step", "run_id", "node_id", "iteration"}`),
@@ -512,7 +517,11 @@ writes that exact host, with no wildcard before its end: `http://192.168.1.10:81
 `http://nas:*`, not `http://*` nor `http://192.168.1.*/*`. The connection goes to the addresses
 judged, without a proxy or a second resolution. A refusal ends the step as `revoked`, and the run's
 `effects` item carries `needed_rule`, the pattern of the `fetch` rule that would allow it; an agent
-step's model reads it. A conversation's `fetch` is unchanged: the owner is asked. The call is an effect of class
+step's model reads it. A conversation's `fetch` is unchanged: the owner is asked. When the service
+does not answer a `tool` step's `fetch` (host not found, connection refused or cut, no complete
+answer in time, HTTP 429, 502, 503 or 504), the run ends as
+`outside_service_unavailable`, as when an MCP server is not connected, and its failure streak does
+not move; any other error answer is a `failure`. The call is an effect of class
 `read`: after a crash it is made again, where an MCP call (`non_idempotent`) stops the run with an
 incident, and one that gives no answer in time fails the step without an incident. An HTML page is
 converted to `markdown` (the default) or `text`; one that cannot be converted within the limits

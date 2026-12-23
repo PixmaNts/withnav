@@ -7,11 +7,8 @@ Ce qui peut surprendre dans la version 0.12.0, et quoi faire à la place.
 **Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin, sauf si le workflow a marqué sa question comme urgente. Un workflow prévu à une date précise doit être approuvé avant cette date.\
 → Demandez un workflow quand vous êtes disponible pour l’approuver. Pour une question posée par un workflow, faites prévoir une suite sans danger en cas de refus.
 
-**Un serveur injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. Trois échecs de suite le mettent hors service.\
-→ Ne vous en servez pas pour surveiller un service qui peut tomber. Séparez en plusieurs workflows ce qui ne doit pas s’arrêter ensemble. Pour réparer : [après trois échecs](control-workflows.md#réparer-un-workflow-arrêté-après-trois-échecs).
-
-**Une source HTTP en panne ne vous prévient pas.**\
-→ Regardez « Sources HTTP », dans « Workflows », de temps en temps.
+**Un service injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. [Une panne](control-workflows.md#quand-un-service-extérieur-est-en-panne) ne le met pas hors service : il réessaie à son prochain départ.\
+→ Séparez en plusieurs workflows ce qui ne doit pas s’arrêter ensemble. Un workflow qui en appelle un autre compte un échec si celui-ci tombe sur une panne.
 
 **Un workflow ne peut pas donner d’échéance à une tâche.**\
 → Faites écrire la date dans la tâche, puis ajoutez l’échéance vous-même avec « Modifier ». Dans une conversation, le Coordinateur peut créer une tâche avec une échéance.

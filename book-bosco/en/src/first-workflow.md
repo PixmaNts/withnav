@@ -27,6 +27,8 @@ The page confirms that the workflow is activated. Click **« Ouvrir le workflow 
 
 Answering yes in the conversation activates nothing either: only the button on the card counts.
 
+**« Autres workflows affectés »** (other workflows affected) names the workflows in service that call the one the card changes, or that start on new items of the source it changes. **« aucun »** (none) means that Bosco checked; **« non vérifié »** (not checked), that it could not.
+
 The card also shows the technical text of the workflow. You do not need to read all of it for such a simple case.
 
 ## 3. See the result

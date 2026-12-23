@@ -1204,6 +1204,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
         ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
         ("POST", "/api/v1/events", Class::Source),
+        ("GET", "/api/v1/outages", Class::Read),
         ("GET", "/api/v1/sources", Class::Read),
         ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
         ("GET", "/api/v1/sources/webhook", Class::Read),
@@ -3775,6 +3776,310 @@ async fn sample_invoices_do_not_exist_outside_a_demo_home() {
             .items
             .is_empty()
     );
+}
+
+/// An approved source or workflow, as the owner does it.
+async fn approve_document(engine: &Engine, document: &Value) {
+    let bytes = serde_json::to_vec(document).unwrap();
+    let proposal = if document["kind"] == "source" {
+        engine.propose_source(bytes).await.unwrap()
+    } else {
+        engine.propose_workflow(bytes).await.unwrap()
+    };
+    let assistant_engine::Proposal::Proposed { card, .. } = proposal else {
+        panic!("refused: {proposal:?}");
+    };
+    let answered = engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(answered, assistant_engine::CardAnswered::Answered(_)),
+        "{answered:?}"
+    );
+}
+
+fn price_source(description: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "source", "id": "prices", "description": description,
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {"type": "object", "properties": {"id": {"type": "string"}},
+                "required": ["id"]},
+            "id_field": "id"
+        }
+    })
+}
+
+/// A workflow of Budget's on `event`, with these steps after which it writes `ok`.
+fn budget_workflow(id: &str, event: &str, mut steps: Vec<Value>) -> Value {
+    steps.push(json!({"id": "fin", "output": {"ok": "True"}}));
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": event}],
+        "limits": {"allowance_s": 60}, "outputs": {"ok": {"type": "boolean"}}, "steps": steps
+    })
+}
+
+/// Personas whose model cannot be reached.
+struct Unreachable;
+
+impl assistant_engine::ports::agents::PersonaAgents for Unreachable {
+    fn serves(&self, _: &str) -> bool {
+        true
+    }
+
+    fn run(
+        &self,
+        _: assistant_engine::ports::agents::AgentRequest,
+    ) -> assistant_engine::ports::agents::AgentFuture<'_> {
+        Box::pin(async { Err(assistant_engine::ports::agents::AgentFailure::Unavailable) })
+    }
+}
+
+// Given a workflow asking a persona whose model cannot be reached, and a source
+// When the workflow meets that outage three times, as its source fails three checks, then the
+//   workflow is retired and brought back, its last run ends otherwise, and a new version of the
+//   source is approved
+// Then GET /api/v1/outages names the workflow from its first run, since that run, and the source
+//   from its third check; not the retired workflow, nor one whose last run ended otherwise, nor
+//   the source until its new version has failed three times itself
+#[tokio::test]
+async fn the_outages_are_read_through_the_web_api() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let read = async || json_body(host.get("/api/v1/outages", &headers).await).await;
+    assert_eq!(read().await, json!({"workflows": [], "sources": []}));
+    host.engine.set_agents(std::sync::Arc::new(Unreachable));
+    let agent = json!({"id": "demander", "agent": {"goal": "Classer.", "arguments": {},
+        "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}});
+    approve_document(
+        &host.engine,
+        &budget_workflow("tri", "owner.note@1", vec![agent]),
+    )
+    .await;
+    approve_document(&host.engine, &price_source("Lit les prix")).await;
+    let fail = async |generation| {
+        host.engine
+            .record_source_unhealthy("source.prices", generation, "fetch:timeout")
+            .await
+            .unwrap();
+    };
+    for n in 0..3 {
+        let shown = read().await;
+        assert_eq!(
+            shown["workflows"].as_array().unwrap().len(),
+            n.min(1),
+            "{n}"
+        );
+        assert_eq!(shown["sources"], json!([]), "{n}");
+        host.engine
+            .run_owner_note("tri", &format!("N-{n}"), "note", None)
+            .await
+            .unwrap();
+        fail(1).await;
+    }
+    let outages = read().await;
+    let first = &host
+        .engine
+        .runs(&assistant_api::web::RunQuery {
+            workflow: Some("tri".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items[2];
+    assert_eq!(
+        outages["workflows"],
+        json!([{"workflow_id": "tri", "step": "demander", "since": first.finished_at}])
+    );
+    assert_eq!(outages["sources"][0]["source_id"], "source.prices");
+    assert_eq!(outages["sources"][0]["reason"], "fetch:timeout");
+    assert!(outages["sources"][0]["since"].is_string());
+
+    for (path, state) in [("retire", "enabled"), ("restore", "disabled")] {
+        let body = json!({"state": state, "active_version": 1}).to_string();
+        let answered = host
+            .send(
+                "POST",
+                &format!("/api/v1/workflows/tri/{path}"),
+                &body,
+                &[
+                    ("cookie", cookie.as_str()),
+                    ("x-assistant-request", "1"),
+                    ("origin", ORIGIN),
+                    ("content-type", "application/json"),
+                ],
+            )
+            .await;
+        assert_eq!(answered.status(), StatusCode::OK, "{path}");
+        let listed = read().await["workflows"].as_array().unwrap().len();
+        assert_eq!(listed, usize::from(path == "restore"), "{path}");
+    }
+    // Same state and same finish order as a run that failed on its own.
+    rusqlite::Connection::open(host.dir.path().join("engine.db"))
+        .unwrap()
+        .execute(
+            "UPDATE run SET failure_cause='failure'
+             WHERE finished_sequence=(SELECT MAX(finished_sequence) FROM run)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read().await["workflows"], json!([]));
+    approve_document(&host.engine, &price_source("Lit les prix du jour")).await;
+    for _ in 0..2 {
+        assert_eq!(read().await["sources"], json!([]));
+        fail(2).await;
+    }
+    assert_eq!(read().await["sources"], json!([]));
+    fail(2).await;
+    assert_eq!(read().await["sources"].as_array().unwrap().len(), 1);
+}
+
+// Given a callable workflow, one calling it inside a branch, one giving it to a persona step as a
+//   tool, one that is retired and calls it, and one started by a source's event
+// When a new version of the callable, of a workflow nobody calls, and of the source are proposed,
+//   then the callers change while the cards wait, then a stored definition is damaged or missing
+// Then each card names, when it is read, the other workflows in service its change affects, an
+//   empty list when there are none, and no list at all when it could not be read
+#[tokio::test]
+async fn a_change_card_names_the_workflows_it_affects() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let callee = |text: &str| {
+        let mut callee = budget_workflow("total", "owner.note@1", vec![]);
+        callee["subscribe"] = json!([]);
+        callee["callable"] = json!({"description": text,
+            "input": {"type": "object", "properties": {}, "required": []},
+            "allow": ["budget"], "pin": []});
+        callee
+    };
+    let call = json!({"id": "appel", "call": {"workflow": "total", "arguments": {}}});
+    let nested = json!({"id": "si", "if": "True", "then": [call.clone()],
+        "else": [{"id": "autre", "call": {"workflow": "total", "arguments": {}}}]});
+    approve_document(&host.engine, &callee("Un total")).await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("appelant", "owner.note@1", vec![nested]),
+    )
+    .await;
+    host.engine.set_agents(std::sync::Arc::new(Unreachable));
+    let agent = json!({"id": "demander", "agent": {"goal": "Totaliser.", "arguments": {},
+        "tools": ["workflow:total"], "max_turns": 2, "max_output_tokens": 64, "timeout_s": 15}});
+    approve_document(
+        &host.engine,
+        &budget_workflow("delegue", "owner.note@1", vec![agent]),
+    )
+    .await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("retire", "owner.note@1", vec![call.clone()]),
+    )
+    .await;
+    approve_document(&host.engine, &price_source("Lit les prix")).await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("abonne", "source.prices@1", vec![]),
+    )
+    .await;
+    let retire = json!({"state": "enabled", "active_version": 1}).to_string();
+    let retired = host
+        .send(
+            "POST",
+            "/api/v1/workflows/retire/retire",
+            &retire,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+                ("content-type", "application/json"),
+            ],
+        )
+        .await;
+    assert_eq!(retired.status(), StatusCode::OK);
+
+    let mut unread = budget_workflow("abonne", "source.prices@1", vec![]);
+    unread["limits"]["allowance_s"] = json!(30);
+    let mut cards = Vec::new();
+    for document in [callee("Un autre total"), unread, price_source("Autrement")] {
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let proposal = if document["kind"] == "source" {
+            host.engine.propose_source(bytes).await.unwrap()
+        } else {
+            host.engine.propose_workflow(bytes).await.unwrap()
+        };
+        let assistant_engine::Proposal::Proposed { card, .. } = proposal else {
+            panic!("refused: {proposal:?}");
+        };
+        cards.push(card.id);
+    }
+    let affected = async |card: &str| {
+        let one = json_body(host.get(&format!("/api/v1/cards/{card}"), &headers).await).await;
+        let list = json_body(host.get("/api/v1/cards?state=pending", &headers).await).await;
+        let listed = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == card)
+            .unwrap();
+        assert_eq!(listed["change"], one["change"]);
+        one["change"]["affected_readers"].clone()
+    };
+    assert_eq!(affected(&cards[0]).await, json!(["appelant", "delegue"]));
+    assert_eq!(affected(&cards[1]).await, json!([]));
+    assert_eq!(affected(&cards[2]).await, json!(["abonne"]));
+
+    approve_document(
+        &host.engine,
+        &budget_workflow("nouveau", "owner.note@1", vec![call]),
+    )
+    .await;
+    assert_eq!(
+        affected(&cards[0]).await,
+        json!(["appelant", "delegue", "nouveau"])
+    );
+
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT definition FROM definition_version WHERE target_id='nouveau'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // Not JSON, JSON that says nothing, and a definition that is not the one approved.
+    let other = stored.replace("\"total\"", "\"autre\"");
+    assert_ne!(other, stored);
+    for damaged in ["?", "{}", &other] {
+        db.execute(
+            "UPDATE definition_version SET definition=?1 WHERE target_id='nouveau'",
+            [damaged],
+        )
+        .unwrap();
+        for card in &cards {
+            assert_eq!(affected(card).await, Value::Null, "{damaged}");
+        }
+    }
+    db.execute(
+        "UPDATE definition_version SET definition=?1 WHERE target_id='nouveau'",
+        [&stored],
+    )
+    .unwrap();
+    assert_eq!(affected(&cards[1]).await, json!([]));
+    db.execute_batch("DELETE FROM definition_version WHERE target_id='nouveau'")
+        .unwrap();
+    for card in &cards {
+        assert_eq!(affected(card).await, Value::Null, "the version is missing");
+    }
 }
 
 // Given an approved HTTP input source

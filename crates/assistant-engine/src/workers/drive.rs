@@ -2588,6 +2588,10 @@ async fn call_tool(
             failed = FinishOutcome::OutsideServiceUnavailable;
             ToolSettlement::Refused(reason)
         }
+        EffectOutcome::Failed(ToolFailure::NoAnswer(reason)) => {
+            failed = FinishOutcome::OutsideServiceUnavailable;
+            ToolSettlement::Failed(reason)
+        }
         EffectOutcome::Failed(ToolFailure::Invalid(reason)) => ToolSettlement::Refused(reason),
         EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
             ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))

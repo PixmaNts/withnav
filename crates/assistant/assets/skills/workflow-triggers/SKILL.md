@@ -82,7 +82,8 @@ fields. The owner approves it on a card that shows the exact URL as its network 
 then subscribe to `source.<id>@1` like any event. The host fetches the URL itself (no redirect, no
 proxy, public addresses only, 1 MiB, 20 s); the program never has network access. Each event needs
 a string `id_field` value: an id already seen is not admitted again. The owner can stop a source
-from the Workflows page; it then never fetches again until a new version is approved. Never put a
+from the Workflows page; it then never fetches again until a new version is approved. Bosco itself
+tells the owner, once, when a source fails three checks in a row: add no workflow for that. Never put a
 credential or a private address in the URL; for an API that needs a key, say it is not supported.
 
 « Chaque heure, lis le flux des prix et préviens-moi quand une nouvelle offre arrive » (the source;

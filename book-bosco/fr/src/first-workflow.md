@@ -27,6 +27,8 @@ La page confirme que le workflow est activé. Cliquez sur « Ouvrir le workflow
 
 Répondre oui dans la conversation n’active rien non plus : seul le bouton de la carte compte.
 
+« Autres workflows affectés » nomme les workflows en service qui appellent celui que la carte change, ou qui partent des nouveautés de la source qu’elle change. « aucun » veut dire que Bosco a vérifié ; « non vérifié », qu’il n’a pas pu.
+
 La carte montre aussi le texte technique du workflow. Vous n’avez pas à le lire en entier pour un cas aussi simple.
 
 ## 3. Voir le résultat

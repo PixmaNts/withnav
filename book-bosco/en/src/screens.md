@@ -11,7 +11,7 @@ The page has six screens, in the navigation bar.
 | **« Personas »** (personas) | Set the role, model and permissions of each persona. |
 | **« Administration »** (administration) | Manage keys, devices, backups, Telegram. |
 
-**Start with « Aujourd’hui ».** The number next to its name counts what is waiting for an action from you. **« À débloquer »** (to unblock) shows what is stuck. **« L’équipe s’en occupe »** (the team is on it) shows what has been given to personas.
+**Start with « Aujourd’hui ».** The number next to its name counts what is waiting for an action from you. **« À débloquer »** (to unblock) shows what is stuck. **« En panne »** (down) shows the outside services that no longer answer. **« L’équipe s’en occupe »** (the team is on it) shows what has been given to personas.
 
 The page reloads its data every 30 seconds. The **« Actualiser »** (refresh) button does it right away.
 

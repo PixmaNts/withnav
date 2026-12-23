@@ -91,7 +91,8 @@ export type CardChange = {
   rights_delta?: { added: string[]; removed: string[] }
   /** The rights this change asks for that the owner had withdrawn, as they stood when the card was read. */
   withdrawn_rights?: WithdrawnRight[]
-  affected_readers: string[]
+  /** The other workflows in service this change affects, as they stand now; null when they could not be read. */
+  affected_readers: string[] | null
   sentence: string
   /** For a source change, its schedule in plain French; absent for a workflow. */
   schedule?: string
@@ -250,6 +251,25 @@ export async function listSources(): Promise<EngineSource[]> {
       last_error_at: str(raw.last_error_at),
     }]
   })
+}
+
+/** The workflows whose last run met an outside service that did not answer, and the sources whose last three checks failed. */
+export type EngineOutages = {
+  workflows: { workflow_id: string; step?: string; since?: string }[]
+  sources: { source_id: string; reason: string; since?: string }[]
+}
+
+/** What does not answer now, from `GET /api/v1/outages`. */
+export async function listOutages(): Promise<EngineOutages> {
+  const body = await getOne("/api/v1/outages")
+  if (!body) throw new EngineError(404, "not_found")
+  if (!Array.isArray(body.workflows) || !Array.isArray(body.sources)) throw new EngineError(200, "réponse illisible")
+  return {
+    workflows: body.workflows.flatMap((raw) => isObject(raw) && typeof raw.workflow_id === "string"
+      ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
+    sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
+      ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
+  }
 }
 
 /** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
@@ -526,7 +546,7 @@ function change(v: unknown): CardChange | undefined {
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
-    affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
+    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", schedule: str(v.schedule), definition: v.definition,
     base_definition: str(v.base_definition), test_report: testReport(v.test_report),
   }
 }

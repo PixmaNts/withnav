@@ -175,8 +175,22 @@ fn shown(raw: &str) -> String {
     clip(&redacted)
 }
 
+/// The metadata field of a result whose service did not answer (see [`unanswered`]).
+pub const UNAVAILABLE: &str = "unavailable";
+
 fn fail(code: &str, message: impl Into<String>) -> ToolResult {
     ToolResult::error(code, message)
+}
+
+/// `result`, marked in its metadata as an outage: the service did not answer, unlike one that
+/// answered with an error. Only for a fetch nobody attends, whose caller decides on it without
+/// reading prose; a conversation's result is unchanged.
+fn unanswered(guarded: bool, result: ToolResult) -> ToolResult {
+    if guarded {
+        result.with_metadata(json!({UNAVAILABLE: true}))
+    } else {
+        result
+    }
 }
 
 impl Tool for FetchTool {
@@ -241,7 +255,10 @@ impl Tool for FetchTool {
                 _ = cancel.cancelled() => Ok(ToolResult::interrupted()),
                 res = tokio::time::timeout(Duration::from_secs(timeout_secs), work) => {
                     Ok(res.unwrap_or_else(|_| {
-                        fail("timeout", format!("no complete response within {timeout_secs} s"))
+                        unanswered(
+                            self.guard.is_some(),
+                            fail("timeout", format!("no complete response within {timeout_secs} s")),
+                        )
                     }))
                 }
             }
@@ -307,7 +324,10 @@ async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolR
             .unwrap_or_default(),
     };
     if addresses.is_empty() {
-        return Err(Box::new(fail("network", "the host has no address")));
+        return Err(Box::new(unanswered(
+            true,
+            fail("network", "the host has no address"),
+        )));
     }
     if !names_host
         && !addresses
@@ -352,7 +372,7 @@ async fn fetch(
             .await
         {
             Ok(r) => r,
-            Err(e) => return net_error(e),
+            Err(e) => return no_response(guarded.is_some(), e),
         };
         let status = resp.status();
         if !status.is_redirection() {
@@ -400,10 +420,16 @@ async fn fetch(
 
     let status = response.status();
     if !status.is_success() {
-        return fail(
+        let refused = fail(
             "http_status",
             format!("{} answered HTTP {status}", shown(url.as_str())),
         );
+        // Asked to come back later, or a proxy whose server is down: not an answer about the page.
+        return if matches!(status.as_u16(), 429 | 502 | 503 | 504) {
+            unanswered(guarded.is_some(), refused)
+        } else {
+            refused
+        };
     }
     let content_type = response
         .headers()
@@ -442,7 +468,7 @@ async fn fetch(
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(e) => return net_error(e),
+            Err(e) => return no_response(guarded.is_some(), e),
         }
     }
     if mime.is_empty() && body.contains(&0) {
@@ -490,6 +516,33 @@ async fn fetch(
         metadata["truncated"] = json!(true);
     }
     ToolResult::bounded_ok(&text, DEFAULT_MAX_OUTPUT_BYTES).with_metadata(metadata)
+}
+
+/// The result of a request that got no whole response. Bytes that make no sense, such as a
+/// certificate that is not valid, a status line that is not HTTP or a corrupt body, are an answer: only the rest is an
+/// outage.
+fn no_response(guarded: bool, e: reqwest::Error) -> ToolResult {
+    let mut cause = std::error::Error::source(&e);
+    let mut nonsense = false;
+    while let Some(error) = cause {
+        // An I/O error's `source` skips the error it wraps, which `get_ref` gives.
+        cause = match error.downcast_ref::<std::io::Error>() {
+            Some(io) => {
+                nonsense |= matches!(
+                    io.kind(),
+                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput
+                );
+                io.get_ref().map(|inner| inner as &dyn std::error::Error)
+            }
+            None => {
+                nonsense |= error
+                    .downcast_ref::<hyper::Error>()
+                    .is_some_and(hyper::Error::is_parse);
+                error.source()
+            }
+        };
+    }
+    unanswered(guarded && !nonsense, net_error(e))
 }
 
 fn net_error(e: reqwest::Error) -> ToolResult {

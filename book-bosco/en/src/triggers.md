@@ -37,7 +37,7 @@ An **HTTP source** reads a public web address at regular intervals. Each new ite
 
 The address must start with `https://`, answer in JSON and require no key. An address on your own network is refused. The first read also handles the item already published.
 
-**« Sources HTTP »** (HTTP sources), in **« Workflows »** (workflows), says whether the last read succeeded. **« Arrêter »** (stop) ends the source.
+**« Sources HTTP »** (HTTP sources), in **« Workflows »** (workflows), says whether the last read succeeded. After three failures in a row, **« Aujourd’hui »** (today) shows the source under **« En panne »** (down) and Telegram tells you once, with the reason. **« Arrêter »** (stop) ends the source.
 
 ## A note from you
 

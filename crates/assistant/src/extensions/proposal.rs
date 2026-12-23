@@ -309,6 +309,15 @@ impl Extensions {
             unproven: checked.unproven,
             data,
             totals,
+            rehearsals: {
+                let files = drafts::digest_of(&draft.files);
+                let meetings = draft.manifest.meetings.iter();
+                meetings
+                    .map(|meeting| {
+                        rehearsed(&meeting.title, state.rehearsed.get(&meeting.name), &files)
+                    })
+                    .collect()
+            },
             tried,
             made_up: state.made_up,
             withheld,
@@ -476,6 +485,26 @@ pub(super) struct InboxRequest {
 pub struct InboxAnswer {
     pub card_id: Option<String>,
     pub error: Option<String>,
+}
+
+/// What the card says of the trials of one rendez-vous.
+fn rehearsed(title: &str, had: Option<&drafts::Rehearsed>, files: &str) -> String {
+    let Some(had) = had else {
+        return format!("« {title} » n’a pas été essayé avant cette carte.");
+    };
+    let many = |n: u32| if n > 1 { "s" } else { "" };
+    let counts = format!(
+        "{} essai{}, {} appel{} au modèle",
+        had.runs,
+        many(had.runs),
+        had.calls,
+        many(had.calls)
+    );
+    if had.of == files {
+        format!("« {title} » : {counts}. {}", had.came)
+    } else {
+        format!("« {title} » : {counts}, aucun sur la version de cette carte.")
+    }
 }
 
 /// What the views of a draft drew.

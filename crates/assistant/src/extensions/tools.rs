@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use assistant_core::extension::{
-    self as rules, Kind, Tools as Pins, arguments, file_refusal, valid_id,
+    self as rules, Kind, Meeting, Tools as Pins, arguments, file_refusal, valid_id,
 };
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_ERASE, NewExtension};
@@ -20,9 +20,10 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 use super::call::Writes;
 use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
+use super::meetings::{Outcome, Seen};
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
-use super::{Extensions, Pressed, drafts, holding, real};
+use super::{Extensions, Pressed, Running, drafts, holding, real};
 
 pub(crate) const SOURCES: &str = "extension_sources";
 pub(crate) const LOOK: &str = "extension_look";
@@ -100,7 +101,7 @@ impl Tool for ExtensionTool {
                 json!(["id"]),
             ),
             TRY => (
-                "Run one view or tool of the draft for real: real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. Once the trial data holds his rows, read his file or a tool of it read something private, it reaches only what he already approved: try a new address with `blank`.",
+                "Run one view, tool or rendez-vous of the draft for real (a rendez-vous: before, the model once, after): real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. Once the trial data holds his rows, read his file or a tool of it read something private, it reaches only what he already approved: try a new address with `blank`.",
                 json!({"id": id, "call": {"type": "string"}, "args": args,
                     "reset": {"type": "boolean", "description": "Start the trial data again from the owner's."},
                     "blank": {"type": "boolean", "description": "Run on other tables, empty at first, without anything of his: the way to try an address or an MCP tool he has not approved yet. No file of his goes there. Once a tool tried there read something private, they count as his: add reset: true."}}),
@@ -289,7 +290,8 @@ impl ExtensionTool {
             "secrets": secrets,
             "files_given": extensions.attached(),
             "extensions": known,
-            "not_available": "Anything that runs alone at an hour, an address or a mail it would write to, PDF files, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
+            "rendez_vous": "An extension may declare [meetings.<name>] that run by themselves at an hour; see the extension-authoring skill.",
+            "not_available": "An address or a mail it would write to, PDF files, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
         })
         .to_string())
     }
@@ -613,6 +615,9 @@ impl ExtensionTool {
         let extensions = &self.extensions;
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
+        if let Some(meeting) = draft.manifest.meeting(name).cloned() {
+            return self.rehearse(draft, meeting, args).await;
+        }
         let (inputs, tool) = match (draft.manifest.view(name), draft.manifest.tool(name)) {
             (Some(view), _) => (view.input.clone(), false),
             (_, Some(tool)) => (tool.input.clone(), true),
@@ -704,6 +709,67 @@ impl ExtensionTool {
             started.elapsed().as_secs_f64(),
             cut(&said, 6_000)
         ))
+    }
+
+    /// One run of a rendez-vous of the draft on the trial's data, under the limits of any trial.
+    async fn rehearse(&self, draft: Running, meeting: Meeting, args: &Value) -> Said {
+        let extensions = &self.extensions;
+        let (reset, blank) = (args["reset"] == true, args["blank"] == true);
+        let path = if blank {
+            extensions.blank(&draft, reset)?
+        } else {
+            extensions.trial(&draft, reset).await?
+        };
+        let id = draft.id.clone();
+        let run = extensions.trial_run(draft, meeting, path)?;
+        let mut seen = Seen::default();
+        let outcome = extensions.run_meeting(&run, None, &mut seen).await;
+        let came = match &outcome {
+            Ok(Outcome::Nothing) => {
+                "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
+                    .to_owned()
+            }
+            Ok(Outcome::Published) if run.meeting.model.is_some() => {
+                "le modèle a répondu et le résultat a été publié dans les données d’essai."
+                    .to_owned()
+            }
+            Ok(Outcome::Published) => {
+                "le résultat a été publié dans les données d’essai.".to_owned()
+            }
+            Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
+            Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
+        };
+        let mut kept = drafts::trial(&extensions.dirs, &id);
+        // By what the tables hold now, whatever the trial was started with.
+        let his = if blank { kept.blank_his } else { kept.his };
+        let on = if his { "" } else { ", sans vos données" };
+        let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
+        had.runs += 1;
+        had.calls += seen.calls;
+        had.of = drafts::digest_of(&run.version.files);
+        had.came = format!("Dernier essai{on} : {came}");
+        drafts::keep_trial(&extensions.dirs, &id, &kept)?;
+        outcome?;
+        let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
+        if !seen.collected.is_empty() {
+            said.push_str(&format!(
+                "\nCollected (seen): {}",
+                cut(&Value::Array(seen.collected).to_string(), 3_000)
+            ));
+        }
+        if let Some(answer) = seen.answer {
+            said.push_str(&format!(
+                "\nThe model answered: {}",
+                cut(&answer.to_string(), 3_000)
+            ));
+        }
+        if !seen.withheld.is_empty() {
+            said.push_str(&format!(
+                "\nNOT REACHED: {}. This trial holds the owner's data and he has not approved that yet; try with blank: true.",
+                seen.withheld.join(" | ")
+            ));
+        }
+        Ok(said)
     }
 
     async fn propose(&self, args: &Value) -> Said {

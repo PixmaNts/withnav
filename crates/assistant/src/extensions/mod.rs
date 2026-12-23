@@ -20,6 +20,7 @@ mod drafts;
 mod files;
 mod folder;
 mod given;
+mod meetings;
 mod proposal;
 mod reach;
 mod reads;
@@ -29,7 +30,7 @@ mod tools;
 mod total;
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -43,6 +44,7 @@ use assistant_core::extension::{
 };
 use assistant_engine::Engine;
 use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, ActiveExtension};
+use assistant_engine::ports::agents::PersonaAgents;
 use assistant_engine::ports::extensions::{Approval, ExtensionHost, Prepared, PreparedFuture};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -59,6 +61,7 @@ use files::{Moment, copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 use given::From;
 pub(crate) use given::received;
+pub use meetings::Outcome;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
@@ -120,6 +123,14 @@ pub struct Extensions {
     given: Mutex<Vec<(String, Value)>>,
     /// The Coordinator's folder, where the owner's attachments are.
     folder: OnceLock<PathBuf>,
+    /// The one bounded request to a persona's model a rendez-vous makes.
+    agents: OnceLock<Arc<dyn PersonaAgents>>,
+    /// The rendez-vous under way, by extension and name: two runs of one never overlap.
+    running_meetings: Mutex<HashSet<(String, String)>>,
+    #[cfg(test)]
+    dies: Mutex<Option<meetings::Dies>>,
+    #[cfg(test)]
+    budget: Mutex<Option<(Duration, Duration)>>,
 }
 
 impl std::fmt::Debug for Extensions {
@@ -170,11 +181,18 @@ impl Extensions {
             locks: Mutex::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),
+            agents: OnceLock::new(),
+            running_meetings: Mutex::default(),
+            #[cfg(test)]
+            dies: Mutex::default(),
+            #[cfg(test)]
+            budget: Mutex::default(),
         }
     }
 
     pub(crate) fn attach(&self, host: &Arc<HostCore>) {
         let _ = self.host.set(Arc::downgrade(host));
+        self.set_agents(crate::persona_agents::HostAgents::new(host));
         if let Some(folder) = host.own_folder(&crate::personas::Persona::Coordinator) {
             let _ = self.folder.set(folder.path);
         }
@@ -418,10 +436,16 @@ impl Extensions {
             Ok(worker) => worker.to_owned(),
             Err(why) => return Done::failed(why),
         };
+        let until = std::time::Instant::now() + call::PATIENCE;
         let tools = if version.manifest.reach.read.is_empty() {
             Tools::new()
         } else {
-            self.tools().await
+            // A server that never lists its tools would hold the call, its guards and the turn of
+            // a rendez-vous without end.
+            match tokio::time::timeout_at(until.into(), self.tools()).await {
+                Ok(tools) => tools,
+                Err(_) => return Done::failed("the tools did not answer in time".to_owned()),
+            }
         };
         let config = self.dirs.config_dir.clone();
         // A draft has beside its own trials what the version in service was approved with.
@@ -486,6 +510,7 @@ impl Extensions {
                 now: &now,
                 writes: writes.as_ref(),
                 root,
+                until,
             };
             let done = run(&call, &path, &mut world);
             Done {

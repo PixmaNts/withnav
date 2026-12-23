@@ -18,14 +18,16 @@ impl Extensions {
                     (_, true) => "suspended",
                     _ => "active",
                 };
-                let manifest = known
-                    .version
-                    .and_then(|_| self.running(&known.id).ok())
-                    .map(|running| running.manifest);
+                let running = known.version.and_then(|_| self.running(&known.id).ok());
+                let meetings = running
+                    .as_ref()
+                    .map_or_else(Vec::new, |running| self.meetings(running));
+                let manifest = running.map(|running| running.manifest);
                 let title = manifest
                     .as_ref()
                     .map_or(known.title.clone(), |m| m.title.clone());
                 ExtensionItem {
+                    meetings,
                     id: known.id,
                     state: state.to_owned(),
                     version: known.version.and_then(|v| u64::try_from(v).ok()),
@@ -45,7 +47,11 @@ impl Extensions {
         };
         let abilities = self
             .running(id)
-            .map(|running| rules::abilities(&running.manifest, &running.tools))
+            .map(|running| {
+                rules::abilities(&running.manifest, &running.tools, &|persona| {
+                    self.engine.persona_model(persona)
+                })
+            })
             .unwrap_or_default();
         let tables = self
             .live(id)
@@ -97,6 +103,7 @@ impl Extensions {
             proposed.files.clone().unwrap_or_default(),
             proposed.old.clone().unwrap_or_default(),
         );
+        let models = |persona: &str| self.engine.persona_model(persona);
         let names: std::collections::BTreeSet<&String> =
             new_files.keys().chain(old_files.keys()).collect();
         Ok(Some(ExtensionCard {
@@ -109,14 +116,34 @@ impl Extensions {
             removal: proposed.files.is_none(),
             abilities: new
                 .as_ref()
-                .map(|m| rules::abilities(m, &proposed.tools))
+                .map(|manifest| {
+                    let mut all = rules::abilities(manifest, &proposed.tools, &models);
+                    if let Some(old) = &old {
+                        all.splice(0..0, rules::renamed_meetings(old, manifest));
+                    }
+                    if let Some(old) = &old
+                        && let Some(warning) =
+                            rules::changed_program((old, &old_files), (manifest, &new_files))
+                    {
+                        all.insert(0, warning);
+                    }
+                    all
+                })
                 .unwrap_or_default(),
-            added: if old.is_some() {
+            added: if let (Some(old), Some(new)) = (&old, &new) {
+                let mut added = apart(&has, &had);
+                added.extend(rules::changed_meetings(old, new).0);
+                added
+            } else if old.is_some() {
                 apart(&has, &had)
             } else {
                 Vec::new()
             },
-            dropped: if new.is_some() {
+            dropped: if let (Some(old), Some(new)) = (&old, &new) {
+                let mut dropped = apart(&had, &has);
+                dropped.extend(rules::changed_meetings(old, new).1);
+                dropped
+            } else if new.is_some() {
                 apart(&had, &has)
             } else {
                 Vec::new()

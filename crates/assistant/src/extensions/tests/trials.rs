@@ -480,6 +480,7 @@ fn a_fixed_number_of_programs_run_at_once() {
                         now: "2026-12-23T07:30:00+01:00",
                         writes: None,
                         root: root.clone(),
+                        until: std::time::Instant::now() + super::super::call::PATIENCE,
                     };
                     run(&call, &path, &mut Nobody).result.unwrap();
                 })

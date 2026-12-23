@@ -68,6 +68,17 @@ pub(crate) async fn run_missions(host: Weak<HostCore>, engine: Engine) {
 /// Runs one claimed firing and closes its task with the turn's outcome.
 async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
     let mission = &claimed.mission;
+    if let Some((extension, name)) = &claimed.meeting {
+        let evidence = vec![
+            format!("mission:{}", mission.id),
+            format!("extension:{extension}"),
+        ];
+        let end = match host.extensions.fired(extension, name).await {
+            Ok(answer) => DelegationEnd::Done { answer, evidence },
+            Err(reason) => DelegationEnd::Failed { reason, evidence },
+        };
+        return close(&engine, &claimed, end).await;
+    }
     if let Some(display) = &mission.display_id {
         let end = crate::displays::refresh::fire(&host, &claimed, display).await;
         return close(&engine, &claimed, end).await;

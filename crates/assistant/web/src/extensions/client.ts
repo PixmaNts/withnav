@@ -6,7 +6,8 @@ import { EngineError } from "../engine/api"
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
 export type ViewItem = { name: string; title: string; place: string }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
-export type ExtensionItem = { id: string; title: string; state: string; version?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[] }
+export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string; waiting: number }
+export type ExtensionItem = { id: string; title: string; state: string; version?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
@@ -14,7 +15,7 @@ export type ViewShown = { version: number; display?: DisplayData; at?: string; e
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
-export type Evidence = { shows: Shown[]; tests: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
+export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
 export type ExtensionCard = {
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
@@ -33,6 +34,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 const item = (o: Json): ExtensionItem => ({
   id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), reason: str(o.reason), card_id: str(o.card_id),
   views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place) })),
+  meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble), waiting: num(m.waiting) ?? 0 })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
 })
 const ability = (o: Json): Ability => ({ about: text(o.about), text: text(o.text), warn: o.warn === true })
@@ -89,7 +91,7 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
-      tests: strings(e.tests), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), unproven: strings(e.unproven),
+      tests: strings(e.tests), rehearsals: strings(e.rehearsals), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), unproven: strings(e.unproven),
       data: isObject(e.data) ? { title: text(e.data.title), changes: list(e.data.changes, (c) => ({ text: text(c.text), rows: strings(c.rows), warn: c.warn === true })) } : undefined,
     },
     files: list(o.files, (f) => ({ name: text(f.name), text: str(f.text), old: str(f.old) })),
@@ -99,6 +101,11 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
 /** Asks for a card that brings a version back or takes the extension away: the owner answers it like any other. */
 export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => text(o.card_id))
 export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => text(o.card_id))
+/** Starts a rendez-vous now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
+export async function askMeeting(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
+  const response = await post(of(id, "/meeting"), { name, action })
+  if (!response.ok) await read(response)
+}
 export async function lookAgain(id: string): Promise<void> {
   const response = await post(of(id, "/retry"))
   if (!response.ok) await read(response)

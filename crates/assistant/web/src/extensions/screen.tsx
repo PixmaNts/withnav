@@ -3,11 +3,11 @@ import { DownloadSimpleIcon, PuzzlePieceIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Page, useHashArg } from "../app"
 import type { With } from "../display/read"
-import { visible } from "../display/values"
+import { typo, visible } from "../display/values"
 import { Callout, Loading, plural } from "../ui"
 import { why } from "./ask"
 import { Abilities } from "./card"
-import { askBack, askRemoval, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
+import { askBack, askMeeting, askRemoval, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
 import { Guard, ViewBox } from "./view"
 import { Reason, whenFr } from "./words"
 
@@ -32,8 +32,52 @@ export function ExtensionScreen() {
       {of.state === "suspended"
         ? <Callout tone="warn" title={`L’extension « ${of.title} » est suspendue`}><p className="m-0 [overflow-wrap:anywhere]">{of.reason}</p><p className="m-0">Ses données sont intactes. Regardez-la de nouveau, revenez à une version d’avant, ou demandez au Coordinateur de la réparer.</p></Callout>
         : at && <Guard key={`${id}/${at}/${JSON.stringify(given)}`}><ViewBox of={of} view={at} given={given} page /></Guard>}
+      {of.state === "active" && !!of.meetings?.length && <Meetings of={of} />}
       <Manage of={of} open={of.state === "suspended"} />
     </Page>
+  )
+}
+
+/** How often the page looks while a run is under way. */
+const WATCH_MS = 2_000
+
+/** What runs by itself: when it last did and will, what went wrong, and his buttons. A failure is said; an old result
+ * shows its date. */
+function Meetings({ of }: { of: ExtensionItem }) {
+  const [error, setError] = useState<string | null>(null)
+  const running = of.meetings?.some((m) => m.running)
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => void refreshExtensions(), WATCH_MS)
+    return () => clearInterval(timer)
+  }, [running])
+  const ask = async (name: string, action: "run" | "pause" | "resume") => {
+    try { await askMeeting(of.id, name, action); setError(null) } catch (e) { setError(why(e)) }
+    await refreshExtensions()
+  }
+  return (
+    <section aria-label="Rendez-vous" className="flex max-w-prose flex-col gap-2">
+      <h2 className="m-0 font-medium">Rendez-vous</h2>
+      {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
+      <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{of.meetings!.map((m) => (
+        <li key={m.name} className="flex flex-col gap-1.5 px-3.5 py-3">
+          <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium">{visible(m.title)}</b> <span className="text-muted-foreground">{m.when}</span></p>
+          <p className="m-0 text-meta text-muted-foreground">{typo([
+            m.last_at ? `Dernier passage : ${whenFr(m.last_at)}.` : "Jamais passé encore.",
+            m.published_at && m.published_at !== m.last_at ? `Dernière publication : ${whenFr(m.published_at)}.` : "",
+            m.paused ? "En pause : rien ne part tout seul." : m.next_at ? `Prochain : ${whenFr(m.next_at)}.` : "",
+          ].filter(Boolean).join(" "))}</p>
+          {m.model && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{typo(visible(m.model))}</p>}
+          {m.running && <p role="status" className="m-0 text-meta">{typo("En cours : la page montre ce qui est déjà enregistré.")}</p>}
+          {m.trouble && <Callout tone="warn"><Reason text={m.trouble} /></Callout>}
+          {m.waiting > 0 && !m.running && <p className="m-0 text-meta">{typo(m.waiting === 1 ? "Une collecte attend : elle sera reprise au prochain passage, même sans rien de neuf." : `${m.waiting} collectes attendent : elles seront reprises au prochain passage, même sans rien de neuf.`)}</p>}
+          <span className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={m.running} onClick={() => void ask(m.name, "run")}>Lancer maintenant</Button>
+            <Button size="sm" variant="ghost" onClick={() => void ask(m.name, m.paused ? "resume" : "pause")}>{m.paused ? "Reprendre" : "Mettre en pause"}</Button>
+          </span>
+        </li>
+      ))}</ul>
+    </section>
   )
 }
 

@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use assistant_n1_worker::call::{Answer, Ask, Call, Raise, Spoken, converse, probe};
+#[cfg(unix)]
+use assistant_n1_worker::call::probe;
+use assistant_n1_worker::call::{Answer, Ask, Call, Raise, Spoken, converse};
 use serde_json::{Value, json};
 
 /// Far more than any call here takes.

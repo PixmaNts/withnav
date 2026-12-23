@@ -78,6 +78,57 @@ pub(super) struct Trial {
     /// The MCP tools that may act he let the trials use, with their declaration that day.
     #[serde(default)]
     pub acts: std::collections::BTreeMap<String, String>,
+    /// How each rendez-vous was tried.
+    #[serde(default)]
+    pub rehearsed: std::collections::BTreeMap<String, Rehearsed>,
+}
+
+/// The trials of one rendez-vous of a draft.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Rehearsed {
+    pub runs: u32,
+    pub calls: u32,
+    /// The files of the last one ([`digest_of`]), and what came of it.
+    pub of: String,
+    pub came: String,
+}
+
+/// The requests to a model the trials of one extension may make in a day.
+pub(super) const TRIAL_CALLS: u32 = 10;
+
+/// Counts one request of a trial of `id` on the day `day`; `false` once the day's are made. Kept
+/// beside the drafts, so that beginning a trial again, or forgetting the draft, gives no more. The
+/// caller holds the draft.
+pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bool, String> {
+    let at = root(dirs).join(format!(".calls-{id}.json"));
+    // Only a count never begun starts at nothing: a damaged one would give the day again.
+    let unreadable = || {
+        "Le compte des appels des essais de cette extension est illisible : Bosco n’appelle pas de modèle pour un essai.".to_owned()
+    };
+    let mut days: std::collections::BTreeMap<String, u32> = match fs::read(&at) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unreadable())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(_) => return Err(unreadable()),
+    };
+    let made = days.entry(day.to_owned()).or_default();
+    if *made >= TRIAL_CALLS {
+        return Ok(false);
+    }
+    *made += 1;
+    crate::dirs::create_private(&root(dirs)).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(&days).map_err(|error| error.to_string())?;
+    crate::persona_editor::write_atomically(&at, &bytes).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// Names one set of files: a rendez-vous tried on other files says nothing of these.
+pub(super) fn digest_of(files: &Files) -> String {
+    use sha2::Digest;
+    let mut all = sha2::Sha256::new();
+    for (name, text) in files {
+        all.update(format!("{name}\0{}\0{text}", text.len()));
+    }
+    hex::encode(all.finalize())
 }
 
 /// Where the owner let the trials go before any approval.

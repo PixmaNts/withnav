@@ -157,6 +157,43 @@ pub(super) async fn retry(State(state): State<HostState>, Path(id): Path<String>
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Ask {
+    Run,
+    Pause,
+    Resume,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfMeeting {
+    name: String,
+    action: Ask,
+}
+
+/// `POST /api/v1/extensions/{id}/meeting`: starts a rendez-vous now, pauses or resumes it. A run
+/// goes on after the answer; the list says when it ends.
+pub(super) async fn meeting(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (extensions, asked) = match (extensions(&state), read::<OfMeeting>(body)) {
+        (Ok(extensions), Ok(asked)) => (extensions, asked),
+        (Err(response), _) | (_, Err(response)) => return *response,
+    };
+    let done = match asked.action {
+        Ask::Run => extensions.launch(&id, &asked.name),
+        Ask::Pause => extensions.pause(&id, &asked.name, true).await,
+        Ask::Resume => extensions.pause(&id, &asked.name, false).await,
+    };
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(why) => refused(why),
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Back {
     version: i64,

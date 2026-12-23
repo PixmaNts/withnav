@@ -5,7 +5,7 @@ import type { EngineCard } from "../engine/api"
 import { CardView, answerAndDescribe } from "../engine/cards"
 import { MoreTab, useOwnPages } from "../engine/pages"
 import { EngineToday } from "../engine/today"
-import { forgetExtensions } from "./client"
+import { forgetExtensions, refreshExtensions } from "./client"
 import { ExtensionScreen, pageOf } from "./screen"
 import { TodayViews, pageHref } from "./view"
 
@@ -198,6 +198,54 @@ describe("a page of an extension", () => {
   })
 })
 
+describe("the rendez-vous of an extension", () => {
+  const MEETING = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", waiting: 2, model: "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison)." }
+  const list = (meeting: object) => () => ({ body: { items: [{ ...BUDGET, meetings: [{ ...MEETING, ...meeting }] }] } })
+
+  it("says when it runs, what went wrong and what waits, and lets him start it or pause it", async () => {
+    answers["/api/v1/extensions"] = list({})
+    answers["/api/v1/extensions/budget/meeting"] = () => ({ status: 204 })
+    await open()
+    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
+    expect(said).toContain("Veille du matin")
+    expect(said).toContain("chaque jour à 07:30")
+    expect(said).toContain("Dernier passage : 4 mars à 07:30")
+    expect(said).toContain("Dernière publication : 3 mars à 07:30")
+    expect(said).toContain("Prochain : 2 janvier à 07:30")
+    expect(said).toContain("Le modèle n’a pas répondu.")
+    expect(said).toContain("2 collectes attendent : elles seront reprises au prochain passage, même sans rien de neuf.")
+    expect(said).toContain("Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).")
+    await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
+    await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Mettre en pause" })) })
+    expect(sent.filter((s) => s.path.endsWith("/meeting")).map((s) => s.body)).toEqual([{ name: "digest", action: "run" }, { name: "digest", action: "pause" }])
+  })
+
+  it("reads its views again once a run has ended", async () => {
+    let meeting: object = { running: true }
+    answers["/api/v1/extensions"] = () => list(meeting)()
+    const views = () => sent.filter((s) => s.path.endsWith("/view")).length
+    await act(async () => { render(<TodayViews />) })
+    await screen.findByRole("region", { name: "Budget" })
+    const before = views()
+    meeting = { running: false, last_at: "2026-03-05T07:30:00+01:00" }
+    await act(async () => { await refreshExtensions() })
+    await waitFor(() => expect(views()).toBeGreaterThan(before))
+  })
+
+  it("says that a run is under way, and that a paused one waits for him", async () => {
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ ...MEETING, running: true }, { ...MEETING, name: "weekly", title: "Bilan", paused: true, next_at: undefined, last_at: undefined, published_at: undefined, trouble: undefined, waiting: 0 }] }] } })
+    await open()
+    const section = await screen.findByRole("region", { name: "Rendez-vous" })
+    const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
+    expect(said).toContain("En cours : la page montre ce qui est déjà enregistré.")
+    expect(said).toContain("En pause : rien ne part tout seul.")
+    expect(said).toContain("Jamais passé encore.")
+    expect((within(section).getAllByRole("button", { name: "Lancer maintenant" })[0] as HTMLButtonElement).disabled).toBe(true)
+    expect(within(section).getByRole("button", { name: "Reprendre" })).toBeTruthy()
+  })
+})
+
 describe("Aujourd’hui", () => {
   it("shows the cards of extensions, nothing for one with nothing to say, and names a suspended one", async () => {
     answers["/api/v1/extensions"] = () => ({ body: { items: [BUDGET, { ...BUDGET, id: "vide", title: "Vide" }, { ...BUDGET, id: "casse", title: "Voitures", state: "suspended", reason: "Ses données ne s’ouvrent pas." }] } })
@@ -232,6 +280,12 @@ const DETAIL = {
 }
 
 describe("the card of an extension", () => {
+  it("says what came of running its rendez-vous once", async () => {
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai, sans vos données : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
+    render(<CardView card={card()} onAnswer={async () => {}} />)
+    expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
+  })
+
   it("shows what he will see, the figure he can check, what it may do, then each way to approve", async () => {
     answers["/api/v1/cards/card-1/extension"] = () => ({ body: DETAIL })
     const chosen: string[] = []

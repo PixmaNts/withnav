@@ -319,7 +319,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 34);
+    assert_eq!(latest, 35);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -1205,7 +1205,7 @@ fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
     ))
     .unwrap();
     super::migrate(&mut db, &path).unwrap();
-    assert_eq!(version(&db), 34);
+    assert_eq!(version(&db), 35);
     let kept: String = db
         .query_row(
             "SELECT v.target_id || ' ' || d.id || ' ' || k.id || ' ' || w.id FROM card k
@@ -1220,5 +1220,49 @@ fn a_populated_version_33_database_upgrades_and_keeps_its_rows() {
     assert!(
         db.execute("DELETE FROM definition_version", []).is_err(),
         "foreign keys are enforced again"
+    );
+}
+
+// Given a database of schema 34 with missions of the owner's and of a kept display
+// When it is upgraded
+// Then every mission is kept and a rendez-vous can be tied to a mission of its own
+#[test]
+fn a_populated_version_34_database_upgrades_and_keeps_its_missions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    super::migrate_to_for_test(&mut db, &path, 34);
+    db.execute_batch(
+        "INSERT INTO mission(id,persona,title,goal,interval_ms,next_due,state,created_at)
+           VALUES ('m','coordinator','T','G',3600000,5,'active',1),
+                  ('d','coordinator','D','G',86400000,9,'active',1);
+         INSERT INTO mission_display VALUES ('d','kept','0 7 * * *','Europe/Paris');",
+    )
+    .unwrap();
+    super::migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 35);
+    let kept: String = db
+        .query_row(
+            "SELECT group_concat(m.id || ':' || m.next_due || ':' || coalesce(d.display_id,'-'), ' ')
+             FROM (SELECT * FROM mission ORDER BY id) m
+             LEFT JOIN mission_display d ON d.mission_id=m.id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "d:9:kept m:5:-");
+    db.execute(
+        "INSERT INTO mission_meeting VALUES ('m','garden','digest','30 7 * * *',0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        db.execute(
+            "INSERT INTO mission_meeting VALUES ('x','garden','other','30 7 * * *',0)",
+            []
+        )
+        .is_err(),
+        "a rendez-vous has a mission"
     );
 }

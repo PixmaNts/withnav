@@ -209,6 +209,11 @@ fn bash(id: &str, command: &str) -> (String, String, serde_json::Value) {
     (id.into(), "bash".into(), json!({ "command": command }))
 }
 
+/// A command that creates `path`. Slashes: bash drops the backslashes of a bare Windows path.
+fn touch(path: &std::path::Path) -> String {
+    format!("touch '{}'", path.display().to_string().replace('\\', "/"))
+}
+
 fn owned(calls: &[(String, String, serde_json::Value)]) -> Vec<u8> {
     let borrowed: Vec<_> = calls
         .iter()
@@ -2766,7 +2771,7 @@ async fn a_deny_rule_written_during_the_review_still_denies_the_call() {
     let mut actor = reviewed_actor();
     actor.transcript.clear();
     let marker = actor.tool_context.workspace.join("pushed");
-    let command = format!("touch {}", marker.display());
+    let command = touch(&marker);
     script(&mut actor, vec![owned(&[bash("b1", &command)]), done("ok")]).await;
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("the call asks");
@@ -2827,7 +2832,7 @@ async fn a_rule_written_during_the_review_sends_the_call_back_to_the_decision() 
     let mut actor = reviewed_actor();
     actor.transcript.clear();
     let marker = actor.tool_context.workspace.join("pushed");
-    let command = format!("touch {}", marker.display());
+    let command = touch(&marker);
     script(&mut actor, vec![owned(&[bash("b1", &command)]), done("ok")]).await;
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("the call asks");

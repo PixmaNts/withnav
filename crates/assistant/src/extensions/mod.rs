@@ -20,6 +20,7 @@ mod drafts;
 mod files;
 mod folder;
 mod given;
+mod meetings;
 mod proposal;
 mod reach;
 mod reads;
@@ -29,7 +30,7 @@ mod tools;
 mod total;
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -43,6 +44,7 @@ use assistant_core::extension::{
 };
 use assistant_engine::Engine;
 use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, ActiveExtension};
+use assistant_engine::ports::agents::PersonaAgents;
 use assistant_engine::ports::extensions::{Approval, ExtensionHost, Prepared, PreparedFuture};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -59,6 +61,7 @@ use files::{Moment, copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 use given::From;
 pub(crate) use given::received;
+pub use meetings::Outcome;
 use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
@@ -120,6 +123,12 @@ pub struct Extensions {
     given: Mutex<Vec<(String, Value)>>,
     /// The Coordinator's folder, where the owner's attachments are.
     folder: OnceLock<PathBuf>,
+    /// The one bounded request to a persona's model a rendez-vous makes.
+    agents: OnceLock<Arc<dyn PersonaAgents>>,
+    /// The rendez-vous under way, by extension and name: two runs of one never overlap.
+    running_meetings: Mutex<HashSet<(String, String)>>,
+    #[cfg(test)]
+    dies: Mutex<Option<meetings::Dies>>,
 }
 
 impl std::fmt::Debug for Extensions {
@@ -170,11 +179,16 @@ impl Extensions {
             locks: Mutex::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),
+            agents: OnceLock::new(),
+            running_meetings: Mutex::default(),
+            #[cfg(test)]
+            dies: Mutex::default(),
         }
     }
 
     pub(crate) fn attach(&self, host: &Arc<HostCore>) {
         let _ = self.host.set(Arc::downgrade(host));
+        self.set_agents(crate::persona_agents::HostAgents::new(host));
         if let Some(folder) = host.own_folder(&crate::personas::Persona::Coordinator) {
             let _ = self.folder.set(folder.path);
         }
@@ -545,7 +559,13 @@ impl Extensions {
         let fresh = view.every.is_some_and(|every| (0..every).contains(&age))
             && had["stamp"] == stamp
             && had["error"].is_null();
-        let entry = if fresh && !again {
+        // While a rendez-vous runs the page keeps what it showed: what it collects on the way is
+        // published only by `after` (trial of 2026-12-23: the page was empty for the whole run).
+        let held = self.meeting_under_way(id)
+            && had["stamp"] == stamp
+            && had["error"].is_null()
+            && !had["display"].is_null();
+        let entry = if (fresh || held) && !again {
             had
         } else {
             let data = self.data(id);

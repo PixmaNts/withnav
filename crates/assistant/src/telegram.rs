@@ -3050,6 +3050,7 @@ fn format_extension(
             let added: Vec<String> = rights(manifest, &proposed.tools)
                 .into_iter()
                 .filter(|right| !had.contains(right))
+                .chain(assistant_core::extension::changed_meetings(old, manifest))
                 .map(|right| visible(&right))
                 .collect();
             if added.is_empty() {
@@ -3092,6 +3093,9 @@ fn format_extension(
     }
     if evidence.made_up && evidence.tried {
         text.push_str("\n⚠️ Une partie des données déjà lues a été saisie par le Coordinateur, pas lue dans un fichier.");
+    }
+    for came in &evidence.rehearsals {
+        text.push_str(&format!("\n\n{}", visible(came)));
     }
     for total in &evidence.totals {
         text.push_str(&format!(

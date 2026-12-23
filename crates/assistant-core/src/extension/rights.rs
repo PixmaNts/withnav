@@ -6,6 +6,7 @@ use assistant_api::extension::Ability;
 use super::Tools;
 use super::input::Kind;
 use super::manifest::{Manifest, Place};
+use super::meeting::Meeting;
 
 /// The site of `origin` as the owner reads it. The scheme of an address without encryption is part
 /// of it: the same site read over http is another right.
@@ -27,6 +28,49 @@ fn tool_words(tool: &str) -> (&str, &str) {
 /// A tool nobody looked at is one that may act.
 fn acts(tools: &Tools, name: &str) -> bool {
     tools.get(name).is_none_or(|pin| pin.acts)
+}
+
+/// « le Coordinateur », or the persona by its id.
+fn thinker(persona: &str) -> String {
+    if persona == "coordinator" {
+        "le modèle du Coordinateur".to_owned()
+    } else {
+        format!("le modèle du persona « {persona} »")
+    }
+}
+
+fn runs(meeting: &Meeting) -> String {
+    format!(
+        "lancer seule « {} » {}",
+        meeting.title,
+        meeting.when.words()
+    )
+}
+
+fn reads_for(meeting: &Meeting) -> Option<String> {
+    let model = meeting.model.as_ref()?;
+    Some(format!(
+        "faire lire ce que « {} » collecte par {}, au plus {} appels par jour",
+        meeting.title,
+        thinker(&model.persona),
+        meeting.calls_a_day()
+    ))
+}
+
+/// The rendez-vous that stay under the same words and do something else than in `old`: their
+/// instruction, their form or one of their steps changed.
+pub fn changed_meetings(old: &Manifest, new: &Manifest) -> Vec<String> {
+    new.meetings
+        .iter()
+        .filter(|meeting| {
+            old.meeting(&meeting.name).is_some_and(|had| {
+                had != *meeting
+                    && runs(had) == runs(meeting)
+                    && reads_for(had) == reads_for(meeting)
+            })
+        })
+        .map(|meeting| format!("changer ce que fait le rendez-vous « {} »", meeting.title))
+        .collect()
 }
 
 /// Each thing the manifest allows, alone and in a few words: two versions are compared on these.
@@ -74,6 +118,10 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             header.name
         )
     }));
+    for meeting in &manifest.meetings {
+        out.push(runs(meeting));
+        out.extend(reads_for(meeting));
+    }
     if takes_files(manifest) {
         out.push("lire les fichiers que vous lui donnez".to_owned());
     }
@@ -136,6 +184,29 @@ pub fn abilities(manifest: &Manifest, tools: &Tools) -> Vec<Ability> {
                 false,
             ),
             None => {}
+        }
+    }
+    for meeting in &manifest.meetings {
+        say(
+            "meeting",
+            format!(
+                "Se lance seule {} (« {} »), sans que vous la demandiez.",
+                meeting.when.words(),
+                meeting.title
+            ),
+            false,
+        );
+        if let Some(model) = &meeting.model {
+            let lead = thinker(&model.persona);
+            let lead = lead[..1].to_uppercase() + &lead[1..];
+            say(
+                "model",
+                format!(
+                    "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez le fournisseur de ce modèle. Au plus {} appels par jour.",
+                    meeting.calls_a_day()
+                ),
+                false,
+            );
         }
     }
     if !web.is_empty() {

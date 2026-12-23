@@ -605,7 +605,7 @@ fn cap_of(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<i64>>
 const OWNER: &str = "owner";
 const TIMEZONE: &str = "timezone";
 
-fn owner_zone_name(tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
+pub(in crate::store) fn owner_zone_name(tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
     tx.query_row(
         "SELECT value FROM kv_entry WHERE owner_kind=?1 AND owner_id='' AND key=?2",
         [OWNER, TIMEZONE],

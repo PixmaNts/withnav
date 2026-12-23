@@ -91,6 +91,27 @@ impl World for Silence {
 pub(super) struct Writes {
     pub id: String,
     pub what: String,
+    /// What a step of a rendez-vous records in the same transaction as the program's own rows.
+    pub then: Option<Then>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Then {
+    /// What `before` returned is kept, unless it is nothing.
+    Collect {
+        name: String,
+        run: i64,
+        version: i64,
+    },
+    /// `after` published: what was given to it is done with, unless the model had failed.
+    Publish {
+        name: String,
+        upto: i64,
+        consume: bool,
+    },
+    /// The transaction a killed process never committed.
+    #[cfg(test)]
+    Die,
 }
 
 impl Writes {
@@ -100,6 +121,7 @@ impl Writes {
         Self {
             id,
             what: hex::encode(sha2::Sha256::digest(asked.as_bytes())),
+            then: None,
         }
     }
 }

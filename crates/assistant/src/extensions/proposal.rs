@@ -309,6 +309,29 @@ impl Extensions {
             unproven: checked.unproven,
             data,
             totals,
+            rehearsals: {
+                let files = drafts::digest_of(&draft.files);
+                draft
+                    .manifest
+                    .meetings
+                    .iter()
+                    .map(|meeting| {
+                        state
+                            .rehearsed
+                            .get(&meeting.name)
+                            .filter(|(of, _)| *of == files)
+                            .map_or_else(
+                                || {
+                                    format!(
+                                        "« {} » n’a pas été essayé avant cette carte.",
+                                        meeting.title
+                                    )
+                                },
+                                |(_, said)| said.clone(),
+                            )
+                    })
+                    .collect()
+            },
             tried,
             made_up: state.made_up,
             withheld,

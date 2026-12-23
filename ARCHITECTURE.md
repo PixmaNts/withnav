@@ -1010,6 +1010,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a
   backup sees one moment.
 
+- Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
+  functions, the model step and its closed form). The clock is the missions': the transaction that records
+  an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
+  missed hours, pause and the task of each firing are not written twice. A run is
+  `extensions/meetings.rs`: `before`, at most one request through the engine's `PersonaAgents` port (the
+  same tool-free turn as a workflow's `agent` step), `after`. Where a run stands and what waits for it are
+  in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
+  program's rows; a collection leaves only when `after` published it with a model that answered. The run
+  keeps the version it began with.
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the navigation reads.
 

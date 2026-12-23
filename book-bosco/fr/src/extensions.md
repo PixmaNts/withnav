@@ -73,11 +73,23 @@ En bas de sa page, ouvrez « Gérer cette extension ».
 
 Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. Le reste de Bosco continue. Cliquez sur « Regarder de nouveau » une fois la cause réparée, ou demandez au Coordinateur.
 
+## Les rendez-vous : ce qui part tout seul
+
+Une extension peut collecter quelque chose à une heure donnée, chaque jour, chaque semaine ou toutes les quelques heures, à votre heure : une veille du matin, un bilan de la semaine. Demandez-le au Coordinateur avec vos mots.
+
+La carte dit alors, en phrases écrites par Bosco, quand elle part, si un modèle lit ce qu’elle a collecté, lequel, et au plus combien d’appels par jour. Ce modèle n’a aucun outil. Un outil qui agit n’est jamais utilisé par un rendez-vous. Une nouvelle version qui en ajoute ou en change un le montre comme un droit en plus. Le Coordinateur peut le lancer une fois pendant qu’il l’écrit ; la carte dit ce qu’il en est sorti.
+
+Sur la page de l’extension, **Rendez-vous** montre pour chacun son dernier passage, le prochain et ce qui n’a pas marché :
+
+- « Lancer maintenant » le lance tout de suite. Pendant qu’il tourne, la page garde ce qu’elle montrait ;
+- « Mettre en pause » et « Reprendre ». Rien de ce qui a été manqué pendant la pause n’est rattrapé.
+
+Si rien de neuf n’a été collecté, aucun modèle n’est appelé. Si Bosco dormait, un seul passage rattrape, pas un par jour manqué. Si le modèle ne répond pas ou si une source se tait, la page le dit et ce qui a été collecté revient au passage suivant.
+
 ## Ce qu’elle ne fait pas encore
 
-- Elle ne part pas toute seule à une heure donnée. Sa page se recalcule quand vous l’ouvrez.
 - Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
-- Elle ne surveille rien : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
+- Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas les PDF : donnez le CSV du même relevé.
 - Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».

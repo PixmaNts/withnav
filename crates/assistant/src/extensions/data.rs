@@ -15,7 +15,7 @@ use rusqlite::types::{Value as Cell, ValueRef};
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use serde_json::Value;
 
-use super::call::Writes;
+use super::call::{Then, Writes};
 use super::files::Moment;
 
 const ROWS: usize = 5_000;
@@ -26,6 +26,11 @@ const PAGES: i64 = 64 * 256;
 const QUERY: Duration = Duration::from_secs(2);
 /// The calls the register remembers: far more than anything asks twice.
 const CALLS: i64 = 2_000;
+
+/// The most one collection of a rendez-vous weighs, and the collections kept waiting: what is
+/// older than that is dropped and counted on the page.
+pub(super) const COLLECTION: usize = 32 << 10;
+pub(super) const WAITING: i64 = 14;
 
 /// All the steps of a schema on one file.
 const SCHEMA: Duration = Duration::from_secs(20);
@@ -118,7 +123,14 @@ impl Data {
                 "CREATE TABLE IF NOT EXISTS _bosco_step(n INTEGER PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_call(
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
-                   result TEXT NOT NULL, at TEXT NOT NULL);",
+                   result TEXT NOT NULL, at TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _bosco_meeting(
+                   name TEXT PRIMARY KEY, run INTEGER NOT NULL DEFAULT 0, version INTEGER,
+                   stage TEXT NOT NULL DEFAULT 'idle', upto INTEGER, answer TEXT, consume INTEGER,
+                   trouble TEXT, last TEXT, published TEXT, day TEXT,
+                   calls INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS _bosco_collected(
+                   n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
             Ok(Self {
                 db,
@@ -264,7 +276,7 @@ impl Data {
     /// What an earlier try of the call `id` returned, once it was kept. The same name for other
     /// work is refused.
     pub(super) fn earlier(&self, writes: &Writes) -> Result<Option<Value>, String> {
-        let Writes { id, what } = writes;
+        let Writes { id, what, .. } = writes;
         let row: Option<(String, String)> = self
             .db
             .query_row(
@@ -307,8 +319,19 @@ impl Data {
             .ok_or(
                 "Rien n’a été enregistré : une sauvegarde était en cours et l’action n’avait plus le temps de l’attendre. Recommencez.",
             )?;
+        if let Some(Then::Collect { .. }) = &writes.then
+            && result.to_string().len() > COLLECTION
+        {
+            return Err(format!(
+                "nothing was kept: what before() returns is at most {} KiB; keep the rest in your own tables and return less",
+                COLLECTION >> 10
+            ));
+        }
         self.guarded(None)
             .and_then(|()| {
+                if let Some(then) = &writes.then {
+                    self.settle(then, result, now)?;
+                }
                 self.db.execute(
                     "INSERT INTO _bosco_call(id, what, result, at) VALUES (?1, ?2, ?3, ?4)",
                     (&writes.id, &writes.what, result.to_string(), now),
@@ -324,15 +347,183 @@ impl Data {
         Ok(())
     }
 
+    /// The bookkeeping of a step of a rendez-vous, inside its transaction.
+    fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
+        match then {
+            #[cfg(test)]
+            Then::Die => return Err(rusqlite::Error::InvalidQuery),
+            Then::Collect { name, run, version } => {
+                if !result.is_null() {
+                    self.db.execute(
+                        "INSERT INTO _bosco_collected(name, seen, at) VALUES (?1, ?2, ?3)",
+                        (name, result.to_string(), now),
+                    )?;
+                }
+                let dropped = self.db.execute(
+                    "DELETE FROM _bosco_collected WHERE name = ?1 AND n NOT IN
+                       (SELECT n FROM _bosco_collected WHERE name = ?1 ORDER BY n DESC LIMIT ?2)",
+                    (name, WAITING),
+                )?;
+                self.db.execute(
+                    "INSERT INTO _bosco_meeting(name, run, version, stage, dropped)
+                     VALUES (?1, ?2, ?3, CASE WHEN EXISTS(SELECT 1 FROM _bosco_collected WHERE name = ?1) THEN 'collected' ELSE 'idle' END, ?4)
+                     ON CONFLICT(name) DO UPDATE SET run = excluded.run, version = excluded.version,
+                       stage = excluded.stage, dropped = dropped + excluded.dropped,
+                       upto = NULL, answer = NULL, consume = NULL",
+                    (name, run, version, i64::try_from(dropped).unwrap_or_default()),
+                )?;
+            }
+            Then::Publish {
+                name,
+                upto,
+                consume,
+            } => {
+                if *consume {
+                    self.db.execute(
+                        "DELETE FROM _bosco_collected WHERE name = ?1 AND n <= ?2",
+                        (name, upto),
+                    )?;
+                }
+                self.db.execute(
+                    "UPDATE _bosco_meeting SET stage = 'idle', upto = NULL, answer = NULL,
+                       consume = NULL, published = ?2 WHERE name = ?1",
+                    (name, now),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the rendez-vous `name` stands; a new one stands at the start.
+    pub(super) fn meeting(&mut self, name: &str) -> Result<MeetingState, String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
+        let row = self
+            .db
+            .query_row(
+                "SELECT run, version, stage, upto, answer, consume, trouble, last, published,
+                        dropped FROM _bosco_meeting WHERE name = ?1",
+                [name],
+                |row| {
+                    Ok(MeetingState {
+                        run: row.get(0)?,
+                        version: row.get(1)?,
+                        stage: row.get(2)?,
+                        upto: row.get(3)?,
+                        answer: row.get(4)?,
+                        consume: row.get(5)?,
+                        trouble: row.get(6)?,
+                        last: row.get(7)?,
+                        published: row.get(8)?,
+                        dropped: row.get(9)?,
+                        waiting: 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(words)?;
+        let mut state = row.unwrap_or_default();
+        state.waiting = self
+            .db
+            .query_row(
+                "SELECT count(*) FROM _bosco_collected WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(words)?;
+        Ok(state)
+    }
+
+    /// What waits for the rendez-vous `name`, oldest first.
+    pub(super) fn collected(&mut self, name: &str) -> Result<Vec<(i64, Value)>, String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
+        let rows: Vec<(i64, String)> = self
+            .db
+            .prepare("SELECT n, seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
+            .and_then(|mut rows| {
+                rows.query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(words)?;
+        rows.into_iter()
+            .map(|(n, seen)| {
+                serde_json::from_str(&seen)
+                    .map(|seen| (n, seen))
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
+    }
+
+    /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
+    /// made that day. A stop during the request has then counted it.
+    pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute(
+                "UPDATE _bosco_meeting SET calls = CASE WHEN day = ?2 THEN calls + 1 ELSE 1 END, day = ?2
+                 WHERE name = ?1 AND (day IS NOT ?2 OR calls < ?3)",
+                (name, day, most),
+            )
+            .map(|changed| changed == 1)
+            .map_err(words)
+    }
+
+    /// Keeps what the model said, or why it said nothing, before `after` runs on it.
+    pub(super) fn answered(
+        &mut self,
+        name: &str,
+        upto: i64,
+        answer: Option<&Value>,
+        consume: bool,
+        trouble: Option<&str>,
+    ) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute(
+                "UPDATE _bosco_meeting SET stage = 'answered', upto = ?2, answer = ?3, consume = ?4,
+                   trouble = ?5 WHERE name = ?1",
+                (name, upto, answer.map(Value::to_string), consume, trouble),
+            )
+            .map(|_| ())
+            .map_err(words)
+    }
+
+    /// The end of a run, whatever came of it. A run that failed to publish starts over from what
+    /// waits, so `over` forgets the answer it had.
+    pub(super) fn ran(
+        &mut self,
+        name: &str,
+        now: &str,
+        trouble: Option<&str>,
+        over: bool,
+    ) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute(
+                "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble,
+                   stage = CASE WHEN ?4 THEN 'idle' ELSE stage END",
+                (name, now, trouble, over),
+            )
+            .map(|_| ())
+            .map_err(words)
+    }
+
     pub(super) fn rollback(&mut self) {
         let _ = self.guarded(None);
         let _ = self.db.execute_batch("ROLLBACK");
         self.begun = false;
     }
 
-    /// How many calls ever wrote here: what is shown is out of date once it moves.
+    /// How many calls ever wrote here: what is shown is out of date once it moves. What a
+    /// rendez-vous collects does not count: the page keeps what it showed until `after` published.
     pub(super) fn calls(&self) -> i64 {
-        let last = "SELECT coalesce(max(n), 0) FROM _bosco_call";
+        let last =
+            "SELECT coalesce(max(n), 0) FROM _bosco_call WHERE id NOT LIKE 'meeting:%:before'";
         self.db.query_row(last, [], |row| row.get(0)).unwrap_or(0)
     }
 
@@ -501,6 +692,24 @@ impl Data {
         out.push(']');
         Ok(out)
     }
+}
+
+/// Where one rendez-vous stands, as the extension's own file keeps it.
+#[derive(Debug, Default)]
+pub(super) struct MeetingState {
+    pub run: i64,
+    /// The version that collected; a run follows it to its end.
+    pub version: Option<i64>,
+    /// `idle`, `collected` (nothing asked yet) or `answered` (`after` has not ended).
+    pub stage: String,
+    pub upto: Option<i64>,
+    pub answer: Option<String>,
+    pub consume: Option<bool>,
+    pub trouble: Option<String>,
+    pub last: Option<String>,
+    pub published: Option<String>,
+    pub dropped: i64,
+    pub waiting: u32,
 }
 
 /// The rows of one table, and the columns of its key.

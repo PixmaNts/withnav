@@ -18,14 +18,16 @@ impl Extensions {
                     (_, true) => "suspended",
                     _ => "active",
                 };
-                let manifest = known
-                    .version
-                    .and_then(|_| self.running(&known.id).ok())
-                    .map(|running| running.manifest);
+                let running = known.version.and_then(|_| self.running(&known.id).ok());
+                let meetings = running
+                    .as_ref()
+                    .map_or_else(Vec::new, |running| self.meetings(running));
+                let manifest = running.map(|running| running.manifest);
                 let title = manifest
                     .as_ref()
                     .map_or(known.title.clone(), |m| m.title.clone());
                 ExtensionItem {
+                    meetings,
                     id: known.id,
                     state: state.to_owned(),
                     version: known.version.and_then(|v| u64::try_from(v).ok()),
@@ -111,7 +113,11 @@ impl Extensions {
                 .as_ref()
                 .map(|m| rules::abilities(m, &proposed.tools))
                 .unwrap_or_default(),
-            added: if old.is_some() {
+            added: if let (Some(old), Some(new)) = (&old, &new) {
+                let mut added = apart(&has, &had);
+                added.extend(rules::changed_meetings(old, new));
+                added
+            } else if old.is_some() {
                 apart(&has, &had)
             } else {
                 Vec::new()

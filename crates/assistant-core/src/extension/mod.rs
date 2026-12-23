@@ -7,6 +7,7 @@
 
 mod input;
 mod manifest;
+mod meeting;
 mod rights;
 mod schema;
 
@@ -16,7 +17,8 @@ use serde::{Deserialize, Serialize};
 
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
-pub use rights::{abilities, rights};
+pub use meeting::{Form, MAX_MEETINGS, Meeting, ModelStep, When};
+pub use rights::{abilities, changed_meetings, rights};
 pub use schema::steps;
 
 /// The files of one version, by name.

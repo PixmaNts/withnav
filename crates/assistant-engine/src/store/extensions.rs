@@ -320,6 +320,13 @@ pub(super) fn approve(
            reason=NULL, checked_with=NULL",
         params![change.id, state, change.version],
     )?;
+    // A removal declares nothing; the host's manifest rules read the approved files, as it will.
+    let manifest = change
+        .proposal
+        .files
+        .as_ref()
+        .and_then(|files| assistant_core::extension::read(&change.id, files).ok());
+    super::missions::follow_meetings(tx, &change.id, manifest.as_ref(), now_ms)?;
     Ok(Some(Answered::Card(outcome)))
 }
 

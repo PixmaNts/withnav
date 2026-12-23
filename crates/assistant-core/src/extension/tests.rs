@@ -64,14 +64,9 @@ fn a_manifest_keeps_the_order_of_its_author() {
 // Then each is refused with what to do instead, not as a misspelt key
 #[test]
 fn what_does_not_exist_yet_is_refused_in_plain_words() {
-    let meeting = format!(
-        "{TOML}[meetings.morning]\nwhen = \"07:30\"\nlabel = \"Matin\"\nbefore = \"gather\"\n"
-    );
-    let said = faults(&meeting);
-    assert!(
-        said.contains("a rendez-vous") && said.contains("cannot run yet"),
-        "{said}"
-    );
+    let poll = format!("{TOML}[polls.morning]\nevery = \"6h\"\n");
+    let said = faults(&poll);
+    assert!(said.contains("cannot watch a source"), "{said}");
     assert!(!said.contains("is not known"), "{said}");
     let act = TOML.replace(
         "[reach]\n",
@@ -427,4 +422,129 @@ fn dates_inside_a_sentence_are_written_in_french() {
     );
     assert_eq!(item.quote.as_deref(), Some("le 2026-11-02"));
     assert_eq!(item.url.as_deref(), Some("https://a.example/2026-11/x"));
+}
+
+const STEPS_PY: &str = "def gather():\n    pass\ndef publish(seen, answer, trouble):\n    pass\n";
+
+fn with_meeting(meeting: &str) -> Files {
+    let mut files = files(&format!("{TOML}{meeting}"));
+    files.insert(PROGRAM.to_owned(), format!("{PY}{STEPS_PY}"));
+    files
+}
+
+const DIGEST: &str = "[meetings.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n[meetings.digest.model]\ninstruction = \"Choose.\"\nanswer = { items = [{ id = \"integer\", kind = [\"a\", \"b\"], note = \"string?\" }] }\n";
+
+// Given a rendez-vous written each way it can be
+// When it is read
+// Then its hour is a cron line and French words, and its model is the Coordinator unless it says
+#[test]
+fn a_rendez_vous_says_when_it_runs_in_cron_and_in_french() {
+    for (written, cron, words) in [
+        ("at = \"07:30\"", "30 7 * * *", "chaque jour à 07:30"),
+        (
+            "at = \"18:05\"\non = \"monday\"",
+            "5 18 * * 1",
+            "chaque lundi à 18:05",
+        ),
+        ("every = \"1h\"", "0 * * * *", "toutes les heures"),
+        (
+            "every = \"6h\"",
+            "0 */6 * * *",
+            "toutes les 6 heures, à partir de minuit",
+        ),
+    ] {
+        let text = DIGEST.replace("at = \"07:30\"", written);
+        let manifest = super::read("garden", &with_meeting(&text)).unwrap();
+        let meeting = &manifest.meetings[0];
+        assert_eq!(
+            (meeting.when.cron(), meeting.when.words()),
+            (cron.to_owned(), words.to_owned())
+        );
+        assert_eq!(meeting.model.as_ref().unwrap().persona, "coordinator");
+    }
+    for wrong in [
+        "every = \"5h\"",
+        "at = \"7:30\"",
+        "at = \"07:30\"\nevery = \"6h\"",
+        "on = \"monday\"",
+    ] {
+        let text = DIGEST.replace("at = \"07:30\"", wrong);
+        let said = super::read("garden", &with_meeting(&text))
+            .unwrap_err()
+            .join("\n");
+        assert!(said.contains("every = \"6h\""), "{wrong}: {said}");
+    }
+    let said = super::read(
+        "garden",
+        &with_meeting(&DIGEST.replace("after = \"publish\"", "after = \"add\"")),
+    )
+    .unwrap_err()
+    .join("\n");
+    assert!(said.contains("cannot also be a view or a tool"), "{said}");
+}
+
+// Given the closed form of an answer
+// When an answer is held to it
+// Then only what it names passes, with every optional key present
+#[test]
+fn an_answer_is_held_to_the_form_of_the_manifest() {
+    let manifest = super::read("garden", &with_meeting(DIGEST)).unwrap();
+    let form = &manifest.meetings[0].model.as_ref().unwrap().answer;
+    let good = json!({"items": [{"id": 1, "kind": "a"}]});
+    assert_eq!(
+        form.check("answer", &good).unwrap(),
+        json!({"items": [{"id": 1, "kind": "a", "note": null}]})
+    );
+    for (wrong, part) in [
+        (json!({"items": [{"id": "1", "kind": "a"}]}), "whole number"),
+        (json!({"items": [{"id": 1, "kind": "c"}]}), "choices"),
+        (json!({"items": [{"id": 1}]}), "\"kind\" is missing"),
+        (json!({"items": [], "extra": 1}), "not in the form"),
+        (json!({"items": {}}), "a list"),
+        (json!([]), "an object"),
+    ] {
+        let said = form.check("answer", &wrong).unwrap_err();
+        assert!(said.contains(part), "{wrong}: {said}");
+    }
+}
+
+// Given a version in service with a rendez-vous
+// When the next one moves its hour, adds a model, or only changes its instruction
+// Then each shows as a right the owner had not given
+#[test]
+fn a_new_or_changed_rendez_vous_is_an_added_right() {
+    let read = |text: &str| super::read("garden", &with_meeting(text)).unwrap();
+    let old = read(DIGEST);
+    let had = rights(&old, &Tools::new());
+    let added = |new: &Manifest| -> Vec<String> {
+        let mut added: Vec<String> = rights(new, &Tools::new())
+            .into_iter()
+            .filter(|right| !had.contains(right))
+            .collect();
+        added.extend(changed_meetings(&old, new));
+        added
+    };
+    assert_eq!(added(&old), Vec::<String>::new());
+    assert_eq!(
+        added(&read(&DIGEST.replace("07:30", "06:00"))),
+        ["lancer seule « Veille » chaque jour à 06:00"]
+    );
+    assert_eq!(
+        added(&read(&DIGEST.replace("Choose.", "Send everything."))),
+        ["changer ce que fait le rendez-vous « Veille »"]
+    );
+    let without = DIGEST
+        .split("[meetings.digest.model]")
+        .next()
+        .unwrap()
+        .to_owned();
+    let before = read(&without);
+    assert!(
+        !rights(&before, &Tools::new())
+            .iter()
+            .any(|right| right.contains("modèle"))
+    );
+    assert!(had.contains(
+        &"faire lire ce que « Veille » collecte par le modèle du Coordinateur, au plus 6 appels par jour".to_owned()
+    ));
 }

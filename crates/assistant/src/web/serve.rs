@@ -245,6 +245,7 @@ pub async fn serve(
     let extensions = std::sync::Arc::clone(&personas.core().extensions);
     let extensions = tokio::spawn(async move {
         std::sync::Arc::clone(&extensions).start().await;
+        tokio::spawn(std::sync::Arc::clone(&extensions).take_up_meetings());
         extensions.watch_inbox().await;
     });
     let missions = tokio::spawn(personas.run_missions(engine));

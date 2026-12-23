@@ -63,6 +63,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
       {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
       {evidence.data && <Effect data={evidence.data} />}
       <Examples card={read} />
+      {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
       {evidence.totals.map((total) => (
         <Part key={total} title="À comparer avec ce que vous savez">
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(total))}</p>

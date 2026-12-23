@@ -73,11 +73,23 @@ At the bottom of its page, open « Gérer cette extension » (Manage this extens
 
 An extension that no longer works is suspended, and Aujourd’hui says why. The rest of Bosco goes on. Click « Regarder de nouveau » (look again) once the cause is repaired, or ask the Coordinateur.
 
+## Rendez-vous: what runs by itself
+
+An extension may collect something at an hour, each day, each week or every few hours, in your time zone: a morning digest, a weekly summary. You ask the Coordinateur in your own words.
+
+The card then says, in Bosco’s sentences, when it runs, whether a model reads what it collected, which one, and at most how many calls a day. That model has no tool. A tool that acts is never used by a rendez-vous. A new version that adds or changes one shows it as an added right. The Coordinateur may run it once while writing it; the card says what came of it.
+
+On the extension’s page, **Rendez-vous** shows for each one its last run, its next one and what went wrong:
+
+- « Lancer maintenant » (start now) runs it at once. While it runs, the page keeps what it showed;
+- « Mettre en pause » (pause) and « Reprendre » (resume). Nothing missed during a pause is run.
+
+If nothing new was collected, no model is called. If Bosco was asleep, one run catches up, not one per missed day. If the model does not answer, or a source is silent, the page says so and what was collected comes back at the next run.
+
 ## What it does not do yet
 
-- It does not start by itself at a given time. Its page is computed again when you open it.
 - It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
-- It watches nothing: it starts no workflow, and neither a workflow nor another persona can use it.
+- It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
 - It does not read PDF files: give the CSV of the same statement.
 - Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).

@@ -78,6 +78,19 @@ pub(super) struct Trial {
     /// The MCP tools that may act he let the trials use, with their declaration that day.
     #[serde(default)]
     pub acts: std::collections::BTreeMap<String, String>,
+    /// What came of each rendez-vous tried, with the digest of the files it was tried on.
+    #[serde(default)]
+    pub rehearsed: std::collections::BTreeMap<String, (String, String)>,
+}
+
+/// Names one set of files: a rendez-vous tried on other files says nothing of these.
+pub(super) fn digest_of(files: &Files) -> String {
+    use sha2::Digest;
+    let mut all = sha2::Sha256::new();
+    for (name, text) in files {
+        all.update(format!("{name}\0{}\0{text}", text.len()));
+    }
+    hex::encode(all.finalize())
 }
 
 /// Where the owner let the trials go before any approval.

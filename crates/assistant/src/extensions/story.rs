@@ -8,7 +8,10 @@ use serde_json::{Map, Value};
 const EXPECTED: [&str; 7] = [
     "shows", "hides", "order", "says", "buttons", "none", "raises",
 ];
-const CALL: [&str; 6] = ["call", "args", "now", "fetch", "tool", "expect"];
+/// `answer` and `trouble` stand for the model in a step that runs a rendez-vous.
+const CALL: [&str; 8] = [
+    "call", "args", "now", "fetch", "tool", "answer", "trouble", "expect",
+];
 const QUERY: [&str; 2] = ["sql", "rows"];
 
 /// The words `expect` names under `name`: one, or a list. A blank one says nothing.

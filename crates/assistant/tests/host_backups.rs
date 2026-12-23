@@ -1,6 +1,8 @@
 //! Backups from the owner's page: written beside the home's data, listed, deleted, one at a time.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use assistant::AssistantDirs;

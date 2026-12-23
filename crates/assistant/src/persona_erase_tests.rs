@@ -90,6 +90,7 @@ fn a_folder_replaced_after_it_was_measured_is_not_erased() {
     assert!(own.join("mine.txt").is_file() && project.join("precious.txt").is_file());
 }
 
+#[cfg(unix)]
 fn is_there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }

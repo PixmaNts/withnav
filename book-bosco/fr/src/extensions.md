@@ -19,7 +19,7 @@ Avant votre accord, il doit vous demander, à chaque fois :
 - pour présenter un de vos secrets ;
 - pour mettre dans l’extension un outil MCP qui peut agir. La question nomme le serveur, l’outil et l’extension. Aucun essai ne s’en sert.
 
-Un essai qui contient vos données ne joint que ce que vous avez déjà approuvé. Une adresse nouvelle est essayée à part, sur une page vide.
+Un essai qui contient vos données ne joint que ce que vous avez déjà approuvé. Une adresse nouvelle est essayée à part, sur une page vide. Dès qu’un bouton essayé a lu quelque chose de privé (avec un de vos secrets, par un outil MCP ou sur une machine), l’essai compte comme contenant vos données, jusqu’à ce qu’il reparte de zéro.
 
 ## Lire la carte et approuver
 
@@ -50,6 +50,8 @@ La page est dans la barre, ou sous « Plus » sur un téléphone.
 - **Cliquez** sur un bouton : si une information manque, Bosco vous la demande. « Ajouter à mes tâches » vous montre le titre et l’échéance avant de créer la tâche.
 
 Si l’extension a changé depuis que vous avez ouvert la page, le bouton ne fait rien et Bosco affiche « La page a changé ».
+
+Bosco ne garde pas le fichier déposé sur la page. Il garde ce que l’extension en range dans ses données, et les réponses de ses boutons : les unes et les autres peuvent reprendre du texte du fichier.
 
 Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question : il ouvre l’extension pour répondre.
 

@@ -286,7 +286,8 @@ impl Data {
     }
 
     /// Keeps what the call `id` wrote and what it returned in one commit: a stop before it leaves
-    /// nothing, after it nothing is done twice.
+    /// nothing, after it nothing is done twice. The arguments are kept as a digest, the result as
+    /// it is: it may hold text of a file the call read (2026-12-23).
     pub(super) fn commit(
         &mut self,
         writes: &Writes,
@@ -298,7 +299,14 @@ impl Data {
         if let Some(why) = self.ended() {
             return Err(why.to_owned());
         }
-        let _moment = Moment::shared(root).map_err(|error| kept(&error))?;
+        // A backup holds the files still for as long as it copies them: the call waits no longer
+        // than it has left.
+        let until = self.until.unwrap_or_else(Instant::now);
+        let _moment = Moment::shared_until(root, until)
+            .map_err(|error| kept(&error))?
+            .ok_or(
+                "Rien n’a été enregistré : une sauvegarde était en cours et l’action n’avait plus le temps de l’attendre. Recommencez.",
+            )?;
         self.guarded(None)
             .and_then(|()| {
                 self.db.execute(
@@ -682,7 +690,8 @@ mod tests {
         let first = call("call-1", secret);
         data.commit(&first, &json!("noté"), "2026-12-23", dir.path())
             .unwrap();
-        // The register holds no word of the file he gave (review of 2026-12-23).
+        // The register holds no word of what was asked, here the file he gave: only its digest
+        // (2026-12-23). What the program returns is stored as it is.
         let kept: String = data
             .db
             .query_row(
@@ -767,5 +776,39 @@ mod tests {
         assert!(Moment::alone(dir.path(), patience).unwrap().is_none());
         drop(commit);
         assert!(Moment::alone(dir.path(), patience).unwrap().is_some());
+    }
+
+    // Given a backup that holds the data still longer than a call has left
+    // When the call commits what it wrote
+    // Then it waits no longer than its own time, says in French that nothing was kept, and nothing
+    //   was
+    #[test]
+    fn a_commit_waits_for_a_backup_no_longer_than_its_call_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.sqlite");
+        let mut data = Data::open(&path).unwrap();
+        data.migrate("-- step 1\nCREATE TABLE note(text TEXT);")
+            .unwrap();
+        let held = Moment::alone(dir.path(), std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        // A backup that ends long after the call had to.
+        let backup = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(held);
+        });
+        let writes = Writes::new("press:1".into(), "add", &json!({}));
+        data.end_at(Instant::now() + std::time::Duration::from_millis(200));
+        data.begin(true).unwrap();
+        data.sql("INSERT INTO note VALUES ('a')", &[], Mode::Write)
+            .unwrap();
+        let why = data
+            .commit(&writes, &json!("noté"), "2026-12-23", dir.path())
+            .unwrap_err();
+        assert!(why.starts_with("Rien n’a été enregistré"), "{why}");
+        data.rollback();
+        backup.join().unwrap();
+        assert_eq!(data.earlier(&writes).unwrap(), None);
+        assert_eq!(data.counted().unwrap(), [("note".to_owned(), 0)]);
     }
 }

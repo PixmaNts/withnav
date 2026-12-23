@@ -11,9 +11,12 @@ use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
+use withnav_harness::session::UnattendedRefusal;
 
 use super::call::{Outside, World};
+use super::drafts;
 use super::reach::{self, Door, Failed, site};
+use crate::AssistantDirs;
 use crate::persona_host::{GrantedMcpTool, PersonaHost};
 use crate::personas::Persona;
 
@@ -52,7 +55,26 @@ pub(super) async fn granted_read(
         true,
     )
     .await
-    .map_err(|_| not_granted(&format!("{server}__{original}")))
+    .map_err(|refusal| {
+        let name = format!("{server}__{original}");
+        // A tool ticked while Bosco runs is not among its services before the next start, the
+        // rule of every conversation: sending him back to the box he has just ticked would
+        // send him nowhere (2026-12-23).
+        let since_start = refusal == UnattendedRefusal::NotAdmitted
+            && !host
+                .core()
+                .started
+                .definition(&Persona::Coordinator)
+                .is_some_and(|definition| definition.grants_mcp(server, original));
+        if since_start {
+            format!(
+                "{} a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain. Redémarrez Bosco.",
+                tool_words(&name).replacen('l', "L", 1)
+            )
+        } else {
+            not_granted(&name)
+        }
+    })
 }
 
 /// What a call may ask of the outside, beside its manifest: what the owner approved, and for a
@@ -80,6 +102,13 @@ pub(super) struct Trial {
     pub home: Vec<String>,
     /// The tools that may act that he agreed to, by name, with their declaration.
     pub acts: BTreeMap<String, String>,
+}
+
+/// The data a call of a trial may write what it reads into.
+pub(super) struct Keeps {
+    pub dirs: AssistantDirs,
+    pub id: String,
+    pub blank: bool,
 }
 
 /// Why a call of an MCP tool is not made.
@@ -123,7 +152,7 @@ impl Grants {
         let Some(trial) = &self.trial else {
             return Err(No::Because(if pin.is_some() {
                 format!(
-                    "{words} a changé depuis votre accord : Bosco ne s’en sert plus. Demandez une nouvelle version au Coordinateur"
+                    "{words}, ou la façon dont son serveur est configuré, a changé depuis votre accord : Bosco ne s’en sert plus. Demandez une nouvelle version au Coordinateur"
                 )
             } else {
                 format!("{words} n’est pas dans ce que vous avez approuvé")
@@ -152,7 +181,20 @@ pub(super) struct Real {
     /// What the trial could not reach because it holds the owner's data.
     pub withheld: Vec<String>,
     pub private_read: bool,
+    /// `None` when nothing a trial reads can be kept.
+    pub keeps: Option<Keeps>,
     pub host: Option<PersonaHost>,
+}
+
+/// This call read something private. What a trial may keep of it is marked first: the call after
+/// this one has only the trial's data to know it by.
+fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)> {
+    if !*read && let Some(keeps) = keeps {
+        drafts::mark_private(&keeps.dirs, &keeps.id, keeps.blank)
+            .map_err(|why| (Raise::Os, why))?;
+    }
+    *read = true;
+    Ok(())
 }
 
 impl Real {
@@ -185,6 +227,7 @@ impl World for Real {
                         .to_owned(),
                 ));
             }
+            private(&mut self.private_read, &self.keeps)?;
             return report(Path::new(REPORT), name).map_err(|why| (Raise::Os, why));
         }
         let headers = match self.headers.get(from) {
@@ -208,7 +251,9 @@ impl World for Real {
             }
         };
         // Set as the request leaves: a refusal or a silence tells something of what was asked too.
-        self.private_read |= !headers.is_empty();
+        if !headers.is_empty() {
+            private(&mut self.private_read, &self.keeps)?;
+        }
         let answer = self.runtime.block_on(async {
             let asked = reach::get(url, &headers, &door);
             tokio::time::timeout_at(until.into(), asked)
@@ -281,7 +326,7 @@ impl World for Real {
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
         // Its error says what it read as well as its answer does.
-        self.private_read = true;
+        private(&mut self.private_read, &self.keeps)?;
         answered(name, answer)
     }
 }

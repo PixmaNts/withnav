@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::check::{check, opened, shown};
 use super::data::Data;
 use super::files::{copy, erase};
-use super::{Extensions, Running, changes, drafts, total};
+use super::{Extensions, Running, blocking, changes, drafts, holding, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -61,18 +61,21 @@ impl Extensions {
             });
         }
         let extensions = Arc::clone(self);
-        let _file = extensions.locks(id).file.read_owned().await;
-        let live = match extensions.running(id) {
-            Ok(_) => Some(extensions.live(id)?),
-            Err(_) => None,
-        };
-        let (id, files) = (id.to_owned(), files.clone());
-        tokio::task::spawn_blocking(move || {
-            let bench = extensions.bench()?;
-            Ok(check(&bench, &id, &files, live.as_deref()))
+        let file = extensions.locks(id).file.read_owned().await;
+        holding(file, async {
+            let live = match extensions.running(id) {
+                Ok(_) => Some(extensions.live(id)?),
+                Err(_) => None,
+            };
+            let (id, files) = (id.to_owned(), files.clone());
+            blocking(move || {
+                let bench = extensions.bench()?;
+                Ok(check(&bench, &id, &files, live.as_deref()))
+            })
+            .await
+            .map_err(|_| "the check stopped".to_owned())?
         })
         .await
-        .map_err(|_| "the check stopped".to_owned())?
     }
 
     /// The draft of `id`, ready to run, or its faults.
@@ -122,10 +125,10 @@ impl Extensions {
         Ok(path)
     }
 
-    /// Tables for the trials of what the owner has not approved yet: they never hold anything of
-    /// his, so they may reach a new address.
+    /// Tables for the trials of what the owner has not approved yet: empty of anything of his, so
+    /// they may reach a new address until one of their calls keeps something private.
     pub(super) fn blank(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
-        let path = drafts::dir(&self.dirs, &draft.id).join("blank.sqlite");
+        let path = drafts::dir(&self.dirs, &draft.id).join(drafts::BLANK);
         let migrate = || {
             Data::open(&path)
                 .and_then(|mut data| data.migrate(draft.schema()))
@@ -133,6 +136,10 @@ impl Extensions {
         };
         if reset || migrate().is_err() {
             erase(&path);
+            let mut trial = drafts::trial(&self.dirs, &draft.id);
+            if std::mem::take(&mut trial.blank_his) {
+                drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
+            }
             migrate()?;
         }
         Ok(path)
@@ -449,12 +456,12 @@ impl Extensions {
             return Err("the id of the extension is not one".to_owned());
         }
         let files = drafts::read(&folder.join("files")).map_err(|error| error.to_string())?;
-        let _draft = self.locks(&request.id).draft.lock_owned().await;
+        let draft = self.locks(&request.id).draft.lock_owned().await;
         let dir = drafts::dir(&self.dirs, &request.id);
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
         let proposed = self.propose_draft(&request.id, &request.sentence, By::Owner);
-        Ok(proposed.await?.card_id)
+        Ok(holding(draft, proposed).await?.card_id)
     }
 }
 

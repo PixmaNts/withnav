@@ -1,6 +1,7 @@
 //! `bosco backup <dir>`: a consistent, private copy of a home, with its manifest.
 //!
-//! Every SQLite database is copied with `VACUUM INTO` through a read-only connection, so a
+//! Every SQLite database is copied with `VACUUM INTO` through a read-only connection (those of
+//! the extensions page by page, so that their rows keep their identity), so a
 //! backup taken while `serve` runs is transaction-consistent and never a raw copy of a live
 //! database. Everything else is copied as a file, skipping locks, migration markers and the
 //! engine's pre-migration and safety copies. The destination is a new directory; an existing
@@ -596,6 +597,7 @@ fn write_backup(
         databases: 0,
         links: Vec::new(),
         key_file: crate::vault::key_file_path(&dirs.config_dir),
+        dirs: dirs.clone(),
     };
     // The engine's record of an extension's version and the data that version wrote are one: no
     // extension commits while both are copied.
@@ -650,6 +652,8 @@ struct Writer {
     links: Vec<NotIncluded>,
     /// The vault key file, never copied into a backup (when it is misplaced inside the home).
     key_file: Option<PathBuf>,
+    /// The home being copied.
+    dirs: AssistantDirs,
 }
 
 impl Writer {
@@ -727,7 +731,11 @@ impl Writer {
                 return Ok(());
             }
             if has_sqlite_header(&entry.path())? {
-                copy_sqlite(&entry.path(), destination)?;
+                if crate::extensions::owns(&self.dirs, &entry.path()) {
+                    copy_extension_data(&entry.path(), destination)?;
+                } else {
+                    copy_sqlite(&entry.path(), destination)?;
+                }
                 self.databases += 1;
             } else {
                 copy_file(&entry.path(), destination)?;
@@ -828,6 +836,17 @@ fn copy_sqlite(source: &Path, destination: &Path) -> anyhow::Result<()> {
     // when the source file was group- or world-readable.
     set_file_mode(destination, 0o600)?;
     Ok(())
+}
+
+/// A database an extension wrote, page by page: `VACUUM INTO` may renumber the rows its program
+/// kept.
+fn copy_extension_data(source: &Path, destination: &Path) -> anyhow::Result<()> {
+    ensure_parent(destination)?;
+    crate::extensions::copy_data(source, destination)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("copy {}", source.display()))?;
+    File::open(destination)?.sync_all()?;
+    set_file_mode(destination, 0o600)
 }
 
 fn ensure_parent(path: &Path) -> anyhow::Result<()> {

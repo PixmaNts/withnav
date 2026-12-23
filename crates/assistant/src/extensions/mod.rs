@@ -28,6 +28,7 @@ mod story;
 mod tools;
 mod total;
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,7 @@ use crate::persona_host::{HostCore, PersonaHost};
 pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
 use data::Data;
+pub(crate) use files::copy as copy_data;
 use files::{Moment, copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 use given::From;
@@ -81,6 +83,31 @@ struct Locks {
     write: Arc<tokio::sync::Mutex<()>>,
     /// Held shared by every call, alone by an approval that replaces the file.
     file: Arc<RwLock<()>>,
+}
+
+tokio::task_local! {
+    /// The guards of the operation under way, for the blocking work it starts.
+    static HELD: Vec<Arc<dyn Any + Send + Sync>>;
+}
+
+/// Does `work` under `guard`, and under what is held already.
+async fn holding<F: Future>(guard: impl Any + Send + Sync, work: F) -> F::Output {
+    let mut held = HELD.try_with(Clone::clone).unwrap_or_default();
+    held.push(Arc::new(guard));
+    HELD.scope(held, work).await
+}
+
+/// Blocking work of an extension. It goes on when whoever awaits it is cancelled, so it owns what
+/// is held until it ends: released with the caller, a second proposal saw a trial not yet written,
+/// and a late write could race an activation (2026-12-23).
+fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let held = HELD.try_with(Clone::clone).unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let _held = held;
+        work()
+    })
 }
 
 pub struct Extensions {
@@ -181,7 +208,7 @@ impl Extensions {
 
     /// Where the data of a removed extension goes when the owner keeps it.
     fn aside(&self) -> PathBuf {
-        self.dirs.data_dir.join("extensions-removed")
+        aside(&self.dirs)
     }
 
     fn next(&self, id: &str, version: i64) -> PathBuf {
@@ -339,17 +366,20 @@ impl Extensions {
 
     /// Puts version `version` of `id` in service, or suspends it and says why.
     async fn look(self: &Arc<Self>, id: &str, version: i64, tests: bool) -> Result<(), String> {
-        let _file = self.locks(id).file.write_owned().await;
-        let (this, name) = (Arc::clone(self), id.to_owned());
-        let faults = tokio::task::spawn_blocking(move || this.faults(&name, tests))
-            .await
-            .unwrap_or_else(|_| Some("Sa vérification s’est arrêtée.".to_owned()));
-        let marked = match &faults {
-            Some(reason) => self.engine.suspend_extension(id, version, reason).await,
-            None => self.engine.trust_extension(id, version, BUILD).await,
-        };
-        marked.map_err(|error| error.to_string())?;
-        faults.map_or(Ok(()), Err)
+        let file = self.locks(id).file.write_owned().await;
+        holding(file, async {
+            let (this, name) = (Arc::clone(self), id.to_owned());
+            let faults = blocking(move || this.faults(&name, tests))
+                .await
+                .unwrap_or_else(|_| Some("Sa vérification s’est arrêtée.".to_owned()));
+            let marked = match &faults {
+                Some(reason) => self.engine.suspend_extension(id, version, reason).await,
+                None => self.engine.trust_extension(id, version, BUILD).await,
+            };
+            marked.map_err(|error| error.to_string())?;
+            faults.map_or(Ok(()), Err)
+        })
+        .await
     }
 
     /// The owner asks to look at a suspended extension again.
@@ -427,7 +457,14 @@ impl Extensions {
                 acts: trial.acts.clone(),
             }),
         };
+        // Only a tool can keep what it read: a view writes nothing.
+        let keeps = trial.filter(|_| writes.is_some()).map(|_| real::Keeps {
+            dirs: self.dirs.clone(),
+            id: version.id.clone(),
+            blank: path.ends_with(drafts::BLANK),
+        });
         let mut world = Real {
+            keeps,
             runtime: tokio::runtime::Handle::current(),
             tools,
             headers,
@@ -439,7 +476,7 @@ impl Extensions {
         };
         let (version, function, now) = (version.clone(), function.to_owned(), self.now());
         let root = self.root();
-        let done = tokio::task::spawn_blocking(move || {
+        let done = blocking(move || {
             let call = Call {
                 worker: &worker,
                 manifest: &version.manifest,
@@ -491,8 +528,8 @@ impl Extensions {
         again: bool,
     ) -> Result<ViewShown, String> {
         self.catch_up(id).await?;
-        let locks = self.locks(id);
-        let _file = locks.file.read_owned().await;
+        let file = self.locks(id).file.read_owned().await;
+        holding(file, async {
         let version = self.serving(id)?;
         let view = version
             .manifest
@@ -534,6 +571,8 @@ impl Extensions {
             at: entry["at"].as_str().map(str::to_owned),
             error: entry["error"].as_str().map(str::to_owned),
         })
+        })
+        .await
     }
 
     /// What a button does. `call` names this press: the same one sent twice, after a reply that
@@ -561,41 +600,59 @@ impl Extensions {
         self.catch_up(id).await?;
         // In the order an approval takes them: the other way round, each would wait for the other.
         let locks = self.locks(id);
-        let _write = locks.write.lock_owned().await;
-        let _file = locks.file.read_owned().await;
-        let version = self.serving(id)?;
-        // What was asked, as it was sent: a file by its reference, which serves once.
-        let asked = json!([shown, with]);
-        let writes = Writes::new(format!("press:{call}"), name, &asked);
-        if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
-            return said(self, value, &version.manifest);
-        }
-        if shown != version.version {
-            return Err("La page a changé : regardez-la de nouveau, puis recommencez.".to_owned());
-        }
-        let tool = version
-            .manifest
-            .tool(name)
-            .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-        let with = self.given_files(&tool.input, with, from)?;
-        let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-        let done = self
-            .run_real(
-                &version,
-                name,
-                args,
-                (Some(writes), Some(from)),
-                self.data(id),
-                None,
-            )
-            .await;
-        said(self, done.result?, &version.manifest)
+        let write = locks.write.lock_owned().await;
+        let file = locks.file.read_owned().await;
+        holding((write, file), async {
+            let version = self.serving(id)?;
+            // What was asked, as it was sent: a file by its reference, which serves once.
+            let asked = json!([shown, with]);
+            let writes = Writes::new(format!("press:{call}"), name, &asked);
+            if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
+                return said(self, value, &version.manifest);
+            }
+            if shown != version.version {
+                return Err(
+                    "La page a changé : regardez-la de nouveau, puis recommencez.".to_owned(),
+                );
+            }
+            let tool = version
+                .manifest
+                .tool(name)
+                .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
+            let with = self.given_files(&tool.input, with, from)?;
+            let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
+            let done = self
+                .run_real(
+                    &version,
+                    name,
+                    args,
+                    (Some(writes), Some(from)),
+                    self.data(id),
+                    None,
+                )
+                .await;
+            said(self, done.result?, &version.manifest)
+        })
+        .await
     }
 }
 
 /// Where every extension's data is.
 pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
+}
+
+/// Where the data of a removed extension goes when the owner keeps it.
+fn aside(dirs: &AssistantDirs) -> PathBuf {
+    dirs.data_dir.join("extensions-removed")
+}
+
+/// Whether the database at `path` is one an extension wrote: it is then copied by [`copy_data`],
+/// which keeps the identity of its rows.
+pub(crate) fn owns(dirs: &AssistantDirs, path: &Path) -> bool {
+    [root(dirs), aside(dirs), drafts::root(dirs)]
+        .iter()
+        .any(|folder| path.starts_with(folder))
 }
 
 /// Holds every extension still while a backup copies the engine's database and their files, so

@@ -857,6 +857,59 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
     assert_eq!(calls().await.len(), before);
 }
 
+// Given a running Bosco whose Coordinator is granted one tool, and the owner who then ticks
+//   another for him in Personas
+// When the Coordinator looks at it before the restart the page announces
+// Then nothing is called and the refusal says that the tool serves after the next start; a tool
+//   that was never granted is refused as before
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_granted_while_bosco_runs_is_refused_until_the_next_start() {
+    let mcp = support::mcp_server_changing(&["mine|a", "theirs|b", "other|c"], None).await;
+    let (_home, mut talk) = talking(&mcp, &["mine"]).await;
+    let definition = "/api/v1/personas/coordinator/definition";
+    let view = talk.bosco.get(definition).await;
+    let groups: Vec<Value> = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            let granted: Vec<&Value> = group["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|tool| tool["granted"] == true)
+                .map(|tool| &tool["name"])
+                .collect();
+            json!({"group": group["id"], "whole": group["whole"], "granted": granted})
+        })
+        .collect();
+    let edit = json!({
+        "revision": view["revision"], "description": view["description"], "role": view["role"],
+        "model": view["model"]["configured"], "access": view["access"],
+        "root": view["root"]["configured"], "tools": groups,
+        "mcp": [{"server": "searxng", "tools": ["mine", "theirs"]}],
+    });
+    let request = talk
+        .bosco
+        .client
+        .put(format!("{}{definition}", talk.bosco.address))
+        .header("origin", &talk.bosco.address)
+        .header("x-assistant-request", "1")
+        .header("content-type", "application/json");
+    let saved = request.body(edit.to_string()).send().await.unwrap();
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+
+    let look = |name: &str| json!({"tool": format!("searxng__{name}"), "args": {"text": "lamp"}});
+    let said = talk.call("extension_look", look("theirs")).await;
+    assert!(
+        said.contains("L’outil « theirs » du serveur searxng a été accordé au Coordinateur depuis le dernier démarrage de Bosco : il servira après le prochain."),
+        "{said}"
+    );
+    let said = talk.call("extension_look", look("other")).await;
+    assert!(said.contains(&refusal("other")), "{said}");
+    assert_eq!(support::calls(&mcp).await, [""; 0]);
+}
+
 const PRIVATE_THEN_PUBLIC: &str = r#"
 def private():
     tool("searxng__mine", text="lamp")

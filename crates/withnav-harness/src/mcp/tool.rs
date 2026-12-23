@@ -32,18 +32,30 @@ pub(crate) struct Declared {
     /// The server says the tool changes nothing (`readOnlyHint: true`). Its word, not a proof;
     /// without the hint a tool counts as one that may act, as the protocol has it.
     pub(crate) read_only: bool,
-    /// SHA-256 of the whole declaration as received, with the id and the command or address of its
-    /// server: another one means the tool may be another.
+    /// SHA-256 of the whole declaration as received, with the id of its server and how it is
+    /// configured: command or address, environment and headers. Another one means the tool may be
+    /// another.
     pub(crate) digest: String,
 }
 
 impl Declared {
     fn of(id: &str, server: &ServerConfig, definition: &Value) -> Self {
+        let mut said = vec![
+            json!(id),
+            json!(server.command),
+            json!(server.url),
+            definition.clone(),
+        ];
+        // The environment and the headers choose the account a server reads: without them an
+        // approval given for one account served another (2026-12-23). They are digested as
+        // written, so a secret held by reference gives its name and never its value. A server
+        // that declares neither keeps the digest it had.
+        if !server.env.is_empty() || !server.headers.is_empty() {
+            said.extend([json!(server.env), json!(server.headers)]);
+        }
         Self {
             read_only: definition["annotations"]["readOnlyHint"] == Value::Bool(true),
-            digest: hex::encode(Sha256::digest(
-                json!([id, server.command, server.url, definition]).to_string(),
-            )),
+            digest: hex::encode(Sha256::digest(Value::Array(said).to_string())),
         }
     }
 }
@@ -2462,5 +2474,44 @@ mod tests {
         let of = |id, server| Declared::of(id, server, &plain).digest;
         assert_ne!(of("budget", &server), of("budget", &other));
         assert_ne!(of("budget", &server), of("bank", &server));
+    }
+
+    // Given one server whose environment or headers are written otherwise: another account, another
+    //   reference, one entry more
+    // When a tool of each is read
+    // Then every one has its own digest, and the value a reference stands for changes nothing
+    #[test]
+    fn a_server_pointed_elsewhere_by_its_environment_or_headers_is_another_one() {
+        let of = |declaration: Value| {
+            let server = serde_json::from_value::<ServerConfig>(declaration).unwrap();
+            Declared::of("bank", &server, &json!({"name": "totals"})).digest
+        };
+        let stdio = |env: Value| of(json!({"command": ["bank"], "env": env}));
+        let http = |headers: Value| {
+            of(json!({"type": "http", "url": "https://bank.invalid/mcp", "headers": headers}))
+        };
+        let digests = [
+            stdio(json!({})),
+            stdio(json!({"ACCOUNT": "mine"})),
+            stdio(json!({"ACCOUNT": "other"})),
+            stdio(json!({"OTHER": "mine"})),
+            stdio(json!({"ACCOUNT": "{env:MINE}"})),
+            stdio(json!({"ACCOUNT": "{env:PATH}"})),
+            http(json!({})),
+            http(json!({"X-Account": "mine"})),
+            http(json!({"X-Account": "other"})),
+            http(json!({"Authorization": "Bearer {env:MINE}"})),
+            http(json!({"Authorization": "Bearer {env:PATH}"})),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = digests.iter().collect();
+        assert_eq!(distinct.len(), digests.len(), "{digests:?}");
+        // `PATH` is set here: its value is not part of what is digested, its name is.
+        assert_eq!(
+            digests[5],
+            hex::encode(Sha256::digest(
+                json!(["bank", ["bank"], "", {"name": "totals"}, {"ACCOUNT": "{env:PATH}"}, {}])
+                    .to_string()
+            ))
+        );
     }
 }

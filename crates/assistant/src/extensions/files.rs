@@ -35,10 +35,22 @@ impl Moment {
 
     /// Alone, waiting at most `patience`; `None` when an extension was still writing then.
     pub(super) fn alone(root: &Path, patience: Duration) -> io::Result<Option<Self>> {
+        Self::waited(root, File::try_lock, Instant::now() + patience)
+    }
+
+    /// Shared, waiting until `until` at most; `None` when a backup was still copying then.
+    pub(super) fn shared_until(root: &Path, until: Instant) -> io::Result<Option<Self>> {
+        Self::waited(root, File::try_lock_shared, until)
+    }
+
+    fn waited(
+        root: &Path,
+        lock: fn(&File) -> Result<(), fs::TryLockError>,
+        until: Instant,
+    ) -> io::Result<Option<Self>> {
         let file = Self::file(root)?;
-        let until = Instant::now() + patience;
         loop {
-            match file.try_lock() {
+            match lock(&file) {
                 Ok(()) => return Ok(Some(Self(file))),
                 Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -70,7 +82,7 @@ pub(super) fn erase(path: &Path) {
 /// Page by page with SQLite's backup: `VACUUM INTO` may renumber the rowids of a table without an
 /// integer key (SQLite's documentation, read 2026-12-23), and a program that kept one would then
 /// point to another row. Only the owner's account reads the copy, and a failure leaves none.
-pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     erase(to);
     if !from.exists() {
         return Ok(());

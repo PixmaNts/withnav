@@ -139,20 +139,23 @@ impl Extensions {
     /// The data of `id` as one SQLite file, without waiting for a page.
     pub async fn export(self: &Arc<Self>, id: &str) -> Result<Vec<u8>, String> {
         self.running(id)?;
-        let _file = self.locks(id).file.read_owned().await;
+        let file = self.locks(id).file.read_owned().await;
         let (from, bench) = (self.live(id)?, self.bench()?);
-        tokio::task::spawn_blocking(move || bench.exported(&from))
-            .await
-            .map_err(|_| "the export stopped".to_owned())?
+        holding(file, async {
+            blocking(move || bench.exported(&from)).await
+        })
+        .await
+        .map_err(|_| "the export stopped".to_owned())?
     }
 
     /// One table of `id` as CSV, with the comma decimal and the semicolon a French spreadsheet
     /// opens directly.
     pub async fn export_table(self: &Arc<Self>, id: &str, table: &str) -> Result<String, String> {
         self.running(id)?;
-        let _file = self.locks(id).file.read_owned().await;
+        let file = self.locks(id).file.read_owned().await;
         let (from, table) = (self.live(id)?, table.to_owned());
-        tokio::task::spawn_blocking(move || Data::existing(&from)?.csv(&table))
+        let work = move || Data::existing(&from)?.csv(&table);
+        holding(file, async { blocking(work).await })
             .await
             .map_err(|_| "the export stopped".to_owned())?
     }

@@ -22,7 +22,7 @@ use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
-use super::{Extensions, Pressed, drafts, real};
+use super::{Extensions, Pressed, drafts, holding, real};
 
 pub(crate) const SOURCES: &str = "extension_sources";
 pub(crate) const LOOK: &str = "extension_look";
@@ -100,10 +100,10 @@ impl Tool for ExtensionTool {
                 json!(["id"]),
             ),
             TRY => (
-                "Run one view or tool of the draft for real: real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. Once the trial data holds his rows or read his file, it reaches only what he already approved: try a new address with `blank`.",
+                "Run one view or tool of the draft for real: real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. Once the trial data holds his rows, read his file or a tool of it read something private, it reaches only what he already approved: try a new address with `blank`.",
                 json!({"id": id, "call": {"type": "string"}, "args": args,
                     "reset": {"type": "boolean", "description": "Start the trial data again from the owner's."},
-                    "blank": {"type": "boolean", "description": "Run on other tables, empty at first, without anything of his: the way to try an address or an MCP tool he has not approved yet. No file of his goes there."}}),
+                    "blank": {"type": "boolean", "description": "Run on other tables, empty at first, without anything of his: the way to try an address or an MCP tool he has not approved yet. No file of his goes there. Once a tool tried there read something private, they count as his: add reset: true."}}),
                 json!(["id", "call"]),
             ),
             PROPOSE => (
@@ -180,6 +180,17 @@ impl Tool for ExtensionTool {
             })
         })
     }
+}
+
+/// One `extension_try`, as the Coordinator sends it.
+#[cfg(test)]
+pub(super) async fn attempted(extensions: &Arc<Extensions>, args: Value) -> Said {
+    let tool = ExtensionTool {
+        name: TRY,
+        extensions: Arc::clone(extensions),
+        conversation: "c1".to_owned(),
+    };
+    tool.attempt(&args).await
 }
 
 fn id_of(args: &Value) -> Result<&str, String> {
@@ -497,7 +508,12 @@ impl ExtensionTool {
 
     async fn write(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let _draft = self.extensions.locks(id).draft.lock_owned().await;
+        let draft = self.extensions.locks(id).draft.lock_owned().await;
+        holding(draft, self.written(id, args)).await
+    }
+
+    /// The draft is the caller's.
+    async fn written(&self, id: &str, args: &Value) -> Said {
         let mut files = self.extensions.draft_files(id)?;
         if files.is_empty() || args["restart"] == true {
             files = self.extensions.active_files(id);
@@ -588,8 +604,13 @@ impl ExtensionTool {
 
     async fn attempt(&self, args: &Value) -> Said {
         let id = id_of(args)?;
+        let draft = self.extensions.locks(id).draft.lock_owned().await;
+        holding(draft, self.attempted_on(id, args)).await
+    }
+
+    /// The draft is the caller's.
+    async fn attempted_on(&self, id: &str, args: &Value) -> Said {
         let extensions = &self.extensions;
-        let _draft = extensions.locks(id).draft.lock_owned().await;
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
         let (inputs, tool) = match (draft.manifest.view(name), draft.manifest.tool(name)) {
@@ -634,7 +655,7 @@ impl ExtensionTool {
                 .flatten()
                 .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
         if blank {
-            state.his = false;
+            state.his = had.blank_his;
         } else {
             // Written before the call: what it reads is in the trial's data from then on.
             state.his |= !files.is_empty();
@@ -647,9 +668,11 @@ impl ExtensionTool {
             .real(&draft, name, with, call, path, Some(&state))
             .await;
         if !blank && done.result.is_err() && had.made_up != state.made_up {
-            // Nothing of a failed call is kept, so nothing typed is there.
-            state.made_up = had.made_up;
-            drafts::keep_trial(&extensions.dirs, id, &state)?;
+            // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
+            // may have marked the trial as holding what is private.
+            let mut kept = drafts::trial(&extensions.dirs, id);
+            kept.made_up = had.made_up;
+            drafts::keep_trial(&extensions.dirs, id, &kept)?;
         }
         let mut log = cut(&done.trace.join("\n"), 4_000);
         if !done.refused.is_empty() {
@@ -657,7 +680,7 @@ impl ExtensionTool {
         }
         if !done.withheld.is_empty() {
             log.push_str(&format!(
-                "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call; on the card he sees both. Once approved, it works with his data.",
+                "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call, adding reset: true if an earlier blank call kept one; on the card he sees both. Once approved, it works with his data.",
                 done.withheld.join(" | ")
             ));
         }
@@ -747,8 +770,8 @@ impl ExtensionTool {
             id: &self.conversation,
             known_total: &args["known_total"],
         };
-        let _draft = self.extensions.locks(id).draft.lock_owned().await;
-        let proposed = self.extensions.propose_draft(id, sentence, by).await?;
+        let draft = self.extensions.locks(id).draft.lock_owned().await;
+        let proposed = holding(draft, self.extensions.propose_draft(id, sentence, by)).await?;
         let note = format!("{CARD}{}", proposed.note);
         Ok(put(&proposed.card_id, proposed.version, note))
     }

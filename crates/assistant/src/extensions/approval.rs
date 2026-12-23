@@ -115,19 +115,22 @@ impl Extensions {
         self: &Arc<Self>,
         version: &Running,
     ) -> Result<Option<DataEffect>, String> {
-        let _file = self.locks(&version.id).file.read_owned().await;
-        let live = self.live(&version.id)?;
-        let (this, version) = (Arc::clone(self), version.clone());
-        tokio::task::spawn_blocking(move || {
-            // His buttons go on writing meanwhile: both sides come from one copy.
-            let bench = this.bench()?;
-            let (before, after) = (bench.path("before.sqlite"), bench.path("after.sqlite"));
-            drop(Data::existing(&live)?);
-            copy(&live, &before)?;
-            this.follow(&version.id, &before, version.schema(), &after)
+        let file = self.locks(&version.id).file.read_owned().await;
+        holding(file, async {
+            let live = self.live(&version.id)?;
+            let (this, version) = (Arc::clone(self), version.clone());
+            blocking(move || {
+                // His buttons go on writing meanwhile: both sides come from one copy.
+                let bench = this.bench()?;
+                let (before, after) = (bench.path("before.sqlite"), bench.path("after.sqlite"));
+                drop(Data::existing(&live)?);
+                copy(&live, &before)?;
+                this.follow(&version.id, &before, version.schema(), &after)
+            })
+            .await
+            .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
         })
         .await
-        .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
     }
 
     /// Writes down what `approval` will do to the files once the engine has recorded it.
@@ -189,15 +192,17 @@ impl Extensions {
             return Ok(());
         }
         let locks = self.locks(id);
-        let _write = locks.write.lock_owned().await;
-        let _file = locks.file.write_owned().await;
+        let write = locks.write.lock_owned().await;
+        let file = locks.file.write_owned().await;
         let (this, name) = (Arc::clone(self), id.to_owned());
-        tokio::task::spawn_blocking(move || this.finish(&name))
-            .await
-            .unwrap_or_else(|_| Err("la mise en place s’est arrêtée".to_owned()))
-            .map_err(|why| {
-                format!("Bosco n’a pas fini de mettre en place ce que vous avez approuvé : {why}")
-            })
+        holding((write, file), async {
+            blocking(move || this.finish(&name)).await
+        })
+        .await
+        .unwrap_or_else(|_| Err("la mise en place s’est arrêtée".to_owned()))
+        .map_err(|why| {
+            format!("Bosco n’a pas fini de mettre en place ce que vous avez approuvé : {why}")
+        })
     }
 
     /// Does what [`Unfinished`] says for `id` when its approval is recorded, and drops what was
@@ -389,25 +394,25 @@ impl ExtensionHost for Port {
             let draft = locks.draft.lock_owned().await;
             let write = locks.write.lock_owned().await;
             let file = locks.file.write_owned().await;
-            let made = tokio::task::spawn_blocking(move || {
+            // The guards go with the work and come back with what it made: see `blocking`.
+            let made = blocking(move || {
                 let root = extensions.root();
                 crate::dirs::create_private(&root).map_err(|error| error.to_string())?;
                 let moment = Moment::shared(&root).map_err(|error| error.to_string())?;
                 extensions.finish(&approval.id)?;
                 extensions.make(&approval)?;
                 extensions.announce(&approval)?;
-                Ok::<_, String>((extensions, approval.id, moment))
+                Ok::<_, String>(Ready {
+                    extensions,
+                    id: approval.id,
+                    _draft: draft,
+                    _write: write,
+                    _file: file,
+                    _moment: moment,
+                })
             });
-            let (extensions, id, moment) =
-                made.await.map_err(|_| "la préparation s’est arrêtée")??;
-            Ok(Box::new(Ready {
-                extensions,
-                id,
-                _draft: draft,
-                _write: write,
-                _file: file,
-                _moment: moment,
-            }) as Box<dyn Prepared>)
+            let ready = made.await.map_err(|_| "la préparation s’est arrêtée")??;
+            Ok(Box::new(ready) as Box<dyn Prepared>)
         })
     }
 }

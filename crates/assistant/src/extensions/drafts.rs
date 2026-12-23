@@ -69,6 +69,10 @@ pub(super) struct Trial {
     /// It holds the owner's data: a copy of what he has, or what a file he gave left there. Such a
     /// trial reaches only what he already approved.
     pub his: bool,
+    /// The blank tables hold what a call read behind a secret, from an MCP tool or from a machine:
+    /// they are then treated as his until they are begun again (2026-12-23).
+    #[serde(default)]
+    pub blank_his: bool,
     #[serde(default)]
     pub allowed: Allowed,
     /// The MCP tools that may act he let the trials use, with their declaration that day.
@@ -109,6 +113,24 @@ impl Allowed {
     }
 }
 
+/// The tables of the trials that hold nothing of his.
+pub(super) const BLANK: &str = "blank.sqlite";
+
+/// Marks the data of one kind of trial of `id` as the owner's: a call of it read something private
+/// and may keep it, for a later call to send to a new address.
+pub(super) fn mark_private(dirs: &AssistantDirs, id: &str, blank: bool) -> Result<(), String> {
+    let mut state = trial(dirs, id);
+    let held = if blank {
+        &mut state.blank_his
+    } else {
+        &mut state.his
+    };
+    if std::mem::replace(held, true) {
+        return Ok(());
+    }
+    keep_trial(dirs, id, &state)
+}
+
 pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
     let dir = dir(dirs, id);
     fs::read(dir.join("trial.json"))
@@ -116,6 +138,9 @@ pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| Trial {
             his: dir.join("trial.sqlite").try_exists().unwrap_or(true),
+            // The blank tables alone need no record; an unreadable one may have marked them.
+            blank_his: dir.join("trial.json").try_exists().unwrap_or(true)
+                && dir.join(BLANK).try_exists().unwrap_or(true),
             ..Trial::default()
         })
 }

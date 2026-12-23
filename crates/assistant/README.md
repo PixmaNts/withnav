@@ -809,7 +809,7 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
 - **Approval**: one version, one hash, one card, on the page or on Telegram. The card is bound to the
   digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
-  day and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
+  day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
   data before. On Telegram, a card whose rights and warnings do not fit one message has no approval
   button.
 - **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
@@ -822,12 +822,14 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   register, so the same press sent twice counts once. A change of version is made on a copy that takes
   the place of the file once the approval is recorded; the last five copies are in `copies/`. What is to
   be done with the files is written first (`.unfinished-<id>.json`): after a stop or a full disk, the next
-  use or the next start finishes it, and nothing runs on that extension before. The register keeps a
-  digest of what a call was given, never a file. A backup
+  use or the next start finishes it, and nothing runs on that extension before. The register keeps, for
+  the last 2,000 calls, a digest of what each was given and, as it is, what it returned, which may hold
+  text of an imported file. A backup
   holds every extension still while it copies the engine's database and their files, or fails saying so.
 - **Trials** run on their own data in `data/extension-drafts/<id>/`. Without
   anything of the owner's they read the public web. Once they hold a copy of his data or read a file he
-  gave, they reach only the addresses and tools of the version in service; `blank` tries the others on
+  gave, or once a tool of the draft read something private (an MCP tool, an address shown a secret, a
+  machine), blank tables included and until they are begun again, they reach only the addresses and tools of the version in service; `blank` tries the others on
   empty tables. An address of the home network, a secret, or an MCP tool that may act needs the owner's
   answer to `extension_allow` each time.
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other

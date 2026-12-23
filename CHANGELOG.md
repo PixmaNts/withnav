@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: the environment and HTTP headers of an MCP server are now part of what a kept answer, and an
+  extension, hold as approved, as written and never a secret's value. An answer kept from a server that
+  declares some says once that the tool changed: ask your question again.
 - `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
   `models.json` or in Administration reach a conversation already open on it at its next turn, and a
   stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts

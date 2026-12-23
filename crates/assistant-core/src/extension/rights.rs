@@ -201,7 +201,7 @@ pub fn abilities(manifest: &Manifest, tools: &Tools) -> Vec<Ability> {
     if files {
         say(
             "file",
-            "Lit les fichiers que vous lui donnez, un par un. Bosco ne garde pas le fichier, seulement ce qu’elle en retient.".to_owned(),
+            "Lit les fichiers que vous lui donnez, un par un. Elle en retient ce qu’elle range dans ses données, et Bosco garde les réponses de ses boutons : les unes et les autres peuvent reprendre du texte du fichier.".to_owned(),
             false,
         );
     }

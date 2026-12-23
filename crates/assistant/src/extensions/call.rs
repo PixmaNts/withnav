@@ -85,8 +85,8 @@ impl World for Silence {
 }
 
 /// The name of a call that writes, for the register, and the digest of what was asked: the same
-/// name for something else is refused. A digest, because what is asked may be a whole file, which
-/// Bosco said it does not keep.
+/// name for something else is refused. A digest, because what is asked may be a whole file. What
+/// the call returned is kept beside it as it is, so it may hold text of that file (2026-12-23).
 #[derive(Clone, Debug)]
 pub(super) struct Writes {
     pub id: String,

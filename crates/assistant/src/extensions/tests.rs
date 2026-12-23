@@ -441,6 +441,50 @@ fn a_copy_keeps_the_rows_identity() {
     assert!(!to.exists());
 }
 
+// Given data of an extension in service, of a removed one and of a draft's trials, each with a
+//   table without an integer key from which a row was deleted
+// When Bosco backs itself up
+// Then every copy keeps the rows' identity, as the data in place has it
+#[test]
+fn a_backup_keeps_the_rows_identity_of_every_extensions_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(dir.path()).unwrap();
+    dirs.create().unwrap();
+    let kept = [
+        "extensions/garden/data.sqlite",
+        "extensions-removed/old/data.sqlite",
+        "extension-drafts/garden/trial.sqlite",
+    ];
+    for place in kept {
+        let at = dirs.data_dir.join(place);
+        crate::dirs::create_private(at.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(at).unwrap();
+        db.execute_batch(
+            "CREATE TABLE note(text TEXT); INSERT INTO note VALUES ('a'), ('b'), ('c');
+             DELETE FROM note WHERE text = 'b';
+             CREATE TABLE gone(bytes BLOB); INSERT INTO gone VALUES (zeroblob(100000));
+             DROP TABLE gone;",
+        )
+        .unwrap();
+    }
+    let out = tempfile::tempdir().unwrap();
+    let report = crate::backup::backup(dirs.clone(), &out.path().join("copy")).unwrap();
+    for place in kept {
+        let db = rusqlite::Connection::open(report.directory.join("data").join(place)).unwrap();
+        let rows: Vec<i64> = db
+            .prepare("SELECT rowid FROM note ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [1, 3], "{place}");
+        // The pages as they are: `VACUUM INTO` renumbers only sometimes, but always rebuilds.
+        let free = db.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0));
+        assert!(free.unwrap() > 0, "{place}");
+    }
+}
+
 // Given an extension whose data file was damaged while Bosco was stopped
 // When Bosco starts
 // Then the start goes on, the extension is suspended with a reason, its page says so, and once the
@@ -563,6 +607,7 @@ async fn the_data_leaves_as_sqlite_or_csv() {
 }
 
 mod changes;
+mod guards;
 mod refusals;
 mod trials;
 mod unfinished;

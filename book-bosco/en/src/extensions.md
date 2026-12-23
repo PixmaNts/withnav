@@ -19,7 +19,7 @@ Before you approve, it has to ask you, each time:
 - to present one of your secrets;
 - to put into the extension an MCP tool that may act. The question names the server, the tool and the extension. No trial uses it.
 
-A trial that holds your data reaches only what you already approved. A new address is tried apart, on an empty page.
+A trial that holds your data reaches only what you already approved. A new address is tried apart, on an empty page. As soon as a tried button read something private (with one of your secrets, through an MCP tool or on a machine), the trial counts as holding your data, until it is begun again.
 
 ## Read the card and approve
 
@@ -50,6 +50,8 @@ The page is in the bar, or under « Plus » (More) on a phone.
 - **Click** a button: if something is missing, Bosco asks you for it. « Ajouter à mes tâches » (add to my tasks) shows you the title and the due date before it creates the task.
 
 If the extension changed since you opened the page, the button does nothing and Bosco shows « La page a changé » (the page has changed).
+
+Bosco does not keep the file dropped on the page. It keeps what the extension puts in its data from it, and what its buttons answered: both may hold text of the file.
 
 You may also give the file to the Coordinateur, or ask it a question: it opens the extension to answer.
 

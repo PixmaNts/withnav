@@ -51,7 +51,7 @@ Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquo
 
 « Relu à chaque fois » montre ce que Bosco refera pour la façon choisie. Des dates écrites dans une lecture restent les mêmes.
 
-« Lue le » donne la date des chiffres, pas celle du jour où vous avez gardé la réponse. Si une relecture échoue, l’ancienne réponse reste, avec sa date et la raison. C’est aussi le cas quand vous retirez une règle, ou quand un serveur MCP a changé l’outil. « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
+« Lue le » donne la date des chiffres, pas celle du jour où vous avez gardé la réponse. Si une relecture échoue, l’ancienne réponse reste, avec sa date et la raison. C’est aussi le cas quand vous retirez une règle, ou quand un serveur MCP a changé l’outil ou que sa configuration a changé (adresse, commande, environnement ou en-têtes). « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
 
 ## Répondre à une demande d’autorisation
 

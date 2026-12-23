@@ -222,10 +222,23 @@ pub(crate) struct HostCore {
     /// or is published, the switch of the learning, the note of a conversation's deletion and the
     /// erasing of its words. What a writer checked under it still holds when it writes.
     ///
-    /// Order: it is the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
+    /// Order: after [`Self::deletions`], and the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
     /// itself wait for it: neither a model, nor `Service::delete`, which stops a turn that may be
     /// waiting here to remember something.
     pub(crate) memory_writes: tokio::sync::Mutex<()>,
+    /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
+    /// seen from outside happens there.
+    #[cfg(test)]
+    pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
+    /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
+    /// from its note to its end, and a look's finishing of one still noted once it holds this. A
+    /// look that had listed the notes while an attempt was under way deleted the conversation after
+    /// that attempt failed and the owner was told it was still there (found by reading on
+    /// 2026-12-23).
+    ///
+    /// Order: before [`Self::memory_writes`], never under it. `Service::delete` is awaited under it,
+    /// and the turn it stops never takes it.
+    pub(crate) deletions: tokio::sync::Mutex<()>,
     /// Counts the times the learning was switched off; a reading under way ends at the next.
     pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
     /// The kept displays being read again now.
@@ -438,6 +451,9 @@ impl PersonaHost {
             facts: std::sync::RwLock::new(facts),
             memory_read: memory_settings.read.into(),
             memory_writes: Default::default(),
+            deletions: Default::default(),
+            #[cfg(test)]
+            failed_deletion: Default::default(),
             learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
         });

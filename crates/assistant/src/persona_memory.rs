@@ -712,6 +712,8 @@ impl PersonaMemory {
         id: withnav_harness::session::SessionId,
     ) -> Result<(), DeletionError> {
         let (session, of) = (id.to_string(), persona.id().to_owned());
+        // To the end: a look must not finish a note this attempt may still clear.
+        let _deletion = self.core.deletions.lock().await;
         {
             let _writes = self.core.memory_writes.lock().await;
             self.ledger(move |ledger| ledger.delete(&session, &of))
@@ -722,6 +724,11 @@ impl PersonaMemory {
             // Finished by a look, or by the owner in another tab, in between.
             Ok(()) | Err(ServerError::SessionNotFound(_)) => {}
             Err(error) => {
+                #[cfg(test)]
+                if let Some(stop) = self.core.failed_deletion.get() {
+                    stop.wait().await;
+                    stop.wait().await;
+                }
                 // He is told it is still there, so it must not go by itself later. When its
                 // history cannot even be read, the note stays: nothing is learned from it.
                 if service.history().exists(id).await == Ok(true) {
@@ -756,6 +763,12 @@ impl PersonaMemory {
     /// erasing of an entry. What fails is tried again at the next look.
     pub(crate) async fn finish_erasing(&self) -> Result<(), String> {
         for (session, persona) in self.ledger(Ledger::deletions).await? {
+            let _deletion = self.core.deletions.lock().await;
+            // The list may be old by now: an owner's attempt that failed since has cleared its note.
+            let noted = session.clone();
+            if !self.ledger(move |ledger| ledger.is_deleted(&noted)).await? {
+                continue;
+            }
             let services = &self.core.services;
             let service = services.iter().find(|(of, _)| of.id() == persona);
             // Without its persona, the conversation's history was erased with it.
@@ -994,7 +1007,11 @@ fn checked(text: String) -> Result<String, MemoryError> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::grants::Presence;
+    use crate::persona_host::PersonaHost;
 
     #[test]
     fn the_block_is_bounded_and_cannot_be_closed_by_a_fact() {
@@ -1011,5 +1028,76 @@ mod tests {
         let bounded = super::block(&Persona::Budget, &many).unwrap();
         assert!(bounded.chars().count() < MAX_BLOCK_CHARS + 800);
         assert!(bounded.contains("more are not shown"));
+    }
+
+    // Given the owner's deletion of a conversation, which its history just refused
+    // When a look finishes the noted deletions before that attempt has cleared its note
+    // Then he is told it is still there, and it is: the look does not delete it afterwards
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn learning_leaves_a_conversation_the_owner_could_not_delete() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        dirs.create().unwrap();
+        let models = serde_json::json!({
+            "providers": {"mock": {
+                "base_url": "http://127.0.0.1:9/v1", "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
+                "headers": {}, "connect_timeout_ms": 2000, "request_timeout_ms": 20000
+            }},
+            "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
+                "reasoning_history": "preserve", "context_window": 128000,
+                "supports_tools": true}}
+        });
+        let config = serde_json::json!({"default_agent": crate::profile::AGENT,
+            "agents": {crate::profile::AGENT: {"model": "mock/mock-model"}}});
+        std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+        std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
+        let dirs = dirs.configured().unwrap();
+        let engine = assistant_engine::Engine::open(dirs.engine_db()).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let persona = Persona::Budget;
+        let service = host.core().services[&persona].clone();
+        let id = service
+            .create_session_as(host.workspace(&persona), None, false, Some(persona.id()))
+            .await
+            .unwrap();
+        let history = rusqlite::Connection::open(dirs.data_dir.join("personas/budget.db")).unwrap();
+        history
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE DELETE ON sessions \
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+            )
+            .unwrap();
+        let stop = Arc::new(tokio::sync::Barrier::new(2));
+        host.core().failed_deletion.set(Arc::clone(&stop)).unwrap();
+        let memory = PersonaMemory::new(Arc::clone(host.core()));
+
+        let deletion = tokio::spawn({
+            let (memory, service, persona) = (
+                PersonaMemory::new(Arc::clone(host.core())),
+                service.clone(),
+                persona.clone(),
+            );
+            async move { memory.delete_conversation(&persona, &service, id).await }
+        });
+        stop.wait().await;
+        // The history would take a second attempt.
+        history.execute_batch("DROP TRIGGER broken").unwrap();
+        let mut look = tokio::spawn(async move { memory.finish_erasing().await });
+        // Either it ends here, or it waits for the owner's attempt.
+        let ended = tokio::time::timeout(Duration::from_secs(3), &mut look).await;
+        stop.wait().await;
+        let deleted = deletion.await.unwrap();
+        match ended {
+            Ok(ended) => ended,
+            Err(_) => look.await,
+        }
+        .unwrap()
+        .unwrap();
+
+        assert!(matches!(deleted, Err(DeletionError::Conversation(_))));
+        assert_eq!(service.history().exists(id).await, Ok(true), "it is gone");
+        service.session_summary(id).await.expect("it is readable");
+        host.close().await;
     }
 }

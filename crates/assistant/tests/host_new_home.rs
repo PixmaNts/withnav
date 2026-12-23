@@ -188,3 +188,87 @@ async fn a_home_already_used_keeps_its_personas() {
     assert_eq!(server.personas().await, FOUR);
     assert_eq!(server.changes().await, []);
 }
+
+// A webhook provisioned before the first start opened the engine: the home then passed for one
+// already used and served three personas nobody had added (found by reading on 2026-12-24).
+#[tokio::test]
+async fn a_webhook_provisioned_first_leaves_the_home_new() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path(), "home");
+    let done = bosco(&home)
+        .args(["webhook", "provision", "--workflow", "wake", "--token-file"])
+        .arg(root.path().join("token"))
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let server = Server::start(&home);
+    assert_eq!(server.personas().await, ["coordinator"]);
+    assert_eq!(server.changes().await, offered());
+}
+
+// Bosco refuses to start with more than sixteen personas, the four it comes with counted even when
+// they are not added: a thirteenth of the owner's own was accepted, and Bosco no longer started.
+#[tokio::test]
+async fn a_thirteenth_persona_of_his_own_is_refused_before_it_is_written() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path(), "home");
+    let personas = home.join("config/personas");
+    std::fs::create_dir_all(&personas).unwrap();
+    let text = include_str!("../assets/personas/ops.md");
+    for n in 0..11 {
+        std::fs::write(personas.join(format!("mine{n}.md")), text).unwrap();
+    }
+    let server = Server::start(&home);
+    assert_eq!(server.personas().await.len(), 12);
+    let client = reqwest::Client::new();
+    let view: Value = client
+        .get(format!(
+            "{}/api/v1/personas/mine0/definition",
+            server.address
+        ))
+        .header("origin", &server.address)
+        .header("x-assistant-request", "1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tools: Vec<Value> = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| json!({"group": group["id"], "whole": false, "granted": []}))
+        .collect();
+    let body = json!({
+        "revision": "new", "description": "Mine.", "role": "Helps.", "model": null,
+        "access": view["access"], "root": null, "tools": tools, "mcp": [],
+    });
+    let create = async |id: &str| {
+        let answer = client
+            .put(format!(
+                "{}/api/v1/personas/{id}/definition",
+                server.address
+            ))
+            .header("origin", &server.address)
+            .header("x-assistant-request", "1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let (status, said) = create("twelfth").await;
+    assert!((200..300).contains(&status), "{status} {said}");
+    let (status, said) = create("thirteenth").await;
+    assert_eq!(status, 422, "{said}");
+    assert!(said.contains("12 personas of your own"), "{said}");
+    assert!(!personas.join("thirteenth.md").exists());
+    drop(server);
+    let server = Server::start(&home);
+    assert_eq!(server.personas().await.len(), 13);
+}

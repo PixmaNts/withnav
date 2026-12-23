@@ -752,12 +752,17 @@ impl PersonaEditor {
         {
             return Err(EditError::Exists);
         }
-        if self.core.live.current().personas().count() >= crate::personas::MAX_PERSONAS {
+        // Counted as the next start counts, the personas Bosco comes with included even when they
+        // are not added: accepted here and refused there, one too many kept Bosco from starting.
+        let room = crate::personas::MAX_PERSONAS - crate::personas::CONVERSATIONAL.len();
+        let own = crate::personas::own_personas(&self.core.dirs.personas_dir)
+            .map_err(|e| EditError::Io(e.to_string()))?;
+        if own >= room {
             return Err(EditError::invalid(
                 "persona",
                 format!(
-                    "Bosco runs at most {} personas",
-                    crate::personas::MAX_PERSONAS
+                    "Bosco runs at most {room} personas of your own beside the {} it comes with",
+                    crate::personas::CONVERSATIONAL.len()
                 ),
             ));
         }

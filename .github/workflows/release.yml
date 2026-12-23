@@ -293,6 +293,11 @@ jobs:
         run: |
           mkdir built
           tar -xzf "assets/bosco-$VERSION-x86_64-unknown-linux-musl.tar.gz" -C built --strip-components=1
+          # A program that does not know its version is offered no update.
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$(built/bosco --version)" != "bosco $VERSION" ]; then
+            echo "the archive holds $(built/bosco --version), not $VERSION" >&2
+            exit 1
+          fi
           (cd acceptance && npm ci)
           python3 acceptance/run.py --assistant built/bosco --no-skip
 

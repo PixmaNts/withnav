@@ -2,7 +2,7 @@
 
 ## Sauvegarder
 
-Bosco se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières copies. Si la machine était éteinte, il le fait environ une minute après son retour. Tout est dans « Administration », « Réglages », « Sauvegarde ».
+Bosco se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières copies. Si la machine était éteinte, il le fait environ une minute après son retour. Tout est dans « Administration », « Réglages », « Sauvegardes ».
 
 « Sauvegarder maintenant » en fait une tout de suite. Seules les copies automatiques sont effacées avec le temps.
 

@@ -98,7 +98,15 @@ function LinkSteps() {
 }
 
 function Command(): ReactNode {
-  return <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>bosco pair --url {location.origin}</code></pre>
+  return (
+    <>
+      <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>bosco pair --url {location.origin}</code></pre>
+      <p className="mt-1 mb-0 text-meta text-muted-foreground">
+        Si Bosco est installé comme dans le guide, remplacez <code>bosco pair</code> par{" "}
+        <code className="[overflow-wrap:anywhere]">~/bosco-home/bin/current/bosco --home ~/bosco-home pair</code>. Sur NixOS, par <code>sudo bosco pair</code>.
+      </p>
+    </>
+  )
 }
 
 /** Why the server refused, as the owner reads it. */

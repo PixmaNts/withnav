@@ -258,7 +258,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Pair { url, revoke_all } => {
             let dirs = dirs(cli.home)?;
-            anyhow::ensure!(dirs.engine_db().is_file(), "run serve first");
+            anyhow::ensure!(
+                dirs.engine_db().is_file(),
+                "run serve first: nothing was ever started in {}; if Bosco has another home, name \
+                 it with --home",
+                dirs.data_dir.display()
+            );
             let mut store = assistant::pairing::PairingStore::open(&dirs.browser_db())?;
             if revoke_all {
                 let (sessions, _) = store.clear()?;

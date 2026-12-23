@@ -72,9 +72,9 @@ variable.
 nav doctor --offline
 ```
 
-`--offline` makes no network call. With the files above you should see warnings that the Reflex,
-Instinct and Metacognition layers are not assigned. That is expected. There must be no `✕ failed`
-line. See [Troubleshooting](troubleshooting.md) for how to read the output.
+`--offline` makes no network call. Before the first start, warnings (`⚠`) are expected: the Reflex,
+Instinct and Metacognition layers are not assigned, no server is running yet to give the permission
+rules, and the project has no `.withnav/` folder. There must be no `✕ failed` line. See [Troubleshooting](troubleshooting.md) for how to read the output.
 
 ## 5. Start
 

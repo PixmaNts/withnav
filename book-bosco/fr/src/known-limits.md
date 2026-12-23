@@ -51,7 +51,7 @@ Ce qui peut surprendre dans la version 0.12.0, et quoi faire à la place.
 **Les sauvegardes sont sur le même disque que Bosco.**\
 → Copiez-les ailleurs, et la clé du coffre à part.
 
-**Les commandes `pair` affichées par le programme et par la page oublient `--home`.** Telles quelles, elles répondent `run serve first`.\
+**La commande `pair` écrite par le programme dans son journal oublie `--home`.** Telle quelle, elle répond `run serve first`.\
 → Utilisez celle de [cette page](devices.md#le-premier-navigateur).
 
 **La source webhook ne marche que sur `127.0.0.1`.** Vous ne pouvez pas l’utiliser en même temps que l’accès direct depuis un téléphone.\

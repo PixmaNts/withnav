@@ -2,7 +2,7 @@
 
 ## Back up
 
-Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegarde »** (backup).
+Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegardes »** (backups).
 
 **« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time.
 

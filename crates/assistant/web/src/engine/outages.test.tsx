@@ -38,6 +38,12 @@ describe("Aujourd’hui, services that do not answer", () => {
     expect(within(section).getByRole("link", { name: /tri/ }).getAttribute("href")).toBe("#workflows/tri")
     expect(screen.getByRole("heading", { name: "Rien ne vous attend." })).toBeTruthy()
 
+    answer = () => json({ workflows: [], sources: [], learning: { reason: "timeout", since: "2026-12-22T07:00:00Z" } })
+    page.rerender(today(new Date("2026-12-23T08:00:30Z")))
+    const memory = await screen.findByRole("link", { name: /Mémoire de Bosco/ })
+    expect(memory.getAttribute("href")).toBe("#memoire")
+    expect(memory.textContent).toMatch(/plus relues depuis le 22 déc\. 2026, 08:00 : le modèle n’a pas répondu à temps$/)
+
     answer = () => json({ workflows: [], sources: [] })
     page.rerender(today(new Date("2026-12-23T08:01:00Z")))
     await settle()

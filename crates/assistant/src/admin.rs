@@ -1159,6 +1159,13 @@ fn check_assignments(
             Err(error) => problems.push(format!("layers.{layer}: {error}")),
         }
     }
+    // The runtime does not know this layer: the learning's own reader says whether it could run.
+    let learning = assistant_core::admin::assignments::LEARNING;
+    if let Some(value) = assignments.pointer(&format!("/layers/{learning}"))
+        && let Err(reason) = crate::learning::assigned(config, value)
+    {
+        problems.push(format!("layers.{learning}: {reason}"));
+    }
     let agent = crate::profile::AGENT;
     let assigned = settings.agent_assignment(agent).ok().flatten().is_some();
     for (persona, model) in personas {

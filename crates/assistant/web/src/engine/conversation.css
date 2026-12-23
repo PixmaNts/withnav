@@ -124,6 +124,30 @@
   padding: 6px 11px;
 }
 
+/* What the conversation taught Bosco: one quiet line between the thread and the composer, opened on demand. */
+.learned {
+  padding: 0 max(24px, calc((100% - 720px) / 2));
+  text-align: center;
+}
+.learned button {
+  border: 0;
+  background: none;
+  padding: 4px 8px;
+  color: var(--mu);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.learned button:hover {
+  color: var(--tx);
+  text-decoration: underline;
+}
+@media (pointer: coarse) {
+  .learned button {
+    min-height: 44px;
+  }
+}
+
 /* A drawn answer stands in the place of the call that drew it; the other calls of the same step keep their rows. */
 .tool-wrap:has(slot) > .tool-row-inline {
   display: none;

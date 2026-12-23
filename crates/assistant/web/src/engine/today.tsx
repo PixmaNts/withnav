@@ -7,6 +7,7 @@ import { H2, Observed, Pill, plural } from "../ui"
 import { EngineError, finishTask, finishable, listOutages, reasonOf, type CardChoice, type EngineCard, type EngineOutages, type EngineTask } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
+import { MEMORY_HREF, learningFaultFr } from "./memory"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
@@ -86,6 +87,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
     ...outages.workflows.map((w) => ({ id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
       text: `Service extérieur indisponible depuis le ${dateTimeFr(w.since)}${w.step ? ` (étape ${w.step})` : ""}` })),
     ...outages.sources.map((s) => ({ id: s.source_id, href: "#workflows", text: `Lecture impossible depuis le ${dateTimeFr(s.since)} : ${sourceFailure(s.reason)}` })),
+    ...(outages.learning ? [{ id: "Mémoire de Bosco", href: MEMORY_HREF, text: `Vos conversations terminées ne sont plus relues depuis le ${dateTimeFr(outages.learning.since)} : ${learningFaultFr(outages.learning.reason)}` }] : []),
   ]
   const [notice, setNotice] = useState<Notice>(null)
   const answer = async (card: EngineCard, choice: CardChoice) => {

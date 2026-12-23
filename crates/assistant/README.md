@@ -20,7 +20,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
-| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
+| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups`, `memory` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` with `bash`), rewritten at each start. |
@@ -619,7 +619,7 @@ Deleting a persona is refused while a turn or task of it runs, or while an appro
 active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
-remembered facts (removed ones included), its « Toujours » rules, its model in the administration's
+remembered facts (those removed before 0.13, which stayed, included), its « Toujours » rules, its model in the administration's
 assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
 Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
 is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
@@ -968,14 +968,45 @@ once, without a restart (see the board's two ways of running a task above). The 
 Omitting a field in a `PUT` keeps its value; sending `null` restores inheritance.
 
 The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
-switch, written `memory: true` in its file and off when absent. On, the persona's new
-conversations (and resumed ones, and children) read the facts the owner asked it to remember
-(`/api/v1/personas/<persona>/memory`, see `API.md`) at the end of their first system message, in
-an `<owner_memory>` block of at most 50 facts and 8000 characters marked as the owner's
-information; a conversation already running keeps what it started with. Off, the facts stay and
-nothing reads them. Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope
-of the persona's own, keyed by its id, never by its folder; nothing is gathered from
-conversations in the background, and no other persona or nav session reads them.
+switch, `memory:` in its file; when absent it is on for the four built-in personas and off for one
+the owner added. On, the persona's new conversations (and resumed ones, and children) read its own
+facts and the shared ones at the end of their first system message, in an `<owner_memory>` block
+of at most 50 facts and 8000 characters, the owner's own entries first, then the latest; a
+conversation already running keeps what it started with. The block is marked as information, never
+a permission, and no permission decision reads it. Off, the facts stay and nothing reads them.
+Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope of their audience
+(`assistant-persona:<id>`, or `assistant-shared` for every persona), never of a folder; no nav
+session reads them.
+
+Bosco also learns by itself. Every 30 seconds the host looks for a conversation whose last message
+is 2 minutes old and holds words of the owner it has not read. One call of a model (the `learning`
+layer's, else the persona's; no tool, at most 4000 tokens of answer) is given the owner's messages
+and the persona's answers shortened, never a tool's result, and answers whether he is done and up to
+three lessons, each quoting him. The host drops a lesson whose quote is in none of his messages
+(spaces apart), or that looks like a key, a password, a card or an account number (11 digits or more,
+or 8 beside « numéro de compte »); health, amounts and pasted texts rest on the model's instructions
+alone. It keeps the others at once when he is done, else once the conversation has rested for 20
+minutes, without another call, unless what is known changed since the call: the reading is then made
+again, once. A lesson replaces only one for the same audience, and never an entry the owner wrote; one
+that names an entry for another audience is refused whole, since it holds what that entry says.
+Anything said meanwhile drops the held lessons and is read with the rest. Messages whose
+lessons were kept are never read again (`learning_*` tables of `data/withnav.db`, copied by
+backups). A failed reading is tried again after 5 minutes, 30 minutes and 2 hours, then given up;
+`GET /api/v1/outages` lists it meanwhile. What was said before the first look, or while the learning
+is off, is never read: switching it off ends the reading under way and drops what waited, and
+switching it on notes the last event of each conversation, to read from there. The owner sees, corrects and forgets each lesson in the
+conversation and on « Ce que Bosco sait de vous » (`#memoire`). Forgetting erases it with its quote and
+its versions, so nothing of it is given to a model and, said again, it may be learned again; an older
+backup still holds it. It also drops every lesson that waits, and what a reading under way brings if
+its model was shown the entry: those conversations are read anew. Deleting a conversation keeps its
+lessons and erases its quotes, in every version, and its links; it is noted before the history goes,
+so a deletion cut short is finished at the next start, before any reading. The host says an erasing is
+done only once the database is written anew and its journal emptied; else it answers `503`, and tries
+again at each look.
+`config/bosco.json`'s `memory` key, `{"learn", "read", "rest_minutes"}` (true, true and 20), holds
+the two switches of that page, applied at once; `rest_minutes`, 1 to 1440, is set by hand and
+followed at the next look. A release older than this one refuses to start on that key, which is
+there only while a value differs from its default.
 
 A persona granted `memory_remember {text}` (the `memory` group, by name only; no persona holds it
 by default) writes one fact itself when the owner asks it to remember something in the owner's

@@ -82,11 +82,11 @@ macro_rules! try_response {
 
 /// Runs `work` to its end even when the browser drops the request: half a deletion would
 /// otherwise wait for the next start.
-async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
+pub(super) async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
     match tokio::spawn(work).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::error!(%error, "a persona operation stopped");
+            tracing::error!(%error, "an operation of the owner stopped");
             problem::internal()
         }
     }

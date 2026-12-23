@@ -175,7 +175,14 @@ class Model(Fake):
     the model says « Terminé. ». `decide` answers a workflow's decision from the state it is given.
     The questions of the permission flow are answered « acts outside », so a call is asked about;
     with `permission = "requested"` they are answered « the owner asked for it », so it is not.
+
+    Bosco also has a finished conversation read for what it teaches about the owner: `readings`
+    keeps what each such call was given, and `lessons` maps a piece of the owner's messages to the
+    lessons to answer, none without it.
     """
+
+    # What only the instructions of that reading say.
+    READER = "worth remembering"
 
     KEY = "synthetic-acceptance-provider-key"
 
@@ -185,6 +192,8 @@ class Model(Fake):
         self.decide = decide
         self.decisions = []
         self.prompts = []
+        self.readings = []
+        self.lessons = {}
         super().__init__()
 
     def answer(self, path, headers, body):
@@ -217,6 +226,8 @@ class Model(Fake):
 
     def _chat(self, body):
         messages = body["messages"]
+        if self.READER in str(messages[0]["content"]):
+            return self._read(body)
         last = max(i for i, m in enumerate(messages) if m["role"] == "user")
         content = messages[last]["content"]
         if not isinstance(content, str):
@@ -240,6 +251,19 @@ class Model(Fake):
             delta, finish = {"tool_calls": [call]}, "tool_calls"
         else:
             delta, finish = {"content": reply}, "stop"
+        return self._stream(delta, finish)
+
+    def _read(self, body):
+        if body.get("tools"):
+            raise ValueError("the reading of a conversation was offered tools")
+        given = json.loads(body["messages"][-1]["content"])
+        with self.changed:
+            self.readings.append(given)
+        typed = " ".join(m["text"] for m in given["messages"] if m["who"] == "owner")
+        lessons = next((found for piece, found in self.lessons.items() if piece in typed), [])
+        return self._stream({"content": json.dumps({"done": True, "lessons": lessons})}, "stop")
+
+    def _stream(self, delta, finish):
         chunk = {"choices": [{"index": 0, "finish_reason": finish, "delta": delta}]}
         return 200, "text/event-stream", f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
 

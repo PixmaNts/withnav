@@ -927,6 +927,8 @@ fn erase_data(
     }
     drop(permissions);
     crate::persona_memory::erase_all(&dirs.data_dir, persona).map_err(|e| e.to_string())?;
+    // What every persona reads stays, without the words of the conversations erased here.
+    crate::persona_memory::forget_sources(&dirs.data_dir, &sessions).map_err(|e| e.to_string())?;
     let mut kept = Vec::new();
     // The database first: a journal without its database is never read again, and is erased by the
     // next attempt if this one stops here.

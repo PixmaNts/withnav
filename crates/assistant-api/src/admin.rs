@@ -491,6 +491,17 @@ pub struct AdminTimeZoneWrite {
     pub timezone: String,
 }
 
+/// The two switches of the owner's memory at the revision read; they apply at once.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminMemoryWrite {
+    pub revision: String,
+    /// Read a conversation once it is over and keep what it teaches about the owner.
+    pub learn: bool,
+    /// Tell the new conversations what is known of the owner.
+    pub read: bool,
+}
+
 /// The public address and the trusted proxies, as saved and as the running host uses them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminPublicAccess {

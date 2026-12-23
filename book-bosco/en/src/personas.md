@@ -31,7 +31,7 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 2. Write a piece of information, for example `The canteen is debited on the 5th of the month.`
 3. Click **« Ajouter »** (add), then **« Enregistrer »**.
 
-The persona remembers nothing by itself. For it to note what you ask in a conversation, also tick `memory_remember` in its permissions.
+This information is for this persona only. What Bosco learns from your conversations, and what you want to tell them all, is on [another page](memory.md). For a persona to note at once what you ask in a conversation, also tick `memory_remember` in its permissions.
 
 ## Create, pause, delete
 
@@ -71,4 +71,4 @@ An **MCP server** is a program that brings tools, such as a web search or a mail
    systemctl --user restart bosco
    ```
 
-Next: [back up, restore, update](backup-update.md).
+Next: [what Bosco remembers about you](memory.md).

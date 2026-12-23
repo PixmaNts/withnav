@@ -37,6 +37,7 @@ mod displays;
 mod events;
 mod extensions;
 mod handlers;
+mod known;
 mod limit;
 mod mcp;
 mod missions;
@@ -131,6 +132,10 @@ const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
 const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
+const KNOWN: &str = "/api/v1/memory";
+const KNOWN_ENTRY: &str = "/api/v1/memory/{id}";
+const LESSONS: &str = "/api/v1/personas/{persona}/conversations/{id}/lessons";
+const ADMIN_MEMORY: &str = "/api/v1/admin/memory";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
@@ -366,6 +371,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", MEMORY, Class::Owner),
     route("POST", MEMORY, Class::Owner),
     route("DELETE", FACT, Class::Owner),
+    route("GET", KNOWN, Class::Owner),
+    route("POST", KNOWN, Class::Owner),
+    route("PUT", KNOWN_ENTRY, Class::Owner),
+    route("DELETE", KNOWN_ENTRY, Class::Owner),
+    route("GET", LESSONS, Class::Owner),
+    route("PUT", ADMIN_MEMORY, Class::Owner),
     route("GET", PERSONA_FILES, Class::Owner),
     route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
@@ -832,6 +843,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", MEMORY) => get(persona_memory::list),
         ("POST", MEMORY) => post(persona_memory::add),
         ("DELETE", FACT) => delete(persona_memory::remove),
+        ("GET", KNOWN) => get(known::list),
+        ("POST", KNOWN) => post(known::add),
+        ("PUT", KNOWN_ENTRY) => put(known::correct),
+        ("DELETE", KNOWN_ENTRY) => delete(known::forget),
+        ("GET", LESSONS) => get(known::learned),
+        ("PUT", ADMIN_MEMORY) => put(known::put_settings),
         ("GET", CONVERSATIONS) => get(conversations::list),
         ("POST", CONVERSATIONS) => post(conversations::create),
         ("GET", CONVERSATION) => get(conversations::get),

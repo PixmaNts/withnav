@@ -268,6 +268,8 @@ export async function listSources(): Promise<EngineSource[]> {
 export type EngineOutages = {
   workflows: { workflow_id: string; step?: string; since?: string }[]
   sources: { source_id: string; reason: string; since?: string }[]
+  /** Why the owner's finished conversations cannot be read for what they teach, while it lasts. */
+  learning?: { reason: string; since?: string }
 }
 
 /** What does not answer now, from `GET /api/v1/outages`. */
@@ -280,6 +282,7 @@ export async function listOutages(): Promise<EngineOutages> {
       ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
     sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
       ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
+    learning: isObject(body.learning) && typeof body.learning.reason === "string" ? { reason: body.learning.reason, since: str(body.learning.since) } : undefined,
   }
 }
 

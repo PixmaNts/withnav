@@ -1,7 +1,7 @@
 import { ownerZone } from "./owner-zone"
 import { RestartNote } from "./restart"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
-import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
+import { BrainIcon, ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { HttpError, type SessionListEntry } from "@withnav/chat"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -29,6 +29,7 @@ import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
+import { MEMORY_HREF } from "./memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, limitError, mcpAdds, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
   MAX_NAME_CHARS, type Draft, type DraftField, type GroupState, type Named, type ServerDraft,
@@ -158,7 +159,10 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
     <div className="@container flex min-h-full flex-[1_0_auto] flex-col">
       <PersonaChanges changes={changes} onChanged={() => void readChanges()} onUnauthorized={onUnauthorized} />
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
+        {/* On a phone the roster is one row that scrolls to the persona shown: the link has its own row, always in sight. */}
+        <OwnerMemoryLink className="border-b @min-[40rem]:hidden" />
         <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
+          <OwnerMemoryLink className="@max-[40rem]:hidden" />
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
             Personas<span className="num ml-auto font-normal tracking-normal normal-case">{ids.length}</span>
           </h2>
@@ -177,6 +181,15 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
         )}
       </div>
     </div>
+  )
+}
+
+/** To all that Bosco knows of the owner, whichever persona reads it. */
+function OwnerMemoryLink({ className }: { className?: string }) {
+  return (
+    <a href={MEMORY_HREF} data-action="owner-memory" className={cn("flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-foreground no-underline hover:bg-foreground/5", className)}>
+      <BrainIcon aria-hidden className="size-4 shrink-0" />Ce que Bosco sait de vous
+    </a>
   )
 }
 

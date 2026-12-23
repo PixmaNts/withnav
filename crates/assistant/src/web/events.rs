@@ -190,10 +190,29 @@ fn status_of(
 }
 
 /// `GET /api/v1/outages`: the workflows whose last run met an outside service that did not
-/// answer, and the sources that failed three checks in a row.
+/// answer, the sources that failed three checks in a row, and why finished conversations could
+/// not be read since `learning.since`, when they could not.
 pub(super) async fn outages(State(state): State<HostState>) -> Response {
+    #[derive(serde::Serialize)]
+    struct All {
+        #[serde(flatten)]
+        engine: assistant_api::web::Outages,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        learning: Option<crate::learning::LearningFault>,
+    }
+    let learning = match state.conversations.as_ref() {
+        Some(served) => crate::learning::fault(&served.host)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "the learning's fault is unreadable");
+                None
+            }),
+        None => None,
+    };
     super::handlers::json(
-        super::handlers::engine_read(state.engine, |engine| engine.outages()).await,
+        super::handlers::engine_read(state.engine, |engine| engine.outages())
+            .await
+            .map(|engine| All { engine, learning }),
     )
 }
 

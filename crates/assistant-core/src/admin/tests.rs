@@ -289,7 +289,7 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
         panic!("refused");
     };
     assert_eq!(empty.default_agent, DEFAULT_AGENT);
-    assert_eq!(LAYERS.len(), 3);
+    assert_eq!(LAYERS.len(), 4);
 }
 
 // Given a stored catalogue whose connection carries headers, as a hand-written file states them

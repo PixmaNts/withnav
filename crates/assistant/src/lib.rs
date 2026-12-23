@@ -39,6 +39,7 @@ pub mod health;
 pub mod host;
 pub mod introspection;
 pub mod journal;
+pub mod learning;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;

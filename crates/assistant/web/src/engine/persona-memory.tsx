@@ -165,10 +165,10 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
         <span className="num ml-auto text-meta text-muted-foreground">{e?.status === "ready" ? `${count} fait${count > 1 ? "s" : ""}` : ""}</span>
       </div>
       <p className="m-0 text-meta text-muted-foreground">
-        Ce que {name} garde d’une conversation à l’autre : les faits que vous écrivez ici et, si vous lui accordez memory_remember (Outils, groupe Mémoire), ceux qu’il note quand vous le lui demandez dans une conversation. Rien d’autre n’est tiré des conversations.
-        {" "}{enabled ? `Activée, ses conversations construites désormais (nouvelles ou reprises) lisent les 50 faits les plus récents, dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait.`
+        Ce que {name} garde d’une conversation à l’autre : les faits que vous écrivez ici et, si vous lui accordez memory_remember (Outils, groupe Mémoire), ceux qu’il note quand vous le lui demandez dans une conversation. S’y ajoute ce que Bosco a compris de vos conversations et ne vaut que pour {name}.
+        {" "}{enabled ? `Activée, ses conversations construites désormais (nouvelles ou reprises) lisent ces faits et ceux que tous les personas partagent, 50 au plus et dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait.`
           : `Désactivée, les faits restent ici, modifiables, et aucune conversation de ${name} ne les lit.`}
-        {" "}Le changement s’applique à l’enregistrement.
+        {" "}Le changement s’applique à l’enregistrement. <a href="#memoire" className="text-info no-underline hover:underline">Tout ce que Bosco sait de vous</a>
       </p>
       {e?.status === "loading" && <p className="m-0 text-muted-foreground">Lecture de la mémoire…</p>}
       {e?.status === "unavailable" && <p className="m-0 flex items-start gap-1.5 text-warn"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0" />La mémoire des personas est indisponible sur cette installation : aucun fait ne peut être lu ni ajouté.</p>}
@@ -216,6 +216,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
                       <div className={cn("leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]", gone && "text-muted-foreground line-through")}>{f.text}</div>
                       <div className={cn("mt-0.5 text-meta", error ? "text-destructive" : gone ? "text-warn" : "text-muted-foreground")}>
                         {error ? `Non supprimé : ${error}` : gone ? "Supprimé à l’enregistrement" : f.source === "persona" ? `Noté par ${name} à votre demande, avec ses mots, le ${dateFr(f.created_at)}`
+                          : f.source === "learned" ? `Compris de vos conversations le ${dateFr(f.created_at)}`
                           : f.source === "owner" ? `Ajouté par vous le ${dateFr(f.created_at)}` : `Ajouté le ${dateFr(f.created_at)}`}
                       </div>
                     </div>
@@ -235,7 +236,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
               })}
             </ul>
           )}
-          <p className="m-0 text-meta text-muted-foreground">Supprimer retire le fait de ce que liront les prochaines conversations ; l’historique de la mémoire le garde, et les conversations passées gardent ce qu’elles ont vu.</p>
+          <p className="m-0 text-meta text-muted-foreground">Supprimer efface le fait et ses anciennes versions. Une sauvegarde plus ancienne le contient encore, et les conversations passées gardent ce qu’elles ont vu.</p>
         </>
       )}
       {e?.notice && <p role="status" className={cn("m-0 text-meta", /non enregistré|non relue/.test(e.notice) ? "text-destructive" : "text-accent-text")}>{e.notice}</p>}

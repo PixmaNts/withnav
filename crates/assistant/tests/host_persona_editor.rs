@@ -2113,7 +2113,7 @@ impl Host {
 }
 
 // Given Budget and Shopper, and a fact the owner asks Budget to remember
-// When the owner turns Budget's memory on, starts conversations, restarts, searches, turns it off
+// When the owner turns Budget's memory off, then on, starts conversations, restarts, searches, turns it off
 //   and on, makes an unrelated edit, and removes the fact, through Shopper's route first
 // Then the fact reaches a new Budget conversation's request only while the memory is on, never
 //   Shopper's; it survives the restart; search finds it; off keeps it listed; an edit without
@@ -2123,6 +2123,8 @@ impl Host {
 async fn the_owner_tells_a_persona_what_to_remember() {
     const FACT: &str = "Le plafond des courses est de 412 euros par mois";
     let host = Host::new().await;
+    assert_eq!(host.definition().await["memory"], true, "on as installed");
+    host.set_memory("budget", false).await;
     assert_eq!(host.definition().await["memory"], false);
     let added = host
         .owner(
@@ -2167,7 +2169,7 @@ async fn the_owner_tells_a_persona_what_to_remember() {
     }
     assert!(
         !host.system_of_new("budget").await.contains("412"),
-        "memory is off by default"
+        "memory is off"
     );
 
     let saved = host.set_memory("budget", true).await;
@@ -4390,6 +4392,7 @@ async fn a_persona_remembers_what_the_owner_asks_in_its_conversation() {
 
     let mut edit = edit_of(&host.definition().await);
     set_group(&mut edit, "memory", false, &["memory_remember"]);
+    edit["memory"] = json!(false);
     host.save("budget", &edit).await;
     let id = host.create("budget").await;
     let (result, request) = remember(&host, "budget", &id, FACT).await;

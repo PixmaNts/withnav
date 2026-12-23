@@ -14,11 +14,16 @@ use std::collections::BTreeMap;
 use super::catalogue::{Api, Catalogue};
 use super::{Checked, VERSION};
 
-/// The layers the runtime knows, with the wire API each one requires.
-pub const LAYERS: [(&str, Api); 3] = [
+/// The layer that reads a finished conversation for what it teaches about the owner. The assistant
+/// alone reads it; the session runtime skips a layer it does not know.
+pub const LEARNING: &str = "learning";
+
+/// The layers the runtime and the assistant know, with the wire API each one requires.
+pub const LAYERS: [(&str, Api); 4] = [
     ("reflex", Api::Fim),
     ("instinct", Api::SystemOne),
     ("metacognition", Api::Chat),
+    (LEARNING, Api::Chat),
 ];
 
 /// The role every session falls back to when nothing else names one.

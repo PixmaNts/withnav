@@ -212,11 +212,37 @@ pub(crate) struct HostCore {
     /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
     /// are kept; `None` when it could not be opened.
     pub(crate) memory: Option<Arc<withnav_harness::memory::MemoryStore>>,
-    /// Each persona's active remembered facts, newest first, as its next sessions read them
-    /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
+    /// What each persona's next sessions read when its memory is on, its own entries and the
+    /// shared ones. Refreshed by every change made through [`crate::persona_memory`].
     pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
     /// The extensions the Coordinator writes and the owner approves.
     pub(crate) extensions: Arc<crate::extensions::Extensions>,
+    /// Whether any persona's next sessions read them: the owner's switch for all, over each
+    /// persona's own.
+    pub(crate) memory_read: std::sync::atomic::AtomicBool,
+    /// The one lock over all that is written of the owner: an entry, its erasing, a lesson that waits
+    /// or is published, the switch of the learning, the note of a conversation's deletion and the
+    /// erasing of its words. What a writer checked under it still holds when it writes.
+    ///
+    /// Order: after [`Self::deletions`], and the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
+    /// itself wait for it: neither a model, nor `Service::delete`, which stops a turn that may be
+    /// waiting here to remember something.
+    pub(crate) memory_writes: tokio::sync::Mutex<()>,
+    /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
+    /// seen from outside happens there.
+    #[cfg(test)]
+    pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
+    /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
+    /// from its note to its end, and a look's finishing of one still noted once it holds this. A
+    /// look that had listed the notes while an attempt was under way deleted the conversation after
+    /// that attempt failed and the owner was told it was still there (found by reading on
+    /// 2026-12-23).
+    ///
+    /// Order: before [`Self::memory_writes`], never under it. `Service::delete` is awaited under it,
+    /// and the turn it stops never takes it.
+    pub(crate) deletions: tokio::sync::Mutex<()>,
+    /// Counts the times the learning was switched off; a reading under way ends at the next.
+    pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
     /// The kept displays being read again now.
     pub(crate) refreshing: crate::displays::refresh::Running,
 }
@@ -403,6 +429,13 @@ impl PersonaHost {
                 (persona.clone(), facts)
             })
             .collect();
+        let (memory_settings, _) =
+            crate::settings::read_memory(&dirs.config_dir).map_err(|reason| {
+                crate::dirs::DirsError::Settings {
+                    path: dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
+                    reason,
+                }
+            })?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),
@@ -424,6 +457,12 @@ impl PersonaHost {
                 engine.clone(),
                 crate::n1::HostTransform::next_to_exe().worker(),
             )),
+            memory_read: memory_settings.read.into(),
+            memory_writes: Default::default(),
+            deletions: Default::default(),
+            #[cfg(test)]
+            failed_deletion: Default::default(),
+            learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
         });
         core.extensions.attach(&core);
@@ -490,6 +529,17 @@ impl PersonaHost {
     /// Claims the missions due now on `engine` and starts their turns; returns the turns.
     pub async fn fire_due_missions(&self, engine: &Engine) -> Vec<tokio::task::JoinHandle<()>> {
         crate::missions::fire_due(&self.core, engine).await
+    }
+
+    /// Reads the owner's conversations that have come to rest, once.
+    pub async fn look_for_lessons(&self) {
+        crate::learning::look(&self.core).await;
+    }
+
+    /// Learns from the owner's conversations as they come to rest, until the host is dropped: the
+    /// loop `bosco serve` runs ([`crate::learning`]).
+    pub fn run_learning(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        crate::learning::run(Arc::downgrade(&self.core))
     }
 
     /// The editor of this host's persona definitions.
@@ -932,7 +982,9 @@ impl HostCore {
             Arc::clone(&self.grants),
             self.files.get(persona).cloned(),
         );
-        if !roster.definition(persona).is_some_and(|d| d.memory) {
+        if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
+            || !roster.definition(persona).is_some_and(|d| d.memory)
+        {
             return host;
         }
         let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());

@@ -27,7 +27,7 @@ struct NewFact {
     text: String,
 }
 
-fn memory_problem(error: MemoryError) -> Response {
+pub(super) fn memory_problem(error: MemoryError) -> Response {
     match error {
         MemoryError::Invalid(message) => problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -40,11 +40,24 @@ fn memory_problem(error: MemoryError) -> Response {
             }],
         ),
         MemoryError::NotFound => problem::not_found(),
+        MemoryError::Changed => problem::problem(StatusCode::CONFLICT, "memory_changed", vec![]),
         MemoryError::Unavailable => problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "memory_unavailable",
             vec![],
         ),
+        MemoryError::NotErased(error) => {
+            tracing::error!(%error, "an entry of the memory could not be erased");
+            problem::problem(StatusCode::SERVICE_UNAVAILABLE, "memory_not_erased", vec![])
+        }
+        MemoryError::TextRemains(error) => {
+            tracing::error!(%error, "what the owner erased may still be on the disk");
+            problem::problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "memory_text_remains",
+                vec![],
+            )
+        }
         MemoryError::Store(error) => {
             tracing::error!(%error, "persona memory operation failed");
             problem::internal()
@@ -108,8 +121,8 @@ pub(super) async fn add(
     }
 }
 
-/// `DELETE /api/v1/personas/{persona}/memory/{id}`: removes one of the persona's facts from
-/// what its next sessions read; the register keeps its versions. `200` with the fact and
+/// `DELETE /api/v1/personas/{persona}/memory/{id}`: erases one of the persona's facts, every
+/// version of it. `200` with the fact as it was and
 /// `"removed": true`; `404` for another persona's fact or one already removed.
 pub(super) async fn remove(
     State(state): State<HostState>,
@@ -121,12 +134,15 @@ pub(super) async fn remove(
     let (persona, id) = refuse!(params(raw));
     let (persona, memory) = refuse!(served_memory(&state, &persona));
     refuse!(super::conversations::empty_body(body));
-    match memory.remove(&persona, id).await {
-        Ok(fact) => {
-            let mut body = serde_json::to_value(fact).unwrap_or_default();
-            body["removed"] = serde_json::json!(true);
-            Json(body).into_response()
+    super::persona_lifecycle::to_the_end(async move {
+        match memory.remove(&persona, id).await {
+            Ok(fact) => {
+                let mut body = serde_json::to_value(fact).unwrap_or_default();
+                body["removed"] = serde_json::json!(true);
+                Json(body).into_response()
+            }
+            Err(error) => memory_problem(error),
         }
-        Err(error) => memory_problem(error),
-    }
+    })
+    .await
 }

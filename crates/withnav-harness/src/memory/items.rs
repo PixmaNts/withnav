@@ -22,6 +22,10 @@ pub const MAX_REASON_CHARS: usize = 500;
 /// The shortest beginning of an identifier that may stand for it.
 pub const MIN_ID_PREFIX_CHARS: usize = 6;
 
+/// How the session scopes of the personal assistant's own items begin. No real session has such an
+/// id (a session id is a ULID).
+pub const ASSISTANT_SCOPE: &str = "assistant-";
+
 /// What an item is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -502,6 +506,25 @@ fn require_active(item: &MemoryItem, verb: &str) -> Result<(), Error> {
     )))
 }
 
+/// Runs `work` with one of the two guards of `memory_versions` lifted, and puts it back in the same
+/// transaction. What `work` frees is overwritten, not only unlinked.
+fn lifting<T>(
+    transaction: &Connection,
+    guard: &str,
+    work: impl FnOnce() -> rusqlite::Result<T>,
+) -> Result<T, Error> {
+    let sql: String = transaction.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+        [guard],
+        |row| row.get(0),
+    )?;
+    transaction.pragma_update(None, "secure_delete", "ON")?;
+    transaction.execute_batch(&format!("DROP TRIGGER {guard}"))?;
+    let done = work()?;
+    transaction.execute_batch(&sql)?;
+    Ok(done)
+}
+
 impl MemoryStore {
     /// Records a new item, active at once, as version 1.
     ///
@@ -652,6 +675,109 @@ impl MemoryStore {
                     why: why.unwrap_or(current.why),
                     quote: current.quote,
                 },
+            })
+        })
+    }
+
+    /// Replaces what an active item says with other words of its source: the new body, its quote
+    /// and its provenance become the current version. Unlike [`Self::revise`], the quote is the
+    /// new one: the item no longer comes from the earlier words.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::revise`].
+    pub fn supersede(
+        &self,
+        id: &str,
+        expected_version: u32,
+        body: &str,
+        quote: &str,
+        reason: Option<&str>,
+        by: &Provenance,
+    ) -> Result<MemoryItem, Error> {
+        let body = required(body, "body", MAX_BODY_CHARS)?;
+        let quote = optional(Some(quote), "quote", MAX_QUOTE_CHARS)?;
+        self.amend(id, expected_version, reason, by, |_, item| {
+            require_active(&item, "superseded")?;
+            Ok(Amendment {
+                change: VersionChange::Updated,
+                status: ItemStatus::Active,
+                scope: item.scope,
+                content: Content {
+                    title: derived_title(&body),
+                    body,
+                    why: item.current.why,
+                    quote,
+                },
+            })
+        })
+    }
+
+    /// Drops the source of everything that came from `session_id`: the quote, the session and
+    /// the event of every version written from it, earlier versions and those that only repeat its
+    /// quote included. What the items say stays. For a session whose text the Captain erased: his words must not outlive it here.
+    /// The versions are append-only for every other change, so the guard is lifted for these
+    /// columns alone, inside the transaction that puts it back. Returns how many versions changed.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be written; nothing has then changed.
+    pub fn forget_source(&self, session_id: &str) -> Result<usize, Error> {
+        self.write(|transaction| {
+            lifting(transaction, "memory_versions_no_update", || {
+                // First the versions that repeat the quote of another without naming its session,
+                // as a retired or a moved item's do: they are found through the ones that name it.
+                let repeated = transaction.execute(
+                    "UPDATE memory_versions SET quote = NULL \
+                     WHERE source_session_id IS NULL AND EXISTS ( \
+                         SELECT 1 FROM memory_versions named \
+                         WHERE named.item_id = memory_versions.item_id \
+                           AND named.source_session_id = ?1 \
+                           AND named.quote = memory_versions.quote)",
+                    [session_id],
+                )?;
+                let named = transaction.execute(
+                    "UPDATE memory_versions \
+                     SET quote = NULL, source_session_id = NULL, source_event_seq = NULL \
+                     WHERE source_session_id = ?1",
+                    [session_id],
+                )?;
+                Ok(repeated + named)
+            })
+        })
+    }
+
+    /// Erases the items `ids` of the personal assistant for good, every version with them, and
+    /// returns how many there were; an unknown id is no error. The owner's « Oublier » promises
+    /// that the text is gone, where the history `nav` keeps promises the opposite: so an item with a
+    /// version in any scope but the assistant's own ([`ASSISTANT_SCOPE`]) is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when one of them is not the assistant's; none is then erased.
+    pub fn erase(&self, ids: &[String]) -> Result<usize, Error> {
+        self.write(|transaction| {
+            for id in ids {
+                let elsewhere: bool = transaction.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM memory_versions WHERE item_id = ?1 \
+                         AND NOT (scope = 'session' AND substr(scope_ref, 1, length(?2)) = ?2))",
+                    [id.as_str(), ASSISTANT_SCOPE],
+                    |row| row.get(0),
+                )?;
+                if elsewhere {
+                    return Err(Error::invalid(
+                        "only what the personal assistant remembers can be erased",
+                    ));
+                }
+            }
+            lifting(transaction, "memory_versions_no_delete", || {
+                let mut erased = 0;
+                for id in ids {
+                    transaction.execute("DELETE FROM memory_versions WHERE item_id = ?1", [id])?;
+                    erased +=
+                        transaction.execute("DELETE FROM memory_items WHERE id = ?1", [id])?;
+                }
+                Ok(erased)
             })
         })
     }
@@ -938,5 +1064,214 @@ impl MemoryStore {
             text: Some(text.to_owned()),
             ..ItemFilter::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn learned(session: &str, seq: u64) -> Provenance {
+        Provenance {
+            source_actor: Actor::Captain,
+            drafted_by: Actor::Host,
+            confirmed_by: None,
+            session_id: Some(session.into()),
+            event_seq: Some(seq),
+        }
+    }
+
+    fn remember(store: &MemoryStore, body: &str, quote: &str, session: &str) -> MemoryItem {
+        store
+            .remember(NewItem {
+                kind: Kind::Preference,
+                scope: Scope::Session("reader".into()),
+                title: None,
+                body: body.into(),
+                why: None,
+                quote: Some(quote.into()),
+                by: learned(session, 3),
+            })
+            .unwrap()
+    }
+
+    // Given an item drawn from one session
+    // When another session's words supersede it, then an old version is superseded again
+    // Then the current version holds the new words, their quote and their session, the first one
+    //   is kept as history, and the stale write changes nothing
+    #[test]
+    fn superseding_takes_the_words_and_the_source_of_the_new_version() {
+        let store = MemoryStore::in_memory().unwrap();
+        let item = remember(&store, "Lives in Lyon", "I live in Lyon", "one");
+        let by = learned("two", 9);
+        let moved = store
+            .supersede(
+                &item.id,
+                1,
+                "Lives in Nantes",
+                "I moved to Nantes",
+                None,
+                &by,
+            )
+            .unwrap();
+        assert_eq!(moved.current.title, "Lives in Nantes");
+        assert_eq!(moved.current.quote.as_deref(), Some("I moved to Nantes"));
+        assert_eq!(moved.current.source_session_id.as_deref(), Some("two"));
+        let versions = store.versions(&item.id).unwrap();
+        assert_eq!(versions[0].quote.as_deref(), Some("I live in Lyon"));
+        assert!(matches!(
+            store.supersede(&item.id, 1, "x", "y", None, &by),
+            Err(Error::VersionConflict { current: 2 })
+        ));
+        assert_eq!(store.versions(&item.id).unwrap().len(), 2);
+    }
+
+    // Given an item with a version from each of two sessions, and one from the second alone
+    // When the source of the first session is forgotten
+    // Then only that session's quote and link are gone, every sentence stays, and the versions
+    //   are append-only again
+    #[test]
+    fn forgetting_a_source_drops_its_words_and_nothing_else() {
+        let store = MemoryStore::in_memory().unwrap();
+        let item = remember(&store, "Lives in Lyon", "I live in Lyon", "one");
+        let by = learned("two", 9);
+        store
+            .supersede(
+                &item.id,
+                1,
+                "Lives in Nantes",
+                "I moved to Nantes",
+                None,
+                &by,
+            )
+            .unwrap();
+        remember(&store, "Likes blue", "blue is best", "two");
+
+        assert_eq!(store.forget_source("one").unwrap(), 1);
+        assert_eq!(store.forget_source("one").unwrap(), 0);
+
+        let versions = store.versions(&item.id).unwrap();
+        assert_eq!(
+            (
+                &versions[0].body[..],
+                &versions[0].quote,
+                &versions[0].source_session_id,
+                versions[0].source_event_seq
+            ),
+            ("Lives in Lyon", &None, &None, None)
+        );
+        assert_eq!(versions[1].quote.as_deref(), Some("I moved to Nantes"));
+        assert_eq!(versions[1].source_session_id.as_deref(), Some("two"));
+        let refused = store.write(|transaction| {
+            Ok(transaction.execute("UPDATE memory_versions SET body = 'x'", [])?)
+        });
+        assert!(refused.unwrap_err().to_string().contains("append-only"));
+    }
+
+    // Given an item reworded by the Captain, then retired, and one moved to another scope, all from
+    //   the words of one session; and the same words said in a second session
+    // When the source of the first session is forgotten
+    // Then no version of the first items holds the quote any more, and the second session's stays
+    #[test]
+    fn forgetting_a_source_reaches_every_version_that_repeats_its_words() {
+        let store = MemoryStore::in_memory().unwrap();
+        let item = remember(&store, "Lives in Lyon", "I live in Lyon", "one");
+        let by = Provenance::captain(None, None);
+        let revision = Revision {
+            body: Some("Lyon".into()),
+            ..Revision::default()
+        };
+        store.revise(&item.id, 1, revision, None, &by).unwrap();
+        store.invalidate_current(&item.id, None, &by).unwrap();
+        let moved = remember(&store, "Likes blue", "blue is best", "one");
+        store
+            .rescope(&moved.id, 1, Scope::Global, true, None, &by)
+            .unwrap();
+        let other = remember(&store, "In Lyon", "I live in Lyon", "two");
+        store
+            .supersede(
+                &other.id,
+                1,
+                "At Lyon",
+                "I live in Lyon",
+                None,
+                &learned("one", 4),
+            )
+            .unwrap();
+
+        store.forget_source("one").unwrap();
+
+        for id in [&item.id, &moved.id] {
+            for version in store.versions(id).unwrap() {
+                assert_eq!(version.quote, None, "version {}", version.version);
+            }
+        }
+        let versions = store.versions(&other.id).unwrap();
+        assert_eq!(versions[0].quote.as_deref(), Some("I live in Lyon"));
+        assert_eq!(versions[1].quote, None);
+    }
+
+    fn put(store: &MemoryStore, scope: Scope, body: &str) -> MemoryItem {
+        store
+            .remember(NewItem {
+                kind: Kind::Preference,
+                scope,
+                title: None,
+                body: body.into(),
+                why: None,
+                quote: None,
+                by: Provenance::captain(None, None),
+            })
+            .unwrap()
+    }
+
+    // Given items of the personal assistant's scopes, one with two versions
+    // When one is erased, twice
+    // Then it is gone with its versions, the other stays, and no version can be dropped otherwise
+    #[test]
+    fn an_item_of_the_assistant_is_erased_with_its_versions() {
+        let store = MemoryStore::in_memory().unwrap();
+        let shared = || Scope::Session("assistant-shared".into());
+        let item = put(&store, shared(), "Lives in Lyon");
+        let kept = put(&store, shared(), "Likes blue");
+        let to = Scope::Session("assistant-persona:budget".into());
+        let by = Provenance::captain(None, None);
+        store.rescope(&item.id, 1, to, true, None, &by).unwrap();
+
+        assert_eq!(store.erase(std::slice::from_ref(&item.id)).unwrap(), 1);
+        assert_eq!(store.erase(std::slice::from_ref(&item.id)).unwrap(), 0);
+
+        assert_eq!(store.item(&item.id).unwrap(), None);
+        assert!(store.versions(&item.id).unwrap().is_empty());
+        assert_eq!(store.versions(&kept.id).unwrap().len(), 1);
+        let refused =
+            store.write(|transaction| Ok(transaction.execute("DELETE FROM memory_versions", [])?));
+        assert!(refused.unwrap_err().to_string().contains("append-only"));
+    }
+
+    // Given what `nav` remembers: a global item, a session's, and one moved since to a scope of the
+    //   assistant
+    // When each is erased, along with an item of the assistant
+    // Then every one is refused, and nothing of any of them, nor of the assistant's, is gone
+    #[test]
+    fn an_item_of_nav_cannot_be_erased() {
+        let store = MemoryStore::in_memory().unwrap();
+        let ours = put(&store, Scope::Session("assistant-shared".into()), "Ours");
+        let moved = put(&store, Scope::Global, "Moved");
+        let to = Scope::Session("assistant-shared".into());
+        let by = Provenance::captain(None, None);
+        store.rescope(&moved.id, 1, to, true, None, &by).unwrap();
+        let session = Scope::Session("01MAHDFZW12K1CR09DEKTG5A5T".into());
+        for item in [
+            put(&store, Scope::Global, "Global"),
+            put(&store, session, "One session"),
+            moved,
+        ] {
+            let before = store.versions(&item.id).unwrap();
+            let refused = store.erase(&[ours.id.clone(), item.id.clone()]);
+            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+            assert_eq!(store.versions(&item.id).unwrap(), before);
+            assert!(store.item(&ours.id).unwrap().is_some());
+        }
     }
 }

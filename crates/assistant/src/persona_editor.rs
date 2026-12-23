@@ -984,8 +984,13 @@ impl PersonaEditor {
             };
             line(&mut header, "root", root);
         }
-        if edit.memory.unwrap_or(before.memory) {
-            header.push_str("memory: true\n");
+        // Off is written where it is not the default, or the next reading would turn it on again.
+        match edit.memory.unwrap_or(before.memory) {
+            true => header.push_str("memory: true\n"),
+            false if crate::personas::memory_by_default(persona) => {
+                header.push_str("memory: false\n");
+            }
+            false => {}
         }
         if auto_tasks {
             header.push_str("auto_tasks: true\n");

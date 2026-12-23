@@ -7,8 +7,8 @@ use std::path::Path;
 
 use assistant_api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
-    AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettingsState,
-    AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
+    AdminConversationValues, AdminConversationWrite, AdminMemoryWrite, AdminPublicAccessWrite,
+    AdminSettingsState, AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
 };
 use assistant_api::web::Diagnostic;
 use assistant_core::time::zone::{DEFAULT_ZONE, named_zone};
@@ -247,6 +247,74 @@ pub fn write_backups(
             None => BackupsWriteOutcome::Applied,
         },
     )
+}
+
+/// The `bosco.json` key holding the memory's switches, there only while a value differs from its
+/// default, like the backups'.
+const MEMORY: &str = "memory";
+
+/// Whether Bosco learns from the owner's conversations, whether new conversations read what is
+/// known of him, and how long a conversation rests before it counts as over.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemorySettings {
+    pub learn: bool,
+    pub read: bool,
+    /// Set by hand only: no screen edits it.
+    pub rest_minutes: u16,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            learn: true,
+            read: true,
+            rest_minutes: 20,
+        }
+    }
+}
+
+/// The settings a `memory` value holds, each absent field at its default.
+pub(crate) fn memory_of(value: Option<&serde_json::Value>) -> Result<MemorySettings, String> {
+    let Some(value) = value else {
+        return Ok(MemorySettings::default());
+    };
+    let settings: MemorySettings =
+        serde_json::from_value(value.clone()).map_err(|error| format!("memory: {error}"))?;
+    if !(1..=1440).contains(&settings.rest_minutes) {
+        return Err("memory.rest_minutes must be an integer from 1 to 1440".to_owned());
+    }
+    Ok(settings)
+}
+
+/// The memory's settings as `bosco.json` holds them now, and the file's revision.
+pub fn read_memory(config_dir: &Path) -> Result<(MemorySettings, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let settings = match &text {
+        Some(text) => {
+            let document: serde_json::Value = serde_json::from_str(text)
+                .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
+            memory_of(document.get(MEMORY))?
+        }
+        None => MemorySettings::default(),
+    };
+    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    Ok((settings, revision))
+}
+
+/// Writes the memory's two switches in `bosco.json` at the revision read; the other values are
+/// kept. `Some(current)` when the file is at another revision, nothing written.
+pub fn write_memory(
+    config_dir: &Path,
+    request: &AdminMemoryWrite,
+) -> Result<Option<String>, String> {
+    let settings = MemorySettings {
+        learn: request.learn,
+        read: request.read,
+        ..read_memory(config_dir)?.0
+    };
+    let value = (settings != MemorySettings::default()).then(|| serde_json::json!(settings));
+    write_key(config_dir, &request.revision, MEMORY, value)
 }
 
 /// The `bosco.json` key holding the public address and the trusted proxies. Like the backups'

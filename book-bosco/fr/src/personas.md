@@ -31,7 +31,7 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 2. Écrivez une information, par exemple `La cantine est prélevée le 5 du mois.`
 3. Cliquez sur « Ajouter », puis sur « Enregistrer ».
 
-Le persona ne retient rien de lui-même. Pour qu’il note ce que vous lui demandez dans une conversation, cochez aussi `memory_remember` dans ses droits.
+Cette information ne vaut que pour ce persona. Ce que Bosco apprend de vos conversations, et ce que vous voulez dire à tous, est sur [une autre page](memory.md). Pour qu’un persona note tout de suite ce que vous lui demandez dans une conversation, cochez aussi `memory_remember` dans ses droits.
 
 ## Créer, suspendre, supprimer
 
@@ -71,4 +71,4 @@ Un **serveur MCP** est un programme qui apporte des outils, comme une recherche 
    systemctl --user restart bosco
    ```
 
-Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).
+Suite : [ce que Bosco retient de vous](memory.md).

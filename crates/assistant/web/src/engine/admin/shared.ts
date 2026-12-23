@@ -260,6 +260,7 @@ const ROLE_FR: Record<string, string> = {
   reflex: "Réflexe (complétion)",
   instinct: "Décision",
   metacognition: "Réflexion d’arrière-plan",
+  learning: "Apprentissage",
 }
 
 /**
@@ -284,7 +285,7 @@ export const roleLabel = (role: string) => {
 }
 
 /** The wire API each layer requires, as the engine checks it. */
-export const LAYER_APIS: Record<string, string> = { reflex: "fim", instinct: "systemone", metacognition: "chat" }
+export const LAYER_APIS: Record<string, string> = { reflex: "fim", instinct: "systemone", metacognition: "chat", learning: "chat" }
 
 export const API_LABEL: Record<ModelDraft["api"], string> = { chat: "Chat", fim: "Complétion FIM", systemone: "Décision" }
 

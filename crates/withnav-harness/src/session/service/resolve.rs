@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use ulid::Ulid;
 
 use super::{ResumedSession, SelectedModel, Service};
+use crate::agent::context::ContextLimits;
 use crate::bus::event::ModelIdentity;
 use crate::bus::runtime::SelectedVariant;
 use crate::bus::runtime::model::RereadSettings;
@@ -372,7 +373,17 @@ impl Service {
                             .map_err(ServerError::History)?;
                     }
                 }
-                (saved, false)
+                // Today's settings of the same model, before the budget is judged: a window saved
+                // while the conversation was open, mixed with an output limit changed since,
+                // refused a conversation that either pair would open (2026-12-23). When today's
+                // leave no room the conversation still opens on what it had, so that another
+                // model can be chosen, and its turns are refused.
+                let fresh =
+                    current_resolution(&resolved, &saved, || self.catalog.cached(&resolved));
+                match settings_limits(alias, &fresh, &resolved) {
+                    Ok(_) if fresh != saved => (fresh, true),
+                    _ => (saved, false),
+                }
             }
             None => {
                 let metadata = crate::provider::catalog::resolve_chat(
@@ -573,17 +584,22 @@ impl Service {
         Ok((selected, offer))
     }
 
-    /// First activation of a row from before the column: it gets its
-    /// snapshot now, and keeps it from here on.
-    pub(super) async fn save_legacy_snapshot(
+    /// Saves what the conversation runs on: the first snapshot of a row from before the column,
+    /// or the settings of the same model as changed since.
+    pub(super) async fn save_snapshot(
         &self,
-        session_id: Ulid,
+        id: Ulid,
         snapshot: &ModelResolution,
-    ) -> Result<(), ServerError> {
-        self.history
-            .set_model_resolution(session_id, snapshot)
-            .await
-            .map_err(ServerError::History)
+    ) -> Result<(), String> {
+        let row = self.history.meta(id).await?.ok_or("session missing")?;
+        match row.model_resolution {
+            Some(saved) => {
+                self.history
+                    .replace_model_resolution(id, &saved, snapshot)
+                    .await
+            }
+            None => self.history.set_model_resolution(id, snapshot).await,
+        }
     }
 }
 
@@ -918,11 +934,7 @@ impl Service {
         if !running.same_identity(&identity_of(&resolved)) {
             return Ok(None);
         }
-        let Some(fresh) = current_resolution(&resolved, running, || self.catalog.cached(&resolved))
-        else {
-            tracing::warn!(session = %id, alias = %current.alias, "the model has no known context window any more; the conversation keeps the one it has");
-            return Ok(None);
-        };
+        let fresh = current_resolution(&resolved, running, || self.catalog.cached(&resolved));
         let had = &execution.resolved.model;
         if fresh == **running
             && fresh.images == had.images
@@ -931,19 +943,10 @@ impl Service {
         {
             return Ok(None);
         }
-        let limits = crate::agent::context::ContextLimits::from_resolution(
-            &current.alias,
-            None,
-            &fresh,
-            resolved.model.max_output_tokens,
-        )
-        .map_err(|e| ServerError::ImpossibleBudget {
-            alias: current.alias.clone(),
-            reason: e.to_string(),
-        })?;
+        let limits = settings_limits(&current.alias, &fresh, &resolved)?;
         // Only a later resume reads the row, and its first turn comes back here.
         if fresh != **running
-            && let Err(error) = self.save_settings(id, &fresh).await
+            && let Err(error) = self.save_snapshot(id, &fresh).await
         {
             tracing::warn!(session = %id, %error, "the model's new settings could not be saved with the conversation");
         }
@@ -966,18 +969,6 @@ impl Service {
         selection.execution = Some(Arc::new(execution));
         selection.resolution = Some(Arc::new(fresh));
         Ok(Some(settings))
-    }
-
-    async fn save_settings(&self, id: Ulid, fresh: &ModelResolution) -> Result<(), String> {
-        let row = self.history.meta(id).await?.ok_or("session missing")?;
-        match row.model_resolution {
-            Some(saved) => {
-                self.history
-                    .replace_model_resolution(id, &saved, fresh)
-                    .await
-            }
-            None => self.history.set_model_resolution(id, fresh).await,
-        }
     }
 
     /// Resolves `alias` as the target of a switch from the conversation that
@@ -1067,12 +1058,13 @@ impl Service {
 /// The resolution of a conversation that runs on `running`, with what models.json says now. What
 /// the provider's list told when the conversation opened stays: a refresh of that list never
 /// moves a live conversation. `cached`, that list as last read, only fills what models.json used
-/// to give and no longer does, and an image support nobody knew. `None`: no window is left.
+/// to give and no longer does, and an image support nobody knew. A window nobody gives any more
+/// stays as it was.
 fn current_resolution(
     resolved: &ResolvedModel,
     running: &ModelResolution,
     cached: impl FnOnce() -> CatalogData,
-) -> Option<ModelResolution> {
+) -> ModelResolution {
     const CONFIGURED: &str = "models.json";
     let (bounds, from) = (&running.bounds, &running.provenance);
     let was_configured = |source: &str| source == CONFIGURED;
@@ -1100,18 +1092,39 @@ fn current_resolution(
     if images_known {
         limits.vision = running.images;
     }
+    let mut resolved = resolved.clone();
+    if unset(resolved.model.context_window)
+        && limits.context_length.is_none()
+        && limits.max_input_tokens.is_none()
+    {
+        resolved.model.context_window = Some(bounds.context_window);
+    }
     let data = CatalogData {
         limits: Some(limits),
         stale: false,
         age_seconds: None,
         error: None,
     };
-    let mut fresh = crate::provider::catalog::chat_from_data(resolved, Some(data))
-        .ok()?
-        .snapshot;
+    let Ok(chat) = crate::provider::catalog::chat_from_data(&resolved, Some(data)) else {
+        return running.clone();
+    };
+    let mut fresh = chat.snapshot;
     // How reasoning is replayed is settled when a model is chosen, not here.
     fresh.history_policy = running.history_policy.clone();
-    Some(fresh)
+    fresh
+}
+
+/// The limits `resolution` gives with the output limit models.json sets now.
+fn settings_limits(
+    alias: &str,
+    resolution: &ModelResolution,
+    resolved: &ResolvedModel,
+) -> Result<ContextLimits, ServerError> {
+    ContextLimits::from_resolution(alias, None, resolution, resolved.model.max_output_tokens)
+        .map_err(|e| ServerError::ImpossibleBudget {
+            alias: alias.to_string(),
+            reason: e.to_string(),
+        })
 }
 
 /// Whether a resumed conversation's model takes images: an explicit models.json value always
@@ -1191,9 +1204,9 @@ mod current_resolution_tests {
         running: &ModelResolution,
         settings: Value,
         list: CatalogData,
-    ) -> Option<(u64, Option<u64>, Option<bool>)> {
-        current_resolution(&alias(settings), running, || list)
-            .map(|r| (r.bounds.context_window, r.bounds.max_input_tokens, r.images))
+    ) -> (u64, Option<u64>, Option<bool>) {
+        let r = current_resolution(&alias(settings), running, || list);
+        (r.bounds.context_window, r.bounds.max_input_tokens, r.images)
     }
 
     // Given a conversation opened on the provider's list, or on models.json
@@ -1206,7 +1219,7 @@ mod current_resolution_tests {
         let discovered = opened(json!({}), listed(100_000, Some(90_000), Some(true)));
         assert_eq!(
             now(&discovered, json!({}), list()),
-            Some((100_000, Some(90_000), Some(true)))
+            (100_000, Some(90_000), Some(true))
         );
         assert_eq!(
             now(
@@ -1214,14 +1227,14 @@ mod current_resolution_tests {
                 json!({"context_window": 8_000, "images": false}),
                 list()
             ),
-            Some((8_000, Some(90_000), Some(false)))
+            (8_000, Some(90_000), Some(false))
         );
         let configured =
             json!({"context_window": 8_000, "max_input_tokens": 7_000, "images": true});
         let configured = opened(configured, list());
         assert_eq!(
             now(&configured, json!({}), list()),
-            Some((50_000, Some(40_000), Some(false)))
+            (50_000, Some(40_000), Some(false))
         );
         let unknown = opened(json!({"context_window": 8_000}), listed(1, None, None));
         assert_eq!(
@@ -1230,12 +1243,16 @@ mod current_resolution_tests {
                 json!({"context_window": 8_000}),
                 listed(1, None, Some(true))
             ),
-            Some((8_000, None, Some(true)))
+            (8_000, None, Some(true))
         );
         let nothing = CatalogData {
             limits: None,
             ..list()
         };
-        assert_eq!(now(&unknown, json!({}), nothing), None);
+        // No list either: the window it had stays, and the rest is applied.
+        assert_eq!(
+            now(&unknown, json!({"images": true}), nothing),
+            (8_000, None, Some(true))
+        );
     }
 }

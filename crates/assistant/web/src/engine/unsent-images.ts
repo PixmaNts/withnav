@@ -1,12 +1,14 @@
 import type { Envelope, SessionView } from "@withnav/chat"
 
 type Unsent = { id: string; name: string; reason: string }
-/** The images one answer was given without, as its `llm.response` names them. */
-export type UnsentReport = { seq: number; turn: string; task: string | null; images: Unsent[] }
+/** The images one answer was given without, as its `llm.response` names them, or a resume of the conversation. */
+export type UnsentReport = { seq: number; resumed: true } | { seq: number; resumed?: undefined; turn: string; task: string | null; images: Unsent[] }
 
-/** The images `envelope` says its model was not shown; null for any other event. */
+/** The images `envelope` says its model was not shown, or the resume it announces; null for any other event. */
 export function unsentIn(envelope: Envelope): UnsentReport | null {
   const p = envelope.payload
+  // Every resume, after a stop or a crash, turns bypass off in the history: it announces itself no other way.
+  if (envelope.kind === "session.bypass" && p?.by === "system:resume") return { seq: envelope.seq, resumed: true }
   if (envelope.kind !== "llm.response" || !Array.isArray(p?.images_not_sent)) return null
   const images = (p.images_not_sent as Record<string, unknown>[])
     .filter((i) => typeof i?.attachment_id === "string")
@@ -19,11 +21,12 @@ function sentence(reason: string, images: Unsent[]): string {
   const what = names.length > 1 ? `${names.slice(0, -1).join(", ")} et ${names[names.length - 1]}` : names[0]
   const it = images.length > 1 ? "les" : "la"
   const missed = `Le modèle n’a pas vu ${what} : `
+  const tick = `S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de ${it} lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit.`
   switch (reason) {
     case "model_cannot_see":
-      return `${missed}il ne lit pas les images. Choisissez un modèle qui les lit. Si celui-ci les lit, cochez « Images » pour lui dans Administration › Modèles.`
+      return `${missed}d’après ses réglages, il ne lit pas les images. ${tick}`
     case "support_unknown":
-      return `${missed}Bosco ne sait pas s’il lit les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles ; il ${it} verra à votre prochain message. Sinon, choisissez un autre modèle.`
+      return `${missed}ses réglages ne disent pas s’il lit les images. ${tick}`
     case "request_limit":
       return `${missed}cette conversation porte trop d’images, et les plus récentes passent d’abord. Joignez de nouveau celles dont il a besoin.`
     default:
@@ -32,18 +35,26 @@ function sentence(reason: string, images: Unsent[]): string {
 }
 
 /**
- * `view` with a line after each answer given without some pictures. The host names a picture again after a restart: the
- * owner reads it once per reason.
+ * `view` with a line after each answer given without some pictures. The host names a picture again when its model was
+ * shown it meanwhile, and the owner reads it again; also after a resume of the conversation, where the owner does not.
  */
 export function withUnsentImages(view: SessionView, reports: UnsentReport[]): SessionView {
   // An event is announced a frame before the view holds its turn.
   const known = reports.filter((r) => view.lastSeq !== null && r.seq <= view.lastSeq)
   if (known.length === 0) return view
-  const said = new Set<string>()
+  // What was said since the last resume, and before it.
+  let said = new Set<string>()
+  const before = new Set<string>()
   const items = [...view.items]
   for (const report of known) {
-    const news = report.images.filter((i) => !said.has(`${i.reason}:${i.id}`))
-    for (const i of news) said.add(`${i.reason}:${i.id}`)
+    if (report.resumed) {
+      for (const name of said) before.add(name)
+      said = new Set()
+      continue
+    }
+    const name = (i: Unsent) => `${i.reason}:${i.id}`
+    const news = report.images.filter((i) => said.has(name(i)) || !before.has(name(i)))
+    for (const i of report.images) said.add(name(i))
     const lines = [...new Set(news.map((i) => i.reason))].map((reason) => ({
       kind: "notice" as const, key: `images:${report.seq}:${reason}`, tone: "info" as const, text: sentence(reason, news.filter((i) => i.reason === reason)),
     }))

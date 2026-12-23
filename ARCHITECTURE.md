@@ -1133,7 +1133,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   back instead of resolving again, so what the provider's list reported stays for a live or resumed
   conversation; changed gateway/upstream/API identity is `ServerError::ModelIdentityChanged`, never a
   silent move. What `models.json` sets for the same model (images, window, input, output and message
-  limits) is read again at each turn start (`Service::reread_settings`, called by
+  limits) is read again at a resume, before its budget is judged (`resolve_for_spawn`), and at each turn
+  start (`Service::reread_settings`, called by
   `refresh_settings` in `bus/runtime/model.rs`; no watcher, no provider call): a held call that goes on
   keeps its turn's settings, a subagent those of the turn that started it, a smaller window goes
   through the turn's compaction, one with no room for input ends the turn in error.

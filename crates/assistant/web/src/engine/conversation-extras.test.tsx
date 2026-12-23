@@ -162,7 +162,7 @@ describe("images in a persona's conversation", () => {
     expect(sendButton().disabled).toBe(false)
   })
 
-  it("says after the answer which pictures the model was not shown, once each", async () => {
+  it("says after the answer which pictures the model was not shown, again only when it saw them meanwhile", async () => {
     const missed = (id: string, name: string, reason: string) => ({ attachment_id: id, name, reason })
     const answer = (seq: number, turn: string, images?: unknown[]) =>
       event(seq, "llm.response", { turn_id: turn, step_id: `s${seq}`, message: { text: `Réponse ${seq}` }, ...(images ? { images_not_sent: images } : {}) })
@@ -172,26 +172,31 @@ describe("images in a persona's conversation", () => {
         event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
         answer(2, "t1", blind),
         event(3, "turn.end", { turn_id: "t1", outcome: "done" }),
-        event(4, "turn.start", { turn_id: "t2", task_id: "l" }),
-        // Announced again after a restart of Bosco: the owner already read it above.
-        answer(5, "t2", [...blind, missed("a", "a.png", "support_unknown"), missed("b", "", "support_unknown"), missed("c", "c.png", "request_limit"), missed("d", "d.png", "unavailable")]),
-        event(6, "turn.end", { turn_id: "t2", outcome: "done" }),
-        event(7, "turn.start", { turn_id: "t3", task_id: "m" }),
-        answer(8, "t3"),
-        event(9, "turn.end", { turn_id: "t3", outcome: "done" }),
+        // Announced again after a resume: the owner already read it above.
+        event(4, "session.bypass", { enabled: false, by: "system:resume" }),
+        event(5, "turn.start", { turn_id: "t2", task_id: "l" }),
+        answer(6, "t2", [...blind, missed("a", "a.png", "support_unknown"), missed("b", "", "support_unknown"), missed("c", "c.png", "request_limit"), missed("d", "d.png", "unavailable")]),
+        event(7, "turn.end", { turn_id: "t2", outcome: "done" }),
+        event(8, "turn.start", { turn_id: "t3", task_id: "m" }),
+        answer(9, "t3"),
+        // Named again with no restart in between: the model had been shown it meanwhile.
+        answer(10, "t3", blind),
+        event(11, "turn.end", { turn_id: "t3", outcome: "done" }),
       ].join(""),
     })
     await open("conversation/coordinator/c1")
-    await waitFor(() => expect(chat().getByText("Réponse 8")).toBeTruthy())
-    const said = [...shadow().querySelectorAll(".transcript > *")].map((e) => (e.className.includes("notice") ? e.textContent : e.textContent!.match(/Réponse \d/)![0]))
+    await waitFor(() => expect(chat().getByText("Réponse 10")).toBeTruthy())
+    const BLIND = "Le modèle n’a pas vu « chat.png » : d’après ses réglages, il ne lit pas les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de la lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit."
+    const said = [...shadow().querySelectorAll(".transcript > *")].map((e) => (e.className.includes("notice") ? e.textContent : e.textContent!.match(/Réponse \d+/g)!.join(" ")))
     expect(said).toEqual([
       "Réponse 2",
-      "Le modèle n’a pas vu « chat.png » : il ne lit pas les images. Choisissez un modèle qui les lit. Si celui-ci les lit, cochez « Images » pour lui dans Administration › Modèles.",
-      "Réponse 5",
-      "Le modèle n’a pas vu « a.png » et une image sans nom : Bosco ne sait pas s’il lit les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles ; il les verra à votre prochain message. Sinon, choisissez un autre modèle.",
+      BLIND,
+      "Réponse 6",
+      "Le modèle n’a pas vu « a.png » et une image sans nom : ses réglages ne disent pas s’il lit les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de les lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit.",
       "Le modèle n’a pas vu « c.png » : cette conversation porte trop d’images, et les plus récentes passent d’abord. Joignez de nouveau celles dont il a besoin.",
       "Le modèle n’a pas vu « d.png » : Bosco n’a pas pu la relire. Joignez-la de nouveau.",
-      "Réponse 8",
+      "Réponse 9 Réponse 10",
+      BLIND,
     ])
   })
 

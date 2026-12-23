@@ -4465,14 +4465,29 @@ async fn a_model_setting_reaches_a_conversation_already_open() {
     assert!(!request.contains("not sent"), "{request}");
     let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
     assert_eq!(context["window"], 200_000);
+
+    // The picture box is cleared, then ticked with the window left empty: the old window stays.
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    host.show_picture(&id).await;
+    host.save_model(|model| {
+        model["images"] = json!(true);
+        model.as_object_mut().unwrap().remove("context_window");
+    })
+    .await;
+    host.show_picture(&id).await;
+    let request = host.last_request().await;
+    assert_eq!(request.matches("data:image/png").count(), 4, "{request}");
+    let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
+    assert_eq!(context["window"], 128_000);
     host.personas.close().await;
 }
 
 // Given a conversation on a model whose image support is unknown
-// When a picture is sent, then words, then « Images » is ticked, then cleared, with a picture
-//   after each save
+// When a picture is sent, then words, then « Images » is ticked, cleared, ticked and cleared, with
+//   a picture after each save
 // Then the answer that missed a picture names it once, with why, for the page to say it; the
-//   answer that saw them names none
+//   answer that saw them names none; one that misses them again names them again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_names_the_pictures_its_model_was_not_shown() {
     let host = Host::administered().await;
@@ -4506,6 +4521,38 @@ async fn an_answer_names_the_pictures_its_model_was_not_shown() {
         missed(&frames),
         json!([&first, &second, &third].map(|id| entry(id, "model_cannot_see")))
     );
+
+    host.save_model(|model| model["images"] = json!(true)).await;
+    let (fourth, _) = host.show_picture(&id).await;
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    let (fifth, frames) = host.show_picture(&id).await;
+    assert_eq!(
+        missed(&frames),
+        json!([&first, &second, &third, &fourth, &fifth].map(|id| entry(id, "model_cannot_see")))
+    );
+
+    // Once more after a resume, which the page knows by the event that precedes it.
+    let stopped = host
+        .owner("POST", &below("coordinator", &id, "/stop"), json!({}))
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    assert_eq!(host.create(json!({"resume": id})).await, id);
+    host.show_picture(&id).await;
+    let turns = std::cell::Cell::new(0);
+    let frames = host
+        .frames(&id, None, |f| {
+            turns.set(turns.get() + usize::from(f.kind() == Some("turn.end")));
+            turns.get() == 7
+        })
+        .await;
+    assert_eq!(missed(&frames).as_array().map(Vec::len), Some(6));
+    let at = |kind: &str| frames.iter().rposition(|f| f.kind() == Some(kind)).unwrap();
+    assert_eq!(
+        payloads(&frames, "session.bypass").last().unwrap()["by"],
+        "system:resume"
+    );
+    assert!(at("session.bypass") < at("llm.response"));
     host.personas.close().await;
 }
 

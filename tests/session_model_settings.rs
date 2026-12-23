@@ -241,31 +241,35 @@ async fn an_impossible_window_refuses_the_turn_and_sends_nothing() {
     assert_eq!(window(&env.state, id).await, 64_000);
 }
 
-// Given an open conversation whose alias is made to name another model, or whose models.json
-//   cannot be read any more
-// When a message is sent
-// Then it goes on as before, on the model and the settings it had
+// Given an open conversation that took a change of its model's window
+// When its alias is made to name another model with another window, or its models.json cannot be
+//   read any more, and a message is sent
+// Then it goes on, on the model and the settings it had
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_model_or_an_unreadable_file_changes_nothing() {
-    let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
+    let provider = spawn_capturing_provider(["one", "two", "three"].map(answer).to_vec()).await;
     let env = env(&provider, 128_000);
     let id = env
         .state
         .create_session(&env.ws, None, false)
         .await
         .unwrap();
+    save(&env.models, |model| model["context_window"] = json!(64_000));
+    turn(&env.state, id, "hello").await;
+    assert_eq!(window(&env.state, id).await, 64_000);
+
     let mut file: Value = serde_json::from_slice(&std::fs::read(&env.models).unwrap()).unwrap();
     file["providers"]["mock"]["base_url"] = json!("http://127.0.0.1:9/v1");
     std::fs::write(&env.models, file.to_string()).unwrap();
     save(&env.models, |model| model["context_window"] = json!(20_000));
     let events = turn(&env.state, id, "hello").await;
     assert_eq!(end(&events)["outcome"], "done");
-    assert_eq!(window(&env.state, id).await, 128_000);
+    assert_eq!(window(&env.state, id).await, 64_000);
 
     std::fs::write(&env.models, "{").unwrap();
     let events = turn(&env.state, id, "hello").await;
     assert_eq!(end(&events)["outcome"], "done");
-    assert_eq!(window(&env.state, id).await, 128_000);
+    assert_eq!(window(&env.state, id).await, 64_000);
 }
 
 // Given a turn held on a permission request when the model's limits are saved
@@ -317,4 +321,109 @@ async fn a_held_turn_keeps_its_settings_when_it_goes_on() {
     assert_eq!(body(&provider, 1)["max_tokens"], 1_000);
     turn(&env.state, id, "again").await;
     assert_eq!(body(&provider, 2)["max_tokens"], 2_000);
+}
+
+/// Sets the window, the output limit and the input limit (0: none) of the only model.
+fn limits(models: &Path, (window, output, input): (u64, u64, u64)) {
+    save(models, |model| {
+        model["context_window"] = json!(window);
+        model["max_output_tokens"] = json!(output);
+        model["max_input_tokens"] = json!(input);
+    });
+}
+
+async fn resume(env: &Env, id: Ulid) {
+    env.state
+        .create_or_resume_session(&env.ws, None, false, Some(id))
+        .await
+        .expect("resume");
+}
+
+// Given a conversation that took the limits its model was given while it was open, then stopped
+// When the limits are changed again meanwhile, larger, smaller, or with an input limit, each set
+//   possible alone but not mixed with the other
+// Then it resumes on today's limits, in the gauge at once and in the saved row, and answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_takes_the_limits_changed_while_it_was_stopped() {
+    let (large, small) = ((128_000, 24_000, 0), (20_000, 1_000, 0));
+    for (open, stopped) in [
+        (small, large),
+        (large, small),
+        ((20_000, 1_000, 5_000), (128_000, 24_000, 100_000)),
+        ((128_000, 24_000, 100_000), (20_000, 1_000, 5_000)),
+    ] {
+        let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
+        let env = env(&provider, 128_000);
+        let id = env
+            .state
+            .create_session(&env.ws, None, false)
+            .await
+            .unwrap();
+        limits(&env.models, open);
+        turn(&env.state, id, "hello").await;
+        env.state.close_session(id).await.unwrap();
+        limits(&env.models, stopped);
+
+        resume(&env, id).await;
+        let context = env.state.context(id).await.unwrap();
+        assert_eq!(
+            (context.window, context.output_reserve),
+            (stopped.0, stopped.1)
+        );
+        if stopped.2 > 0 {
+            assert_eq!(context.input_budget, stopped.2 - context.margin);
+        }
+        let row = env.state.history().meta(id).await.unwrap().unwrap();
+        let saved: Value = serde_json::from_str(&row.model_resolution.unwrap()).unwrap();
+        assert_eq!(saved["bounds"]["context_window"], stopped.0);
+        let events = turn(&env.state, id, "hello again").await;
+        assert_eq!(end(&events)["outcome"], "done", "{open:?} {stopped:?}");
+        assert_eq!(body(&provider, 1)["max_tokens"], stopped.1);
+    }
+}
+
+// Given a stopped conversation whose model is given limits that leave no room for input
+// When it is resumed and a message is sent, then the limits are corrected
+// Then it still opens, so another model can be chosen; the turn is refused with the reason and
+//   the next one answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn impossible_limits_never_keep_a_conversation_closed() {
+    let provider = spawn_capturing_provider(vec![answer("done")]).await;
+    let env = env(&provider, 128_000);
+    let id = env
+        .state
+        .create_session(&env.ws, None, false)
+        .await
+        .unwrap();
+    env.state.close_session(id).await.unwrap();
+    limits(&env.models, (20_000, 24_000, 0));
+
+    resume(&env, id).await;
+    let events = turn(&env.state, id, "hello").await;
+    let why = end(&events)["error"]["message"].as_str().unwrap();
+    assert!(why.contains("leaves no room for input"), "{why}");
+    limits(&env.models, (64_000, 1_000, 0));
+    let events = turn(&env.state, id, "hello again").await;
+    assert_eq!(end(&events)["outcome"], "done");
+}
+
+// Given an open conversation on a model whose provider lists nothing
+// When the model's window is removed from models.json and its output limit changed
+// Then the next turn keeps the window it had and takes the new limit
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_window_does_not_hold_back_the_other_settings() {
+    let provider = spawn_capturing_provider(vec![answer("done")]).await;
+    let env = env(&provider, 64_000);
+    let id = env
+        .state
+        .create_session(&env.ws, None, false)
+        .await
+        .unwrap();
+    save(&env.models, |model| {
+        model.as_object_mut().unwrap().remove("context_window");
+        model["max_output_tokens"] = json!(2_000);
+    });
+    turn(&env.state, id, "hello").await;
+    assert_eq!(body(&provider, 0)["max_tokens"], 2_000);
+    assert_eq!(window(&env.state, id).await, 64_000);
 }

@@ -60,6 +60,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco, first run: the size of the context a proxy such as OmniRoute states fills the field, for you to
+  confirm. The page said that the provider did not give it.
 - Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
   mention that only the model read. Bosco now sends it, with the pictures sent before, within the
   limits of one request.

@@ -448,9 +448,15 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   )
 }
 
-/** His message with the extension it is about named first, so that the Coordinator knows which one he means. */
-function mentioned<B extends { type: string; text?: string }>(about: { id: string; title: string }, content: B[]): B[] {
-  const said = `À propos de l’extension « ${about.title} » (${about.id}).`
+const EXTENSION_ID = /^[a-z][a-z0-9-]{1,39}$/
+
+/**
+ * His message with the extension it is about named first. It goes out as his own words, so only the checked id enters
+ * it, in Bosco's words: a title is written by the program and could read as an order.
+ */
+function mentioned<B extends { type: string; text?: string }>(about: { id: string }, content: B[]): B[] {
+  if (!EXTENSION_ID.test(about.id)) return content
+  const said = `À propos de l’extension « ${about.id} ».`
   const at = content.findIndex((b) => b.type === "text")
   if (at < 0) return [{ type: "text", text: said } as B, ...content]
   return content.map((b, i) => (i === at ? { ...b, text: `${said}\n\n${b.text}` } : b))

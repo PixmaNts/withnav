@@ -113,19 +113,19 @@ pub(super) fn shown(value: &Value, manifest: &Manifest) -> Result<Option<Display
     })
 }
 
-/// The keys a view's `new` names, each once; `None` without one. A program that meets more than it
-/// was written for keeps its page: what is over the bounds is cut, as for the lines of a display.
+/// The keys a view's `new` names, each once; `None` without one. More than 200 are cut, as the
+/// lines of a display are. A key too long is a fault: cut, two things could become one.
 pub(super) fn news(value: &Value) -> Result<Option<Vec<String>>, String> {
     let Some(new) = value.get("new").filter(|new| !new.is_null()) else {
         return Ok(None);
     };
-    let keys: Option<Vec<&str>> = new
-        .as_array()
-        .and_then(|keys| keys.iter().map(Value::as_str).collect());
+    let keys: Option<Vec<&str>> = new.as_array().and_then(|keys| {
+        keys.iter()
+            .map(|key| key.as_str().filter(|key| crate::apps::is_key(key)))
+            .collect()
+    });
     keys.map(|keys| Some(crate::apps::keys(keys)))
-        .ok_or_else(|| {
-            "new: a list of at most 200 keys, each a text such as a line's own id".to_owned()
-        })
+        .ok_or_else(|| "new: a list of keys, each a text of 1 to 80 characters".to_owned())
 }
 
 /// The arguments of a view opened from the bar: none, so every input is null.

@@ -1,5 +1,7 @@
 //! `/api/v1/apps`: the owner's bar of pages, the same for all his devices, and its badges.
 
+use std::collections::BTreeSet;
+
 use assistant_api::apps::{AppsBadges, AppsSeen, AppsWrite};
 use assistant_api::web::Diagnostic;
 use axum::Json;
@@ -106,7 +108,23 @@ pub(super) async fn seen(
     let Some(opened) = read::<AppsSeen>(body) else {
         return problem::malformed();
     };
-    match crate::apps::mark_seen(data, &opened) {
+    let there = || {
+        let mut pages: BTreeSet<String> = state
+            .engine
+            .kept_displays()
+            .ok()?
+            .into_iter()
+            .map(|kept| kept.id)
+            .collect();
+        if let Some(conversations) = &state.conversations {
+            for item in conversations.extensions().list().ok()? {
+                let views = item.views.into_iter();
+                pages.extend(views.map(|view| format!("{}/{}", item.id, view.name)));
+            }
+        }
+        Some(pages)
+    };
+    match crate::apps::mark_seen(data, &opened, there) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::malformed(),
         Err(error) => failed(error),

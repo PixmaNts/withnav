@@ -19,10 +19,10 @@ function PageLink({ page, bar, at, icon, onClick, className }: { page: OwnPage; 
   const n = bar.badgeOf([page])
   return (
     <a href={page.href} aria-current={page.id === at ? "page" : undefined} title={icon ? page.label : undefined} onClick={onClick}
-      className={cn(LINE, icon && "relative min-h-11 justify-center px-0", page.id === at && ON, className)}>
+      className={cn(LINE, icon && "relative min-h-11 items-end justify-center px-0 pb-1", page.id === at && ON, className)}>
       <Chip look={bar.lookOf(page.id)} fallback={page.icon} />
       <span className={cn("min-w-0 flex-1 truncate", icon && "sr-only")}>{page.label}</span>
-      <Badge n={n} className={icon ? "absolute top-0 right-0" : undefined} />
+      <Badge n={n} className={icon ? "absolute top-0 left-1/2 -translate-x-1/2" : undefined} />
     </a>
   )
 }
@@ -34,10 +34,10 @@ function FolderPanel({ folder, pages, bar, at, icon, side }: { folder: Folder; p
   const n = bar.badgeOf(pages)
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<button type="button" title={icon ? folder.name : undefined} className={cn(LINE, "w-full", icon ? "relative min-h-11 justify-center px-0" : "max-w-48", here && ON)} />}>
+      <PopoverTrigger render={<button type="button" title={icon ? folder.name : undefined} className={cn(LINE, "w-full", icon ? "relative min-h-11 items-end justify-center px-0 pb-1" : "max-w-48", here && ON)} />}>
         <Chip look={bar.lookOf(folder.folder)} fallback={FolderIcon} />
         <span className={cn("min-w-0 truncate", icon && "sr-only")}>{folder.name}</span>
-        <Badge n={n} className={icon ? "absolute top-0 right-0" : undefined} />
+        <Badge n={n} className={icon ? "absolute top-0 left-1/2 -translate-x-1/2" : undefined} />
         {!icon && <CaretDownIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
       </PopoverTrigger>
       <PopoverContent side={side} align="start" className="flex max-h-[70dvh] w-60 flex-col gap-0.5 overflow-auto p-1">

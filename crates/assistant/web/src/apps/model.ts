@@ -21,10 +21,13 @@ const without = (items: Item[], page: string): Item[] => items.flatMap((i): Item
 const inFolder = (items: Item[], id: string, pages: (was: string[]) => string[]) => items.map((i) => (isFolder(i) && i.folder === id ? { ...i, pages: pages(i.pages) } : i))
 const insert = <T,>(list: T[], at: number, ...what: T[]) => [...list.slice(0, at), ...what, ...list.slice(at)]
 
+const has = (items: Item[], key: string) => items.some((i) => keyOf(i) === key) || !!folderOf(items, key)
+
 /** Puts a page in a folder, or with `null` takes it out, just after the folder it leaves. */
 export function put<A extends Arrangement>(a: A, page: string, folder: string | null): A {
   const from = folderOf(a.items, page)
-  if ((from?.folder ?? null) === folder) return a
+  // A folder deleted in the meantime takes nothing.
+  if ((from?.folder ?? null) === folder || !has(a.items, page) || folder && !a.items.some((i) => isFolder(i) && i.folder === folder)) return a
   const items = without(a.items, page)
   if (folder) return { ...a, items: inFolder(items, folder, (was) => [...was, page]) }
   return { ...a, items: insert(items, items.findIndex((i) => keyOf(i) === from!.folder) + 1, { page }) }
@@ -39,6 +42,7 @@ export function step<A extends Arrangement>(a: A, key: string, by: -1 | 1, there
     const next = list.filter((_, i) => i !== at)
     return insert(next, to, list[at])
   }
+  if (!has(a.items, key)) return a
   const folder = folderOf(a.items, key)
   if (folder) return { ...a, items: inFolder(a.items, folder.folder, (was) => move(was, was.indexOf(key), there)) }
   return { ...a, items: move(a.items, a.items.findIndex((i) => keyOf(i) === key), (i) => isFolder(i) || there(i.page)) }
@@ -46,7 +50,7 @@ export function step<A extends Arrangement>(a: A, key: string, by: -1 | 1, there
 
 /** What dropping `from` on `onto` does: into a folder, or beside a page, on the side it comes from. */
 export function drop<A extends Arrangement>(a: A, from: string, onto: string | null): A {
-  if (from === onto) return a
+  if (from === onto || !has(a.items, from) || onto !== null && !has(a.items, onto)) return a
   const moved = a.items.find((i) => keyOf(i) === from)
   const top = (key: string) => a.items.findIndex((i) => keyOf(i) === (folderOf(a.items, key)?.folder ?? key))
   if (moved && isFolder(moved)) {

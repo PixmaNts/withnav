@@ -84,6 +84,8 @@ struct Locks {
     write: Arc<tokio::sync::Mutex<()>>,
     /// Held shared by every call, alone by an approval that replaces the file.
     file: Arc<RwLock<()>>,
+    /// One reading for the badges at a time: devices asking together share it.
+    news: Arc<tokio::sync::Mutex<()>>,
 }
 
 tokio::task_local! {
@@ -555,12 +557,15 @@ impl Extensions {
                 let value = self.pictures(value, &version.manifest.reach.fetch);
                 Ok((check::shown(&value, &version.manifest)?, check::news(&value)?))
             });
+            // Once it named something new, the bar reads it again for its badge.
+            let named = had["news"] == true;
             let entry = match shown {
                 Ok((display, new)) => {
-                    json!({"display": display, "new": new, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
+                    let news = named || new.is_some();
+                    json!({"display": display, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
                 }
                 Err(why) => {
-                    json!({"display": had["display"], "new": had["new"], "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
+                    json!({"display": had["display"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "error": why})
                 }
             };
             keep_shown(&path, &key, &entry);
@@ -715,8 +720,12 @@ fn keep_shown(path: &Path, key: &str, entry: &Value) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = shown_before(path);
-    if all.as_object().is_some_and(|all| all.len() > 60) {
-        all = json!({});
+    if let Some(many) = all.as_object_mut().filter(|all| all.len() > 60) {
+        // Which views name something new is not forgotten with the displays.
+        many.retain(|_, entry| entry["news"] == true);
+        if many.len() > 60 {
+            many.clear();
+        }
     }
     all[key] = entry.clone();
     let staged = path.with_extension("new");

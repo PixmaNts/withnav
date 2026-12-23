@@ -243,7 +243,9 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
   const { pages, total } = useBar()
   // Six tabs fill a phone: with applications, « Apps » takes Administration's place, which moves to the header.
   const withApps = tabs && pages.length > 0
-  const tab = (on: boolean) => cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
+  // A badge stands above its icon, inside its tab: beside it, « 99+ » covered the icon and left a 360 px screen. The
+  // words are at 12 px on touch screens too: at 13, six of them left 6 px between each.
+  const tab = (on: boolean) => cn("relative flex min-h-15 flex-col items-center justify-center gap-0.5 px-0.5 pt-4 pb-1 text-center text-[12px] leading-tight whitespace-nowrap no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
   const entry = (on: boolean) => cn(variant === "bar" ? "flex min-h-9 items-center gap-2 rounded-md px-2.5" : "flex min-h-9 items-center gap-2.5 rounded-md px-2", "text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
@@ -253,12 +255,13 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
         const href = it.id === "conversation" ? chatHref : `#${it.id}`
         return (
-          <li key={it.id} className={cn(tabs && "flex-1", variant === "bar" && "shrink-0")}>
+          // Each tab as wide as its word needs: in equal parts, two of six words touched at 360 px.
+          <li key={it.id} className={cn(tabs && "flex-auto", variant === "bar" && "shrink-0")}>
             <a href={href} aria-current={on ? "page" : undefined}
               className={tabs ? tab(on) : entry(on)}>
               <it.icon aria-hidden weight={on ? "fill" : "regular"} className={tabs ? "size-5" : "size-4 shrink-0"} />
               {tabs ? (
-                <span className="relative">{it.tab}{badge > 0 && <span className="num absolute -top-6 left-[calc(50%+0.4rem)] rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}</span>
+                <span>{it.tab}{badge > 0 && <span data-badge className="num absolute top-0 left-1/2 -translate-x-1/2 rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}</span>
               ) : <span className={cn(variant === "side" && "flex-1")}>{it.label}</span>}
               {!tabs && badge > 0 && <span className={cn("num rounded-full px-1.5 text-meta", variant === "bar" ? "bg-primary text-[10.5px] leading-4 text-primary-foreground" : "bg-tint text-accent-text")}><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}
             </a>
@@ -266,10 +269,10 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
         )
       })}
       {withApps && (
-        <li className="flex-1">
+        <li className="flex-auto">
           <a href="#apps" aria-current={screen === "apps" || screen === "page" ? "page" : undefined} className={tab(screen === "apps" || screen === "page")}>
             <SquaresFourIcon aria-hidden weight={screen === "apps" || screen === "page" ? "fill" : "regular"} className="size-5" />
-            <span className="relative">Apps<Badge n={total} className="absolute -top-6 -right-1" /></span>
+            <span>Apps<Badge n={total} className="absolute top-0 left-1/2 -translate-x-1/2" /></span>
           </a>
         </li>
       )}

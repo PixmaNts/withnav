@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// One line of the bar: a page, or a folder of pages. A page is named by its address without
 /// `#page/`; one that is not there now keeps its line, and finds it again when it comes back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum AppsItem {
     Folder {
         folder: String,

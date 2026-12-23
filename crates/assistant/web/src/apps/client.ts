@@ -5,7 +5,8 @@ import type { Item } from "./model"
 
 /**
  * The bar as the host keeps it, and its badges. Changes are sent one after the other, each on the revision the last one
- * gave; a change made on a bar another device moved is refused, said, and the bar read again.
+ * gave; a change made on a bar another device moved is refused, said, and the bar read again, with those waiting behind
+ * it: they were made on what is no longer there.
  */
 export type Apps = { revision: string; items: Item[]; looks: Record<string, Look>; damaged?: boolean }
 type State = { apps: Apps | null; badges: Record<string, number>; notice: string | null }
@@ -61,12 +62,15 @@ export async function markSeen(page: string, keys: string[]) {
 }
 
 let queue: Promise<unknown> = Promise.resolve()
+/** Counts the conflicts: a change asked before the last one was told is dropped. */
+let conflicts = 0
 
 /** Makes `change` on the bar as it is when its turn comes, and keeps it. */
 export function changeApps(change: (apps: Apps) => Apps): Promise<void> {
+  const asIt = conflicts
   const next = queue.then(async () => {
     const had = state.apps
-    if (!had) return
+    if (!had || asIt !== conflicts) return
     const { revision, items, looks } = change(had)
     asked++
     try {
@@ -75,9 +79,11 @@ export function changeApps(change: (apps: Apps) => Apps): Promise<void> {
       if (isApps(kept)) emit({ apps: kept, notice: null })
     } catch (e) {
       await read()
+      const conflict = e instanceof EngineError && e.status === 409
+      if (conflict) conflicts++
       emit({
-        notice: e instanceof EngineError && e.status === 409
-          ? "Vos applications ont changé sur un autre appareil : voici leur état. Recommencez votre changement."
+        notice: conflict
+          ? "Vos applications ont changé sur un autre appareil : voici leur état. Vos derniers changements ne sont pas enregistrés ; recommencez-les."
           : `Ce changement n’est pas enregistré (${reasonOf(e)}).`,
       })
     }

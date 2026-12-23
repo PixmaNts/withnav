@@ -67,7 +67,7 @@ A badge counts what the page calls new since your last visit, and a folder adds 
 
 ## Change it
 
-On the page of an extension, « Modifier avec le Coordinateur » (change with the Coordinator) opens a conversation on the side, which names the extension above your message. You can remove that line; nothing is sent before you write.
+On the page of an extension, « Modifier avec le Coordinateur » (change with the Coordinator) opens a conversation, on the side when the screen is wide enough, full screen otherwise (on a phone), which names the extension above your message. You can remove that line; nothing is sent before you write.
 
 Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any.
 

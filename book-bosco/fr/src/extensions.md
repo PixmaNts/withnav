@@ -67,7 +67,7 @@ Une pastille compte ce que la page appelle nouveau depuis votre dernière visite
 
 ## La changer
 
-Sur la page d’une extension, « Modifier avec le Coordinateur » ouvre une conversation à côté, qui nomme l’extension au-dessus de votre message. Vous pouvez retirer cette mention ; rien n’est envoyé avant que vous écriviez.
+Sur la page d’une extension, « Modifier avec le Coordinateur » ouvre une conversation à côté quand l’écran est assez large, en plein écran sinon (sur un téléphone), qui nomme l’extension au-dessus de votre message. Vous pouvez retirer cette mention ; rien n’est envoyé avant que vous écriviez.
 
 Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a.
 

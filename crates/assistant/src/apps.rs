@@ -2,9 +2,11 @@
 //! `data/apps-seen.json`. Both are plain files of the data folder, so a backup holds them.
 //!
 //! The two are apart so that opening a page never makes another device's arrangement stale. A
-//! file that cannot be read gives the default bar and never stops Bosco.
+//! file that cannot be read, or is larger than anything Bosco writes, gives the default bar and
+//! never stops Bosco.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -19,6 +21,9 @@ const SEEN_FILE: &str = "apps-seen.json";
 /// The most keys a page names, and the most characters of one.
 const KEYS: usize = 200;
 const KEY_CHARS: usize = 80;
+/// The most bytes of each file: what is larger is not read into memory.
+const LAYOUT_BYTES: usize = 1 << 20;
+const SEEN_BYTES: usize = 8 << 20;
 /// Far more pages and folders than one owner arranges: a bound on what a request may store.
 const ENTRIES: usize = 500;
 /// A page is `<extension>/<view>` or a kept answer's id.
@@ -43,21 +48,59 @@ pub(crate) enum Written {
     Refused(&'static str),
 }
 
+type Seen = BTreeMap<String, Vec<String>>;
+
+/// One short name of a thing a page calls new.
+pub(crate) fn is_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().count() <= KEY_CHARS
+}
+
 /// Keys as they are kept: each once, short, at most [`KEYS`].
 pub(crate) fn keys<'a>(all: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut met = BTreeSet::new();
     all.into_iter()
-        .map(|key| key.chars().take(KEY_CHARS).collect::<String>())
-        .filter(|key| !key.is_empty() && met.insert(key.clone()))
+        .filter(|key| is_key(key) && met.insert(*key))
         .take(KEYS)
+        .map(str::to_owned)
         .collect()
 }
 
-fn bytes(file: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(file) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+enum Kept {
+    Absent,
+    Bytes(Vec<u8>),
+    /// Its size.
+    TooLarge(u64),
+}
+
+fn kept(file: &Path, most: usize) -> Result<Kept, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", file.display());
+    let open = match std::fs::File::open(file) {
+        Ok(open) => open,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::Absent),
+        Err(error) => return Err(failed(error)),
+    };
+    let size = open.metadata().map_err(failed)?.len();
+    let mut bytes = Vec::new();
+    open.take(most as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    Ok(if bytes.len() > most {
+        Kept::TooLarge(size)
+    } else {
+        Kept::Bytes(bytes)
+    })
+}
+
+/// Keeps what cannot be read, `file.damaged`, before something takes its place.
+fn set_aside(file: &Path, old: &Kept) -> Result<(), String> {
+    let mut aside = file.as_os_str().to_owned();
+    aside.push(".damaged");
+    match old {
+        Kept::Absent => Ok(()),
+        Kept::Bytes(bytes) => write_private(Path::new(&aside), bytes),
+        Kept::TooLarge(_) => {
+            std::fs::rename(file, aside).map_err(|error| format!("{}: {error}", file.display()))
+        }
     }
 }
 
@@ -88,7 +131,9 @@ fn refusal(layout: &Layout) -> Option<&'static str> {
     if !pages.iter().all(|id| page(id)) || !folders.iter().all(|id| page(id)) {
         return Some("a page or a folder has no name");
     }
-    if !distinct(&pages) || !distinct(&folders) {
+    // A folder and a page share one set of names: a look is chosen for a name.
+    let all: Vec<&String> = pages.iter().chain(&folders).copied().collect();
+    if !distinct(&all) {
         return Some("a page or a folder is there twice");
     }
     let known = |value: &Option<String>, set: &[&str]| {
@@ -105,13 +150,29 @@ fn parse(bytes: &[u8]) -> Option<Layout> {
     refusal(&layout).is_none().then_some(layout)
 }
 
+fn layout_of(kept: &Kept) -> Option<Layout> {
+    match kept {
+        Kept::Absent => Some(Layout::default()),
+        Kept::Bytes(bytes) => parse(bytes),
+        Kept::TooLarge(_) => None,
+    }
+}
+
+fn revision(kept: &Kept) -> String {
+    match kept {
+        Kept::Absent => revision_of(None, None),
+        Kept::Bytes(bytes) => revision_of(Some(bytes), None),
+        Kept::TooLarge(size) => revision_of(Some(format!("too large: {size}").as_bytes()), None),
+    }
+}
+
 pub(crate) fn read(data: &Path) -> Result<Apps, String> {
-    let kept = bytes(&data.join(LAYOUT_FILE))?;
-    let layout = kept.as_deref().map(parse);
-    let damaged = matches!(layout, Some(None));
-    let layout = layout.flatten().unwrap_or_default();
+    let kept = kept(&data.join(LAYOUT_FILE), LAYOUT_BYTES)?;
+    let layout = layout_of(&kept);
+    let damaged = layout.is_none();
+    let layout = layout.unwrap_or_default();
     Ok(Apps {
-        revision: revision_of(kept.as_deref(), None),
+        revision: revision(&kept),
         items: layout.items,
         looks: layout.looks,
         damaged,
@@ -128,46 +189,99 @@ pub(crate) fn write(data: &Path, write: AppsWrite) -> Result<Written, String> {
     if let Some(why) = refusal(&layout) {
         return Ok(Written::Refused(why));
     }
+    let text = serde_json::to_vec_pretty(&layout).map_err(|error| error.to_string())?;
+    if text.len() > LAYOUT_BYTES {
+        return Ok(Written::Refused("too many pages"));
+    }
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let file = data.join(LAYOUT_FILE);
-    let kept = bytes(&file)?;
-    if revision_of(kept.as_deref(), None) != write.revision {
+    let old = kept(&file, LAYOUT_BYTES)?;
+    if revision(&old) != write.revision {
         return Ok(Written::Stale);
     }
-    if let Some(old) = kept.filter(|old| parse(old).is_none()) {
-        write_private(&data.join(format!("{LAYOUT_FILE}.damaged")), &old)?;
+    if layout_of(&old).is_none() {
+        set_aside(&file, &old)?;
     }
-    let text = serde_json::to_vec_pretty(&layout).map_err(|error| error.to_string())?;
     write_private(&file, &text)?;
     read(data).map(Written::Applied)
 }
 
+/// The keys seen as `kept` holds them; `None` when it is not what Bosco writes.
+fn seen_of(kept: &Kept) -> Option<Seen> {
+    let bytes = match kept {
+        Kept::Absent => return Some(Seen::new()),
+        Kept::Bytes(bytes) => bytes,
+        Kept::TooLarge(_) => return None,
+    };
+    let seen: Seen = serde_json::from_slice(bytes).ok()?;
+    let sound = |(page, new): (&String, &Vec<String>)| {
+        page.chars().count() <= PAGE_CHARS && keys(new.iter().map(String::as_str)) == *new
+    };
+    (seen.len() <= ENTRIES && seen.iter().all(sound)).then_some(seen)
+}
+
 /// The keys seen of each page. Unreadable, nothing counts as seen: a badge too many, never one
 /// that hides.
-pub(crate) fn seen(data: &Path) -> BTreeMap<String, Vec<String>> {
-    bytes(&data.join(SEEN_FILE))
+pub(crate) fn seen(data: &Path) -> Seen {
+    kept(&data.join(SEEN_FILE), SEEN_BYTES)
         .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|kept| seen_of(&kept))
         .unwrap_or_default()
 }
 
-/// Keeps what a page showed at its last opening; `false` for a page no one can have.
-pub(crate) fn mark_seen(data: &Path, opened: &AppsSeen) -> Result<bool, String> {
+fn encoded(seen: &Seen) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(seen).map_err(|error| error.to_string())
+}
+
+/// Keeps what a page showed at its last opening; `false` for a page no one can have. `there` names
+/// the pages that exist, asked only when something must be forgotten; `None` when unknown.
+pub(crate) fn mark_seen(
+    data: &Path,
+    opened: &AppsSeen,
+    there: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> Result<bool, String> {
     if opened.page.is_empty() || opened.page.chars().count() > PAGE_CHARS {
         return Ok(false);
     }
     let new = keys(opened.keys.iter().map(String::as_str));
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut all = seen(data);
+    let file = data.join(SEEN_FILE);
+    let old = kept(&file, SEEN_BYTES)?;
+    let read = seen_of(&old);
+    if read.is_none() {
+        set_aside(&file, &old)?;
+    }
+    let mut all = read.unwrap_or_default();
     if all.get(&opened.page) == Some(&new) {
         return Ok(true);
     }
-    if all.len() >= ENTRIES && !all.contains_key(&opened.page) {
-        all.clear();
-    }
     all.insert(opened.page.clone(), new);
-    let text = serde_json::to_vec(&all).map_err(|error| error.to_string())?;
-    write_private(&data.join(SEEN_FILE), &text)?;
+    let mut text = encoded(&all)?;
+    if all.len() > ENTRIES || text.len() > SEEN_BYTES {
+        if let Some(there) = there() {
+            all.retain(|page, _| there.contains(page) || *page == opened.page);
+        }
+        text = encoded(&all)?;
+        while all.len() > 1 && (all.len() > ENTRIES || text.len() > SEEN_BYTES) {
+            let other = all.keys().find(|page| **page != opened.page).cloned();
+            all.remove(&other.unwrap_or_default());
+            text = encoded(&all)?;
+        }
+    }
+    write_private(&file, &text)?;
     Ok(true)
+}
+
+/// Forgets what was seen of an extension that is gone: one installed later under its name starts
+/// with everything new.
+pub(crate) fn forget(data: &Path, extension: &str) -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = seen(data);
+    let before = all.len();
+    let its = format!("{extension}/");
+    all.retain(|page, _| !page.starts_with(&its));
+    if all.len() == before {
+        return Ok(());
+    }
+    write_private(&data.join(SEEN_FILE), &encoded(&all)?)
 }

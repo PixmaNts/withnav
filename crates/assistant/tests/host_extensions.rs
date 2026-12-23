@@ -1089,6 +1089,8 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     assert_eq!(bar.get("damaged"), None);
 
     let badges = || async { server.get("/api/v1/apps/badges").await["badges"].clone() };
+    assert_eq!(badges().await, json!({}), "the page was never read");
+    server.page().await;
     assert_eq!(badges().await, json!({"notes/page": 0}));
     server
         .press("add", json!({"text": "Lait"}), "press-0001")
@@ -1157,4 +1159,80 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     assert_eq!((status, mended.get("damaged")), (200, None), "{mended}");
     let aside = std::fs::read_to_string(home.data().join("apps.json.damaged")).unwrap();
     assert_eq!(aside, "{\"items\": [");
+}
+
+/// Proposes the notes and approves them.
+async fn approved(home: &Home, server: &Server) {
+    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    let cards = server.get("/api/v1/cards").await;
+    let card = &cards["items"][0];
+    let answer = json!({"option": "approve", "binding": card["binding"]});
+    let id = card["id"].as_str().unwrap();
+    let (status, _) = server
+        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+        .await;
+    assert_eq!(status, 200);
+}
+
+/// The two documents of the bar are bounded, mean one thing, and never forget more than they must.
+#[tokio::test]
+async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
+    let home = Home::new();
+    let program = PROGRAM.replace(
+        r#"return {"title": "Notes","#,
+        r#"return {"new": ["a", "b"], "title": "Notes","#,
+    );
+    std::fs::write(home.folder().join("main.py"), program).unwrap();
+    let server = home.serve();
+    approved(&home, &server).await;
+    server.page().await;
+
+    let bar = server.get("/api/v1/apps").await;
+    for items in [
+        json!([{"page": "a/b", "colour": "red"}]),
+        json!([{"page": "a/b", "folder": "f", "name": "F", "pages": []}]),
+        json!([{"page": "a/b"}, {"folder": "a/b", "name": "F", "pages": []}]),
+    ] {
+        let write = json!({"revision": bar["revision"], "items": items, "looks": {}});
+        let (status, _) = server.put("/api/v1/apps", &write).await;
+        assert_eq!(status, 400, "{write}");
+    }
+    assert_eq!(server.get("/api/v1/apps").await, bar);
+
+    let badge =
+        || async { server.get("/api/v1/apps/badges").await["badges"]["notes/page"].clone() };
+    let seen = |page: String| {
+        let body = json!({"page": page, "keys": ["a", "b"]}).to_string();
+        let server = &server;
+        async move { server.post("/api/v1/apps/seen", body).await.0 }
+    };
+    assert_eq!(seen("notes/page".into()).await, 204);
+    for gone in 0..500 {
+        assert_eq!(seen(format!("gone-{gone}/page")).await, 204);
+    }
+    assert_eq!(badge().await, json!(0));
+
+    let large = |bytes: usize, text: &str| format!("{text}{}", " ".repeat(bytes));
+    let layout = large(2 << 20, r#"{"items": [], "looks": {}}"#);
+    std::fs::write(home.data().join("apps.json"), &layout).unwrap();
+    let seen_file = large(9 << 20, r#"{"notes/page": ["a", "b"]}"#);
+    std::fs::write(home.data().join("apps-seen.json"), &seen_file).unwrap();
+    drop(server);
+    let server = home.serve();
+    let bar = server.get("/api/v1/apps").await;
+    assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
+    assert_eq!(
+        server.get("/api/v1/apps/badges").await["badges"]["notes/page"],
+        json!(2),
+        "what cannot be read is not seen"
+    );
+    let write = json!({"revision": bar["revision"], "items": [], "looks": {}});
+    assert_eq!(server.put("/api/v1/apps", &write).await.0, 200);
+    let body = json!({"page": "notes/page", "keys": ["a"]}).to_string();
+    assert_eq!(server.post("/api/v1/apps/seen", body).await.0, 204);
+    for (name, old) in [("apps.json", layout), ("apps-seen.json", seen_file)] {
+        let aside = std::fs::read_to_string(home.data().join(format!("{name}.damaged"))).unwrap();
+        assert!(aside == old, "{name}");
+    }
 }

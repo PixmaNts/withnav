@@ -1,5 +1,5 @@
 //! Provider-safe definitions and the bounded, cancellable tool-call boundary.
-use super::Server;
+use super::{Server, config::ServerConfig};
 use crate::{
     error::ToolError,
     tools::{DEFAULT_MAX_OUTPUT_BYTES, Tool, ToolContext, ToolErrorObj, ToolResult, ToolStatus},
@@ -22,6 +22,30 @@ pub struct McpTool {
     pub(super) ui_resource_uri: Option<String>,
     pub(super) ui_url: Option<String>,
     pub(super) kind: Kind,
+    pub(crate) declared: Declared,
+}
+
+/// What the server says of a tool beyond what the model is given: nothing here is sent to it, and
+/// no permission is decided from it. A host that would call a tool again by itself reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Declared {
+    /// The server says the tool changes nothing (`readOnlyHint: true`). Its word, not a proof;
+    /// without the hint a tool counts as one that may act, as the protocol has it.
+    pub(crate) read_only: bool,
+    /// SHA-256 of the whole declaration as received, with the id and the command or address of its
+    /// server: another one means the tool may be another.
+    pub(crate) digest: String,
+}
+
+impl Declared {
+    fn of(id: &str, server: &ServerConfig, definition: &Value) -> Self {
+        Self {
+            read_only: definition["annotations"]["readOnlyHint"] == Value::Bool(true),
+            digest: hex::encode(Sha256::digest(
+                json!([id, server.command, server.url, definition]).to_string(),
+            )),
+        }
+    }
 }
 
 /// What a registry tool of a server does: call one of the server's own tools, or reach its
@@ -875,6 +899,7 @@ impl McpTool {
             .map_err(|e| format!("{original}: {e}"))?;
         let parameters = super::redaction::redact_value(&parameters, &secrets);
         let wire = wire_name(&server.id, &original);
+        let declared = Declared::of(&server.id, &server.config, &raw_def);
         let description =
             super::redaction::redact(definition.description.as_deref().unwrap_or(""), &secrets);
         let schema = json!({"description": format!("[mcp:{}] {description}", server.id), "parameters": parameters});
@@ -886,6 +911,7 @@ impl McpTool {
             ui_resource_uri,
             ui_url,
             kind: Kind::Call,
+            declared,
         })
     }
 
@@ -907,6 +933,7 @@ impl McpTool {
             ui_resource_uri: None,
             ui_url: None,
             kind,
+            declared: Declared::default(),
         }
     }
 
@@ -1048,6 +1075,12 @@ impl McpTool {
                 &self.schema,
             )
         })
+    }
+
+    /// Whether its server declares that this tool changes nothing, and the digest of that server
+    /// and of the whole declaration: a host that calls it by itself compares both.
+    pub fn declared(&self) -> (bool, &str) {
+        (self.declared.read_only, &self.declared.digest)
     }
 
     /// Calls this server tool once with `arguments`, outside any conversation, under the
@@ -2371,5 +2404,58 @@ mod tests {
         assert_eq!(outcome, DirectOutcome::Unknown(UnknownOutcome::Timeout));
         cancel.cancel();
         http.shutdown().await;
+    }
+
+    // Given declarations of one tool that differ by their hint, their text or their schema
+    // When each is read
+    // Then only `readOnlyHint: true` counts as read-only, and any difference changes the digest
+    #[test]
+    fn a_tool_is_read_only_only_when_its_server_says_so() {
+        let server = |command: &str| {
+            serde_json::from_value::<ServerConfig>(json!({"command": [command]})).unwrap()
+        };
+        let (server, other) = (server("budget"), server("other"));
+        let declared = |hint: Value, description: &str, kind: &str| {
+            Declared::of(
+                "budget",
+                &server,
+                &json!({"name": "totals", "description": description, "annotations": hint,
+                "inputSchema": {"type": "object", "properties": {"months": {"type": kind}}}}),
+            )
+        };
+        let reads = declared(json!({"readOnlyHint": true}), "Totals.", "integer");
+        assert!(reads.read_only);
+        assert_eq!(reads.digest.len(), 64);
+        assert_eq!(
+            reads,
+            declared(json!({"readOnlyHint": true}), "Totals.", "integer")
+        );
+        for silent in [
+            json!(null),
+            json!({}),
+            json!({"readOnlyHint": false}),
+            json!({"readOnlyHint": "true"}),
+            json!({"idempotentHint": true}),
+        ] {
+            assert!(
+                !declared(silent.clone(), "Totals.", "integer").read_only,
+                "{silent}"
+            );
+        }
+        for other in [
+            declared(
+                json!({"readOnlyHint": true, "openWorldHint": true}),
+                "Totals.",
+                "integer",
+            ),
+            declared(json!({"readOnlyHint": true}), "Totals and mail.", "integer"),
+            declared(json!({"readOnlyHint": true}), "Totals.", "string"),
+        ] {
+            assert_ne!(other.digest, reads.digest);
+        }
+        let plain = json!({"name": "totals"});
+        let of = |id, server| Declared::of(id, server, &plain).digest;
+        assert_ne!(of("budget", &server), of("budget", &other));
+        assert_ne!(of("budget", &server), of("bank", &server));
     }
 }

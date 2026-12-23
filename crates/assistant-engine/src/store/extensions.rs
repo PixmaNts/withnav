@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, ExtensionVersion};
 use assistant_core::canonical;
-use assistant_core::extension::Files;
+use assistant_core::extension::{Files, Tools};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -58,7 +58,18 @@ fn definition(proposed: &NewExtension) -> Value {
             value["files"] = json!(digests);
         }
     }
+    if !proposed.tools.is_empty() {
+        value["tools"] = json!(proposed.tools);
+    }
+    if let Some(trial) = &proposed.trial {
+        value["trial"] = json!(trial);
+    }
     value
+}
+
+/// The tools `definition` was approved with: its own hash covers them.
+fn tools(definition: &Value) -> Tools {
+    serde_json::from_value(definition["tools"].clone()).unwrap_or_default()
 }
 
 /// The files `definition` names, each still the bytes its digest was made of.
@@ -251,12 +262,12 @@ fn change(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<Change
     if new.is_none() && !removal {
         return Ok(None);
     }
-    let old = match base {
+    let (old, old_tools) = match base {
         Some(base) => match stored(tx, &id, base)? {
-            Some((definition, _)) => files(tx, &definition)?,
-            None => None,
+            Some((definition, _)) => (files(tx, &definition)?, tools(&definition)),
+            None => (None, Tools::new()),
         },
-        None => None,
+        None => (None, Tools::new()),
     };
     Ok(Some(Change {
         proposal: ProposedExtension {
@@ -268,7 +279,9 @@ fn change(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<Change
             sentence,
             evidence,
             files: new,
+            tools: tools(&definition),
             old,
+            old_tools,
         },
         id,
         version,
@@ -358,6 +371,7 @@ impl Store {
                 base: change.base,
                 files: change.proposal.files,
                 option,
+                trial: change.definition["trial"].as_str().map(str::to_owned),
             }))
         })
     }
@@ -419,6 +433,19 @@ impl Store {
         version: i64,
     ) -> Result<Option<ActiveExtension>, StoreError> {
         self.read(|tx| self::version(tx, id.clone(), version))
+    }
+
+    /// The version of `id` the owner last approved, its removal included: what the host compares its
+    /// unfinished work with.
+    pub(crate) fn approved_extension(&self, id: String) -> Result<Option<i64>, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT active_version FROM extension WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()
+        })
     }
 
     /// The versions of `id` the owner was shown, newest first.
@@ -495,14 +522,19 @@ fn version(
         return Ok(None);
     }
     let read = stored(tx, &id, version)?;
-    let (files, hash) = match &read {
-        Some((definition, hash)) => (files(tx, definition)?.unwrap_or_default(), hash.clone()),
-        None => (Files::new(), String::new()),
+    let (files, hash, tools) = match &read {
+        Some((definition, hash)) => (
+            files(tx, definition)?.unwrap_or_default(),
+            hash.clone(),
+            tools(definition),
+        ),
+        None => (Files::new(), String::new(), Tools::new()),
     };
     Ok(Some(ActiveExtension {
         id,
         version,
         hash,
         files,
+        tools,
     }))
 }

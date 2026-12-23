@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
 import { EngineError } from "../engine/api"
 
@@ -11,7 +12,7 @@ export type Version = { version: number; hash: string; sentence: string; state: 
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[] }
 export type ViewShown = { version: number; display?: DisplayData; at?: string; error?: string }
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
-export type Evidence = { shows: Shown[]; tests: string[]; totals: string[]; tried: boolean; made_up: boolean; missing_secrets: string[]; losses: string[] }
+export type Evidence = { shows: Shown[]; tests: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; losses: string[] }
 export type FileChange = { name: string; text?: string; old?: string }
 export type ExtensionCard = {
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
@@ -56,9 +57,10 @@ export async function openView(id: string, view: string, given: With, again = fa
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
 
-/** Calls a tool once: when the reply is lost the same press is sent again under its name, and Bosco does it once. */
-export async function pressTool(id: string, tool: string, given: With): Promise<Pressed> {
-  const send = () => post(of(id, "/press"), body), body = { tool, with: given, call: callName() }
+/** Calls a tool once: when the reply is lost the same press is sent again under its name, and Bosco does it once.
+ * `version` is that of the page it was pressed on: Bosco refuses it when another one is in service. */
+export async function pressTool(id: string, tool: string, given: With, version: number): Promise<Pressed> {
+  const send = () => post(of(id, "/press"), body), body = { tool, with: given, version, call: callName() }
   const o = await send().catch(send).then(read)
   return { said: str(o.said), display: displayOf(o.display) }
 }
@@ -85,7 +87,7 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
-      tests: strings(e.tests), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, missing_secrets: strings(e.missing_secrets), losses: strings(e.losses),
+      tests: strings(e.tests), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), losses: strings(e.losses),
     },
     files: list(o.files, (f) => ({ name: text(f.name), text: str(f.text), old: str(f.old) })),
   }
@@ -126,6 +128,6 @@ export const forgetExtensions = () => { known = null }
 
 /** The address each picture of `display` is served from, by the name it has there. */
 export function picturesOf(display: DisplayData): Record<string, string> {
-  const names = display.blocks.flatMap((b) => (b.type === "list" ? b.items.flatMap((i) => i.image ?? []) : []))
+  const names = display.blocks.flatMap((b) => (b.type === "list" ? b.items.flatMap((i) => (i.image && i.image !== WITHHELD ? i.image : [])) : []))
   return Object.fromEntries(names.map((name) => [name, `/api/v1/extension-media/${encodeURIComponent(name.replace(/^media:/, ""))}`]))
 }

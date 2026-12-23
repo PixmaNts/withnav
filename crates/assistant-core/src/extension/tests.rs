@@ -163,9 +163,9 @@ fn arguments_are_checked_against_the_declared_inputs() {
 
 // Given a schema in steps
 // When it is read
-// Then the steps come in order, and a gap, a missing first line or SQLite's own clock is refused
+// Then the steps come in order, and a gap or a missing first line is refused
 #[test]
-fn a_schema_is_numbered_steps_without_a_clock() {
+fn a_schema_is_numbered_steps() {
     let two = "-- a note\n-- step 1\nCREATE TABLE a(x);\n-- step 2: more\nALTER TABLE a ADD y;\n";
     assert_eq!(
         steps(two).unwrap(),
@@ -182,33 +182,6 @@ fn a_schema_is_numbered_steps_without_a_clock() {
             .unwrap_err()
             .contains("numbered")
     );
-    let clock = "-- step 1\nCREATE TABLE a(day TEXT DEFAULT CURRENT_DATE);";
-    assert!(steps(clock).unwrap_err().contains("no clock"));
-}
-
-// Given queries that read the present moment in every way SQLite offers, and others that do not
-// When each is looked at
-// Then the first are refused and the second kept
-#[test]
-fn a_query_has_no_clock_and_no_chance() {
-    for query in [
-        "SELECT date('now')",
-        "SELECT date ( ' now' )",
-        "SELECT date()",
-        "SELECT strftime('%Y')",
-        "SELECT CURRENT_TIMESTAMP",
-        "SELECT * FROM a ORDER BY random()",
-    ] {
-        assert!(no_clock(query).is_err(), "{query}");
-    }
-    for query in [
-        "SELECT date(?, '-30 days')",
-        "SELECT strftime('%Y-%m', day) FROM a",
-        "SELECT random_name FROM a",
-        "SELECT julianday(?1) - julianday(day) FROM a",
-    ] {
-        assert!(no_clock(query).is_ok(), "{query}");
-    }
 }
 
 // Given two versions, the second without one of the sites
@@ -223,12 +196,80 @@ fn a_site_taken_away_is_no_new_right() {
                 &files(&TOML.replace("\"https://api.example.org\"", sites)),
             )
             .unwrap(),
+            &Tools::new(),
         )
     };
     let had = of("\"https://a.example\", \"https://b.example\"");
     let has = of("\"https://a.example\"");
-    assert_eq!(had, ["lire a.example", "lire b.example"]);
+    assert!(had.contains(&"lire b.example".to_owned()), "{had:?}");
     assert!(has.iter().all(|right| had.contains(right)));
+    // The same site without encryption is another right (review of 2026-12-23).
+    let plain = of("\"http://a.example\"");
+    assert!(
+        plain.contains(&"lire http://a.example, sans chiffrement".to_owned())
+            && !plain.contains(&"lire a.example".to_owned()),
+        "{plain:?}"
+    );
+}
+
+// Given a manifest that uses everything there is: pages, a site, a machine, two MCP tools of which
+//   one may act, a secret, files and tables
+// When its rights and its abilities are written
+// Then each has its own words, the tool that may act is a warning, and the risk comes first
+#[test]
+fn every_right_is_listed() {
+    let toml = TOML
+        .replace("fetch = [\"https://api.example.org\"]", "fetch = [\"https://api.example.org\", \"machine://nas\"]\nread = [\"maison__lampes\", \"maison__meteo\"]\n[reach.headers.\"https://api.example.org\"]\nX-Key = \"{secret:meteo}\"")
+        .replace("input = { name = \"string\",", "input = { name = \"file\",");
+    let mut files = files(&toml);
+    files.insert(
+        SCHEMA.to_owned(),
+        "-- step 1\nCREATE TABLE a(x);\n".to_owned(),
+    );
+    let manifest = super::read("garden", &files).unwrap();
+    let pin = |acts| ToolPin {
+        declaration: "d".into(),
+        acts,
+    };
+    let tools = Tools::from([
+        ("maison__lampes".to_owned(), pin(true)),
+        ("maison__meteo".to_owned(), pin(false)),
+    ]);
+    assert_eq!(
+        rights(&manifest, &tools),
+        [
+            "montrer la page « Jardin »",
+            "montrer la carte « Arrosage » sur Aujourd’hui",
+            "lire api.example.org",
+            "lire l’état de la machine nas",
+            "agir avec l’outil « lampes » du serveur maison",
+            "interroger l’outil « meteo » du serveur maison",
+            "présenter le secret « meteo » à api.example.org, dans l’en-tête X-Key",
+            "lire les fichiers que vous lui donnez",
+            "garder des données",
+        ]
+    );
+    let said = abilities(&manifest, &tools);
+    assert_eq!(
+        said[0].text,
+        "Elle reçoit vos fichiers, garde vos données, lit l’état de votre machine et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers api.example.org, le serveur maison."
+    );
+    let warned: Vec<&str> = said
+        .iter()
+        .filter(|a| a.warn)
+        .map(|a| a.about.as_str())
+        .collect();
+    assert_eq!(warned, ["risk", "tool"]);
+    assert!(said.iter().all(|a| a.about != "none"), "{said:?}");
+}
+
+// Given a view that asks for a file
+// When its manifest is read
+// Then it is refused: a view opens by itself, and only the owner gives a file
+#[test]
+fn a_view_takes_no_file() {
+    let toml = TOML.replace("plant = \"integer?\"", "plant = \"file?\"");
+    assert!(faults(&toml).contains("a view only reads"));
 }
 
 // Given an extension that takes files and also reaches the web
@@ -237,13 +278,19 @@ fn a_site_taken_away_is_no_new_right() {
 #[test]
 fn private_files_beside_the_outside_come_first() {
     let toml = TOML.replace("input = { name = \"string\",", "input = { name = \"file\",");
-    let said = abilities(&super::read("garden", &files(&toml)).unwrap(), None);
+    let said = abilities(
+        &super::read("garden", &files(&toml)).unwrap(),
+        &Tools::new(),
+    );
     assert!(
         said[0].warn && said[0].text.contains("pourrait partir"),
         "{said:?}"
     );
     let alone = toml.replace("[reach]\nfetch = [\"https://api.example.org\"]\n", "");
-    let said = abilities(&super::read("garden", &files(&alone)).unwrap(), None);
+    let said = abilities(
+        &super::read("garden", &files(&alone)).unwrap(),
+        &Tools::new(),
+    );
     assert!(said.iter().all(|a| !a.warn));
     assert!(said.iter().any(|a| a.text == "N’a aucun accès à Internet."));
 }

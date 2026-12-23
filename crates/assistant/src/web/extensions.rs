@@ -116,6 +116,8 @@ struct Press {
     tool: String,
     #[serde(default)]
     with: Map<String, Value>,
+    /// The version of the page he pressed on.
+    version: i64,
     /// The page's own name for this press: sent again after a lost reply, it is done once.
     call: String,
 }
@@ -133,7 +135,7 @@ pub(super) async fn press(
         return problem::malformed();
     }
     match extensions
-        .press(&id, &press.tool, &press.with, &press.call)
+        .press(&id, &press.tool, &press.with, &press.call, press.version)
         .await
     {
         Ok(Pressed::Said(text)) => Json(json!({"said": text})).into_response(),

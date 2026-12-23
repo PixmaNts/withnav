@@ -49,6 +49,12 @@ impl Engine {
         Ok(self.store.active_extension(id.to_owned())?)
     }
 
+    /// The version of `id` the owner last approved, a removal included; `None` when he never
+    /// approved one.
+    pub fn approved_extension(&self, id: &str) -> Result<Option<i64>, EngineError> {
+        Ok(self.store.approved_extension(id.to_owned())?)
+    }
+
     pub fn extension_version(
         &self,
         id: &str,

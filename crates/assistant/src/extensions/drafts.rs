@@ -1,6 +1,6 @@
 //! What is being written: `data/extension-drafts/<id>/` with `files/`, `trial.sqlite` (the data of
-//! the trials), `trial.json` (what Bosco knows of them) and `proposed-<version>.sqlite` (that data
-//! as a card showed it). Nothing here is in service.
+//! the trials), `trial.json` (what Bosco knows of them), `blank.sqlite` (trials without anything of
+//! the owner's) and `proposed-<digest>.sqlite` (the trials' data as a card showed it). Nothing here is in service.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use assistant_core::extension::{Files, TESTS, file_refusal};
 use serde::{Deserialize, Serialize};
 
-use super::data::erase;
+use super::files::erase;
 use super::proposal::{InboxAnswer, InboxRequest};
 use crate::AssistantDirs;
 
@@ -20,9 +20,9 @@ pub(super) fn dir(dirs: &AssistantDirs, id: &str) -> PathBuf {
     root(dirs).join(id)
 }
 
-/// The data of the trials, as the card of version `version` showed it.
-pub(super) fn proposed(dirs: &AssistantDirs, id: &str, version: i64) -> PathBuf {
-    dir(dirs, id).join(format!("proposed-{version}.sqlite"))
+/// The data of the trials frozen for a card, named by its digest, which the card carries.
+pub(super) fn proposed(dirs: &AssistantDirs, id: &str, digest: &str) -> PathBuf {
+    dir(dirs, id).join(format!("proposed-{digest}.sqlite"))
 }
 
 /// The files of an extension in the folder `at`; what is not one of them is left out.
@@ -66,8 +66,15 @@ pub(super) struct Trial {
     /// A tool was called with values the model typed: the data is not all the owner's.
     #[serde(default)]
     pub made_up: bool,
+    /// It holds the owner's data: a copy of what he has, or what a file he gave left there. Such a
+    /// trial reaches only what he already approved.
+    #[serde(default)]
+    pub his: bool,
     #[serde(default)]
     pub allowed: Allowed,
+    /// The MCP tools that may act he let the trials use, with their declaration that day.
+    #[serde(default)]
+    pub acts: std::collections::BTreeMap<String, String>,
 }
 
 /// Where the owner let the trials go before any approval.
@@ -123,18 +130,26 @@ pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
     let _ = fs::remove_dir_all(dir(dirs, id));
 }
 
-/// Keeps the trials' data for the card of `version`, in the place of any older card's.
-pub(super) fn freeze(dirs: &AssistantDirs, id: &str, version: i64) -> Result<(), String> {
+/// Freezes the trials' data for a card to come; its digest. An older card keeps its own until this
+/// one is there ([`thaw`]).
+pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
+    let staged = dir(dirs, id).join("proposed.new");
+    super::files::copy(&dir(dirs, id).join("trial.sqlite"), &staged)?;
+    let digest = super::files::digest(&staged)?;
+    let to = proposed(dirs, id, &digest);
+    fs::rename(&staged, to).map_err(|error| error.to_string())?;
+    Ok(digest)
+}
+
+/// Forgets the data frozen for the cards that `digest`'s replaced.
+pub(super) fn thaw(dirs: &AssistantDirs, id: &str, digest: Option<&str>) {
+    let kept = digest.map(|digest| proposed(dirs, id, digest));
     for entry in fs::read_dir(dir(dirs, id)).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("proposed-") && name.ends_with(".sqlite") {
+        if name.starts_with("proposed-") && Some(entry.path()) != kept {
             erase(&entry.path());
         }
     }
-    super::data::copy(
-        &dir(dirs, id).join("trial.sqlite"),
-        &proposed(dirs, id, version),
-    )
 }
 
 /// The folders of checks that a stop left behind.

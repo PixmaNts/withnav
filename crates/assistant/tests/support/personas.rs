@@ -18,6 +18,9 @@ pub const SIBLING: &str = "searxng_images";
 pub const SIBLING_WIRE: &str = "mcp__searxng__searxng_images";
 /// Another original name whose wire spelling would be search's: never admitted as search.
 pub const LOOKALIKE: &str = "searxng.web.search";
+/// The one tool the server declares read-only, for a test that lists it.
+#[allow(dead_code)]
+pub const READS: &str = "searxng_status";
 /// What the server answers a call with, followed by the call's `text` argument.
 pub const RESULT: &str = "FIXTURE_RESULT";
 
@@ -55,9 +58,13 @@ pub async fn mcp_server_listing(
                 return ResponseTemplate::new(202);
             };
             let tool = |name: &str| {
-                json!({"name": name, "description": "fixture tool", "inputSchema": {
+                let mut tool = json!({"name": name, "description": "fixture tool", "inputSchema": {
                     "type": "object", "properties": {"text": {"type": "string"}}
-                }})
+                }});
+                if name == READS {
+                    tool["annotations"] = json!({"readOnlyHint": true});
+                }
+                tool
             };
             let mut changed = false;
             let result = match body["method"].as_str() {

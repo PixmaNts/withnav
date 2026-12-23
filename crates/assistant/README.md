@@ -784,26 +784,42 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
   author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
 - **Approval**: one version, one hash, one card, on the page or on Telegram. The card is bound to the
-  digest of the files, the sentence and what it shows. It waits for seven days. Nothing runs on the
-  owner's data before.
+  digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
+  day and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
+  data before. On Telegram, a card whose rights and warnings do not fit one message has no approval
+  button.
 - **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
   socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
   that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool` and `now`; Bosco refuses
   what the approved `[reach]` does not name, follows no redirect out of it and adds the secrets, which
-  no program sees.
+  no program sees. SQL has neither date functions nor chance. A whole call lasts 3 minutes at most, its
+  queries and its waits included, and 6 run at once.
 - **Data**: `data/extensions/<id>/data.sqlite`. A call is one transaction, kept with its name in a
   register, so the same press sent twice counts once. A change of version is made on a copy that takes
-  the place of the file once the approval is recorded; the last five copies are in `copies/`. A backup
+  the place of the file once the approval is recorded; the last five copies are in `copies/`. What is to
+  be done with the files is written first (`.unfinished-<id>.json`): after a stop or a full disk, the next
+  use or the next start finishes it, and nothing runs on that extension before. The register keeps a
+  digest of what a call was given, never a file. A backup
   holds every extension still while it copies the engine's database and their files, or fails saying so.
-- **Trials** run on their own data in `data/extension-drafts/<id>/`. They read the public web; an
-  address of the home network, or a secret, needs the owner's answer to `extension_allow` each time.
+- **Trials** run on their own data in `data/extension-drafts/<id>/`. Without
+  anything of the owner's they read the public web. Once they hold a copy of his data or read a file he
+  gave, they reach only the addresses and tools of the version in service; `blank` tries the others on
+  empty tables. An address of the home network, a secret, or an MCP tool that may act needs the owner's
+  answer to `extension_allow` each time.
+- **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
+  only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
+  allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
+  calls are refused and say so.
+- **Files**: only one the page received from the owner, or that he attached to a conversation of the
+  Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
 - **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
   Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
 - **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
-Not yet: anything at an hour (rendez-vous), sending outside, PDF text, personas and free HTML pages in
-an extension. The manifest refuses them in plain words.
+Not yet: anything at an hour (rendez-vous), sources it would watch and their events (`poll`), a workflow or
+another persona that uses an extension, sending to an address (`act`), PDF text, `persona.md` and
+`page.html`. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule
 

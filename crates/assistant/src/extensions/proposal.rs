@@ -1,18 +1,22 @@
 //! From a draft to its card: the draft and the data of its trials, what the card shows of them, and
-//! the drafts the owner writes in his own editor.
+//! the drafts the owner writes in his own editor. One thing at a time is done on a draft: what a card
+//! shows is what was checked, and the data it offers is the data it showed.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, Shown};
-use assistant_core::extension::{self as rules, Files, Kind, Manifest, SCHEMA};
+use assistant_core::extension::{self as rules, Files, Kind, Manifest, ToolPin, Tools as Pins};
 use assistant_engine::Proposal;
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_TRIED, NewExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::check::{as_text, check, cut, folded, opened, shown};
-use super::data::{Data, copy};
-use super::{Extensions, Running, drafts};
+use super::check::{check, opened, shown};
+use super::data::Data;
+use super::files::{copy, erase};
+use super::{Extensions, Running, drafts, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -25,53 +29,8 @@ pub(super) struct Proposed {
 
 /// Who proposes: a figure he can check is asked of the model, not of the owner.
 pub(super) enum By<'a> {
-    Conversation {
-        id: &'a str,
-        known_total: Option<&'a str>,
-    },
+    Conversation { id: &'a str, known_total: &'a Value },
     Owner,
-}
-
-/// The figures written in `text`, without the kinds of space they hold: « 2 418,54 € » and
-/// « 2418.54 » are one.
-fn figures(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut now = String::new();
-    let folded = folded(text);
-    let chars: Vec<char> = folded.chars().collect();
-    for (at, c) in chars.iter().enumerate() {
-        let next = chars.get(at + 1).is_some_and(char::is_ascii_digit);
-        match c {
-            c if c.is_ascii_digit() => now.push(*c),
-            ' ' if !now.is_empty() && !now.contains('.') && grouped(&chars[at + 1..]) => {}
-            ',' | '.' if !now.is_empty() && !now.contains('.') && next => now.push('.'),
-            _ if !now.is_empty() => out.push(std::mem::take(&mut now)),
-            _ => {}
-        }
-    }
-    if !now.is_empty() {
-        out.push(now);
-    }
-    out.iter()
-        .map(|figure| match figure.split_once('.') {
-            Some((whole, part)) => {
-                let part = part.trim_end_matches('0');
-                if part.is_empty() {
-                    whole.to_owned()
-                } else {
-                    format!("{whole}.{part}")
-                }
-            }
-            None => figure.clone(),
-        })
-        .collect()
-}
-
-/// Whether what follows a space is a group of three digits of the same number.
-fn grouped(rest: &[char]) -> bool {
-    rest.len() >= 3
-        && rest[..3].iter().all(char::is_ascii_digit)
-        && !rest.get(3).is_some_and(char::is_ascii_digit)
 }
 
 impl Extensions {
@@ -101,7 +60,10 @@ impl Extensions {
         }
         let extensions = Arc::clone(self);
         let _file = extensions.locks(id).file.read_owned().await;
-        let live = extensions.running(id).is_ok().then(|| extensions.data(id));
+        let live = match extensions.running(id) {
+            Ok(_) => Some(extensions.live(id)?),
+            Err(_) => None,
+        };
         let (id, files) = (id.to_owned(), files.clone());
         tokio::task::spawn_blocking(move || {
             let bench = extensions.bench()?;
@@ -126,32 +88,144 @@ impl Extensions {
             version: 0,
             files,
             manifest,
+            tools: Pins::new(),
         })
     }
 
     /// The trials' data on the draft's schema; begun again from the owner's when it cannot follow,
-    /// because a step nobody approved may still change.
-    pub(super) fn trial(&self, draft: &Running, reset: bool) -> Result<std::path::PathBuf, String> {
+    /// because a step nobody approved may still change. The caller holds the draft.
+    pub(super) async fn trial(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
+        let _file = self.locks(&draft.id).file.read_owned().await;
         let path = drafts::dir(&self.dirs, &draft.id).join("trial.sqlite");
-        let schema = draft.files.get(SCHEMA).map_or("", String::as_str);
         let migrate = || {
             Data::open(&path)
-                .and_then(|mut data| data.migrate(schema))
+                .and_then(|mut data| data.migrate(draft.schema()))
                 .map(|_| ())
         };
         if !reset && path.exists() && migrate().is_ok() {
             return Ok(path);
         }
+        // Written before the data is there: a stop between them must not leave his rows in a trial
+        // that Bosco believes empty.
         let mut trial = drafts::trial(&self.dirs, &draft.id);
         trial.made_up = false;
+        trial.his = self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
         drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
         if self.running(&draft.id).is_ok() {
-            copy(&self.data(&draft.id), &path)?;
+            copy(&self.live(&draft.id)?, &path)?;
         } else {
-            super::data::erase(&path);
+            erase(&path);
         }
         migrate()?;
         Ok(path)
+    }
+
+    /// Tables for the trials of what the owner has not approved yet: they never hold anything of
+    /// his, so they may reach a new address.
+    pub(super) fn blank(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
+        let path = drafts::dir(&self.dirs, &draft.id).join("blank.sqlite");
+        let migrate = || {
+            Data::open(&path)
+                .and_then(|mut data| data.migrate(draft.schema()))
+                .map(|_| ())
+        };
+        if reset || migrate().is_err() {
+            erase(&path);
+            migrate()?;
+        }
+        Ok(path)
+    }
+
+    /// The MCP tools of the draft as they are now, which the card binds: each must answer, and one
+    /// that may act must be one the owner allowed by name.
+    async fn pins(&self, draft: &Running, state: &drafts::Trial) -> Result<Pins, String> {
+        let mut out = Pins::new();
+        if draft.manifest.reach.read.is_empty() {
+            return Ok(out);
+        }
+        let tools = self.tools().await;
+        let approved = self
+            .running(&draft.id)
+            .map(|running| running.tools)
+            .unwrap_or_default();
+        for name in &draft.manifest.reach.read {
+            let tool = tools.get(name).ok_or_else(|| {
+                format!("the tool {name} does not answer now, so the owner cannot approve it as it is: propose when it does")
+            })?;
+            let (read_only, declaration) = tool.declared();
+            let allowed = state.acts.get(name).is_some_and(|had| had == declaration)
+                || approved
+                    .get(name)
+                    .is_some_and(|pin| pin.acts && pin.declaration == declaration);
+            if !read_only && !allowed {
+                return Err(format!(
+                    "the tool {name} may act outside: its server does not declare it read-only. The owner allows it by name first, with extension_allow in a conversation"
+                ));
+            }
+            let pin = ToolPin {
+                declaration: declaration.to_owned(),
+                acts: !read_only,
+            };
+            out.insert(name.clone(), pin);
+        }
+        Ok(out)
+    }
+
+    /// The views of `draft` that have a place, on the real sources and the data at `path`; on blank
+    /// tables, `only` those that were kept from a source.
+    async fn drawn(
+        self: &Arc<Self>,
+        draft: &Running,
+        path: &Path,
+        state: &drafts::Trial,
+        only: Option<&[String]>,
+    ) -> Drawn {
+        let mut out = Drawn::default();
+        // No picture of an address he has not approved: his browser, or Bosco for him, would tell
+        // that site that he is there.
+        let approved = self
+            .running(&draft.id)
+            .map(|running| running.manifest.reach.fetch)
+            .unwrap_or_default();
+        let asked = |name: &String| only.is_none_or(|only| only.contains(name));
+        let views = draft.manifest.views.iter();
+        for view in views.filter(|view| view.place.is_some() && asked(&view.name)) {
+            let done = self
+                .real(
+                    draft,
+                    &view.name,
+                    opened(view),
+                    None,
+                    path.to_owned(),
+                    Some(state),
+                )
+                .await;
+            let held = !done.withheld.is_empty();
+            if held {
+                out.held.push(view.name.clone());
+            }
+            for what in done.withheld {
+                if !out.withheld.contains(&what) {
+                    out.withheld.push(what);
+                }
+            }
+            let display = done
+                .result
+                .and_then(|value| shown(&self.pictures(value, &approved), &draft.manifest));
+            match display {
+                Ok(None) => {}
+                Ok(Some(display)) => out.shows.push(Shown {
+                    label: "Avec vos vraies sources".to_owned(),
+                    view: view.name.clone(),
+                    from: if only.is_some() { "blank" } else { "real" }.to_owned(),
+                    display,
+                }),
+                // It fails because Bosco kept it from its source: the blank page tells the rest.
+                Err(_) if held => {}
+                Err(why) => out.faults.push(format!("{}: {why}", view.name)),
+            }
+        }
+        out
     }
 
     /// What the card shows of the draft: its views on the real sources and the trials' data, then
@@ -171,37 +245,31 @@ impl Extensions {
         if checked.passed.is_empty() {
             return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
         }
-        let path = self.trial(draft, false)?;
-        let rows: i64 = Data::open(&path)?
+        let path = self.trial(draft, false).await?;
+        let rows: i64 = Data::existing(&path)?
             .tables()
             .iter()
             .map(|(_, rows)| rows)
             .sum();
         let state = drafts::trial(&self.dirs, &draft.id);
-        let (mut shows, mut faults) = (Vec::new(), Vec::new());
-        for view in draft
-            .manifest
-            .views
-            .iter()
-            .filter(|view| view.place.is_some())
-        {
-            let allowed = Some(state.allowed.clone());
-            let done = self
-                .real(draft, &view.name, opened(view), None, path.clone(), allowed)
+        let Drawn {
+            mut shows,
+            mut faults,
+            held,
+            withheld,
+        } = self.drawn(draft, &path, &state, None).await;
+        // The figure he can check is one of his own page, not of an empty one.
+        let real = shows.clone();
+        if !held.is_empty() {
+            let blank = drafts::Trial {
+                his: false,
+                ..state.clone()
+            };
+            let more = self
+                .drawn(draft, &self.blank(draft, true)?, &blank, Some(&held))
                 .await;
-            match done
-                .result
-                .and_then(|value| shown(&self.pictures(value), &draft.manifest))
-            {
-                Ok(None) => {}
-                Ok(Some(display)) => shows.push(Shown {
-                    label: "Avec vos vraies sources".to_owned(),
-                    view: view.name.clone(),
-                    from: "real".to_owned(),
-                    display,
-                }),
-                Err(why) => faults.push(format!("{}: {why}", view.name)),
-            }
+            shows.extend(more.shows);
+            faults.extend(more.faults);
         }
         if !faults.is_empty() {
             return Err(format!(
@@ -211,7 +279,7 @@ impl Extensions {
         }
         let totals = match by {
             By::Conversation { known_total, .. } => {
-                known(&draft.manifest, &shows, *known_total, rows > 0)?
+                known(&draft.manifest, &real, known_total, rows > 0)?
             }
             By::Owner => Vec::new(),
         };
@@ -231,13 +299,14 @@ impl Extensions {
             totals,
             tried: rows > 0,
             made_up: state.made_up,
+            withheld,
             missing_secrets: missing,
             losses: Vec::new(),
         };
         Ok((evidence, rows > 0))
     }
 
-    /// Puts the draft of `id` on a card.
+    /// Puts the draft of `id` on a card. The caller holds the draft.
     pub(super) async fn propose_draft(
         self: &Arc<Self>,
         id: &str,
@@ -251,8 +320,13 @@ impl Extensions {
                 "the draft is the version in service: there is nothing to propose".to_owned(),
             );
         }
+        let tools = self.pins(&draft, &drafts::trial(&self.dirs, id)).await?;
         let (evidence, tried) = self.evidence(&draft, &by).await?;
         let first = active.is_empty();
+        // Frozen before the card is there: he approves the data it was made of, by its digest.
+        let trial = (first && tried)
+            .then(|| drafts::freeze(&self.dirs, id))
+            .transpose()?;
         // The advised way first: with the trials' data when it is all his own.
         let options: &[&str] = match (first && tried, evidence.made_up) {
             (false, _) => &[APPROVE],
@@ -277,6 +351,8 @@ impl Extensions {
             id: id.to_owned(),
             title: draft.manifest.title,
             files: Some(draft.files),
+            tools,
+            trial: trial.clone(),
             sentence: sentence.to_owned(),
             evidence,
             options: options.iter().map(|option| (*option).to_owned()).collect(),
@@ -286,9 +362,7 @@ impl Extensions {
             },
         };
         let (card_id, version) = self.send(new).await?;
-        if first && tried {
-            drafts::freeze(&self.dirs, id, version)?;
-        }
+        drafts::thaw(&self.dirs, id, trial.as_deref());
         Ok(Proposed {
             card_id,
             version,
@@ -340,6 +414,7 @@ impl Extensions {
             return Err("the id of the extension is not one".to_owned());
         }
         let files = drafts::read(&folder.join("files")).map_err(|error| error.to_string())?;
+        let _draft = self.locks(&request.id).draft.lock_owned().await;
         let dir = drafts::dir(&self.dirs, &request.id);
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
@@ -361,61 +436,38 @@ pub struct InboxAnswer {
     pub error: Option<String>,
 }
 
-/// The figure the owner can compare with what he already knows, checked against what the page
-/// shows on his real data: the model names it, Bosco vouches for it.
+/// What the views of a draft drew.
+#[derive(Default)]
+struct Drawn {
+    shows: Vec<Shown>,
+    faults: Vec<String>,
+    /// The views that could not reach a source because of his data, and those sources.
+    held: Vec<String>,
+    withheld: Vec<String>,
+}
+
+/// The state of his machine is his too: a trial that reads it reaches nothing new.
+fn reads_a_machine(manifest: &Manifest) -> bool {
+    manifest.reach.machines().next().is_some()
+}
+
+/// The figure the owner can compare with what he already knows; needed when the page shows figures
+/// read in his files.
 fn known(
     manifest: &Manifest,
     shows: &[Shown],
-    said: Option<&str>,
+    said: &Value,
     tried: bool,
 ) -> Result<Vec<String>, String> {
     let reads_files = manifest
         .tools
         .iter()
         .any(|tool| tool.input.iter().any(|input| input.kind == Kind::File));
-    let texts: Vec<String> = shows.iter().map(|show| as_text(&show.display)).collect();
-    let said = said.map(str::trim).filter(|said| !said.is_empty());
-    let Some(said) = said else {
-        let figures = shows.iter().any(|show| {
-            show.display.blocks.iter().any(|block| {
-                matches!(
-                    block,
-                    assistant_api::display::Block::Chart(_)
-                        | assistant_api::display::Block::Table(_)
-                )
-            })
-        });
-        return if reads_files && tried && figures {
-            Err("known_total is missing: name one figure of its page that he can compare with what he already knows, such as the total of one month on one account".to_owned())
-        } else {
-            Ok(Vec::new())
-        };
-    };
-    let shown: Vec<String> = texts.iter().flat_map(|text| figures(text)).collect();
-    // The last figure is the total itself; those before it may be a day or a month.
-    let total = figures(said).pop().ok_or("known_total holds no figure")?;
-    if !shown.contains(&total) {
-        return Err(format!(
-            "known_total says {total}, which no view placed in the bar or on Aujourd'hui shows as it opens. Figures it shows: {}",
-            cut(&shown.join(", "), 600)
-        ));
+    if !said.is_null() {
+        return Ok(vec![total::sentence(shows, said)?]);
     }
-    Ok(vec![cut(said, 200)])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Given figures as a French page writes them, as a program gives them and inside dates
-    // When they are compared
-    // Then the same amount is one figure, and two numbers beside each other stay two
-    #[test]
-    fn a_total_is_the_same_however_it_is_written() {
-        assert_eq!(figures("2\u{202f}418,54 €"), figures("2418.54"));
-        assert_eq!(figures("Total : 1 903,170"), ["1903.17"]);
-        assert_eq!(figures("novembre 2026 : 12 achats"), ["2026", "12"]);
-        assert_eq!(figures("45,00 €"), figures("45"));
-        assert!(figures("rien").is_empty());
+    if reads_files && tried && total::checkable(shows) {
+        return Err("known_total is missing: name one figure of its page that he can compare with what he already knows, such as the total of one month on one account".to_owned());
     }
+    Ok(Vec::new())
 }

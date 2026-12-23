@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use monty::{MontyRun, RunProgress};
 use monty_types::{
@@ -39,6 +40,8 @@ fnmatch, functools, hashlib, itertools, json, math, re, statistics, tomllib, typ
 const LINE: usize = 16 * 1024 * 1024;
 /// What an author sees of his `print`s.
 const PRINTS: usize = 16 * 1024;
+/// How long the start of Bosco waits to know what its kernel refuses.
+const PROBE: Duration = Duration::from_secs(5);
 /// The longest failure told.
 const FAILURE: usize = 4 * 1024;
 
@@ -133,7 +136,7 @@ fn spawn(worker: &Path, mode: &str) -> io::Result<Killed> {
 
 /// Runs `call` in a process of `worker`, answering what it asks with `answer`; `None` ends the
 /// call there, and no line of the program runs after that question. Waiting for `answer` costs
-/// the program none of its time.
+/// the program none of its time, but nothing goes on after `until`.
 ///
 /// # Errors
 /// Only when the process cannot be started: a program that fails or a process that dies is a
@@ -141,6 +144,7 @@ fn spawn(worker: &Path, mode: &str) -> io::Result<Killed> {
 pub fn converse(
     worker: &Path,
     call: &Call,
+    until: Instant,
     mut answer: impl FnMut(&Ask) -> Option<Answer>,
 ) -> io::Result<Spoken> {
     let mut child = spawn(worker, "call")?;
@@ -156,6 +160,17 @@ pub fn converse(
             }
         }
     });
+    // Written from a thread of its own: a process that does not read leaves a full pipe, and this
+    // side would wait on it without end. It is killed below, which closes the pipe.
+    let (send, written) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for line in written {
+            // A process that died closes its pipe under this write; what it said last decides.
+            if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                break;
+            }
+        }
+    });
     let failed = |why: &str| Spoken {
         result: Err(why.to_owned()),
         prints: String::new(),
@@ -164,9 +179,16 @@ pub fn converse(
     let mut line = serde_json::to_vec(call).map_err(io::Error::other)?;
     loop {
         line.push(b'\n');
-        // A process that died closes its pipe under this write; what it said last decides.
-        let _ = stdin.write_all(&line).and_then(|()| stdin.flush());
-        let Ok(said) = heard.recv_timeout(patience) else {
+        let _ = send.send(std::mem::take(&mut line));
+        let left = until.saturating_duration_since(Instant::now());
+        const OVER: &str = "the whole call took more time than it may";
+        if left.is_zero() {
+            return Ok(failed(OVER));
+        }
+        let Ok(said) = heard.recv_timeout(patience.min(left)) else {
+            if left < patience && child.0.try_wait().is_ok_and(|status| status.is_none()) {
+                return Ok(failed(OVER));
+            }
             return Ok(match child.0.try_wait() {
                 Ok(Some(status)) if status.code() == Some(monty_types::OOM_EXIT_CODE) => {
                     failed("the program used more memory than the 256 MiB of a call")
@@ -219,17 +241,19 @@ pub fn converse(
 /// What the kernel refuses a call's process on this machine: the process tries each thing itself.
 ///
 /// # Errors
-/// When the process cannot be started or does not answer.
+/// When the process cannot be started or does not answer within [`PROBE`].
 pub fn probe(worker: &Path) -> io::Result<Held> {
     let mut child = spawn(worker, "probe")?;
-    let mut said = String::new();
-    child
-        .0
-        .stdout
-        .take()
-        .expect("stdout was piped")
-        .take(4_096)
-        .read_to_string(&mut said)?;
+    let stdout = child.0.stdout.take().expect("stdout was piped");
+    let (say, heard) = mpsc::channel();
+    thread::spawn(move || {
+        let mut said = String::new();
+        let read = stdout.take(4_096).read_to_string(&mut said);
+        let _ = say.send(read.map(|_| said));
+    });
+    let said = heard
+        .recv_timeout(PROBE)
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
     serde_json::from_str(&said).map_err(io::Error::other)
 }
 

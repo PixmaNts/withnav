@@ -93,6 +93,34 @@ describe("a page of an extension", () => {
     expect(calls[0]).toMatch(/^[0-9a-f]{24}$/)
   })
 
+  it("says with a press which version of the page it was made on, and shows the new one when it changed", async () => {
+    let version = 1
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version, display: { title: `Budget ${version}`, summary: "s", blocks: [], do: [{ tool: "add", label: "Noter", with: { id: 1 }, asks: [] }] } } })
+    answers["/api/v1/extensions/budget/press"] = () => ({ status: 422, body: { code: "extension_refused", errors: [{ message: "La page a changé : regardez-la de nouveau, puis recommencez." }] } })
+    await open()
+    const button = await screen.findByRole("button", { name: "Noter" })
+    version = 2
+    await act(async () => { fireEvent.click(button) })
+    expect(sent.find((s) => s.path.endsWith("/press"))!.body).toMatchObject({ tool: "add", version: 1 })
+    expect((await screen.findByRole("alert")).textContent).toContain("La page a changé")
+    expect(await screen.findByRole("heading", { level: 1, name: "Budget 2" })).toBeTruthy()
+  })
+
+  it("shows the title and the date of a task before it creates it, under words of Bosco's own", async () => {
+    answers["/api/v1/tasks"] = () => ({ status: 201, body: { id: "t", title: "x", kind: "task", state: "todo", revision: 1 } })
+    answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: { title: "Budget", summary: "s", blocks: [], do: [{ task: { title: "Virer 900 €", due: "2027-02-01" }, label: "Voir le détail" }] } } })
+    await open()
+    expect(screen.queryByRole("button", { name: "Voir le détail" })).toBeNull()
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter à mes tâches" }))
+    const dialog = await popup("[role=dialog]")
+    const said = document.querySelector("[role=dialog]")!.textContent!
+    expect(said).toContain("Virer 900 €")
+    expect(said).toContain("1er février 2027")
+    expect(sent.some((s) => s.path === "/api/v1/tasks")).toBe(false)
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Ajouter", hidden })) })
+    expect(sent.find((s) => s.path === "/api/v1/tasks")!.body).toMatchObject({ title: "Virer 900 €", due_at: "2027-02-01", category: "Budget" })
+  })
+
   it("takes a file dropped anywhere on it, through the tool that reads files", async () => {
     answers["/api/v1/extension-files"] = () => ({ body: { token: "t1" } })
     answers["/api/v1/extensions/budget/press"] = () => ({ body: { said: "45 lignes lues." } })
@@ -153,7 +181,7 @@ describe("the card of an extension", () => {
     const read = document.body.textContent!
     expect(read).toContain("Range les restaurants à part.")
     expect(read).toContain("Ce changement lui permet en plus de : lire taux.example.")
-    expect(read).toContain("Attention : Elle reçoit vos fichiers")
+    expect(read).toContain("Elle reçoit vos fichiers")
     expect(read).toContain("Calculé à l’instant avec vos vraies sources et les fichiers déjà lus")
     expect(screen.getByRole("heading", { name: "À comparer avec ce que vous savez" }).parentElement!.textContent!.replace(/\u00a0/g, " ")).toContain("Novembre : 12,50")
     // The page as he will see it, and none of its buttons can be pressed from here.
@@ -173,6 +201,23 @@ describe("the card of an extension", () => {
     expect(document.body.textContent).toContain("une partie des données a été saisie par le Coordinateur, pas lue dans un fichier")
     fireEvent.change(choice, { target: { value: "1" } })
     expect(screen.getByRole("heading", { name: "Essai" })).toBeTruthy()
+  })
+
+  it("says first that his data could leave, and what was not joined with it", async () => {
+    const list = (image: string) => ({ title: "Cuisine", summary: "s", blocks: [{ type: "list", items: [{ title: "Four", image }] }] })
+    const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [{ label: "Vrai", view: "page", from: "real", display: list("media:withheld") }, { label: "Vrai", view: "page", from: "blank", display: list("media:withheld") }] }
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
+    render(<CardView card={card()} onAnswer={async () => {}} />)
+    const choice = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Exemples" })
+    const read = document.body.textContent!
+    expect(read.indexOf("Elle reçoit vos fichiers")).toBeLessThan(read.indexOf("Ce que vous verrez"))
+    expect(read.indexOf("Elle reçoit vos fichiers")).toBe(read.lastIndexOf("Elle reçoit vos fichiers"))
+    expect(read).toContain("sans joindre neuf.example : vous ne l’avez pas encore approuvé")
+    // A word, and no request, where the site of a picture is not approved.
+    expect(read).toContain("Image non chargée")
+    expect(document.querySelector("img")).toBeNull()
+    fireEvent.change(choice, { target: { value: "1" } })
+    expect(document.body.textContent).toContain("sans aucune de vos données")
   })
 
   it("offers nothing but a refusal when it could not be read", async () => {

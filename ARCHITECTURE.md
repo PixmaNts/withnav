@@ -997,10 +997,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Extensions: the format is `assistant-core::extension` (manifest, inputs, rights in words, schema steps)
   and only grows; versions, cards and approvals are the engine's (`store/extensions.rs`,
   `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
-  the SQLite file, `call.rs` one call, `real.rs` and `reach.rs` the outside, `check.rs` the checks,
-  `proposal.rs` a draft's card, `tools.rs` the Coordinator's tools). An approval crosses the two through
-  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine records the answer,
-  the host puts the file in place, and finishes that at the next start if it was stopped. A new function
+  one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
+  `reach.rs` the requests, `given.rs` the owner's files, `check.rs` and `story.rs` the checks and the tests,
+  `proposal.rs` and `total.rs` a draft's card, `approval.rs` what follows an answer, `tools.rs` the
+  Coordinator's tools). An approval crosses the two through
+  `ports/extensions.rs`: the host prepares the next data file on a copy, the host
+  writes down what it will do (`approval::Unfinished`), the engine records the answer, the host puts the file
+  in place, and finishes that at the next use or start if it was stopped. A new function
   for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. What writes an extension's data takes its locks and commits through `Data::commit`, so that a

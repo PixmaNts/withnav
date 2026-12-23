@@ -20,7 +20,7 @@ fn block(file: &str) -> String {
 }
 
 /// The guide's garden, without the weather: a test asks nothing of the web.
-fn garden() -> Files {
+pub(super) fn garden() -> Files {
     let mut files = guide();
     let toml = block("extension.toml").replace("api.open-meteo.com", "meteo.invalid");
     files.insert("extension.toml".into(), toml);
@@ -38,15 +38,15 @@ fn guide() -> Files {
         .collect()
 }
 
-struct Home {
+pub(super) struct Home {
     _dir: tempfile::TempDir,
-    dirs: AssistantDirs,
-    engine: Engine,
-    extensions: Arc<Extensions>,
+    pub(super) dirs: AssistantDirs,
+    pub(super) engine: Engine,
+    pub(super) extensions: Arc<Extensions>,
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(dir.path()).unwrap();
         dirs.create().unwrap();
@@ -54,6 +54,9 @@ impl Home {
         let worker = crate::n1::test_worker().worker();
         let extensions = Arc::new(Extensions::new(&dirs, engine.clone(), worker));
         engine.set_extensions(Arc::new(Port(Arc::downgrade(&extensions))));
+        let folder = dir.path().join("personas/coordinator");
+        fs::create_dir_all(&folder).unwrap();
+        extensions.folder.set(folder).unwrap();
         Self {
             _dir: dir,
             dirs,
@@ -62,11 +65,13 @@ impl Home {
         }
     }
 
-    async fn propose(&self, files: Option<Files>, options: &[&str]) -> CardItem {
+    pub(super) async fn propose(&self, files: Option<Files>, options: &[&str]) -> CardItem {
         let new = NewExtension {
             id: "garden".into(),
             title: "Jardin".into(),
             files,
+            tools: Pins::new(),
+            trial: None,
             sentence: "Suit vos plantes.".into(),
             evidence: Evidence::default(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
@@ -78,14 +83,14 @@ impl Home {
         }
     }
 
-    async fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {
+    pub(super) async fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {
         self.engine
             .answer_card(&card.id, &card.binding, option, Surface::Web)
             .await
             .unwrap()
     }
 
-    async fn approve(&self, files: Files) {
+    pub(super) async fn approve(&self, files: Files) {
         let card = self.propose(Some(files), &[APPROVE]).await;
         let answered = self.answer(&card, APPROVE).await;
         assert!(
@@ -96,10 +101,31 @@ impl Home {
 
     async fn press(&self, tool: &str, with: Value, call: &str) -> Result<Pressed, String> {
         let with = with.as_object().unwrap();
-        self.extensions.press("garden", tool, with, call).await
+        let active = self.engine.active_extension("garden").unwrap();
+        let version = active.map_or(1, |active| active.version);
+        self.extensions
+            .press("garden", tool, with, call, version)
+            .await
     }
 
-    async fn add(&self, name: &str) {
+    /// Writes `files` as the draft of the garden.
+    pub(super) fn draft(&self, files: &Files) {
+        let at = drafts::dir(&self.dirs, "garden").join("files");
+        crate::dirs::create_private(at.parent().unwrap()).unwrap();
+        drafts::write(&at, files).unwrap();
+    }
+
+    /// The owner attaches `text` as `name` to a conversation of the Coordinator.
+    pub(super) fn attach(&self, name: &str, text: &str) -> String {
+        let folder = self.extensions.folder.get().unwrap();
+        let path = format!("pieces-jointes/2026-12-23/{name}");
+        fs::create_dir_all(folder.join("pieces-jointes/2026-12-23")).unwrap();
+        fs::write(folder.join(&path), text).unwrap();
+        received(&self.dirs, folder, &path, text.as_bytes()).unwrap();
+        path
+    }
+
+    pub(super) async fn add(&self, name: &str) {
         let with = json!({"name": name, "every": 3, "place": "salon"});
         self.press("add", with, name).await.unwrap();
     }
@@ -111,7 +137,7 @@ impl Home {
             .unwrap()
     }
 
-    fn rows(&self) -> i64 {
+    pub(super) fn rows(&self) -> i64 {
         let tables = self.extensions.detail("garden").unwrap().unwrap().tables;
         tables.iter().find(|(name, _)| name == "plant").unwrap().1
     }
@@ -233,7 +259,8 @@ async fn an_extension_in_service_writes_reads_and_opens_its_detail() {
 
 // Given a file dropped on the page
 // When a button reads it
-// Then its rows are kept, the file given twice adds nothing, and a PDF is refused in plain words
+// Then its rows are kept, the file given twice adds nothing, one drop serves one press, and a PDF
+//   is refused in plain words
 #[tokio::test]
 async fn a_dropped_file_is_read_by_a_button() {
     let home = Home::new();
@@ -242,8 +269,8 @@ async fn a_dropped_file_is_read_by_a_button() {
         .chars()
         .map(|c| c as u8)
         .collect::<Vec<_>>();
-    let token = home.extensions.drop_file("liste.csv", &csv).unwrap();
     for (call, part) in [("a", "2 de plus"), ("b", "0 de plus")] {
+        let token = home.extensions.drop_file("liste.csv", &csv).unwrap();
         let said = home
             .press("import_list", json!({"file": token}), call)
             .await
@@ -252,6 +279,18 @@ async fn a_dropped_file_is_read_by_a_button() {
             matches!(&said, Pressed::Said(text) if text.contains(part)),
             "{said:?}"
         );
+        // Sent again after a lost reply: the same answer, without the file. Under another name,
+        // the file is no longer there.
+        let again = home
+            .press("import_list", json!({"file": token}), call)
+            .await
+            .unwrap();
+        assert_eq!(again, said);
+        let other = format!("{call}-other");
+        let gone = home
+            .press("import_list", json!({"file": token}), &other)
+            .await;
+        assert!(gone.unwrap_err().contains("déposez-le de nouveau"));
     }
     assert_eq!(home.rows(), 2);
     let gone = home
@@ -357,43 +396,6 @@ async fn a_step_that_fails_on_his_data_changes_nothing() {
     assert!(home.page().await.error.is_none());
 }
 
-// Given an approval recorded by the engine, and Bosco stopped before the data took its place
-// When Bosco starts again
-// Then the change is finished from the file made ready, and nothing of the owner's is lost
-#[tokio::test]
-async fn a_stop_between_the_answer_and_the_data_is_finished_at_the_next_start() {
-    let home = Home::new();
-    home.approve(garden()).await;
-    home.add("Basilic").await;
-    let live = home.extensions.data("garden");
-    let next = home.extensions.next("garden", 2);
-    copy(&live, &next).unwrap();
-    Data::open(&next)
-        .unwrap()
-        .migrate(&second()[SCHEMA])
-        .unwrap();
-    // The engine records the approval while the host does nothing, as if it had been killed.
-    struct Killed;
-    impl Prepared for Killed {
-        fn commit(self: Box<Self>) {}
-    }
-    impl ExtensionHost for Killed {
-        fn prepare(&self, _: Approval) -> PreparedFuture<'_> {
-            Box::pin(async { Ok(Box::new(Killed) as Box<dyn Prepared>) })
-        }
-    }
-    home.engine.set_extensions(Arc::new(Killed));
-    home.approve(second()).await;
-    let worker = crate::n1::test_worker().worker();
-    let again = Arc::new(Extensions::new(&home.dirs, home.engine.clone(), worker));
-    Arc::clone(&again).start().await;
-    let detail = again.detail("garden").unwrap().unwrap();
-    assert_eq!(detail.item.state, "active", "{:?}", detail.item.reason);
-    assert_eq!(home.rows(), 1);
-    assert_eq!(Data::open(&live).unwrap().applied().unwrap().len(), 2);
-    assert!(!next.exists());
-}
-
 // Given an extension whose data file was damaged while Bosco was stopped
 // When Bosco starts
 // Then the start goes on, the extension is suspended with a reason, its page says so, and once the
@@ -451,33 +453,6 @@ async fn a_removal_asks_about_the_data() {
     assert_eq!(home.rows(), 0);
 }
 
-// Given trials that left data and the card that showed it
-// When the owner approves with that data
-// Then the extension starts with it, and the draft is forgotten
-#[tokio::test]
-async fn a_first_version_may_start_with_what_the_trials_read() {
-    let home = Home::new();
-    let draft = drafts::dir(&home.dirs, "garden");
-    crate::dirs::create_private(&draft).unwrap();
-    let mut trial = Data::open(&draft.join("trial.sqlite")).unwrap();
-    trial.migrate(&garden()[SCHEMA]).unwrap();
-    trial
-        .sql(
-            "INSERT INTO plant(name, place, every) VALUES ('Thym', 'balcon', 4)",
-            &[],
-            data::Mode::Write,
-        )
-        .unwrap();
-    drop(trial);
-    let card = home
-        .propose(Some(garden()), &[APPROVE_TRIED, APPROVE])
-        .await;
-    drafts::freeze(&home.dirs, "garden", 1).unwrap();
-    home.answer(&card, APPROVE_TRIED).await;
-    assert_eq!(home.rows(), 1);
-    assert!(!draft.exists());
-}
-
 // Given a home where no extension was ever approved, and a draft
 // When its tool is tried for real, then its page
 // Then what the tool wrote is kept in the trials' data and shown: the first extension of a home is
@@ -485,23 +460,21 @@ async fn a_first_version_may_start_with_what_the_trials_read() {
 #[tokio::test]
 async fn the_first_draft_of_a_home_can_be_tried() {
     let home = Home::new();
-    let files = drafts::dir(&home.dirs, "garden").join("files");
-    crate::dirs::create_private(files.parent().unwrap()).unwrap();
-    drafts::write(&files, &garden()).unwrap();
+    home.draft(&garden());
     let draft = home.extensions.draft("garden").unwrap();
-    let path = home.extensions.trial(&draft, false).unwrap();
-    let allowed = Some(drafts::Allowed::default());
+    let path = home.extensions.trial(&draft, false).await.unwrap();
+    let state = drafts::Trial::default();
     let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
-    let call = Some("try:1".to_owned());
+    let call = Some(Writes::new("try:1".to_owned(), "add", &args));
     let done = home
         .extensions
-        .real(&draft, "add", args, call, path.clone(), allowed.clone())
+        .real(&draft, "add", args, call, path.clone(), Some(&state))
         .await;
     assert_eq!(done.result, Ok(json!("Thym est suivie.")));
     let args = json!({"plant": null});
     let done = home
         .extensions
-        .real(&draft, "page", args, None, path, allowed)
+        .real(&draft, "page", args, None, path, Some(&state))
         .await;
     let page = done.result.unwrap();
     assert!(
@@ -535,3 +508,7 @@ async fn the_data_leaves_as_sqlite_or_csv() {
     let refused = home.extensions.export_table("garden", "_bosco_call").await;
     assert!(refused.is_err());
 }
+
+mod refusals;
+mod trials;
+mod unfinished;

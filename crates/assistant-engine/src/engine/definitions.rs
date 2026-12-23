@@ -380,14 +380,23 @@ impl Engine {
                 }]));
             }
         };
-        let AnswerResult { answered, card } = self
-            .store
-            .answer_restoring(answering, restores, self.clock.clone(), self.host())
-            .await?;
-        if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) = (prepared, &answered)
-        {
-            prepared.commit();
-        }
+        let (store, clock, host) = (self.store.clone(), self.clock.clone(), self.host());
+        let recorded = async move {
+            let result = store
+                .answer_restoring(answering, restores, clock, host)
+                .await?;
+            if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) =
+                (prepared, &result.answered)
+            {
+                prepared.commit();
+            }
+            Ok::<_, EngineError>(result)
+        };
+        // On its own: the page that asked may go away at any moment, and an extension's data must
+        // then still follow the answer that was recorded.
+        let AnswerResult { answered, card } = tokio::spawn(recorded)
+            .await
+            .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
         // Committed: a workflow activated now may wait for a clock instant the worker does not
         // know yet.
         self.clocks.notify_one();

@@ -27,7 +27,7 @@ Ce qui peut surprendre dans la version 0.12.0, et quoi faire à la place.
 
 ## Extensions
 
-**Une extension ne fait rien toute seule.** Elle ne part pas à une heure donnée et n’envoie rien à l’extérieur.\
+**Une extension ne fait rien toute seule.** Elle ne part pas à une heure donnée, ne surveille rien, et aucun workflow ni autre persona ne peut s’en servir.\
 → Pour une heure précise, demandez un workflow.
 
 **Une extension ne lit pas les PDF.**\

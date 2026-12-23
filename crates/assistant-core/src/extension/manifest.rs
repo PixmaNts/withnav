@@ -3,7 +3,7 @@
 
 use toml::{Table, Value};
 
-use super::input::Input;
+use super::input::{Input, Kind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -12,6 +12,8 @@ pub struct Manifest {
     pub reach: Reach,
     pub views: Vec<View>,
     pub tools: Vec<Tool>,
+    /// Its `schema.sql` makes tables: it keeps what it is given.
+    pub keeps: bool,
 }
 
 /// Everything outside its own data that the program may ask Bosco for.
@@ -303,6 +305,7 @@ impl Faults {
             reach,
             views,
             tools,
+            keeps: false,
         }
     }
 
@@ -408,6 +411,12 @@ impl Faults {
         });
         let input = self.inputs(&at, table, false);
         for input in &input {
+            if input.kind == Kind::File {
+                self.say(format!(
+                    "{at}: \"{}\" cannot be a file: a view only reads; the owner gives a file to a tool",
+                    input.name
+                ));
+            }
             if place.is_some() && !input.optional {
                 self.say(format!(
                     "{at}: \"{}\" must be optional (\"string?\"): the page first opens without it",

@@ -28,7 +28,7 @@ pub struct Open {
 }
 
 /// One button of an extension's display: a tool of the extension, or Bosco's own « Ajouter à mes
-/// tâches ». Never both.
+/// tâches », which has no label but Bosco's. Never both.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Press {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +148,8 @@ pub struct ExtensionDetail {
 pub struct Shown {
     pub label: String,
     pub view: String,
-    /// `real` (his real sources and the trial's data), `test` or `empty`.
+    /// `real` (his real sources and the trial's data), `blank` (the real sources, nothing of his),
+    /// `test` or `empty`.
     pub from: String,
     pub display: Display,
 }
@@ -169,6 +170,10 @@ pub struct Evidence {
     /// Some of that data was typed by the model for a trial: it is not the owner's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub made_up: bool,
+    /// The sites and tools that were not joined with his data, because he has not approved them
+    /// yet: his page was drawn without them, and a `blank` one with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<String>,
     /// The secrets it names that Bosco does not hold yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_secrets: Vec<String>,

@@ -13,33 +13,41 @@ An extension adds a page to Bosco, a card on Aujourd’hui (Today), or both: a b
 
 It looks at your files and at the useful sites, writes the extension, then tries it. This may take a few minutes. **Nothing is in service during that time.**
 
-If it has to reach a device of your network, or present one of your secrets, before you approved, Bosco asks you each time.
+Before you approve, it has to ask you, each time:
+
+- to reach a device of your network;
+- to present one of your secrets;
+- to use an MCP tool that may act. The question names the server, the tool and the extension.
+
+A trial that holds your data reaches only what you already approved. A new address is tried apart, on an empty page.
 
 ## Read the card and approve
 
-The card shows on Aujourd’hui and on Telegram. It holds:
+The card shows on Aujourd’hui and on Telegram. If your data could leave your home, it says so first. Then it holds:
 
-- what you will see, computed from your real data;
-- a figure to compare with what you already know, such as your bank’s own total. The Coordinateur chooses it, Bosco checks that the page shows it;
+- what you will see, computed from your real data. If an address is not approved yet, a second page shows it, without your data;
+- a figure to compare with what you already know, such as your bank’s own total. The Coordinateur chooses the line, Bosco checks that the page shows it with exactly this amount;
 - what the extension may do, in sentences written by Bosco. Everything else is refused to it.
 
 **Compare the figure before you approve.** If it is wrong, tell the Coordinateur: a new card replaces the first.
 
 Three answers are possible the first time:
 
-- « Approuver, avec les données déjà lues » (approve, with the data already read): you need not give your files again;
+- « Approuver, avec les données déjà lues » (approve, with the data already read): you need not give your files again. The card warns you when the Coordinateur typed a part of this data itself;
 - « Approuver, sans aucune donnée » (approve, without any data): the page starts empty;
 - « Refuser » (refuse): nothing changes.
 
-The card waits for seven days.
+The card waits for seven days. On Telegram, when it is too long for one message, you can only refuse: approve it on the page.
 
 ## Use it
 
 The page is in the bar, or under « Plus » (More) on a phone.
 
 - **Touch** a month, a bar or a coloured line to see its detail. « Retour » (Back) returns to the page.
-- **Drop** a file anywhere on the page if it reads any. The same file given twice must not count double: the Coordinateur sees to it, and the card shows its tests.
-- **Click** a button: if something is missing, Bosco asks you for it.
+- **Drop** a file anywhere on the page if it reads any. Only a file you give yourself is read as a file. The same file given twice must not count double: the Coordinateur sees to it, and the card shows its tests.
+- **Click** a button: if something is missing, Bosco asks you for it. « Ajouter à mes tâches » (add to my tasks) shows you the title and the due date before it creates the task.
+
+If the extension changed since you opened the page, the button does nothing and Bosco shows « La page a changé » (the page has changed).
 
 You may also give the file to the Coordinateur, or ask it a question: it opens the extension to answer.
 
@@ -60,7 +68,9 @@ An extension that no longer works is suspended, and Aujourd’hui says why. The 
 ## What it does not do yet
 
 - It does not start by itself at a given time. Its page is computed again when you open it.
-- It sends and orders nothing outside.
+- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when a button is pressed.
+- It watches nothing: it starts no workflow, and neither a workflow nor another persona can use it.
+- It brings no persona and no page written in HTML.
 - It does not read PDF files: give the CSV of the same statement.
 
 ## Write your own

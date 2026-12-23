@@ -51,12 +51,15 @@ function Drawn({ display, images, bare }: { display: DisplayData; images: Record
   )
 }
 
+/** Bosco's own button: an extension that could write on it made it say « Voir le détail » (review of 2026-12-23). */
+export const ADD_TASK = "Ajouter à mes tâches"
+
 /** The buttons of a line or of a whole view, dead where nobody may press them yet. */
 export function Buttons({ all, main = false, acts: own }: { all: Press[]; main?: boolean; acts?: Acts }) {
   const drawn = useContext(Acting), acts = own ?? drawn
   return (
     <div className="flex flex-wrap gap-2">{all.map((button, i) => {
-      const label = typo(button.label ?? (button.task ? "Ajouter à mes tâches" : button.tool!))
+      const label = button.task ? ADD_TASK : typo(button.label ?? button.tool!)
       return acts ? <Button key={i} size={main ? "default" : "sm"} variant="outline" data-press={button.tool ?? "task"} onClick={() => acts.press(button)}>{label}</Button>
         : <span key={i} className="inline-flex min-h-7 items-center rounded-md border px-2.5 text-meta text-muted-foreground">{label}</span>
     })}</div>
@@ -201,7 +204,7 @@ function Row({ item, rank, images, bare }: { item: Item; rank?: number; images: 
   return (
     <li className={cn("flex items-start gap-3", bare ? "py-1.5" : "py-2.5", "first:pt-1 last:pb-0")}>
       {rank !== undefined && <span className="num flex size-5 shrink-0 items-center justify-center rounded-full bg-tint text-meta font-semibold text-accent-text">{rank}</span>}
-      {item.image && !literal && <Picture src={images[item.image]} />}
+      {item.image && !literal && (item.image === WITHHELD ? <NoPicture /> : <Picture src={images[item.image]} />)}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className={cn("min-w-0 [overflow-wrap:anywhere]", bare && value !== null ? "text-muted-foreground" : "font-medium")}>{literal ? words(item.title) : <Touch open={item.open}>{typo(words(item.title))}</Touch>}</span>
@@ -225,6 +228,10 @@ const SiteLink = ({ url, title }: { url: string; title: string }) => (
     <ArrowSquareOutIcon aria-hidden className="size-3.5 shrink-0" />
   </a>
 )
+
+/** The name the host gives a picture whose site the owner has not approved: it was not asked for. */
+export const WITHHELD = "media:withheld"
+const NoPicture = () => <span className="flex size-18 shrink-0 items-center justify-center rounded-lg bg-muted p-1 text-center text-meta leading-tight text-muted-foreground">Image non chargée</span>
 
 const Picture = ({ src }: { src?: string }) => src
   ? <img src={src} alt="" className="size-18 shrink-0 rounded-lg object-cover" />

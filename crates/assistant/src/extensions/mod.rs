@@ -7,21 +7,25 @@
 //! and, while a card waits, that data as the card showed it.
 //!
 //! An approval never writes on the owner's data in place: the next data file is made beside it, on
-//! a copy, and takes its place once the engine has recorded the answer. A stop in between is
-//! finished at the next opening ([`Extensions::settle`]).
+//! a copy, and takes its place once the engine has recorded the answer. What is to be done with the
+//! files is written down before the engine answers ([`approval::Unfinished`]): a stop in between is
+//! finished at the next start, and nothing runs on that extension until then.
 
 mod approval;
 mod call;
 mod check;
 mod data;
 mod drafts;
+mod files;
 mod folder;
 mod given;
 mod proposal;
 mod reach;
 mod reads;
 mod real;
+mod story;
 mod tools;
+mod total;
 
 use std::collections::HashMap;
 use std::fs;
@@ -33,7 +37,7 @@ use assistant_api::extension::{
     ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
 };
 use assistant_core::extension::{
-    self as rules, Files, Kind, Manifest, PROGRAM, Place, SCHEMA, arguments,
+    self as rules, Files, Kind, Manifest, PROGRAM, Place, SCHEMA, Tools as Pins, arguments,
 };
 use assistant_engine::Engine;
 use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, ActiveExtension};
@@ -46,10 +50,13 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
 pub(crate) use approval::Port;
-use call::{Call, Done, run};
-use data::{Data, Moment, copy, erase, replace};
+use call::{Call, Done, Writes, run};
+use data::Data;
+use files::{Moment, copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
-use real::{Real, Tools};
+use given::From;
+pub(crate) use given::received;
+use real::{Grants, Real, Tools};
 pub(crate) use tools::{OWNER_ASKED, TOOLS, install};
 
 /// The largest file an owner gives: five years of a bank's statements as CSV.
@@ -67,6 +74,8 @@ fn token() -> String {
 
 #[derive(Clone, Default)]
 struct Locks {
+    /// One thing at a time on the draft: writing it, trying it, putting it on a card.
+    draft: Arc<tokio::sync::Mutex<()>>,
     /// One call that writes at a time.
     write: Arc<tokio::sync::Mutex<()>>,
     /// Held shared by every call, alone by an approval that replaces the file.
@@ -79,8 +88,10 @@ pub struct Extensions {
     worker: Result<PathBuf, String>,
     host: OnceLock<Weak<HostCore>>,
     locks: Mutex<HashMap<String, Locks>>,
-    /// Files dropped on a page, until the call that reads them ends.
+    /// Files dropped on a page, until a call reads them.
     given: Mutex<Vec<(String, Value)>>,
+    /// The Coordinator's folder, where the owner's attachments are.
+    folder: OnceLock<PathBuf>,
 }
 
 impl std::fmt::Debug for Extensions {
@@ -103,6 +114,8 @@ struct Running {
     version: i64,
     files: Files,
     manifest: Manifest,
+    /// Its MCP tools as they were approved; none for a draft.
+    tools: Pins,
 }
 
 impl Running {
@@ -128,11 +141,15 @@ impl Extensions {
             host: OnceLock::new(),
             locks: Mutex::default(),
             given: Mutex::default(),
+            folder: OnceLock::new(),
         }
     }
 
     pub(crate) fn attach(&self, host: &Arc<HostCore>) {
         let _ = self.host.set(Arc::downgrade(host));
+        if let Some(folder) = host.own_folder(&crate::personas::Persona::Coordinator) {
+            let _ = self.folder.set(folder.path);
+        }
     }
 
     fn core(&self) -> Result<Arc<HostCore>, String> {
@@ -209,25 +226,14 @@ impl Extensions {
         {
             return Err(format!("elle est suspendue. {reason}"));
         }
+        self.settled(id)?;
         self.running(id)
     }
 
-    /// Finishes what a stop left between the engine's record of an approval and the data taking
-    /// its place, then forgets the files of approvals that never were. The caller holds the file.
-    fn settle(&self, running: &Running) -> Result<(), String> {
-        let (id, version) = (running.id.as_str(), running.version);
-        let next = self.next(id, version);
-        if next.exists() {
-            let kept = self.kept(id, version)?;
-            replace(&next, &self.data(id), Some(&kept)).map_err(|error| error.to_string())?;
-            let _ = fs::remove_file(self.dir(id).join("shown.json"));
-        }
-        for entry in fs::read_dir(self.dir(id)).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("next-") {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
+    /// The owner's data of `id`, once nothing is left to finish on it.
+    fn live(&self, id: &str) -> Result<PathBuf, String> {
+        self.settled(id)?;
+        Ok(self.data(id))
     }
 
     /// Where the data in place goes when version `version` takes over.
@@ -251,10 +257,9 @@ impl Extensions {
             Ok(running) => running,
             Err(why) => return Some(why),
         };
-        let opened = self.settle(&running).and_then(|()| {
-            crate::dirs::create_private(&self.dir(id)).map_err(|error| error.to_string())?;
-            Data::open(&self.data(id))?.applied()
-        });
+        let opened = self
+            .finish(id)
+            .and_then(|()| Data::existing(&self.data(id))?.applied());
         let had = match opened {
             Ok(had) => had,
             Err(why) => return Some(format!("Ses données ne s’ouvrent pas : {why}")),
@@ -288,6 +293,15 @@ impl Extensions {
     /// with its reason, and never stops the start. The tests run again only after an update.
     pub async fn start(self: Arc<Self>) {
         drafts::forget_checks(&self.dirs);
+        for id in self.unfinished_ids() {
+            if let Err(why) = self.catch_up(&id).await {
+                tracing::error!(
+                    id,
+                    why,
+                    "what the owner approved is not finished on the files"
+                );
+            }
+        }
         let Ok(known) = self.engine.known_extensions() else {
             tracing::error!("the extensions could not be read at the start");
             return;
@@ -340,26 +354,20 @@ impl Extensions {
 
     // ---- calls
 
-    /// One function on the real outside, off the runtime. `trial` holds what the owner agreed to
-    /// for a draft; without it the version is one he approved.
-    #[allow(clippy::too_many_arguments)]
+    /// One function on the real outside, off the runtime. `trial` is what Bosco knows of a draft's
+    /// trials; without it the version is one he approved.
     async fn real(
         self: &Arc<Self>,
         version: &Running,
         function: &str,
         args: Value,
-        writes: Option<String>,
+        writes: Option<Writes>,
         path: PathBuf,
-        trial: Option<drafts::Allowed>,
+        trial: Option<&drafts::Trial>,
     ) -> Done {
-        let failed = |why: String| Done {
-            result: Err(why),
-            trace: Vec::new(),
-            refused: Vec::new(),
-        };
         let worker = match self.worker() {
             Ok(worker) => worker.to_owned(),
-            Err(why) => return failed(why),
+            Err(why) => return Done::failed(why),
         };
         let tools = if version.manifest.reach.read.is_empty() {
             Tools::new()
@@ -367,39 +375,45 @@ impl Extensions {
             self.tools().await
         };
         let config = self.dirs.config_dir.clone();
-        let approved = self
-            .running(&version.id)
-            .ok()
-            .map(|running| running.manifest);
+        // A draft has beside its own trials what the version in service was approved with.
+        let approved = match trial {
+            None => Some(version.clone()),
+            Some(_) => self.running(&version.id).ok(),
+        };
+        let had = approved
+            .as_ref()
+            .map(|running| running.manifest.reach.clone())
+            .unwrap_or_default();
         let headers = real::headers(
             &version.manifest,
-            |origin, secret| match &trial {
-                None => true,
-                Some(allowed) => {
-                    allowed.secret(origin, secret)
-                        || approved.as_ref().is_some_and(|manifest| {
-                            let had = &manifest.reach.headers;
-                            had.iter().any(|h| h.origin == origin && h.secret == secret)
-                        })
-                }
+            |origin, secret| {
+                trial.is_none_or(|trial| {
+                    trial.allowed.secret(origin, secret)
+                        || had
+                            .headers
+                            .iter()
+                            .any(|h| h.origin == origin && h.secret == secret)
+                })
             },
             |name| crate::secrets::get(&config, name).map_err(|error| error.to_string()),
         );
-        let home = trial.map(|allowed| {
-            let mut home = allowed.origins();
-            home.extend(
-                approved
-                    .into_iter()
-                    .flat_map(|manifest| manifest.reach.fetch),
-            );
-            home
-        });
+        let grants = Grants {
+            origins: had.fetch,
+            pins: approved.map(|running| running.tools).unwrap_or_default(),
+            pressed: version.manifest.tool(function).is_some(),
+            trial: trial.map(|trial| real::Trial {
+                his: trial.his,
+                home: trial.allowed.origins(),
+                acts: trial.acts.clone(),
+            }),
+        };
         let mut world = Real {
             runtime: tokio::runtime::Handle::current(),
             tools,
             headers,
-            approved: version.manifest.reach.fetch.clone(),
-            trial: home,
+            reach: version.manifest.reach.fetch.clone(),
+            grants,
+            withheld: Vec::new(),
         };
         let (version, function, now) = (version.clone(), function.to_owned(), self.now());
         let root = self.root();
@@ -411,13 +425,17 @@ impl Extensions {
                 function: &function,
                 args,
                 now: &now,
-                writes: writes.as_deref(),
+                writes: writes.as_ref(),
                 root,
             };
-            run(&call, &path, &mut world)
+            let done = run(&call, &path, &mut world);
+            Done {
+                withheld: world.withheld,
+                ..done
+            }
         });
         done.await
-            .unwrap_or_else(|_| failed("the call stopped".to_owned()))
+            .unwrap_or_else(|_| Done::failed("the call stopped".to_owned()))
     }
 
     /// The tools of the declared MCP servers that answer now.
@@ -450,6 +468,7 @@ impl Extensions {
         with: &Map<String, Value>,
         again: bool,
     ) -> Result<ViewShown, String> {
+        self.catch_up(id).await?;
         let locks = self.locks(id);
         let _file = locks.file.read_owned().await;
         let version = self.serving(id)?;
@@ -458,7 +477,7 @@ impl Extensions {
             .view(name)
             .ok_or_else(|| format!("elle n’a pas de vue « {name} »"))?;
         let args = arguments(&view.input, with).map_err(|faults| faults.join(" ; "))?;
-        let stamp = json!([version.version, Data::open(&self.data(id))?.calls()]);
+        let stamp = json!([version.version, Data::existing(&self.data(id))?.calls()]);
         let key = format!("{name} {args}");
         let path = self.dir(id).join("shown.json");
         let had = shown_before(&path)[&key].clone();
@@ -472,9 +491,10 @@ impl Extensions {
         } else {
             let data = self.data(id);
             let done = self.real(&version, name, args, None, data, None).await;
-            let shown = done
-                .result
-                .and_then(|value| check::shown(&self.pictures(value), &version.manifest));
+            let shown = done.result.and_then(|value| {
+                let value = self.pictures(value, &version.manifest.reach.fetch);
+                check::shown(&value, &version.manifest)
+            });
             let entry = match shown {
                 Ok(display) => {
                     json!({"display": display, "at": self.now(), "read": read_at, "stamp": stamp, "error": null})
@@ -495,28 +515,50 @@ impl Extensions {
     }
 
     /// What a button does. `call` names this press: the same one sent twice, after a reply that
-    /// was lost, is done once.
+    /// was lost, is done once. `shown` is the version of the page it was pressed on.
     pub async fn press(
         self: &Arc<Self>,
         id: &str,
         name: &str,
         with: &Map<String, Value>,
         call: &str,
+        shown: i64,
     ) -> Result<Pressed, String> {
+        self.pressed(id, name, with, call, shown, From::Page).await
+    }
+
+    async fn pressed(
+        self: &Arc<Self>,
+        id: &str,
+        name: &str,
+        with: &Map<String, Value>,
+        call: &str,
+        shown: i64,
+        from: From,
+    ) -> Result<Pressed, String> {
+        self.catch_up(id).await?;
         // In the order an approval takes them: the other way round, each would wait for the other.
         let locks = self.locks(id);
         let _write = locks.write.lock_owned().await;
         let _file = locks.file.read_owned().await;
         let version = self.serving(id)?;
+        // What was asked, as it was sent: a file by its reference, which serves once.
+        let asked = json!([shown, with]);
+        let writes = Writes::new(format!("press:{call}"), name, &asked);
+        if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
+            return said(self, value, &version.manifest);
+        }
+        if shown != version.version {
+            return Err("La page a changé : regardez-la de nouveau, puis recommencez.".to_owned());
+        }
         let tool = version
             .manifest
             .tool(name)
             .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-        let with = self.given_files(&tool.input, with)?;
+        let with = self.given_files(&tool.input, with, from)?;
         let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-        let id_of_call = Some(format!("press:{call}"));
         let done = self
-            .real(&version, name, args, id_of_call, self.data(id), None)
+            .real(&version, name, args, Some(writes), self.data(id), None)
             .await;
         said(self, done.result?, &version.manifest)
     }
@@ -556,6 +598,7 @@ fn readable(active: ActiveExtension) -> Result<Running, String> {
         version: active.version,
         files: active.files,
         manifest,
+        tools: active.tools,
     })
 }
 
@@ -600,10 +643,12 @@ fn said(extensions: &Extensions, value: Value, manifest: &Manifest) -> Result<Pr
     Ok(match value {
         Value::Null => Pressed::Said(String::new()),
         Value::String(text) => Pressed::Said(assistant_core::display::dated(&text)),
-        value if value.is_object() => match check::shown(&extensions.pictures(value), manifest)? {
-            Some(display) => Pressed::Shown(Box::new(display)),
-            None => Pressed::Said(String::new()),
-        },
+        value if value.is_object() => {
+            match check::shown(&extensions.pictures(value, &manifest.reach.fetch), manifest)? {
+                Some(display) => Pressed::Shown(Box::new(display)),
+                None => Pressed::Said(String::new()),
+            }
+        }
         other => Pressed::Said(other.to_string()),
     })
 }

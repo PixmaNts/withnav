@@ -10,7 +10,7 @@ export type Item = { title: string; text?: string; quote?: string; value?: Scala
 export type With = Record<string, unknown>
 export type Open = { view: string; with: With }
 export type Field = { name: string; label: string; kind: string; choices: string[]; optional: boolean }
-/** A button of an extension's view: one of its tools with the inputs still to ask, or a task to add. */
+/** A button of an extension's view: one of its tools with the inputs still to ask, or a task to add, which has no words but Bosco's. */
 export type Press = { tool?: string; label?: string; with: With; asks: Field[]; task?: { title: string; due?: string } }
 export type Column = { label: string; unit?: string }
 export type Series = { name: string; y: (number | null)[] }
@@ -63,8 +63,8 @@ export function fieldOf(v: unknown): Field | null {
 
 function press(v: unknown): Press | null {
   if (!isObject(v)) return null
-  const label = str(v.label), more = { ...(label ? { label } : {}), with: given(v.with), asks: each(v.asks, fieldOf) ?? [] }
-  if (typeof v.tool === "string") return { tool: v.tool, ...more }
+  const label = str(v.label), more = { with: given(v.with), asks: each(v.asks, fieldOf) ?? [] }
+  if (typeof v.tool === "string") return { tool: v.tool, ...(label ? { label } : {}), ...more }
   const due = isObject(v.task) ? str(v.task.due) : undefined
   return isObject(v.task) && typeof v.task.title === "string" ? { task: { title: v.task.title, ...(due ? { due } : {}) }, ...more } : null
 }

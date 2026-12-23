@@ -6412,6 +6412,86 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
     host.personas.close().await;
 }
 
+// Given an MCP server with a tool it declares read-only and one it does not, and a file the owner
+//   attached beside one the Coordinator wrote
+// When the Coordinator looks at each, then asks for the second tool with words of its own, then
+//   with Bosco's
+// Then only the read-only tool is called and only the owner's file is read; the question he reads
+//   names the server, the tool and that it may act, and nothing is allowed under other words
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_never_acts_and_a_file_is_the_owners() {
+    let mcp = support::mcp_server_changing(&[support::READS, support::SEARCH], None).await;
+    let model = support::scripted_model_judging(Some(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    }))
+    .await;
+    let base = model.uri();
+    let declared = Some(support::declaration(&mcp));
+    let host = Host::serving(model, &base, &[Persona::Coordinator], declared, None, true).await;
+    let id = host.create_for("coordinator").await;
+    let (reads, acts) = (
+        format!("searxng__{}", support::READS),
+        format!("searxng__{}", support::SEARCH),
+    );
+    let look = async |args: Value| {
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_look {args}"))
+            .await;
+        single_result(&frames).to_string()
+    };
+    let said = look(json!({"tool": reads, "args": {"text": "lamp"}})).await;
+    assert!(said.contains(support::READS), "{said}");
+    let said = look(json!({"tool": acts, "args": {"text": "lamp"}})).await;
+    assert!(said.contains("may act outside"), "{said}");
+    assert_eq!(support::calls(&mcp).await, [support::READS]);
+
+    let stored = host
+        .upload(
+            &below("coordinator", &id, "/files?name=releve.csv"),
+            b"jour;montant\n".to_vec(),
+        )
+        .await;
+    let path = json_body(stored).await["path"].as_str().unwrap().to_owned();
+    assert!(look(json!({"file": path})).await.contains("jour;montant"));
+    let written = path.replace("releve", "invente");
+    let root = host.personas.workspace(Persona::Coordinator);
+    std::fs::write(root.join(&written), "jour;montant\n").unwrap();
+    let said = look(json!({"file": written})).await;
+    assert!(said.contains("received no file"), "{said}");
+
+    let ask = async |question: &str| {
+        let args = json!({"id": "notes", "tool": acts, "question": question});
+        let frames = host
+            .turn("coordinator", &id, &format!("call extension_allow {args}"))
+            .await;
+        let asked = payloads(&frames, "permission.requested")[0].clone();
+        assert!(asked.to_string().contains(question), "{asked}");
+        let answered = host.answer(&id, &asked, "allow_once").await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let rest = host
+            .frames(&id, frames.last().unwrap().id, |f| {
+                f.kind() == Some("turn.end")
+                    && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+            })
+            .await;
+        payloads(&rest, "tool.post_call")[0].to_string()
+    };
+    let trial = host.dirs.data_dir.join("extension-drafts/notes/trial.json");
+    let said = ask("Puis-je lire la météo ?").await;
+    assert!(said.contains("nothing is allowed"), "{said}");
+    assert!(!trial.exists());
+    let question = format!(
+        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. L’extension « notes » pourra s’en servir : pendant ses essais, et quand vous presserez un de ses boutons si vous l’approuvez.",
+        support::SEARCH
+    );
+    let said = ask(&question).await;
+    assert!(said.contains("He agreed"), "{said}");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&trial).unwrap()).unwrap();
+    assert_eq!(kept["acts"][&acts].as_str().unwrap().len(), 64);
+    host.personas.close().await;
+}
+
 // Given a permission flow whose judge finds no call requested or read-only
 // When the Coordinator's model calls task_create and the owner answers its card Always, for
 //   the folder and for the session's configuration, then Once, and the model calls

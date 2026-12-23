@@ -13,33 +13,41 @@ Une extension ajoute à Bosco une page, une carte sur Aujourd’hui, ou les deux
 
 Il regarde vos fichiers et les sites utiles, écrit l’extension, puis l’essaie. Cela peut prendre quelques minutes. **Rien n’est en service pendant ce temps.**
 
-S’il doit joindre un appareil de votre réseau, ou présenter un de vos secrets, avant que vous ayez approuvé, Bosco vous le demande à chaque fois.
+Avant votre accord, il doit vous demander, à chaque fois :
+
+- pour joindre un appareil de votre réseau ;
+- pour présenter un de vos secrets ;
+- pour se servir d’un outil MCP qui peut agir. La question nomme le serveur, l’outil et l’extension.
+
+Un essai qui contient vos données ne joint que ce que vous avez déjà approuvé. Une adresse nouvelle est essayée à part, sur une page vide.
 
 ## Lire la carte et approuver
 
-La carte s’affiche sur Aujourd’hui et sur Telegram. Elle montre :
+La carte s’affiche sur Aujourd’hui et sur Telegram. Si vos données pourraient sortir de chez vous, elle le dit en premier. Elle montre ensuite :
 
-- ce que vous verrez, calculé avec vos vraies données ;
-- un chiffre à comparer avec ce que vous savez déjà, comme le total de votre banque. Le Coordinateur le choisit, Bosco vérifie que la page l’affiche ;
+- ce que vous verrez, calculé avec vos vraies données. Si une adresse n’est pas encore approuvée, une seconde page la montre, sans vos données ;
+- un chiffre à comparer avec ce que vous savez déjà, comme le total de votre banque. Le Coordinateur choisit la ligne, Bosco vérifie que la page l’affiche à ce montant exact ;
 - ce que l’extension peut faire, en phrases écrites par Bosco. Tout le reste lui est refusé.
 
 **Comparez le chiffre avant d’approuver.** S’il est faux, dites-le au Coordinateur : une nouvelle carte remplace la première.
 
 Trois réponses sont possibles la première fois :
 
-- « Approuver, avec les données déjà lues » : vous ne redonnez pas vos fichiers ;
+- « Approuver, avec les données déjà lues » : vous ne redonnez pas vos fichiers. La carte vous prévient si le Coordinateur a saisi lui-même une partie de ces données ;
 - « Approuver, sans aucune donnée » : la page commence vide ;
 - « Refuser » : rien ne change.
 
-La carte attend sept jours.
+La carte attend sept jours. Sur Telegram, quand elle est trop longue pour un message, vous pouvez seulement refuser : approuvez-la sur la page.
 
 ## S’en servir
 
 La page est dans la barre, ou sous « Plus » sur un téléphone.
 
 - **Touchez** un mois, une barre ou une ligne en couleur pour en voir le détail. « Retour » ramène à la page.
-- **Déposez** un fichier n’importe où sur la page si elle en lit. Le même fichier donné deux fois ne doit pas compter double : c’est au Coordinateur d’y veiller, et la carte montre ses essais.
-- **Cliquez** sur un bouton : si une information manque, Bosco vous la demande.
+- **Déposez** un fichier n’importe où sur la page si elle en lit. Seul un fichier que vous donnez vous-même est lu comme un fichier. Le même fichier donné deux fois ne doit pas compter double : c’est au Coordinateur d’y veiller, et la carte montre ses essais.
+- **Cliquez** sur un bouton : si une information manque, Bosco vous la demande. « Ajouter à mes tâches » vous montre le titre et l’échéance avant de créer la tâche.
+
+Si l’extension a changé depuis que vous avez ouvert la page, le bouton ne fait rien et Bosco affiche « La page a changé ».
 
 Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question : il ouvre l’extension pour répondre.
 
@@ -60,7 +68,9 @@ Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. L
 ## Ce qu’elle ne fait pas encore
 
 - Elle ne part pas toute seule à une heure donnée. Sa page se recalcule quand vous l’ouvrez.
-- Elle n’envoie et ne commande rien à l’extérieur.
+- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand un bouton est pressé.
+- Elle ne surveille rien : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
+- Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas les PDF : donnez le CSV du même relevé.
 
 ## Écrire la vôtre

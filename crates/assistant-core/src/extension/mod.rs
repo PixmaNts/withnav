@@ -12,13 +12,27 @@ mod schema;
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
 pub use rights::{abilities, rights};
-pub use schema::{ClockError, no_clock, steps};
+pub use schema::steps;
 
 /// The files of one version, by name.
 pub type Files = BTreeMap<String, String>;
+
+/// What the owner approved of one tool of an MCP server, beside its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPin {
+    /// The digest of its server and of what that server declared: another one is another tool.
+    pub declaration: String,
+    /// Its server does not declare that it only reads, and the owner allowed it by name.
+    pub acts: bool,
+}
+
+/// The tools a version may call, by `server__tool`, as they were when the owner approved it.
+pub type Tools = BTreeMap<String, ToolPin>;
 
 pub const MANIFEST: &str = "extension.toml";
 pub const PROGRAM: &str = "main.py";
@@ -88,11 +102,15 @@ pub fn read(id: &str, files: &Files) -> Result<Manifest, Vec<String>> {
     if !faults.is_empty() {
         return Err(faults);
     }
-    if let Err(fault) = steps(text(SCHEMA)) {
-        faults.push(fault);
-    }
+    let keeps = match steps(text(SCHEMA)) {
+        Ok(steps) => !steps.is_empty(),
+        Err(fault) => {
+            faults.push(fault);
+            false
+        }
+    };
     match Manifest::read(id, text(MANIFEST), text(PROGRAM)) {
-        Ok(manifest) if faults.is_empty() => Ok(manifest),
+        Ok(manifest) if faults.is_empty() => Ok(Manifest { keeps, ..manifest }),
         Ok(_) => Err(faults),
         Err(more) => {
             faults.extend(more);

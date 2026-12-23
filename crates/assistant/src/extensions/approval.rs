@@ -1,7 +1,47 @@
 //! An approval, on the side of the data: the next file made on a copy, put in place once the engine
 //! has recorded the owner's answer; and the cards that go back to a version or take one away.
 
+use serde::{Deserialize, Serialize};
+
 use super::*;
+
+/// What the engine's record of an approval leaves to do on the files, written before it answers.
+/// The engine and the files cannot change in one step: at a stop between them, this says what was
+/// under way, and the version the engine holds says whether he approved it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Unfinished {
+    version: i64,
+    work: Work,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Work {
+    /// The data made ready takes the place of the one there, which is kept.
+    Put,
+    /// The folder is set aside under this name.
+    Aside(String),
+    /// The folder goes for good.
+    Erase,
+}
+
+const UNFINISHED: &str = ".unfinished-";
+
+fn unfinished_at(root: &Path, id: &str) -> PathBuf {
+    root.join(format!("{UNFINISHED}{id}.json"))
+}
+
+fn write_down(root: &Path, id: &str, todo: &Unfinished) -> std::io::Result<()> {
+    use std::io::Write;
+    let to = unfinished_at(root, id);
+    let staged = to.with_extension("new");
+    let mut file = fs::File::create(&staged)?;
+    file.write_all(&serde_json::to_vec(todo)?)?;
+    file.sync_all()?;
+    fs::rename(&staged, &to)?;
+    // The name of the file too must be there after a power cut.
+    fs::File::open(root)?.sync_all()
+}
 
 impl Extensions {
     /// Makes the data of `approval` beside the one in place. Blocking; the caller holds the file.
@@ -17,7 +57,7 @@ impl Extensions {
         let steps = rules::steps(schema)?;
         if approval.base.is_some() {
             let live = self.data(id);
-            let had = Data::open(&live)?.applied()?;
+            let had = Data::existing(&live)?.applied()?;
             if had.len() > steps.len() {
                 let old = self.copy_with(id, steps.len()).ok_or(
                     "Il n’y a plus de copie des données dans la forme que cette version connaît.",
@@ -27,12 +67,132 @@ impl Extensions {
                 copy(&live, &next)?;
             }
         } else if approval.option == APPROVE_TRIED {
-            copy(&drafts::proposed(&self.dirs, id, approval.version), &next)?;
+            const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette carte vous a montrées. Rien n’a changé : redemandez la carte au Coordinateur, ou approuvez sans aucune donnée.";
+            let frozen = approval.trial.as_deref().ok_or(CHANGED)?;
+            let from = drafts::proposed(&self.dirs, id, frozen);
+            fs::copy(&from, &next).map_err(|_| CHANGED)?;
+            if digest(&next)? != frozen {
+                erase(&next);
+                return Err(CHANGED.to_owned());
+            }
         }
-        Data::open(&next)?.migrate(schema).map_err(|why| {
+        let mut data = Data::open(&next)?;
+        data.migrate(schema).map_err(|why| {
             format!("Vos données ne peuvent pas prendre cette forme, rien n’a changé : {why}")
         })?;
+        if approval.base.is_none() && approval.option != APPROVE_TRIED {
+            data.unseeded()?;
+        }
         Ok(())
+    }
+
+    /// Writes down what `approval` will do to the files once the engine has recorded it.
+    fn announce(&self, approval: &Approval) -> Result<(), String> {
+        let work = if approval.files.is_some() {
+            Work::Put
+        } else if approval.option == APPROVE_ERASE {
+            Work::Erase
+        } else {
+            let day = self.now()[..19].replace(':', "h");
+            Work::Aside(format!("{}-{day}", approval.id))
+        };
+        let todo = Unfinished {
+            version: approval.version,
+            work,
+        };
+        write_down(&self.root(), &approval.id, &todo)
+            .map_err(|error| format!("Bosco n’a pas pu noter ce qu’il va faire : {error}"))
+    }
+
+    /// The extensions something was under way for.
+    pub(super) fn unfinished_ids(&self) -> Vec<String> {
+        let names = fs::read_dir(self.root()).into_iter().flatten().flatten();
+        names
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter_map(|name| {
+                let id = name.strip_prefix(UNFINISHED)?.strip_suffix(".json")?;
+                Some(id.to_owned())
+            })
+            .collect()
+    }
+
+    /// What was under way for `id`, and whether the owner's approval of it is recorded.
+    fn unfinished(&self, id: &str) -> Result<Option<(Unfinished, bool)>, String> {
+        let bytes = match fs::read(unfinished_at(&self.root(), id)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let todo: Unfinished = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let approved = self.engine.approved_extension(id);
+        let approved = approved.map_err(|error| error.to_string())? == Some(todo.version);
+        Ok(Some((todo, approved)))
+    }
+
+    /// Refuses to touch the data of `id` while an approval is not finished on it.
+    pub(super) fn settled(&self, id: &str) -> Result<(), String> {
+        match self.unfinished(id)? {
+            Some((_, true)) => {
+                Err("Bosco n’a pas fini de mettre en place ce que vous avez approuvé".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Finishes what is left for `id`, alone on its data; at once when nothing is.
+    pub(super) async fn catch_up(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        if self.unfinished(id)?.is_none() {
+            return Ok(());
+        }
+        let locks = self.locks(id);
+        let _write = locks.write.lock_owned().await;
+        let _file = locks.file.write_owned().await;
+        let (this, name) = (Arc::clone(self), id.to_owned());
+        tokio::task::spawn_blocking(move || this.finish(&name))
+            .await
+            .unwrap_or_else(|_| Err("la mise en place s’est arrêtée".to_owned()))
+            .map_err(|why| {
+                format!("Bosco n’a pas fini de mettre en place ce que vous avez approuvé : {why}")
+            })
+    }
+
+    /// Does what [`Unfinished`] says for `id` when its approval is recorded, and drops what was
+    /// made ready when it is not. Each part may be done already: a stop in the middle leaves the
+    /// rest to the next time. Blocking; the caller holds the file.
+    pub(super) fn finish(&self, id: &str) -> Result<(), String> {
+        let Some((todo, approved)) = self.unfinished(id)? else {
+            return Ok(());
+        };
+        let root = self.root();
+        let words = |error: std::io::Error| error.to_string();
+        let _moment = Moment::shared(&root).map_err(words)?;
+        let dir = self.dir(id);
+        if approved {
+            match &todo.work {
+                Work::Put => {
+                    let next = self.next(id, todo.version);
+                    if next.exists() {
+                        let kept = self.kept(id, todo.version)?;
+                        replace(&next, &self.data(id), Some(&kept)).map_err(words)?;
+                    }
+                    let _ = fs::remove_file(dir.join("shown.json"));
+                }
+                Work::Aside(name) if dir.exists() => {
+                    let aside = self.dirs.data_dir.join("extensions-removed");
+                    crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
+                    fs::rename(&dir, aside.join(name)).map_err(words)?;
+                }
+                Work::Erase if dir.exists() => fs::remove_dir_all(&dir).map_err(words)?,
+                Work::Aside(_) | Work::Erase => {}
+            }
+            drafts::forget(&self.dirs, id);
+        }
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("next-") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        fs::remove_file(unfinished_at(&root, id)).map_err(words)
     }
 
     /// The newest kept copy of the data that has had exactly `steps` steps.
@@ -49,14 +209,14 @@ impl Extensions {
             })
     }
 
-    /// The title and the files of version `version` of `id`, to be proposed again, and what that
+    /// Version `version` of `id`, to be proposed again with the tools it was approved with, and what that
     /// would take from the data: nothing when the version knows today's data, else the rows added
     /// since the copy it can read, counted table by table.
     pub(super) fn going_back(
         &self,
         id: &str,
         version: i64,
-    ) -> Result<(String, Files, Vec<String>), String> {
+    ) -> Result<(Running, Vec<String>), String> {
         let now = self
             .engine
             .active_extension(id)
@@ -82,10 +242,10 @@ impl Extensions {
         }
         let old = readable(old)?;
         let steps = rules::steps(old.schema())?;
-        let mut data = Data::open(&self.data(id))?;
+        let mut data = Data::existing(&self.live(id)?)?;
         let had = data.applied()?;
         if steps.len() >= had.len() {
-            return Ok((old.manifest.title, old.files, Vec::new()));
+            return Ok((old, Vec::new()));
         }
         let copy = self.copy_with(id, steps.len()).ok_or(
             "il n’y a plus de copie des données dans la forme que cette version connaît ; demandez plutôt une nouvelle version sans ce qui ne va pas",
@@ -111,16 +271,18 @@ impl Extensions {
                 Some(_) => {}
             }
         }
-        Ok((old.manifest.title, old.files, losses))
+        Ok((old, losses))
     }
 
     /// Puts a card before the owner that brings version `version` back; the card's id.
     pub async fn propose_back(self: &Arc<Self>, id: &str, version: i64) -> Result<String, String> {
-        let (title, files, losses) = self.going_back(id, version)?;
+        let (old, losses) = self.going_back(id, version)?;
         self.send(assistant_engine::extensions::NewExtension {
             id: id.to_owned(),
-            title,
-            files: Some(files),
+            title: old.manifest.title,
+            files: Some(old.files),
+            tools: old.tools,
+            trial: None,
             sentence: format!("Revient à la version {version}."),
             evidence: assistant_api::extension::Evidence {
                 losses,
@@ -145,6 +307,8 @@ impl Extensions {
             id: id.to_owned(),
             title,
             files: None,
+            tools: Pins::new(),
+            trial: None,
             sentence: "Ses pages et ses cartes disparaissent.".to_owned(),
             evidence: assistant_api::extension::Evidence::default(),
             options: vec![
@@ -156,61 +320,33 @@ impl Extensions {
         .await
         .map(|(card_id, _)| card_id)
     }
-
-    /// What the approval recorded by the engine changes in the folders.
-    fn activated(&self, approval: &Approval) {
-        let id = approval.id.as_str();
-        let done = if approval.files.is_some() {
-            self.running(id).and_then(|running| self.settle(&running))
-        } else if approval.option == APPROVE_ERASE {
-            fs::remove_dir_all(self.dir(id)).map_err(|error| error.to_string())
-        } else {
-            let aside = self.dirs.data_dir.join("extensions-removed");
-            let to = aside.join(format!("{id}-{}", self.now()[..19].replace(':', "h")));
-            crate::dirs::create_private(&aside)
-                .map_err(|error| error.to_string())
-                .and_then(|()| fs::rename(self.dir(id), to).map_err(|error| error.to_string()))
-        };
-        if let Err(why) = done {
-            // Finished at the next start: the next data file is still beside the old one.
-            tracing::error!(
-                id,
-                why,
-                "the data of an approved extension did not follow yet"
-            );
-        }
-        drafts::forget(&self.dirs, id);
-    }
 }
 
 /// An approval whose data is ready: it holds every call of the extension, and a backup, until the
 /// engine has answered.
 struct Ready {
     extensions: Arc<Extensions>,
-    approval: Approval,
+    id: String,
+    _draft: OwnedMutexGuard<()>,
     _write: OwnedMutexGuard<()>,
     _file: OwnedRwLockWriteGuard<()>,
     _moment: Moment,
-    done: bool,
 }
 
 impl Prepared for Ready {
-    fn commit(mut self: Box<Self>) {
-        self.extensions.activated(&self.approval);
-        self.done = true;
-    }
-}
-
-impl Drop for Ready {
-    fn drop(&mut self) {
-        if !self.done {
-            let next = self
-                .extensions
-                .next(&self.approval.id, self.approval.version);
-            erase(&next);
+    fn commit(self: Box<Self>) {
+        if let Err(why) = self.extensions.finish(&self.id) {
+            tracing::error!(
+                id = self.id,
+                why,
+                "the data of an approved extension did not follow yet; nothing runs on it until it does"
+            );
         }
     }
 }
+// Dropped without a commit, what was made ready stays with its note: the answer may still be on its
+// way into the engine when the request that carried it is gone. The next use of the extension reads
+// what the engine recorded, and finishes it or drops it.
 
 /// The engine's port, over the host's extensions.
 pub(crate) struct Port(pub Weak<Extensions>);
@@ -220,24 +356,27 @@ impl ExtensionHost for Port {
         Box::pin(async move {
             let extensions = self.0.upgrade().ok_or("Bosco s’arrête")?;
             let locks = extensions.locks(&approval.id);
+            let draft = locks.draft.lock_owned().await;
             let write = locks.write.lock_owned().await;
             let file = locks.file.write_owned().await;
             let made = tokio::task::spawn_blocking(move || {
                 let root = extensions.root();
                 crate::dirs::create_private(&root).map_err(|error| error.to_string())?;
                 let moment = Moment::shared(&root).map_err(|error| error.to_string())?;
+                extensions.finish(&approval.id)?;
                 extensions.make(&approval)?;
-                Ok::<_, String>((extensions, approval, moment))
+                extensions.announce(&approval)?;
+                Ok::<_, String>((extensions, approval.id, moment))
             });
-            let (extensions, approval, moment) =
+            let (extensions, id, moment) =
                 made.await.map_err(|_| "la préparation s’est arrêtée")??;
             Ok(Box::new(Ready {
                 extensions,
-                approval,
+                id,
+                _draft: draft,
                 _write: write,
                 _file: file,
                 _moment: moment,
-                done: false,
             }) as Box<dyn Prepared>)
         })
     }

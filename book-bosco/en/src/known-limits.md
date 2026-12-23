@@ -27,7 +27,7 @@ What may surprise you in version 0.12.0, and what to do instead.
 
 ## Extensions
 
-**An extension does nothing by itself.** It does not start at a given time and sends nothing outside.\
+**An extension does nothing by itself.** It does not start at a given time, watches nothing, and no workflow or other persona can use it.\
 → For a precise time, ask for a workflow.
 
 **An extension does not read PDFs.**\

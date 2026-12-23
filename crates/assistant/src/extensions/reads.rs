@@ -45,16 +45,13 @@ impl Extensions {
         };
         let abilities = self
             .running(id)
-            .map(|running| rules::abilities(&running.manifest, None))
+            .map(|running| rules::abilities(&running.manifest, &running.tools))
             .unwrap_or_default();
-        let data = self.data(id);
-        let tables = if data.exists() {
-            Data::open(&data)
-                .map(|mut data| data.tables())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let tables = self
+            .live(id)
+            .and_then(|path| Data::existing(&path))
+            .map(|mut data| data.tables())
+            .unwrap_or_default();
         Ok(Some(ExtensionDetail {
             item,
             abilities,
@@ -82,8 +79,14 @@ impl Extensions {
             rules::read(&proposed.id, files).ok()
         };
         let (new, old) = (read(&proposed.files), read(&proposed.old));
-        let has = new.as_ref().map(rules::rights).unwrap_or_default();
-        let had = old.as_ref().map(rules::rights).unwrap_or_default();
+        let rights = |manifest: &Option<Manifest>, tools: &Pins| {
+            let manifest = manifest.as_ref();
+            manifest
+                .map(|manifest| rules::rights(manifest, tools))
+                .unwrap_or_default()
+        };
+        let has = rights(&new, &proposed.tools);
+        let had = rights(&old, &proposed.old_tools);
         let apart = |all: &[String], from: &[String]| -> Vec<String> {
             all.iter()
                 .filter(|right| !from.contains(right))
@@ -106,7 +109,7 @@ impl Extensions {
             removal: proposed.files.is_none(),
             abilities: new
                 .as_ref()
-                .map(|m| rules::abilities(m, None))
+                .map(|m| rules::abilities(m, &proposed.tools))
                 .unwrap_or_default(),
             added: if old.is_some() {
                 apart(&has, &had)
@@ -137,7 +140,7 @@ impl Extensions {
     pub async fn export(self: &Arc<Self>, id: &str) -> Result<Vec<u8>, String> {
         self.running(id)?;
         let _file = self.locks(id).file.read_owned().await;
-        let (from, bench) = (self.data(id), self.bench()?);
+        let (from, bench) = (self.live(id)?, self.bench()?);
         tokio::task::spawn_blocking(move || bench.exported(&from))
             .await
             .map_err(|_| "the export stopped".to_owned())?
@@ -148,8 +151,8 @@ impl Extensions {
     pub async fn export_table(self: &Arc<Self>, id: &str, table: &str) -> Result<String, String> {
         self.running(id)?;
         let _file = self.locks(id).file.read_owned().await;
-        let (from, table) = (self.data(id), table.to_owned());
-        tokio::task::spawn_blocking(move || Data::open(&from)?.csv(&table))
+        let (from, table) = (self.live(id)?, table.to_owned());
+        tokio::task::spawn_blocking(move || Data::existing(&from)?.csv(&table))
             .await
             .map_err(|_| "the export stopped".to_owned())?
     }
@@ -159,17 +162,16 @@ impl Extensions {
     }
 
     /// `value` with the address of every picture replaced by a name of Bosco's own: the owner's
-    /// browser never asks a stranger's server, which would learn when he looks.
-    pub(super) fn pictures(&self, mut value: Value) -> Value {
+    /// browser never asks a stranger's server, which would learn when he looks. An address outside
+    /// `origins`, those of the version shown, is never asked either: its picture is a word.
+    pub(super) fn pictures(&self, mut value: Value, origins: &[String]) -> Value {
         fn walk(value: &mut Value, name: &mut impl FnMut(&str) -> String) {
             match value {
                 Value::Array(items) => items.iter_mut().for_each(|item| walk(item, name)),
                 Value::Object(fields) => {
                     for (key, value) in fields.iter_mut() {
                         match value {
-                            Value::String(url) if key == "image" && url.starts_with("http") => {
-                                *url = name(url);
-                            }
+                            Value::String(url) if key == "image" => *url = name(url),
                             value => walk(value, name),
                         }
                     }
@@ -179,13 +181,22 @@ impl Extensions {
         }
         let media = self.media();
         walk(&mut value, &mut |url| {
+            if !url.starts_with("http") {
+                // What a program writes itself is no picture of Bosco's.
+                return String::new();
+            }
+            if !rules::within(origins, url) {
+                return WITHHELD.to_owned();
+            }
             use sha2::Digest;
-            let key = hex::encode(sha2::Sha256::digest(url.as_bytes()))[..32].to_owned();
-            let path = media.join(format!("{key}.url"));
+            // The origins are part of the name: another version asks again, within its own.
+            let picture = json!({"url": url, "origins": origins}).to_string();
+            let key = hex::encode(sha2::Sha256::digest(picture.as_bytes()))[..32].to_owned();
+            let path = media.join(format!("{key}.json"));
             if !path.exists() {
                 let kept = crate::dirs::create_private(&media)
                     .map_err(std::io::Error::other)
-                    .and_then(|()| fs::write(&path, url));
+                    .and_then(|()| fs::write(&path, &picture));
                 if let Err(error) = kept {
                     tracing::warn!(%error, "a picture's address was not kept");
                 }
@@ -195,8 +206,14 @@ impl Extensions {
         value
     }
 
-    /// The picture named `key`, fetched the first time it is looked at.
+    /// The picture named `key`, fetched the first time it is looked at, inside the origins of the
+    /// version that showed it, wherever its site sends.
     pub async fn picture(&self, key: &str) -> Option<(String, Vec<u8>)> {
+        #[derive(serde::Deserialize)]
+        struct Picture {
+            url: String,
+            origins: Vec<String>,
+        }
         if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
@@ -208,10 +225,13 @@ impl Extensions {
         if let (Ok(body), Ok(kind)) = (fs::read(&body), fs::read_to_string(&kind)) {
             return Some((kind, body));
         }
-        let url = fs::read_to_string(dir.join(format!("{key}.url"))).ok()?;
-        let answer = reach::get(&url, &[], &reach::Door::Public(&[]))
-            .await
-            .ok()?;
+        let picture = fs::read(dir.join(format!("{key}.json"))).ok()?;
+        let picture: Picture = serde_json::from_slice(&picture).ok()?;
+        if !rules::within(&picture.origins, &picture.url) {
+            return None;
+        }
+        let door = reach::Door::Approved(&picture.origins);
+        let answer = reach::get(&picture.url, &[], &door).await.ok()?;
         let said = answer
             .kind
             .split(';')
@@ -233,6 +253,9 @@ impl Extensions {
         Some((said, answer.body))
     }
 }
+
+/// The name of a picture whose address the owner has not approved; the page writes a word there.
+const WITHHELD: &str = "media:withheld";
 
 fn views(manifest: &Manifest) -> Vec<ViewItem> {
     manifest

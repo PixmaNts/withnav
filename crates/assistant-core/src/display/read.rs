@@ -420,13 +420,23 @@ impl Problems<'_> {
     fn press(&mut self, value: &Value, path: String) -> Option<Press> {
         let of = self.1?;
         if value.get("task").is_some() {
-            let fields = self.object(value, path, &["task", "label"])?;
-            let label = self.may(&fields, "label", max::VALUE, false);
+            // No label of its own: the words of this button are Bosco's, and say what it does.
+            let fields = self.object(value, path, &["task"])?;
             let task = self.object(fields.get("task")?, fields.at("task"), &["title", "due"])?;
             let title = self.need(&task, "title", max::ITEM_TITLE, false)?;
             let due = self.may(&task, "due", max::VALUE, false);
+            if due
+                .as_deref()
+                .is_some_and(|due| due.len() != 10 || due.parse::<jiff::civil::Date>().is_err())
+            {
+                self.say(
+                    "wrong_value",
+                    task.at("due"),
+                    "must be a date such as \"2026-12-31\"",
+                );
+                return None;
+            }
             return Some(Press {
-                label,
                 task: Some(TaskOffer { title, due }),
                 ..Press::default()
             });
@@ -443,6 +453,19 @@ impl Problems<'_> {
             return None;
         };
         let with = self.given(&fields)?;
+        for input in tool.input.iter().filter(|i| i.kind == Kind::File) {
+            if with.contains_key(&input.name) {
+                self.say(
+                    "wrong_input",
+                    fields.at("with"),
+                    format!(
+                        "\"{}\" is a file, which only the owner gives: leave it out, Bosco asks him for it",
+                        input.name
+                    ),
+                );
+                return None;
+            }
+        }
         // An input left out is one Bosco asks for; `null` is an optional one he is not asked.
         let (asked, given): (Vec<_>, Vec<_>) = tool
             .input

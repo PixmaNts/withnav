@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 use assistant_n1_worker::call::{Answer, Ask, Call, Raise, Spoken, converse, probe};
 use serde_json::{Value, json};
 
+/// Far more than any call here takes.
+const LONG: Duration = Duration::from_secs(60);
+
 fn worker() -> &'static std::path::Path {
     std::path::Path::new(env!("CARGO_BIN_EXE_bosco-n1-worker"))
 }
@@ -18,7 +21,7 @@ fn run(source: &str, args: Value, answer: impl FnMut(&Ask) -> Option<Answer>) ->
         now: "2026-12-23T07:30:00+01:00".to_owned(),
         limits: Call::LIMITS,
     };
-    converse(worker(), &call, answer).unwrap()
+    converse(worker(), &call, Instant::now() + LONG, answer).unwrap()
 }
 
 fn alone(source: &str) -> Spoken {
@@ -159,4 +162,66 @@ fn prints_are_kept_for_the_author_and_bounded() {
 fn the_process_denies_itself_files_sockets_and_programs() {
     let held = probe(worker()).unwrap();
     assert!(held.files && held.sockets && held.programs, "{held:?}");
+}
+
+/// A program that is no worker: it reads nothing and says nothing for twenty seconds.
+#[cfg(unix)]
+fn deaf(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("deaf");
+    std::fs::write(&path, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+// Given a process that never reads what it is sent, and a request larger than a pipe holds
+// When a call is made of it, then when it is asked what the kernel refuses it
+// Then both end with an error in a few seconds: a start of Bosco never waits on them
+#[cfg(unix)]
+#[test]
+fn a_process_that_hears_nothing_holds_nobody() {
+    let dir = std::env::temp_dir().join(format!("bosco-deaf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let worker = deaf(&dir);
+    let started = Instant::now();
+    let call = Call {
+        source: "x".repeat(1 << 20),
+        function: "main".to_owned(),
+        args: json!({}),
+        now: "2026-12-23T07:30:00+01:00".to_owned(),
+        limits: Call::LIMITS,
+    };
+    let spoken = converse(&worker, &call, Instant::now() + LONG, |_| None).unwrap();
+    assert!(spoken.result.is_err());
+    assert!(probe(&worker).is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(17),
+        "{:?}",
+        started.elapsed()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Given a program that asks its host again and again, each answer coming at once
+// When its whole time is over
+// Then the call ends there: no number of quick questions makes it last
+#[test]
+fn a_call_ends_when_its_whole_time_is_over() {
+    let started = Instant::now();
+    let call = Call {
+        source: "def main():\n    while True:\n        sql('SELECT 1')\n".to_owned(),
+        function: "main".to_owned(),
+        args: json!({}),
+        now: "2026-12-23T07:30:00+01:00".to_owned(),
+        limits: Call::LIMITS,
+    };
+    let until = Instant::now() + Duration::from_millis(700);
+    let spoken = converse(worker(), &call, until, |_| {
+        std::thread::sleep(Duration::from_millis(20));
+        Some(Answer::Json("[]".to_owned()))
+    })
+    .unwrap();
+    let why = spoken.result.unwrap_err();
+    assert!(why.contains("whole call"), "{why}");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

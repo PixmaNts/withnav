@@ -25,12 +25,16 @@ requests land in `develop`.
   its column when another opens or arrives.
 
 - Bosco, extensions: the Coordinator writes a page, a card of Aujourd'hui or both from the owner's request,
-  looks at his files and at the web, tries it, and puts it on one card: what he will see, a figure he can
-  check, what it may do in Bosco's own sentences, then the code. He answers on the page or on Telegram.
+  looks at his files and at the web, tries it, and puts it on one card: whether his data could leave, what
+  he will see, a line whose exact amount he can check, what it may do in Bosco's own sentences, then the
+  code. He answers on the page or on Telegram. Before that answer, a trial that holds his data reaches
+  nothing new, and an MCP tool that is not declared read-only needs his word by name.
   A change shows its differences and keeps the data; going back and removing are cards too. A touch
   on a figure opens its detail, a file is dropped on the page, a button asks for what it lacks. The data
   of each extension is a SQLite file of its own, in the backups and exported as SQLite or CSV. A broken
   extension is suspended and named. `bosco ext check` and `bosco ext propose` do the same from an editor.
+  Not yet in an extension: anything at an hour, sources it would watch, use by a workflow or another
+  persona, sending to an address, PDF text, personas and HTML pages.
 - Bosco, page: a month alone (« 2026-11 ») reads « novembre 2026 ».
 
 ### Changed

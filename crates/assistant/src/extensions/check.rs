@@ -2,6 +2,7 @@
 //! views before anything was read and on his data, then its tests on recorded answers.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use assistant_api::display::Display;
 use assistant_api::extension::Shown;
@@ -10,9 +11,12 @@ use assistant_core::extension::{Files, Kind, Manifest, PROGRAM, SCHEMA, TESTS, V
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 
+use super::call::Writes;
 use super::call::{Call, Done, Outside, Silence, World, run};
-use super::data::{Data, Mode, copy, erase};
+use super::data::{Data, Mode};
+use super::files::{copy, erase};
 use super::reach;
+use super::story::{self, find, words};
 
 /// The hour a test runs at when it does not say: any fixed one, so that it passes tomorrow too.
 const NOW: &str = "2026-12-23T07:30:00+01:00";
@@ -113,7 +117,7 @@ impl Version<'_> {
         function: &str,
         args: Value,
         now: &str,
-        write: Option<&str>,
+        write: Option<&Writes>,
         path: &Path,
         world: &mut dyn World,
     ) -> Done {
@@ -176,13 +180,13 @@ impl Version<'_> {
                     continue;
                 }
             };
-            let steps = test["steps"].as_array().cloned().unwrap_or_default();
-            let title = test["title"].as_str().unwrap_or(file).trim().to_owned();
-            if steps.is_empty() {
-                out.faults
-                    .push(format!("{file}: \"steps\" is a list of calls, not empty"));
+            let wrong = story::faults(file, &test);
+            if !wrong.is_empty() {
+                out.faults.extend(wrong);
                 continue;
             }
+            let steps = test["steps"].as_array().cloned().unwrap_or_default();
+            let title = test["title"].as_str().unwrap_or(file).trim().to_owned();
             let path = self.bench.dir.join("test.sqlite");
             erase(&path);
             let made = Data::open(&path).and_then(|mut data| data.migrate(self.text(SCHEMA)));
@@ -225,26 +229,7 @@ impl Version<'_> {
 
     /// One step of a story, and the display it drew.
     fn step(&self, step: &Value, at: usize, path: &Path) -> Result<Option<Display>, Vec<String>> {
-        const KEYS: [&str; 8] = [
-            "call", "args", "now", "fetch", "tool", "expect", "sql", "rows",
-        ];
-        const EXPECTED: [&str; 7] = [
-            "shows", "hides", "order", "says", "buttons", "none", "raises",
-        ];
         let one = |fault: String| vec![fault];
-        let unknown = |value: &Value, known: &[&str]| {
-            value.as_object().and_then(|entries| {
-                entries
-                    .keys()
-                    .find(|key| !known.contains(&key.as_str()))
-                    .cloned()
-            })
-        };
-        if let Some(key) = unknown(step, &KEYS) {
-            return Err(one(format!(
-                "\"{key}\" is not a key of a step; they are call, args, now, fetch, tool, expect, or sql with rows"
-            )));
-        }
         if let Some(query) = step["sql"].as_str() {
             let got = Data::open(path)
                 .and_then(|mut data| data.sql(query, &[], Mode::Read))
@@ -257,12 +242,6 @@ impl Version<'_> {
             };
         }
         let expect = step.get("expect").cloned().unwrap_or_else(|| json!({}));
-        if let Some(key) = unknown(&expect, &EXPECTED) {
-            return Err(one(format!(
-                "expect has no key \"{key}\"; they are {}",
-                EXPECTED.join(", ")
-            )));
-        }
         let name = step["call"].as_str().unwrap_or_default();
         let (inputs, tool) = match (self.manifest.view(name), self.manifest.tool(name)) {
             (Some(view), _) => (&view.input, false),
@@ -291,15 +270,8 @@ impl Version<'_> {
             step,
             missing: Vec::new(),
         };
-        let id = format!("step-{at}");
-        let done = self.call(
-            name,
-            args,
-            now,
-            tool.then_some(id.as_str()),
-            path,
-            &mut world,
-        );
+        let writes = tool.then(|| Writes::new(format!("step-{at}"), name, &args));
+        let done = self.call(name, args, now, writes.as_ref(), path, &mut world);
         let missing: Vec<String> = done.refused.iter().cloned().chain(world.missing).collect();
         if !missing.is_empty() {
             return Err(missing);
@@ -367,6 +339,26 @@ fn leaves(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// Every number of a display.
+fn figures(value: &Value, out: &mut Vec<Option<f64>>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| figures(item, out)),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "with" | "open"))
+            .for_each(|(_, value)| figures(value, out)),
+        Value::Number(number) => out.push(number.as_f64()),
+        _ => {}
+    }
+}
+
+/// A text of `expect` as it is, a number as it is written.
+fn as_word(wanted: &Value) -> String {
+    wanted
+        .as_str()
+        .map_or_else(|| wanted.to_string(), str::to_owned)
+}
+
 /// Without the capitals and the kinds of space a number is written with.
 pub(super) fn folded(text: &str) -> String {
     text.to_lowercase()
@@ -381,49 +373,45 @@ fn compared(
     trace: &[String],
 ) -> Vec<String> {
     let mut faults = Vec::new();
-    let words = |name: &str| -> Vec<String> {
-        let texts = match &expect[name] {
-            Value::Null => Vec::new(),
-            Value::Array(all) => all.clone(),
-            one => vec![one.clone()],
-        };
-        texts
-            .iter()
-            .map(|text| {
-                text.as_str()
-                    .map_or_else(|| text.to_string(), str::to_owned)
-            })
-            .collect()
-    };
     let text = display.map_or_else(|| value.as_str().unwrap_or_default().to_owned(), as_text);
     let mut all = Vec::new();
     leaves(value, &mut all);
+    let mut numbers = Vec::new();
+    figures(value, &mut numbers);
     // A figure may be named as the program gave it or as the owner reads it.
     let (read, raw) = (folded(&text), folded(&all.join("\n")));
-    for word in words("shows").iter().chain(&words("says")) {
-        let word = folded(word);
-        if !read.contains(&word) && !raw.contains(&word) {
-            faults.push(format!("does not show \"{word}\""));
+    let word = |wanted: &Value| folded(&as_word(wanted));
+    let shown = |wanted: &Value| {
+        let word = word(wanted);
+        find(&read, &word, 0).is_some()
+            || find(&raw, &word, 0).is_some()
+            || wanted.is_number() && numbers.contains(&wanted.as_f64())
+    };
+    for wanted in words(expect, "shows")
+        .into_iter()
+        .chain(words(expect, "says"))
+    {
+        if !shown(wanted) {
+            faults.push(format!("does not show \"{}\"", as_word(wanted)));
         }
     }
-    for word in words("hides") {
-        let word = folded(&word);
-        if read.contains(&word) || raw.contains(&word) {
-            faults.push(format!("shows \"{word}\", which it should not"));
+    for wanted in words(expect, "hides") {
+        if shown(wanted) {
+            faults.push(format!(
+                "shows \"{}\", which it should not",
+                as_word(wanted)
+            ));
         }
     }
-    let order = words("order");
+    let order: Vec<String> = words(expect, "order").into_iter().map(word).collect();
     let follows = |text: &str| {
         let mut from = 0;
-        order.iter().find(|word| {
-            let word = folded(word);
-            match text[from..].find(&word) {
-                Some(at) => {
-                    from += at + word.len();
-                    false
-                }
-                None => true,
+        order.iter().find(|word| match find(text, word, from) {
+            Some(end) => {
+                from = end;
+                false
             }
+            None => true,
         })
     };
     if let (Some(word), Some(_)) = (follows(&read), follows(&raw)) {
@@ -435,9 +423,9 @@ fn compared(
         faults.push("None was expected".to_owned());
     }
     let called = value.to_string();
-    for tool in words("buttons") {
-        if !called.contains(&format!("\"tool\":{}", Value::from(tool.as_str()))) {
-            faults.push(format!("no button calls \"{tool}\""));
+    for tool in words(expect, "buttons") {
+        if !called.contains(&format!("\"tool\":{tool}")) {
+            faults.push(format!("no button calls {tool}"));
         }
     }
     if !faults.is_empty() {
@@ -510,7 +498,7 @@ impl Recorded<'_> {
 }
 
 impl World for Recorded<'_> {
-    fn fetch(&mut self, url: &str, form: Option<&str>) -> Outside {
+    fn fetch(&mut self, url: &str, form: Option<&str>, _: Instant) -> Outside {
         let answers = || self.step["fetch"].as_object().into_iter().flatten();
         let found = answers()
             .find(|(known, _)| canonical(known.trim_start_matches("GET ")) == canonical(url))
@@ -521,7 +509,7 @@ impl World for Recorded<'_> {
         }
     }
 
-    fn tool(&mut self, name: &str, args: Map<String, Value>) -> Outside {
+    fn tool(&mut self, name: &str, args: Map<String, Value>, _: Instant) -> Outside {
         let answers = &self.step["tool"];
         let asked = format!("{name} {}", Value::Object(args));
         let found = answers
@@ -559,7 +547,11 @@ pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>)
     };
     let schema = version.text(SCHEMA);
     let empty = bench.dir.join("empty.sqlite");
-    if let Err(why) = Data::open(&empty).and_then(|mut data| data.migrate(schema)) {
+    let made = Data::open(&empty).and_then(|mut data| {
+        data.migrate(schema)?;
+        data.unseeded()
+    });
+    if let Err(why) = made {
         out.faults.push(why);
         return out;
     }

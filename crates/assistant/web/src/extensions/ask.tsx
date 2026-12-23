@@ -6,12 +6,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
-import type { Field, With } from "../display/read"
+import { ADD_TASK } from "../display/display"
+import type { Field, Press, With } from "../display/read"
+import { visible, words } from "../display/values"
 import { reasonOf } from "../engine/api"
 import { sendFile } from "./client"
 import { Reason } from "./words"
 
-export type Question = { tool: string; label: string; about?: string; fields: Field[]; given: With; file?: File }
+export type Question = { tool: string; label: string; about?: string; fields: Field[]; given: With; file?: File; /** Of the page it was asked on. */ version?: number }
 
 export const why = (e: unknown) => (e instanceof Error && e.name === "Error" && !("status" in e) ? e.message : reasonOf(e))
 
@@ -62,6 +64,29 @@ export function Ask({ question, close, send }: { question: Question; close: () =
           {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
           <DialogFooter><Button type="button" variant="outline" onClick={close}>Annuler</Button><Button type="submit" disabled={busy}>{busy ? "Un instant…" : question.label}</Button></DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** What « Ajouter à mes tâches » is about to write, shown before it is: the extension chose the words, he decides. */
+export function AddTask({ task, close, add }: { task: NonNullable<Press["task"]>; close: () => void; add: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const confirm = async () => {
+    setBusy(true); setError(null)
+    try { await add() } catch (e) { setError(why(e)); setBusy(false) }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) close() }}>
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-lg" showCloseButton={false} data-section="extension-task">
+        <DialogHeader><DialogTitle>{ADD_TASK}</DialogTitle><DialogDescription>Cette tâche sera créée dans Travail.</DialogDescription></DialogHeader>
+        <dl className="m-0 flex flex-col gap-2">
+          <div><dt className="text-meta text-muted-foreground">Titre</dt><dd className="m-0 font-medium [overflow-wrap:anywhere]">{visible(task.title)}</dd></div>
+          <div><dt className="text-meta text-muted-foreground">Échéance</dt><dd className="m-0 font-medium">{task.due ? words(task.due) : "Aucune"}</dd></div>
+        </dl>
+        {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
+        <DialogFooter><Button type="button" variant="outline" onClick={close}>Annuler</Button><Button type="button" disabled={busy} onClick={() => void confirm()}>{busy ? "Un instant…" : "Ajouter"}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   )

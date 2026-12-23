@@ -32,9 +32,11 @@ export function choiceFr(option: string, card: EngineCard) {
   return card.options.length > 1 ? "Approuver, sans aucune donnée" : "Approuver"
 }
 
-const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant toute donnée" }
-const from = ({ from }: Shown, { tried, made_up }: ExtensionCard["evidence"]) =>
-  from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
+const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", blank: "Calculé à l’instant avec les vraies sources, sans aucune de vos données", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant toute donnée" }
+const from = ({ from }: Shown, { tried, made_up, withheld }: ExtensionCard["evidence"]) => {
+  if (from === "real" && withheld.length) return `Calculé à l’instant avec vos données, sans joindre ${withheld.join(", ")} : vous ne l’avez pas encore approuvé${made_up ? ". Une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : ""}`
+  return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
+}
 
 /**
  * The card of an extension: what he will see, the figure he can check, what it may do, then its code, folded. The
@@ -52,16 +54,19 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
   const refuse = <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} onClick={() => onAnswer("refuse")}>Refuser</Button>
   if (!read) return <>{does}{error ? <Callout tone="bad" title="Ce que la carte propose n’a pas pu être lu"><Reason text={error} /></Callout> : <Loading rows={2} label="Lecture de la carte" />}{card.state === "pending" && <div>{refuse}</div>}</>
   const { evidence, removal } = read
+  // What could leave his home is read before what the page looks like.
+  const risks = removal ? [] : read.abilities.filter((a) => a.about === "risk")
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       {does}
       {removal && <p className="m-0">Ses pages et ses cartes disparaissent. Ses données sont mises de côté dans le dossier de Bosco, ou effacées pour de bon : c’est vous qui choisissez.</p>}
       {evidence.losses.length > 0 && <Callout tone="warn" title="Ce que ce retour change pour vos données"><ul className="m-0 flex list-none flex-col gap-1 p-0">{evidence.losses.map((loss) => <li key={loss}>{typo(loss)}</li>)}</ul></Callout>}
+      {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
       <Examples card={read} />
       {evidence.totals.map((total) => (
         <Part key={total} title="À comparer avec ce que vous savez">
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(total))}</p>
-          <p className="m-0 text-meta text-muted-foreground">Le Coordinateur a choisi ce chiffre ; Bosco a vérifié que la page l’affiche bien.</p>
+          <p className="m-0 text-meta text-muted-foreground">Le Coordinateur a choisi cette ligne ; Bosco l’a trouvée sur la page, à ce montant exact.</p>
         </Part>
       ))}
       {!removal && <Part title="Ce qu’elle peut faire">
@@ -69,7 +74,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
           {read.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {read.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
           {read.dropped.length > 0 && <> Elle ne pourra plus : {read.dropped.join(" ; ")}.</>}
         </p>}
-        <Abilities all={read.abilities} />
+        <Abilities all={read.abilities.filter((a) => a.about !== "risk")} />
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
@@ -97,13 +102,13 @@ const SHORT = 14
 /** What he will see: his real page first, then the stories of the tests, then the first day. */
 function Examples({ card }: { card: ExtensionCard }) {
   const [at, setAt] = useState(0)
-  const rank: Record<string, number> = { real: 0, test: 1, empty: 2 }
+  const rank: Record<string, number> = { real: 0, blank: 1, test: 2, empty: 3 }
   const shows = [...card.evidence.shows].sort((a, b) => (rank[a.from] ?? 3) - (rank[b.from] ?? 3))
   const shown = shows[at]
   if (!shown) return null
   const several = shows.filter((s) => s.from === "real").length > 1
   const twice = (s: Shown) => shows.filter((other) => other.label === s.label).length > 1
-  const label = (s: Shown) => (s.from === "real" ? (several ? s.display.title : "Votre page") : twice(s) ? `${s.label} : ${s.display.title}` : s.label)
+  const label = (s: Shown) => (s.from === "blank" ? `Sans vos données : ${s.display.title}` : s.from === "real" ? (several ? s.display.title : "Votre page") : twice(s) ? `${s.label} : ${s.display.title}` : s.label)
   const options = shows.map((s, i) => ({ value: String(i), label: label(s) }))
   return (
     <Part title="Ce que vous verrez">

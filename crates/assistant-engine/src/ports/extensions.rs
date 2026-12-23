@@ -17,12 +17,15 @@ pub struct Approval {
     pub files: Option<Files>,
     /// The option he chose, one of the card's.
     pub option: String,
+    /// The digest of the trials' data the card was made of; other data is not what he approves.
+    pub trial: Option<String>,
 }
 
 /// The data made ready for one approval. Dropped, nothing of the owner's data changed.
 pub trait Prepared: Send {
-    /// The engine recorded the approval: put the data made ready in its place. Must also succeed
-    /// at the next start when the host stops before it runs.
+    /// The engine recorded the approval: put the data made ready in its place. The host wrote down
+    /// what it is about to do before it answered [`ExtensionHost::prepare`], and finishes it at its
+    /// next start when it stops before this runs, or in the middle of it.
     fn commit(self: Box<Self>);
 }
 

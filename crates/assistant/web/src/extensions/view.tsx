@@ -8,8 +8,8 @@ import { typo } from "../display/values"
 import { createTask } from "../engine/api"
 import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
-import { Ask, why, type Question } from "./ask"
-import { openView, picturesOf, pressTool, useExtensions, type ExtensionItem, type Pressed, type ViewShown } from "./client"
+import { AddTask, Ask, why, type Question } from "./ask"
+import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type ViewShown } from "./client"
 import { Reason, whenFr } from "./words"
 
 /** `#page/<extension>/<view>`, and after a touch `?<inputs>`: a screen survives a reload and the back button works. */
@@ -37,6 +37,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
+  const [task, setTask] = useState<Press["task"]>()
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const load = useCallback(async (again = false) => {
@@ -45,21 +46,27 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   }, [of.id, view, key])
   useEffect(() => { void load() }, [load, of.version])
 
-  const call = async (tool: string, values: With) => {
-    const done = await pressTool(of.id, tool, values)
+  // A dialog that stayed open over a change of version still belongs to the page it was opened from.
+  const call = async (tool: string, values: With, version = shown?.version ?? 0) => {
+    const done = await pressTool(of.id, tool, values, version)
     setQuestion(null)
     setNote(done.display ? { display: done.display } : done.said ? { text: done.said } : null)
     await load()
   }
   const press = async (button: Press) => {
     setNote(null)
-    try {
-      if (button.task) {
-        await createTask({ title: button.task.title, category: of.title.slice(0, 64), ...(button.task.due ? { due_at: button.task.due } : {}) })
-        setNote({ text: `Ajouté à vos tâches : ${button.task.title}` })
-      } else if (button.asks.length) setQuestion({ tool: button.tool!, label: button.label ?? button.tool!, fields: button.asks, given: button.with })
-      else await call(button.tool!, button.with)
-    } catch (e) { setNote({ bad: true, text: why(e) }) }
+    if (button.task) return setTask(button.task)
+    if (button.asks.length) return setQuestion({ tool: button.tool!, label: button.label ?? button.tool!, fields: button.asks, given: button.with, version: shown?.version })
+    try { await call(button.tool!, button.with) } catch (e) {
+      setNote({ bad: true, text: why(e) })
+      // Another version may be in service: the page he looks at next is the one there is.
+      await refreshExtensions(); await load()
+    }
+  }
+  const add = async (offer: NonNullable<Press["task"]>) => {
+    await createTask({ title: offer.title, category: of.title.slice(0, 64), ...(offer.due ? { due_at: offer.due } : {}) })
+    setTask(undefined)
+    setNote({ text: `Ajouté à vos tâches : ${offer.title}` })
   }
   const acts: Acts = { press: (button) => void press(button), open: (target: Open) => { location.hash = pageHref(of.id, target.view, target.with) } }
   const drop = of.drops[0]
@@ -84,7 +91,8 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const drawn = display && display.blocks.length > 0 && <DisplayView bare display={display} images={picturesOf(display)} acts={acts} fold={page ? undefined : ON_TODAY} />
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
-  const dialog = question && <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values)} />
+  const dialog = question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
+    : task && <AddTask task={task} close={() => setTask(undefined)} add={() => add(task)} />
   if (!page) return (
     <Tile>
       <section aria-label={title} data-extension={of.id} className="@container flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground">
@@ -100,7 +108,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   return (
     <div data-extension={of.id} className={cn("@container relative flex min-w-0 flex-col gap-5", over && "rounded-xl outline-2 outline-offset-8 outline-primary outline-dashed")}
       onDragOver={(e) => { if (drop && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
-      onDrop={(e) => { const file = e.dataTransfer.files[0]; setOver(false); if (drop && file) { e.preventDefault(); setQuestion({ tool: drop.name, label: drop.label, about: drop.description, fields: drop.fields, given: {}, file }) } }}>
+      onDrop={(e) => { const file = e.dataTransfer.files[0]; setOver(false); if (drop && file) { e.preventDefault(); setQuestion({ tool: drop.name, label: drop.label, about: drop.description, fields: drop.fields, given: {}, file, version: shown?.version }) } }}>
       {key !== "{}" && <a href={pageHref(of.id, view)} onClick={(e) => { if (history.length > 1) { e.preventDefault(); history.back() } }} className="inline-flex min-h-7 items-center gap-1.5 self-start text-accent-text no-underline hover:underline"><ArrowLeftIcon aria-hidden className="size-4" />Retour</a>}
       <header className="flex flex-col gap-1.5">
         <div className="flex items-start gap-2 [&>button]:-my-1"><h1 className="m-0 min-w-0 flex-1 font-heading text-title font-semibold tracking-tight [overflow-wrap:anywhere]">{typo(title)}</h1>{again}</div>

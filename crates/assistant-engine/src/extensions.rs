@@ -1,7 +1,7 @@
 //! What the engine says of an extension to its host.
 
 use assistant_api::extension::Evidence;
-use assistant_core::extension::Files;
+use assistant_core::extension::{Files, Tools};
 
 /// The kind extensions are stored under, and the `target_kind` of their cards.
 pub const KIND: &str = "extension";
@@ -18,6 +18,10 @@ pub struct NewExtension {
     pub id: String,
     pub title: String,
     pub files: Option<Files>,
+    /// The tools of MCP servers it may call, as they are now: another declaration is not approved.
+    pub tools: Tools,
+    /// The digest of the trials' data the owner may start with, frozen before the card.
+    pub trial: Option<String>,
     /// What it does, or what this version changes, in one sentence for the owner.
     pub sentence: String,
     pub evidence: Evidence,
@@ -39,8 +43,10 @@ pub struct ProposedExtension {
     pub evidence: Evidence,
     /// `None` for a removal.
     pub files: Option<Files>,
-    /// The files of the version it replaces.
+    pub tools: Tools,
+    /// The files of the version it replaces, and the tools it was approved with.
     pub old: Option<Files>,
+    pub old_tools: Tools,
 }
 
 /// One version of an extension with its files, empty when they are no longer the approved bytes.
@@ -50,6 +56,8 @@ pub struct ActiveExtension {
     pub version: i64,
     pub hash: String,
     pub files: Files,
+    /// The tools of MCP servers it was approved with.
+    pub tools: Tools,
 }
 
 #[derive(Clone, Debug, PartialEq)]

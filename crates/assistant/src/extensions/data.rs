@@ -4,18 +4,19 @@
 //! Everything fails closed: without a transaction nothing runs, and without a commit nothing is
 //! kept. Bosco's own tables are named `_bosco_…`; a program neither sees nor names them.
 
-use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use assistant_core::extension::{no_clock, steps};
+use assistant_core::extension::steps;
 use rusqlite::config::DbConfig;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Cell, ValueRef};
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use serde_json::Value;
+
+use super::call::Writes;
+use super::files::Moment;
 
 const ROWS: usize = 5_000;
 const ANSWER: usize = 1 << 20;
@@ -25,6 +26,28 @@ const PAGES: i64 = 64 * 256;
 const QUERY: Duration = Duration::from_secs(2);
 /// The calls the register remembers: far more than anything asks twice.
 const CALLS: i64 = 2_000;
+
+/// All the steps of a schema on one file.
+const SCHEMA: Duration = Duration::from_secs(20);
+
+/// SQLite's clock and its chance. The clock runs in UTC and knows neither the date of a test nor
+/// the owner's zone; a date function given « now » as a value read it too, and a test dated 2001
+/// passed with 2026 (review of 2026-12-23). So none of them is there: the date comes from `now()`.
+const OF_THE_CLOCK: [&str; 12] = [
+    "date",
+    "time",
+    "datetime",
+    "julianday",
+    "unixepoch",
+    "strftime",
+    "timediff",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "random",
+    "randomblob",
+];
+const NO_CLOCK: &str = "SQL has no clock and no chance here: pass now()[:10] as a value, one ? each; substr(day, 1, 7) is the month of an ISO date, and Python's date does the rest";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
@@ -38,7 +61,9 @@ fn guard(mode: Mode, context: &AuthContext<'_>) -> Authorization {
     let allowed = match context.action {
         AuthAction::Select | AuthAction::Recursive => true,
         AuthAction::Read { table_name, .. } => !own(table_name),
-        AuthAction::Function { function_name } => function_name != "load_extension",
+        AuthAction::Function { function_name } => {
+            function_name != "load_extension" && !OF_THE_CLOCK.contains(&function_name)
+        }
         AuthAction::Insert { table_name }
         | AuthAction::Delete { table_name }
         | AuthAction::Update { table_name, .. } => {
@@ -64,102 +89,19 @@ fn guard(mode: Mode, context: &AuthContext<'_>) -> Authorization {
     }
 }
 
-/// Every extension's data and the engine's record of versions, at one moment: a commit holds it
-/// shared for the time of the commit, a backup alone for the time of its copies. It is a lock on
-/// a file, so the `bosco backup` of another process waits for it too.
-pub(super) struct Moment(#[expect(dead_code, reason = "held for its lock")] File);
-
-const MOMENT: &str = "moment.lock";
-
-impl Moment {
-    fn file(root: &Path) -> io::Result<File> {
-        // The first draft of a home is tried before any extension was approved.
-        crate::dirs::create_private(root).map_err(io::Error::other)?;
-        File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(MOMENT))
-    }
-
-    pub(super) fn shared(root: &Path) -> io::Result<Self> {
-        let file = Self::file(root)?;
-        file.lock_shared()?;
-        Ok(Self(file))
-    }
-
-    /// Alone, waiting at most `patience`; `None` when an extension was still writing then.
-    pub(super) fn alone(root: &Path, patience: Duration) -> io::Result<Option<Self>> {
-        let file = Self::file(root)?;
-        let until = Instant::now() + patience;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(Self(file))),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(fs::TryLockError::Error(error)) => return Err(error),
-            }
-        }
-    }
+/// One extension's data, open.
+pub(super) struct Data {
+    db: Connection,
+    /// A call's transaction was begun, and SQLite must still be in it.
+    begun: bool,
+    /// When the call that uses it must be over, whatever its queries.
+    until: Option<Instant>,
 }
 
-pub(super) struct Data(Connection);
-
-/// `path` with SQLite's two companions, which belong to it.
-fn with_companions(path: &Path) -> [PathBuf; 3] {
-    ["", "-wal", "-shm"].map(|end| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(end);
-        PathBuf::from(name)
-    })
-}
-
-pub(super) fn erase(path: &Path) {
-    for file in with_companions(path) {
-        let _ = fs::remove_file(file);
-    }
-}
-
-/// A consistent copy of the file at `from`, or a new empty one when there is none.
-pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    erase(to);
-    if !from.exists() {
-        return Ok(());
-    }
-    let words = |error: rusqlite::Error| format!("the copy of the data: {error}");
-    let source = Connection::open(from).map_err(words)?;
-    source.busy_timeout(Duration::from_secs(5)).map_err(words)?;
-    source
-        .execute("VACUUM INTO ?1", [to.to_string_lossy()])
-        .map_err(words)?;
-    Ok(())
-}
-
-/// Puts the file at `next` in the place of `at`, whose old content goes to `kept` when it is
-/// given. The caller holds every call of the extension: no connection is open on either.
-pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result<()> {
-    // Its companions are folded into it first: a journal left behind would be read as the new
-    // file's own.
-    for file in [next, at] {
-        if file.exists() {
-            let folded = Connection::open(file).and_then(|c| {
-                c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-                c.pragma_update(None, "journal_mode", "delete")
-            });
-            folded.map_err(io::Error::other)?;
-        }
-    }
-    if at.exists() {
-        match kept {
-            Some(kept) => fs::rename(at, kept)?,
-            None => erase(at),
-        }
-    }
-    fs::rename(next, at)
-}
-
+/// Why SQLite ended the transaction of a call by itself: a conflict resolved by ROLLBACK, a full
+/// disk. The rest of the program would write outside of any transaction, and stay (review of
+/// 2026-12-23).
+const ENDED: &str = "a query made SQLite end the transaction of this call: nothing of it is kept; write INSERT OR IGNORE, or look before you insert";
 impl Data {
     pub(super) fn open(path: &Path) -> Result<Self, String> {
         let open = || -> rusqlite::Result<Self> {
@@ -178,19 +120,52 @@ impl Data {
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
                    result TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
-            Ok(Self(db))
+            Ok(Self {
+                db,
+                begun: false,
+                until: None,
+            })
         };
         open().map_err(|error| format!("the extension's data cannot be opened: {error}"))
     }
 
+    /// The data at `path`, which must be there: SQLite would make an empty one in its place, and
+    /// the owner would read zeros where his figures were lost.
+    pub(super) fn existing(path: &Path) -> Result<Self, String> {
+        if path.is_file() {
+            Self::open(path)
+        } else {
+            Err("the file of its data is not there".to_owned())
+        }
+    }
+
+    /// No query goes on after `until`.
+    pub(super) fn end_at(&mut self, until: Instant) {
+        self.until = Some(until);
+    }
+
+    /// Interrupts what runs once `patience`, or the time of the whole call, is over.
+    fn bounded(&mut self, patience: Duration) -> rusqlite::Result<Instant> {
+        let end = Instant::now() + patience;
+        let end = self.until.map_or(end, |until| until.min(end));
+        self.db
+            .progress_handler(1_000, Some(move || Instant::now() > end))?;
+        Ok(end)
+    }
+
+    /// SQLite ended by itself the transaction this call began.
+    pub(super) fn ended(&self) -> Option<&'static str> {
+        (self.begun && self.db.is_autocommit()).then_some(ENDED)
+    }
+
     fn guarded(&mut self, mode: Option<Mode>) -> rusqlite::Result<()> {
-        self.0
+        self.db
             .authorizer(mode.map(|mode| move |context: AuthContext<'_>| guard(mode, &context)))
     }
 
     /// The steps this file has had.
     pub(super) fn applied(&self) -> Result<Vec<String>, String> {
-        self.0
+        self.db
             .prepare("SELECT text FROM _bosco_step ORDER BY n")
             .and_then(|mut rows| rows.query_map([], |row| row.get(0))?.collect())
             .map_err(|error| format!("schema.sql: {error}"))
@@ -199,6 +174,9 @@ impl Data {
     /// Applies the steps of `schema` this file has not had yet, all or none, and counts them.
     pub(super) fn migrate(&mut self, schema: &str) -> Result<usize, String> {
         let steps = steps(schema)?;
+        // A query before this one may have left its own guard, which hides Bosco's tables.
+        self.guarded(None)
+            .map_err(|error| format!("schema.sql: {error}"))?;
         let had = self.applied()?;
         if had.len() > steps.len() {
             return Err(format!(
@@ -218,38 +196,77 @@ impl Data {
         if had.len() == steps.len() {
             return Ok(0);
         }
-        let words = |error: rusqlite::Error| format!("schema.sql: {error}");
-        self.0.execute_batch("BEGIN IMMEDIATE").map_err(words)?;
+        let words = |error: rusqlite::Error| format!("schema.sql: {}", schema_refusal(&error));
+        self.bounded(SCHEMA).map_err(words)?;
+        self.db.execute_batch("BEGIN IMMEDIATE").map_err(words)?;
         for (at, step) in steps.iter().enumerate().skip(had.len()) {
             self.guarded(Some(Mode::Schema)).map_err(words)?;
-            let done = self.0.execute_batch(step);
+            let done = self.db.execute_batch(step);
             self.guarded(None).map_err(words)?;
             let kept = done.and_then(|()| {
-                self.0.execute(
+                self.db.execute(
                     "INSERT INTO _bosco_step VALUES (?1, ?2)",
                     (i64::try_from(at + 1).unwrap_or(i64::MAX), step),
                 )
             });
             if let Err(error) = kept {
                 self.rollback();
-                return Err(format!("schema.sql, step {}: {error}", at + 1));
+                return Err(format!(
+                    "schema.sql, step {}: {}",
+                    at + 1,
+                    schema_refusal(&error)
+                ));
             }
         }
-        self.0.execute_batch("COMMIT").map_err(words)?;
+        if let Err(error) = self.defaults() {
+            self.rollback();
+            return Err(words(error));
+        }
+        self.db.execute_batch("COMMIT").map_err(words)?;
         Ok(steps.len() - had.len())
     }
 
+    /// Asks the authorizer about the default of every column and about every view: SQLite does not
+    /// when it makes them, and `DEFAULT CURRENT_DATE` would give its own date to each new row.
+    fn defaults(&mut self) -> rusqlite::Result<()> {
+        let all: Vec<String> = self
+            .db
+            .prepare(
+                "SELECT 'SELECT (' || c.dflt_value || ')'
+                 FROM sqlite_master t, pragma_table_xinfo(t.name) c
+                 WHERE t.type = 'table' AND c.dflt_value IS NOT NULL
+                 UNION ALL
+                 SELECT 'SELECT * FROM \"' || replace(name, '\"', '\"\"') || '\"'
+                 FROM sqlite_master WHERE type = 'view'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.guarded(Some(Mode::Schema))?;
+        let looked = all.iter().try_for_each(|query| {
+            // Another error is no date: a default of one word is a text, and no column here.
+            match self.db.prepare(query) {
+                Err(error) if of_the_clock(&error) => Err(error),
+                _ => Ok(()),
+            }
+        });
+        self.guarded(None)?;
+        looked
+    }
+
     pub(super) fn begin(&mut self, write: bool) -> Result<(), String> {
-        self.0
+        self.db
             .execute_batch(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
-            .map_err(|error| format!("the extension's data is busy: {error}"))
+            .map_err(|error| format!("the extension's data is busy: {error}"))?;
+        self.begun = true;
+        Ok(())
     }
 
     /// What an earlier try of the call `id` returned, once it was kept. The same name for other
     /// work is refused.
-    pub(super) fn earlier(&self, id: &str, what: &str) -> Result<Option<Value>, String> {
+    pub(super) fn earlier(&self, writes: &Writes) -> Result<Option<Value>, String> {
+        let Writes { id, what } = writes;
         let row: Option<(String, String)> = self
-            .0
+            .db
             .query_row(
                 "SELECT what, result FROM _bosco_call WHERE id = ?1",
                 [id],
@@ -259,7 +276,7 @@ impl Data {
             .map_err(|error| format!("the register of calls cannot be read: {error}"))?;
         match row {
             None => Ok(None),
-            Some((had, _)) if had != what => Err(format!(
+            Some((had, _)) if had != *what => Err(format!(
                 "the call {id} was already made with something else"
             )),
             Some((_, result)) => serde_json::from_str(&result)
@@ -272,38 +289,43 @@ impl Data {
     /// nothing, after it nothing is done twice.
     pub(super) fn commit(
         &mut self,
-        id: &str,
-        what: &str,
+        writes: &Writes,
         result: &Value,
         now: &str,
         root: &Path,
     ) -> Result<(), String> {
         let kept = |error: &dyn std::fmt::Display| format!("nothing was kept: {error}");
+        if let Some(why) = self.ended() {
+            return Err(why.to_owned());
+        }
         let _moment = Moment::shared(root).map_err(|error| kept(&error))?;
         self.guarded(None)
             .and_then(|()| {
-                self.0.execute(
+                self.db.execute(
                     "INSERT INTO _bosco_call(id, what, result, at) VALUES (?1, ?2, ?3, ?4)",
-                    (id, what, result.to_string(), now),
+                    (&writes.id, &writes.what, result.to_string(), now),
                 )?;
-                self.0.execute(
+                self.db.execute(
                     "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1",
                     [CALLS],
                 )?;
-                self.0.execute_batch("COMMIT")
+                self.db.execute_batch("COMMIT")
             })
-            .map_err(|error| kept(&error))
+            .map_err(|error| kept(&error))?;
+        self.begun = false;
+        Ok(())
     }
 
     pub(super) fn rollback(&mut self) {
         let _ = self.guarded(None);
-        let _ = self.0.execute_batch("ROLLBACK");
+        let _ = self.db.execute_batch("ROLLBACK");
+        self.begun = false;
     }
 
     /// How many calls ever wrote here: what is shown is out of date once it moves.
     pub(super) fn calls(&self) -> i64 {
         let last = "SELECT coalesce(max(n), 0) FROM _bosco_call";
-        self.0.query_row(last, [], |row| row.get(0)).unwrap_or(0)
+        self.db.query_row(last, [], |row| row.get(0)).unwrap_or(0)
     }
 
     /// One table as CSV: semicolons and decimal commas, as a French spreadsheet opens it.
@@ -313,7 +335,7 @@ impl Data {
         }
         let words = |error: rusqlite::Error| error.to_string();
         let query = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
-        let mut statement = self.0.prepare(&query).map_err(words)?;
+        let mut statement = self.db.prepare(&query).map_err(words)?;
         let quoted = |text: &str| {
             // A cell that starts like a formula would be one for the spreadsheet.
             let text = if text.starts_with(['=', '+', '-', '@']) {
@@ -347,7 +369,7 @@ impl Data {
     pub(super) fn tables(&mut self) -> Vec<(String, i64)> {
         let _ = self.guarded(None);
         let names: Vec<String> = self
-            .0
+            .db
             .prepare(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
                    AND lower(substr(name, 1, 6)) <> '_bosco' ORDER BY name",
@@ -359,7 +381,7 @@ impl Data {
             .map(|name| {
                 let quoted = name.replace('"', "\"\"");
                 let count = self
-                    .0
+                    .db
                     .query_row(&format!("SELECT count(*) FROM \"{quoted}\""), [], |row| {
                         row.get(0)
                     })
@@ -367,6 +389,17 @@ impl Data {
                 (name, count)
             })
             .collect()
+    }
+
+    /// Refuses a schema that brings rows into an empty database: the owner who approves « sans
+    /// aucune donnée » must start with none (review of 2026-12-23).
+    pub(super) fn unseeded(&mut self) -> Result<(), String> {
+        match self.tables().into_iter().find(|(_, rows)| *rows != 0) {
+            None => Ok(()),
+            Some((table, rows)) => Err(format!(
+                "schema.sql: on an empty database its steps leave {rows} row(s) in \"{table}\"; a step may move the owner's rows, never bring some: write them in a tool"
+            )),
+        }
     }
 
     /// Runs one query of a program and gives the JSON text of its answer: a list of rows whose
@@ -377,9 +410,9 @@ impl Data {
         args: &[Value],
         mode: Mode,
     ) -> Result<String, String> {
-        const CLOCK: &str =
-            "sql: a query has no clock and no chance: pass now()[:10] as a value, one ? each";
-        no_clock(query).map_err(|_| CLOCK.to_owned())?;
+        if let Some(why) = self.ended() {
+            return Err(why.to_owned());
+        }
         // One list of lists: many rows. One flat list, a habit of the sqlite3 module: the values.
         let many: Vec<&[Value]> = match args {
             [Value::Array(all)] if !all.is_empty() && all.iter().all(Value::is_array) => all
@@ -390,26 +423,17 @@ impl Data {
             [Value::Array(all)] => vec![all.as_slice()],
             _ => vec![args],
         };
-        let dated = ["date(", "time(", "julianday(", "unixepoch("]
-            .iter()
-            .any(|call| query.to_lowercase().contains(call));
-        if dated
-            && many
-                .iter()
-                .any(|row| row.iter().any(|value| value == "now"))
-        {
-            return Err(CLOCK.to_owned());
-        }
         let words = |error: rusqlite::Error| refusal(error, mode);
         self.guarded(Some(mode)).map_err(words)?;
-        let end = Instant::now() + QUERY;
-        self.0
-            .progress_handler(10_000, Some(move || Instant::now() > end))
-            .map_err(words)?;
-        let mut statement = self.0.prepare(query).map_err(words)?;
+        let end = self.bounded(QUERY).map_err(words)?;
+        let mut statement = self.db.prepare(query).map_err(words)?;
         if statement.column_count() == 0 {
             let mut changed = 0;
             for row in many {
+                // One row each is too short for SQLite to look at the time by itself.
+                if Instant::now() > end {
+                    return Err(TOO_LONG.to_owned());
+                }
                 changed += statement
                     .execute(params_from_iter(row.iter().map(cell)))
                     .map_err(words)?;
@@ -423,6 +447,9 @@ impl Data {
         let mut out = String::from("[");
         let mut count = 0;
         for values in many {
+            if Instant::now() > end {
+                return Err(TOO_LONG.to_owned());
+            }
             let mut rows = statement
                 .query(params_from_iter(values.iter().map(cell)))
                 .map_err(words)?;
@@ -455,8 +482,27 @@ impl Data {
     }
 }
 
+const TOO_LONG: &str = "sql: more than 2 s, or the time of the whole call is over";
+
+fn of_the_clock(error: &rusqlite::Error) -> bool {
+    error.to_string().contains("not authorized to use function")
+}
+
+fn schema_refusal(error: &rusqlite::Error) -> String {
+    if of_the_clock(error) {
+        return format!("{error}: {NO_CLOCK}");
+    }
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+        return format!("its steps take more than {} s", SCHEMA.as_secs());
+    }
+    error.to_string()
+}
+
 fn refusal(error: rusqlite::Error, mode: Mode) -> String {
     use rusqlite::ErrorCode::{AuthorizationForStatementDenied, OperationInterrupted};
+    if of_the_clock(&error) {
+        return format!("sql: {error}: {NO_CLOCK}");
+    }
     match error {
         rusqlite::Error::SqliteFailure(code, why)
             if code.code == AuthorizationForStatementDenied =>
@@ -471,7 +517,7 @@ fn refusal(error: rusqlite::Error, mode: Mode) -> String {
             }
         }
         rusqlite::Error::SqliteFailure(code, _) if code.code == OperationInterrupted => {
-            "sql: more than 2 s".to_owned()
+            TOO_LONG.to_owned()
         }
         error => format!("sql: {error}"),
     }
@@ -494,15 +540,49 @@ fn cell(value: &Value) -> Cell {
 mod tests {
     use serde_json::json;
 
+    use super::super::files::{copy, replace};
     use super::*;
 
-    const SCHEMA: &str = "-- step 1\nCREATE TABLE line(id INTEGER PRIMARY KEY, label TEXT NOT NULL, cents INTEGER NOT NULL);\n";
+    const STEPS: &str = "-- step 1\nCREATE TABLE line(id INTEGER PRIMARY KEY, label TEXT NOT NULL, cents INTEGER NOT NULL);\n";
 
     fn fresh() -> (tempfile::TempDir, Data) {
         let dir = tempfile::tempdir().unwrap();
         let mut data = Data::open(&dir.path().join("data.sqlite")).unwrap();
-        assert_eq!(data.migrate(SCHEMA).unwrap(), 1);
+        assert_eq!(data.migrate(STEPS).unwrap(), 1);
         (dir, data)
+    }
+
+    // Given a call whose time is almost over
+    // When a query, a list of many rows or a step of a schema would last without end
+    // Then each stops there with words, and nothing of it is kept
+    #[test]
+    fn nothing_outlasts_the_time_of_a_call() {
+        let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)";
+        let (_dir, mut data) = fresh();
+        let started = Instant::now();
+        let soon = || Instant::now() + Duration::from_millis(80);
+        data.end_at(soon());
+        let query = format!("{endless} SELECT count(*) AS n FROM n");
+        assert!(
+            data.sql(&query, &[], Mode::Read)
+                .unwrap_err()
+                .contains("time")
+        );
+        data.end_at(Instant::now());
+        let rows = json!([["a", 1], ["b", 2]]);
+        let insert = "INSERT INTO line(label, cents) VALUES (?, ?)";
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(
+            data.sql(insert, &[rows], Mode::Write)
+                .unwrap_err()
+                .contains("time")
+        );
+        data.end_at(soon());
+        let step = format!("{STEPS}-- step 2\nCREATE TABLE more AS {endless} SELECT x FROM n;\n");
+        let why = data.migrate(&step).unwrap_err();
+        assert!(why.contains("take more than"), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(data.tables(), [("line".to_owned(), 0)]);
     }
 
     // Given a table with two rows written in one call
@@ -540,6 +620,7 @@ mod tests {
             ("DELETE FROM _BOSCO_step", Mode::Write, "sql:"),
             ("SELECT date('now')", Mode::Read, "no clock"),
             ("SELECT date(?)", Mode::Read, "no clock"),
+            ("SELECT Strftime ('%Y', ?)", Mode::Read, "no clock"),
             ("COMMIT", Mode::Write, "Bosco's"),
         ] {
             let args = if query.contains('?') {
@@ -566,20 +647,30 @@ mod tests {
             Mode::Write,
         )
         .unwrap();
-        data.commit("call-1", "add {}", &json!("noté"), "2026-12-23", dir.path())
+        let call = |id: &str, with: Value| Writes::new(id.to_owned(), "add", &with);
+        let secret = json!({"file": {"name": "releve.csv", "text": "IBAN FR76"}});
+        let first = call("call-1", secret);
+        data.commit(&first, &json!("noté"), "2026-12-23", dir.path())
             .unwrap();
+        // The register holds no word of the file he gave (review of 2026-12-23).
+        let kept: String = data
+            .db
+            .query_row(
+                "SELECT id || what || result || at FROM _bosco_call",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!kept.contains("IBAN") && !kept.contains("releve"), "{kept}");
         drop(data);
         let data = Data::open(&dir.path().join("data.sqlite")).unwrap();
-        assert_eq!(
-            data.earlier("call-1", "add {}").unwrap(),
-            Some(json!("noté"))
-        );
+        assert_eq!(data.earlier(&first).unwrap(), Some(json!("noté")));
         assert!(
-            data.earlier("call-1", "add {2}")
+            data.earlier(&call("call-1", json!({})))
                 .unwrap_err()
                 .contains("something else")
         );
-        assert_eq!(data.earlier("call-2", "add {}").unwrap(), None);
+        assert_eq!(data.earlier(&call("call-2", json!({}))).unwrap(), None);
     }
 
     // Given data that had one step
@@ -588,7 +679,7 @@ mod tests {
     #[test]
     fn an_applied_step_never_changes_and_a_failed_one_leaves_nothing() {
         let (_dir, mut data) = fresh();
-        let changed = SCHEMA.replace("label TEXT", "name TEXT");
+        let changed = STEPS.replace("label TEXT", "name TEXT");
         assert!(
             data.migrate(&changed)
                 .unwrap_err()
@@ -600,7 +691,7 @@ mod tests {
                 .contains("keep every old step")
         );
         let broken =
-            format!("{SCHEMA}-- step 2\nCREATE TABLE more(x);\nINSERT INTO nowhere VALUES (1);\n");
+            format!("{STEPS}-- step 2\nCREATE TABLE more(x);\nINSERT INTO nowhere VALUES (1);\n");
         assert!(data.migrate(&broken).unwrap_err().contains("step 2"));
         assert_eq!(data.tables(), [("line".to_owned(), 0)]);
         assert_eq!(data.applied().unwrap().len(), 1);
@@ -625,7 +716,7 @@ mod tests {
             dir.path().join("kept.sqlite"),
         );
         copy(&at, &next).unwrap();
-        let schema = format!("{SCHEMA}-- step 2\nALTER TABLE line ADD COLUMN day TEXT;\n");
+        let schema = format!("{STEPS}-- step 2\nALTER TABLE line ADD COLUMN day TEXT;\n");
         assert_eq!(Data::open(&next).unwrap().migrate(&schema).unwrap(), 1);
         replace(&next, &at, Some(&kept)).unwrap();
         assert_eq!(Data::open(&at).unwrap().applied().unwrap().len(), 2);

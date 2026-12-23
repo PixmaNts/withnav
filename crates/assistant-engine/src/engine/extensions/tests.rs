@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use assistant_api::extension::Evidence;
-use assistant_core::extension::Files;
+use assistant_core::extension::{Files, ToolPin, Tools};
 
 use super::*;
 use crate::CardAnswered;
@@ -33,8 +33,11 @@ impl ExtensionHost for Data {
             }
             let files = approval.files.map_or(0, |files| files.len());
             let said = format!(
-                "{}@{} {} {files}",
-                approval.id, approval.version, approval.option
+                "{}@{} {} {files} {}",
+                approval.id,
+                approval.version,
+                approval.option,
+                approval.trial.unwrap_or_default()
             );
             Ok(Box::new(Ready(Arc::clone(&self.done), said)) as Box<dyn Prepared>)
         })
@@ -59,6 +62,14 @@ fn version(program: &str) -> NewExtension {
             ("extension.toml".into(), "id = \"budget\"".into()),
             ("main.py".into(), program.into()),
         ])),
+        tools: Tools::from([(
+            "banque__soldes".into(),
+            ToolPin {
+                declaration: "d1".into(),
+                acts: false,
+            },
+        )]),
+        trial: Some("t1".into()),
         sentence: "Suit vos dépenses.".into(),
         evidence: Evidence {
             tests: vec!["Deux relevés".into()],
@@ -132,7 +143,14 @@ async fn an_approval_puts_exactly_the_shown_version_in_service() {
         (active.version, active.files["main.py"].as_str()),
         (1, "un")
     );
-    assert_eq!(*data.done.lock().unwrap(), ["budget@1 approve_tried 2"]);
+    // What was approved of its tools comes back with it, and under the same hash.
+    assert_eq!(active.tools["banque__soldes"].declaration, "d1");
+    let mut other = version("un");
+    other.tools.get_mut("banque__soldes").unwrap().declaration = "d2".into();
+    let again = propose(&engine, other).await;
+    assert_ne!(again.change.unwrap().proposed_hash, active.hash);
+    assert_eq!(engine.approved_extension("budget").unwrap(), Some(1));
+    assert_eq!(*data.done.lock().unwrap(), ["budget@1 approve_tried 2 t1"]);
     let again = answer(&engine, &card, APPROVE).await;
     assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
     assert_eq!(data.done.lock().unwrap().len(), 1);
@@ -239,14 +257,17 @@ async fn an_extension_is_suspended_restored_and_removed() {
 
     let gone = NewExtension {
         files: None,
+        tools: Tools::new(),
+        trial: None,
         sentence: "Retire le budget.".into(),
         options: vec![APPROVE.into(), APPROVE_ERASE.into()],
         ..version("")
     };
     let card = propose(&engine, gone).await;
     answer(&engine, &card, APPROVE_ERASE).await;
-    assert_eq!(data.done.lock().unwrap()[1], "budget@2 approve_erase 0");
+    assert_eq!(data.done.lock().unwrap()[1], "budget@2 approve_erase 0 ");
     assert_eq!(engine.active_extension("budget").unwrap(), None);
+    assert_eq!(engine.approved_extension("budget").unwrap(), Some(2));
     assert!(engine.known_extensions().unwrap().is_empty());
     let card = propose(&engine, version("un")).await;
     assert_eq!(card.change.unwrap().base_version, None);

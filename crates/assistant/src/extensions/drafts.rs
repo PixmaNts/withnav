@@ -138,9 +138,9 @@ pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| Trial {
             his: dir.join("trial.sqlite").try_exists().unwrap_or(true),
-            // The blank tables alone need no record; an unreadable one may have marked them.
-            blank_his: dir.join("trial.json").try_exists().unwrap_or(true)
-                && dir.join(BLANK).try_exists().unwrap_or(true),
+            // Fresh blank tables get their record as they are made: without a readable one, those
+            // there may hold private rows (observed 2026-12-23: a lost record freed them).
+            blank_his: dir.join(BLANK).try_exists().unwrap_or(true),
             ..Trial::default()
         })
 }

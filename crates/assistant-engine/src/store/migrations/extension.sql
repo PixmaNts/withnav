@@ -1,4 +1,4 @@
--- Registered migration 33; never edit it, add a new migration instead.
+-- Registered migration 34; never edit it, add a new migration instead.
 -- Extensions: programs the owner approved, each with its own data file outside this database.
 -- An HTTP source was stored under the kind 'extension'; it takes its own name, 'source', and the
 -- word goes to what the owner calls an extension. The two tables that check the kind are rebuilt,

@@ -140,6 +140,11 @@ async fn a_secret_read_is_never_followed_by_a_new_address() {
         assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
         assert_eq!(new.hits(), 0, "{urls:?}");
     }
+    // The keyed request's own redirect, with no read before it in the call.
+    home.draft(&chained(&both, keyed, &[&redirect]));
+    let done = page(&home, &state, true).await;
+    assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
+    assert_eq!(new.hits(), 0, "{redirect}");
     for (keyed, urls) in [(None, [&old, &fresh]), (keyed, [&fresh, &old])] {
         home.draft(&chained(&both, keyed, &[urls[0], urls[1]]));
         let done = page(&home, &state, true).await;
@@ -556,4 +561,19 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
         call(&home, "envoyer", blank, true).await.unwrap();
         assert_eq!(new.hits(), 2 * at + 2, "blank: {blank}");
     }
+    // The record of the trials is lost, the blank tables and their private rows stay; the owner
+    // allows the sites again, as extension_allow does, from what Bosco then reads of the trials.
+    let (home, _key) = tried(true).await;
+    call(&home, "lire", true, false).await.unwrap();
+    std::fs::remove_file(drafts::dir(&home.dirs, "garden").join("trial.json")).unwrap();
+    let mut state = drafts::trial(&home.dirs, "garden");
+    state.allowed.add(both[0], Some("cle"));
+    for origin in both {
+        state.allowed.add(origin, None);
+    }
+    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    let before = new.hits();
+    let why = call(&home, "envoyer", true, false).await.unwrap_err();
+    assert!(why.contains("NOT REACHED"), "{why}");
+    assert_eq!(new.hits(), before);
 }

@@ -188,7 +188,7 @@ const MIGRATIONS: &[Migration] = &[
 /// The migrations that rebuild a table others refer to. SQLite would refuse to drop it, or drop
 /// what refers to it: the foreign keys are off while they run, and every one is checked before
 /// the commit.
-const REBUILDS: &[i64] = &[33];
+const REBUILDS: &[i64] = &[34];
 
 /// The highest schema version this build's migrations define.
 pub(super) fn latest_version() -> i64 {

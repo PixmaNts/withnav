@@ -134,12 +134,12 @@ impl Extensions {
                 .and_then(|mut data| data.migrate(draft.schema()))
                 .map(|_| ())
         };
-        if reset || migrate().is_err() {
+        if reset || !path.exists() || migrate().is_err() {
             erase(&path);
             let mut trial = drafts::trial(&self.dirs, &draft.id);
-            if std::mem::take(&mut trial.blank_his) {
-                drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
-            }
+            trial.blank_his = false;
+            // Before the tables are there: without a record they count as the owner's.
+            drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
             migrate()?;
         }
         Ok(path)

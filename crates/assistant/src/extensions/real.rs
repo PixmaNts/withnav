@@ -237,6 +237,7 @@ impl World for Real {
         };
         let approved = self.grants.origins.clone();
         let public: Vec<String>;
+        let stay: Vec<String>;
         let door = match &trial {
             None => Door::Approved(&self.reach),
             Some(Trial { his: true, .. }) => {
@@ -247,7 +248,15 @@ impl World for Real {
             }
             Some(trial) => {
                 public = trial.home.iter().chain(&approved).cloned().collect();
-                Door::Public(&public)
+                if headers.is_empty() {
+                    Door::Public(&public)
+                } else {
+                    stay = approved.iter().cloned().chain([from.to_owned()]).collect();
+                    Door::Secret {
+                        home: &public,
+                        stay: &stay,
+                    }
+                }
             }
         };
         // Set as the request leaves: a refusal or a silence tells something of what was asked too.

@@ -244,7 +244,7 @@ fn every_right_is_listed() {
             "garder des données",
         ]
     );
-    let said = abilities(&manifest, &tools);
+    let said = abilities(&manifest, &tools, &|_| None);
     assert_eq!(
         said[0].text,
         "Elle reçoit vos fichiers, garde vos données, lit l’état de votre machine et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers api.example.org, le serveur maison."
@@ -276,6 +276,7 @@ fn private_files_beside_the_outside_come_first() {
     let said = abilities(
         &super::read("garden", &files(&toml)).unwrap(),
         &Tools::new(),
+        &|_| None,
     );
     assert!(
         said[0].warn && said[0].text.contains("pourrait partir"),
@@ -285,6 +286,7 @@ fn private_files_beside_the_outside_come_first() {
     let said = abilities(
         &super::read("garden", &files(&alone)).unwrap(),
         &Tools::new(),
+        &|_| None,
     );
     assert!(said.iter().all(|a| !a.warn));
     assert!(said.iter().any(|a| a.text == "N’a aucun accès à Internet."));
@@ -521,7 +523,7 @@ fn a_new_or_changed_rendez_vous_is_an_added_right() {
             .into_iter()
             .filter(|right| !had.contains(right))
             .collect();
-        added.extend(changed_meetings(&old, new));
+        added.extend(changed_meetings(&old, new).0);
         added
     };
     assert_eq!(added(&old), Vec::<String>::new());

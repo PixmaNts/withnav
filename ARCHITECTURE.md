@@ -1017,8 +1017,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `extensions/meetings.rs`: `before`, at most one request through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step), `after`. Where a run stands and what waits for it are
   in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
-  program's rows; a collection leaves only when `after` published it with a model that answered. The run
-  keeps the version it began with.
+  program's rows; a collection leaves only when `after` published it with a model that answered. A run is
+  tied to the version and the installation (`_bosco_install`) it began with: another one in service ends it
+  without `after`. It ends within the firing's lease, and a change of the owner's zone moves the deadlines
+  in the transaction that keeps it.
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the navigation reads.
 

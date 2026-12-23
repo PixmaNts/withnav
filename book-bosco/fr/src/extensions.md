@@ -84,7 +84,9 @@ Sur la page de l’extension, **Rendez-vous** montre pour chacun son dernier pas
 - « Lancer maintenant » le lance tout de suite. Pendant qu’il tourne, la page garde ce qu’elle montrait ;
 - « Mettre en pause » et « Reprendre ». Rien de ce qui a été manqué pendant la pause n’est rattrapé.
 
-Si rien de neuf n’a été collecté, aucun modèle n’est appelé. Si Bosco dormait, un seul passage rattrape, pas un par jour manqué. Si le modèle ne répond pas ou si une source se tait, la page le dit et ce qui a été collecté revient au passage suivant.
+S’il n’y a rien de neuf et rien en attente, aucun modèle n’est appelé. Si Bosco dormait, un seul passage rattrape, pas un par jour manqué. Si le modèle ne répond pas ou si une source se tait, la page le dit, et ce qui a été collecté est proposé de nouveau au modèle au passage prévu suivant, même sans rien de neuf, dans la limite du jour. Quatorze collectes au plus attendent ; au-delà, la plus ancienne part et la page le dit.
+
+Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois par jour au plus ; la carte dit combien d’essais et d’appels ont été faits. La carte et la page nomment le modèle qui lit et son fournisseur, tels qu’ils sont réglés aujourd’hui : changer le modèle d’un persona ne demande pas de nouvelle carte. Si une nouvelle version change le programme qu’un rendez-vous lance, la carte le dit. Une pause vaut aussi pour un passage qu’un arrêt a laissé en route ; seul « Lancer maintenant » passe outre.
 
 ## Ce qu’elle ne fait pas encore
 

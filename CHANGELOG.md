@@ -92,9 +92,9 @@ requests land in `develop`.
   persona, sending to an address, PDF text, personas and HTML pages.
 - Bosco, extensions: rendez-vous. An extension may collect at an hour, each day, week or few hours in the
   owner's zone, have a model answer once in a closed form without any tool, and publish. The card says when,
-  which model and at most how many calls a day; the Coordinator may run it once in a trial. Nothing new
+  which model and at most how many calls a day; the Coordinator may run it in a trial, ten model calls a day at most. Nothing new
   means no model call; hours missed while Bosco slept make one run; a failed model or a silent source is
-  said and loses nothing that was collected; a stop neither writes nor asks twice. The extension's page
+  said and loses nothing that was collected; a stored answer is not asked for again after a stop. The extension's page
   shows last run, next run and trouble, with « Lancer maintenant », pause and resume.
 - Bosco, page: a month alone (« 2026-11 ») reads « novembre 2026 ».
 - Bosco: the Coordinator draws its answers in the conversation, by itself or when asked: charts, tables,

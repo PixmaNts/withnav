@@ -619,8 +619,17 @@ impl Store {
         self.read(owner_zone_name)
     }
 
-    pub(crate) async fn save_owner_zone(&self, name: &'static str) -> Result<(), StoreError> {
+    /// Keeps the owner's zone, and moves in the same transaction what is due at an hour of it.
+    pub(crate) async fn save_owner_zone(
+        &self,
+        name: &'static str,
+        now: i64,
+    ) -> Result<(), StoreError> {
         self.write(move |tx| {
+            // The same zone, set again at each start, moves nothing.
+            if owner_zone_name(tx)?.as_deref().unwrap_or(DEFAULT_ZONE) != name {
+                crate::store::missions::rezone_meetings(tx, name, now)?;
+            }
             tx.execute(
                 "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
                  VALUES (?1,'',?2,length(?3),?3)

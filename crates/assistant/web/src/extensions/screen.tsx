@@ -67,9 +67,10 @@ function Meetings({ of }: { of: ExtensionItem }) {
             m.published_at && m.published_at !== m.last_at ? `Dernière publication : ${whenFr(m.published_at)}.` : "",
             m.paused ? "En pause : rien ne part tout seul." : m.next_at ? `Prochain : ${whenFr(m.next_at)}.` : "",
           ].filter(Boolean).join(" "))}</p>
+          {m.model && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{typo(visible(m.model))}</p>}
           {m.running && <p role="status" className="m-0 text-meta">{typo("En cours : la page garde ce qu’elle montrait.")}</p>}
           {m.trouble && <Callout tone="warn"><Reason text={m.trouble} /></Callout>}
-          {m.waiting > 0 && !m.running && <p className="m-0 text-meta">{m.waiting === 1 ? "Une collecte attend le prochain passage." : `${m.waiting} collectes attendent le prochain passage.`}</p>}
+          {m.waiting > 0 && !m.running && <p className="m-0 text-meta">{typo(m.waiting === 1 ? "Une collecte attend : elle sera reprise au prochain passage, même sans rien de neuf." : `${m.waiting} collectes attendent : elles seront reprises au prochain passage, même sans rien de neuf.`)}</p>}
           <span className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={m.running} onClick={() => void ask(m.name, "run")}>Lancer maintenant</Button>
             <Button size="sm" variant="ghost" onClick={() => void ask(m.name, m.paused ? "resume" : "pause")}>{m.paused ? "Reprendre" : "Mettre en pause"}</Button>

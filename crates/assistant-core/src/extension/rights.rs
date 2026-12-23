@@ -3,10 +3,10 @@
 
 use assistant_api::extension::Ability;
 
-use super::Tools;
 use super::input::Kind;
 use super::manifest::{Manifest, Place};
 use super::meeting::Meeting;
+use super::{Files, ModelNow, PROGRAM, Tools};
 
 /// The site of `origin` as the owner reads it. The scheme of an address without encryption is part
 /// of it: the same site read over http is another right.
@@ -28,6 +28,18 @@ fn tool_words(tool: &str) -> (&str, &str) {
 /// A tool nobody looked at is one that may act.
 fn acts(tools: &Tools, name: &str) -> bool {
     tools.get(name).is_none_or(|pin| pin.acts)
+}
+
+/// « le modèle du Coordinateur, aujourd’hui X (chez Y) »: what reads for `persona` now.
+pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
+    let mut out = thinker(persona);
+    if let Some(now) = now {
+        out.push_str(&format!(", aujourd’hui {}", now.model));
+        if let Some(provider) = &now.provider {
+            out.push_str(&format!(" (chez {provider})"));
+        }
+    }
+    out
 }
 
 /// « le Coordinateur », or the persona by its id.
@@ -57,20 +69,48 @@ fn reads_for(meeting: &Meeting) -> Option<String> {
     ))
 }
 
-/// The rendez-vous that stay under the same words and do something else than in `old`: their
-/// instruction, their form or one of their steps changed.
-pub fn changed_meetings(old: &Manifest, new: &Manifest) -> Vec<String> {
-    new.meetings
-        .iter()
-        .filter(|meeting| {
-            old.meeting(&meeting.name).is_some_and(|had| {
-                had != *meeting
-                    && runs(had) == runs(meeting)
-                    && reads_for(had) == reads_for(meeting)
+/// What [`rights`] cannot tell of the rendez-vous, compared as whole versions: the rights added and
+/// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
+/// keeps its words and does something else is said to change.
+pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
+    let said = |meeting: &Meeting| [Some(runs(meeting)), reads_for(meeting)];
+    // Those of another name whose words the other version had too: comparing words misses them.
+    let renamed = |from: &Manifest, other: &Manifest| -> Vec<String> {
+        let had: Vec<String> = other.meetings.iter().flat_map(said).flatten().collect();
+        from.meetings
+            .iter()
+            .filter(|meeting| other.meeting(&meeting.name).is_none())
+            .flat_map(said)
+            .flatten()
+            .filter(|right| had.contains(right))
+            .collect()
+    };
+    let mut added = renamed(new, old);
+    added.extend(
+        new.meetings
+            .iter()
+            .filter(|meeting| {
+                old.meeting(&meeting.name)
+                    .is_some_and(|had| had != *meeting && said(had) == said(meeting))
             })
-        })
-        .map(|meeting| format!("changer ce que fait le rendez-vous « {} »", meeting.title))
-        .collect()
+            .map(|meeting| format!("changer ce que fait le rendez-vous « {} »", meeting.title)),
+    );
+    (added, renamed(old, new))
+}
+
+/// The warning of a version whose program changed while something of it runs alone: the manifest
+/// may say nothing of it.
+pub fn changed_program(old: (&Manifest, &Files), new: (&Manifest, &Files)) -> Option<Ability> {
+    let stays = new
+        .0
+        .meetings
+        .iter()
+        .any(|meeting| old.0.meeting(&meeting.name).is_some());
+    (stays && old.1.get(PROGRAM) != new.1.get(PROGRAM)).then(|| Ability {
+        about: "meeting".to_owned(),
+        text: "Le programme que ce rendez-vous lance seul a changé.".to_owned(),
+        warn: true,
+    })
 }
 
 /// Each thing the manifest allows, alone and in a few words: two versions are compared on these.
@@ -133,7 +173,11 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
 
 /// What the owner reads before approving, the risk first. `tools` says which of its MCP tools may
 /// act.
-pub fn abilities(manifest: &Manifest, tools: &Tools) -> Vec<Ability> {
+pub fn abilities(
+    manifest: &Manifest,
+    tools: &Tools,
+    models: &dyn Fn(&str) -> Option<ModelNow>,
+) -> Vec<Ability> {
     let mut out = Vec::new();
     let mut say = |about: &str, text: String, warn: bool| {
         out.push(Ability {
@@ -197,12 +241,20 @@ pub fn abilities(manifest: &Manifest, tools: &Tools) -> Vec<Ability> {
             false,
         );
         if let Some(model) = &meeting.model {
-            let lead = thinker(&model.persona);
-            let lead = lead[..1].to_uppercase() + &lead[1..];
+            let now = models(&model.persona);
+            let mut lead = reader(&model.persona, now.as_ref());
+            lead = lead[..1].to_uppercase() + &lead[1..];
+            // The name of the model stands between commas inside the sentence.
+            if now.is_some() {
+                lead.push(',');
+            }
+            let to = now
+                .and_then(|now| now.provider)
+                .unwrap_or_else(|| "le fournisseur de ce modèle".to_owned());
             say(
                 "model",
                 format!(
-                    "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez le fournisseur de ce modèle. Au plus {} appels par jour.",
+                    "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez {to}. Au plus {} appels par jour.",
                     meeting.calls_a_day()
                 ),
                 false,

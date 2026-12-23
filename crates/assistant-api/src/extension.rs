@@ -98,6 +98,9 @@ pub struct MeetingItem {
     pub title: String,
     /// « chaque jour à 07:30 ».
     pub when: String,
+    /// « Lu par le modèle … » with the model and provider of today; absent without a model step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub paused: bool,
     /// A run is under way: the page keeps what it showed.

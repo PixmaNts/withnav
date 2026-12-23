@@ -16,7 +16,7 @@ use super::data::{Data, Mode};
 const REQUESTS: usize = 40;
 const QUERIES: usize = 20_000;
 /// The time of a whole call, its waits, its queries and its computing together.
-const PATIENCE: Duration = Duration::from_secs(180);
+pub(super) const PATIENCE: Duration = Duration::from_secs(180);
 /// The processes of extensions at once, each with up to 256 MiB: a page of many cards waits for
 /// its turn instead of filling the memory of a small server.
 const AT_ONCE: usize = 6;
@@ -102,6 +102,8 @@ pub(super) enum Then {
         name: String,
         run: i64,
         version: i64,
+        /// The sources Bosco saw fail, whatever the program made of it.
+        trouble: Option<String>,
     },
     /// `after` published: what was given to it is done with, unless the model had failed.
     Publish {
@@ -149,6 +151,13 @@ pub(super) struct Done {
     /// The sites and tools a trial could not reach because it holds the owner's data and he has
     /// not approved them yet.
     pub withheld: Vec<String>,
+    /// The sites and tools that did not answer, by name, even those the program caught.
+    pub silent: Vec<String>,
+}
+
+/// What the owner reads when a source did not answer.
+pub(super) fn silence(silent: &[String]) -> Option<String> {
+    (!silent.is_empty()).then(|| format!("Pas de réponse de {}.", silent.join(", ")))
 }
 
 impl Done {
@@ -158,6 +167,7 @@ impl Done {
             trace: Vec::new(),
             refused: Vec::new(),
             withheld: Vec::new(),
+            silent: Vec::new(),
         }
     }
 }
@@ -171,6 +181,8 @@ struct Host<'a> {
     until: Instant,
     trace: Vec<String>,
     refused: Vec<String>,
+    /// What was asked and failed, with the name the owner knows it by; a later success takes it off.
+    failed: Vec<(String, String)>,
 }
 
 fn short(value: &Value) -> String {
@@ -255,9 +267,10 @@ impl Host<'_> {
     fn noted(
         &mut self,
         asked: String,
+        name: String,
         answer: impl FnOnce(&mut dyn World, Instant) -> Outside,
     ) -> Outside {
-        self.trace.push(asked);
+        self.trace.push(asked.clone());
         let sent = Instant::now();
         let answer = answer(self.world, self.until);
         self.trace.push(match &answer {
@@ -268,6 +281,14 @@ impl Host<'_> {
             ),
             Err((_, why)) => format!("  → {why}"),
         });
+        self.failed.retain(|(had, _)| *had != asked);
+        // A refusal of Bosco's own is not a source that is silent.
+        if answer
+            .as_ref()
+            .is_err_and(|(raise, _)| !matches!(raise, Raise::Permission))
+        {
+            self.failed.push((asked, name));
+        }
         answer
     }
 
@@ -293,7 +314,8 @@ impl Host<'_> {
             self.trace.push(format!("fetch {url}\n  → refused"));
             return self.outside_reach(message);
         }
-        self.noted(format!("fetch {url}"), |world, until| {
+        let site = super::reach::site(url).to_owned();
+        self.noted(format!("fetch {url}"), site, |world, until| {
             world.fetch(url, form.as_deref(), until)
         })
     }
@@ -311,7 +333,8 @@ impl Host<'_> {
         }
         let args = ask.named.clone();
         let asked = format!("tool {name} {}", short(&Value::Object(args.clone())));
-        self.noted(asked, |world, until| world.tool(name, args, until))
+        let words = super::real::tool_words(name);
+        self.noted(asked, words, |world, until| world.tool(name, args, until))
     }
 }
 
@@ -353,6 +376,7 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         until,
         trace: Vec::new(),
         refused: Vec::new(),
+        failed: Vec::new(),
     };
     let program = Program {
         source: call.source.to_owned(),
@@ -366,8 +390,15 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         mut data,
         mut trace,
         refused,
+        failed,
         ..
     } = host;
+    let mut silent: Vec<String> = Vec::new();
+    for (_, name) in failed {
+        if !silent.contains(&name) {
+            silent.push(name);
+        }
+    }
     let result = match (data.ended(), spoken) {
         (Some(why), _) => Err(why.to_owned()),
         (None, Err(error)) => Err(format!("the program could not be started: {error}")),
@@ -376,7 +407,13 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
             spoken.result
         }
     };
-    let result = match (result, call.writes) {
+    let mut writes = call.writes.cloned();
+    if let Some(Then::Collect { trouble, .. }) =
+        writes.as_mut().and_then(|writes| writes.then.as_mut())
+    {
+        *trouble = silence(&silent);
+    }
+    let result = match (result, writes.as_ref()) {
         (Ok(value), Some(writes)) => data
             .commit(writes, &value, call.now, &call.root)
             .map(|()| value),
@@ -389,5 +426,6 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         trace,
         refused,
         withheld: Vec::new(),
+        silent,
     }
 }

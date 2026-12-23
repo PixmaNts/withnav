@@ -562,7 +562,7 @@ impl Extensions {
         // While a rendez-vous runs the page keeps what it showed: what it collects on the way is
         // published only by `after` (trial of 2026-12-23: the page was empty for the whole run).
         let held = self.meeting_under_way(id)
-            && had["stamp"] == stamp
+            && had["stamp"][0] == stamp[0]
             && had["error"].is_null()
             && !had["display"].is_null();
         let entry = if (fresh || held) && !again {

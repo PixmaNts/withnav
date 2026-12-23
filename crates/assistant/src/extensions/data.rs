@@ -127,11 +127,25 @@ impl Data {
                  CREATE TABLE IF NOT EXISTS _bosco_meeting(
                    name TEXT PRIMARY KEY, run INTEGER NOT NULL DEFAULT 0, version INTEGER,
                    stage TEXT NOT NULL DEFAULT 'idle', upto INTEGER, answer TEXT, consume INTEGER,
-                   trouble TEXT, last TEXT, published TEXT, day TEXT,
-                   calls INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0);
+                   trouble TEXT, last TEXT, published TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS _bosco_model_call(
+                   name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
+                   PRIMARY KEY(name, day));
+                 CREATE TABLE IF NOT EXISTS _bosco_install(id TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
                    n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
+            // Asked first: an insert that adds nothing still waits for the writer's lock.
+            if db.query_row("SELECT count(*) FROM _bosco_install", [], |row| {
+                row.get::<_, i64>(0)
+            })? == 0
+            {
+                db.execute(
+                    "INSERT INTO _bosco_install SELECT lower(hex(randomblob(16)))
+                     WHERE NOT EXISTS(SELECT 1 FROM _bosco_install)",
+                    [],
+                )?;
+            }
             Ok(Self {
                 db,
                 begun: false,
@@ -352,7 +366,12 @@ impl Data {
         match then {
             #[cfg(test)]
             Then::Die => return Err(rusqlite::Error::InvalidQuery),
-            Then::Collect { name, run, version } => {
+            Then::Collect {
+                name,
+                run,
+                version,
+                trouble,
+            } => {
                 if !result.is_null() {
                     self.db.execute(
                         "INSERT INTO _bosco_collected(name, seen, at) VALUES (?1, ?2, ?3)",
@@ -365,12 +384,12 @@ impl Data {
                     (name, WAITING),
                 )?;
                 self.db.execute(
-                    "INSERT INTO _bosco_meeting(name, run, version, stage, dropped)
-                     VALUES (?1, ?2, ?3, CASE WHEN EXISTS(SELECT 1 FROM _bosco_collected WHERE name = ?1) THEN 'collected' ELSE 'idle' END, ?4)
-                     ON CONFLICT(name) DO UPDATE SET run = excluded.run, version = excluded.version,
+                    "INSERT INTO _bosco_meeting(name, run, version, stage, dropped, trouble)
+                     VALUES (?1, ?2, ?3, CASE WHEN EXISTS(SELECT 1 FROM _bosco_collected WHERE name = ?1) THEN 'collected' ELSE 'idle' END, ?4, ?5)
+                     ON CONFLICT(name) DO UPDATE SET version = excluded.version,
                        stage = excluded.stage, dropped = dropped + excluded.dropped,
-                       upto = NULL, answer = NULL, consume = NULL",
-                    (name, run, version, i64::try_from(dropped).unwrap_or_default()),
+                       trouble = excluded.trouble, upto = NULL, answer = NULL, consume = NULL",
+                    (name, run, version, i64::try_from(dropped).unwrap_or_default(), trouble),
                 )?;
             }
             Then::Publish {
@@ -455,15 +474,42 @@ impl Data {
             .collect()
     }
 
+    /// Which installation of the extension this file belongs to: a removal and a new install make
+    /// another, a change of version keeps it.
+    pub(super) fn install(&mut self) -> Result<String, String> {
+        let words =
+            |error: rusqlite::Error| format!("the extension's data cannot be read: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .query_row("SELECT id FROM _bosco_install", [], |row| row.get(0))
+            .map_err(words)
+    }
+
+    /// The number of the run to come, taken before anything of it runs: a collection that fails
+    /// keeps its number, so that no two runs ever write under one (two runs shared one and the
+    /// second was refused, 2026-12-23).
+    pub(super) fn reserve(&mut self, name: &str) -> Result<i64, String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .query_row(
+                "INSERT INTO _bosco_meeting(name, run) VALUES (?1, 1)
+                 ON CONFLICT(name) DO UPDATE SET run = run + 1 RETURNING run",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(words)
+    }
+
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
-    /// made that day. A stop during the request has then counted it.
+    /// made that day. A day keeps its count: a clock set back finds it again.
     pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
         self.db
             .execute(
-                "UPDATE _bosco_meeting SET calls = CASE WHEN day = ?2 THEN calls + 1 ELSE 1 END, day = ?2
-                 WHERE name = ?1 AND (day IS NOT ?2 OR calls < ?3)",
+                "INSERT INTO _bosco_model_call(name, day, calls) VALUES (?1, ?2, 1)
+                 ON CONFLICT(name, day) DO UPDATE SET calls = calls + 1 WHERE calls < ?3",
                 (name, day, most),
             )
             .map(|changed| changed == 1)
@@ -519,11 +565,9 @@ impl Data {
         self.begun = false;
     }
 
-    /// How many calls ever wrote here: what is shown is out of date once it moves. What a
-    /// rendez-vous collects does not count: the page keeps what it showed until `after` published.
+    /// How many calls ever wrote here: what is shown is out of date once it moves.
     pub(super) fn calls(&self) -> i64 {
-        let last =
-            "SELECT coalesce(max(n), 0) FROM _bosco_call WHERE id NOT LIKE 'meeting:%:before'";
+        let last = "SELECT coalesce(max(n), 0) FROM _bosco_call";
         self.db.query_row(last, [], |row| row.get(0)).unwrap_or(0)
     }
 

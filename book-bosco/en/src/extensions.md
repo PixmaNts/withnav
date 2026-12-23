@@ -84,7 +84,9 @@ On the extension’s page, **Rendez-vous** shows for each one its last run, its 
 - « Lancer maintenant » (start now) runs it at once. While it runs, the page keeps what it showed;
 - « Mettre en pause » (pause) and « Reprendre » (resume). Nothing missed during a pause is run.
 
-If nothing new was collected, no model is called. If Bosco was asleep, one run catches up, not one per missed day. If the model does not answer, or a source is silent, the page says so and what was collected comes back at the next run.
+If there is nothing new and nothing waiting, no model is called. If Bosco was asleep, one run catches up, not one per missed day. If the model does not answer, or a source is silent, the page says so, and what was collected is offered to the model again at the next scheduled run, even if nothing new came, within the day’s limit. At most fourteen collections wait; past that, the oldest goes and the page says so.
+
+While it is writing the extension, the trials ask a model at most ten times a day; the card says how many trials and requests were made. The card and the page name the model that reads and its provider, as set today: changing a persona’s model asks for no new card. If a new version changes the program a rendez-vous runs, the card says so. A pause also holds for a run a stop left unfinished; only « Lancer maintenant » passes it.
 
 ## What it does not do yet
 

@@ -20,7 +20,7 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 use super::call::Writes;
 use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
-use super::meetings::{Outcome, Run};
+use super::meetings::{Outcome, Seen};
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
 use super::{Extensions, Pressed, Running, drafts, holding, real};
@@ -721,39 +721,33 @@ impl ExtensionTool {
             extensions.trial(&draft, reset).await?
         };
         let id = draft.id.clone();
-        let mut state = drafts::trial(&extensions.dirs, &id);
-        if blank {
-            state.his = state.blank_his;
-        }
-        let run = Run {
-            version: draft,
-            meeting,
-            path,
-            trial: Some(state),
-        };
-        let (outcome, seen) = extensions.run_meeting(&run, None).await?;
+        let run = extensions.trial_run(draft, meeting, path)?;
+        let mut seen = Seen::default();
+        let outcome = extensions.run_meeting(&run, None, &mut seen).await;
         let came = match &outcome {
-            Outcome::Nothing => {
+            Ok(Outcome::Nothing) => {
                 "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
                     .to_owned()
             }
-            Outcome::Published if run.meeting.model.is_some() => {
+            Ok(Outcome::Published) if run.meeting.model.is_some() => {
                 "le modèle a répondu et le résultat a été publié dans les données d’essai."
                     .to_owned()
             }
-            Outcome::Published => "le résultat a été publié dans les données d’essai.".to_owned(),
-            Outcome::Trouble(why) => why.clone(),
+            Ok(Outcome::Published) => {
+                "le résultat a été publié dans les données d’essai.".to_owned()
+            }
+            Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
+            Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
-        let on = if blank { " sans vos données" } else { "" };
+        let on = if blank { ", sans vos données" } else { "" };
         let mut kept = drafts::trial(&extensions.dirs, &id);
-        kept.rehearsed.insert(
-            run.meeting.name.clone(),
-            (
-                drafts::digest_of(&run.version.files),
-                format!("« {} » essayé une fois{on} : {came}", run.meeting.title),
-            ),
-        );
+        let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
+        had.runs += 1;
+        had.calls += seen.calls;
+        had.of = drafts::digest_of(&run.version.files);
+        had.came = format!("Dernier essai{on} : {came}");
         drafts::keep_trial(&extensions.dirs, &id, &kept)?;
+        outcome?;
         let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
         if !seen.collected.is_empty() {
             said.push_str(&format!(

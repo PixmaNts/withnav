@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 
 use assistant_api::extension::MeetingItem;
+use assistant_core::extension::ModelNow;
 use assistant_engine::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use assistant_engine::ports::clock::{Clock, Wait};
 use time::format_description::well_known::Rfc3339;
@@ -41,13 +42,16 @@ enum Reply {
     Says(&'static str),
     Fails,
     /// Waits until the test lets go, then answers.
-    Waits(Arc<tokio::sync::Notify>),
+    Waits(Arc<tokio::sync::Notify>, &'static str),
+    /// Takes this long, then answers out of the form.
+    Slow(Duration),
 }
 
 #[derive(Default)]
 struct Model {
     asked: Mutex<Vec<AgentRequest>>,
     replies: Mutex<VecDeque<Reply>>,
+    now: Mutex<Option<&'static str>>,
 }
 
 impl Model {
@@ -66,7 +70,13 @@ const GOOD: &str = r#"{"picked": ["alpha"]}"#;
 
 impl PersonaAgents for Model {
     fn serves(&self, persona: &str) -> bool {
-        persona == "coordinator"
+        persona == "coordinator" || persona == "budget"
+    }
+    fn model(&self, _: &str) -> Option<ModelNow> {
+        Some(ModelNow {
+            model: self.now.lock().unwrap().unwrap_or("claude-4").to_owned(),
+            provider: Some("maison".to_owned()),
+        })
     }
     fn run(&self, request: AgentRequest) -> AgentFuture<'_> {
         self.asked.lock().unwrap().push(request);
@@ -76,9 +86,13 @@ impl PersonaAgents for Model {
                 None => Ok(GOOD.to_owned()),
                 Some(Reply::Says(text)) => Ok(text.to_owned()),
                 Some(Reply::Fails) => Err(AgentFailure::Unavailable),
-                Some(Reply::Waits(go)) => {
+                Some(Reply::Waits(go, text)) => {
                     go.notified().await;
-                    Ok(GOOD.to_owned())
+                    Ok(text.to_owned())
+                }
+                Some(Reply::Slow(time)) => {
+                    tokio::time::sleep(time).await;
+                    Ok("no".to_owned())
                 }
             }
         })
@@ -167,6 +181,8 @@ impl Rdv {
         let home = Home::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
         let model = Arc::new(Model::default());
         home.extensions
+            .set_agents(Arc::clone(&model) as Arc<dyn PersonaAgents>);
+        home.engine
             .set_agents(Arc::clone(&model) as Arc<dyn PersonaAgents>);
         let feed = Feed::new("alpha\nbeta\n").await;
         home.approve(veille(&feed.origin, "v1", model_step)).await;
@@ -358,11 +374,12 @@ async fn a_silent_source_is_said() {
 
 // Given Bosco stopped after `before`, while the model was answering
 // When it starts again
-// Then the run goes on from what was kept, without collecting again
+// Then the run goes on from what was kept, without collecting again, and the request that never
+//   answered is made a second time
 #[tokio::test]
 async fn a_stop_after_the_collection_is_taken_up_from_it() {
     let mut rdv = Rdv::new(true).await;
-    rdv.model.then(Reply::Waits(Arc::default()));
+    rdv.model.then(Reply::Waits(Arc::default(), GOOD));
     let extensions = Arc::clone(&rdv.home.extensions);
     let running = tokio::spawn(async move { extensions.meet("garden", "digest").await });
     until(|| rdv.model.calls() == 1).await;
@@ -436,7 +453,7 @@ async fn two_runs_never_overlap_and_the_page_keeps_the_old_data() {
     let shown = rdv.editions().await;
     rdv.feed.set(Some("gamma\n"));
     let go = Arc::new(tokio::sync::Notify::new());
-    rdv.model.then(Reply::Waits(Arc::clone(&go)));
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
     rdv.home.extensions.launch("garden", "digest").unwrap();
     until(|| rdv.model.calls() == 2).await;
     let why = rdv.home.extensions.launch("garden", "digest").unwrap_err();
@@ -454,23 +471,51 @@ async fn two_runs_never_overlap_and_the_page_keeps_the_old_data() {
     assert_eq!(rdv.editions().await.len(), 2);
 }
 
-// Given a run under way on version 1
-// When version 2 is approved before the model answers
-// Then the run ends with version 1, and the next one is version 2's
+// Given a run of version 1 waiting for its model
+// When the owner approves a version 2 that no longer reads one of its addresses
+// Then the run ends without `after`, and what it collected is given to version 2 at its next run
 #[tokio::test]
-async fn a_run_follows_the_version_it_started_with() {
+async fn a_run_overtaken_by_a_new_version_ends_without_publishing() {
     let rdv = Rdv::new(true).await;
     let go = Arc::new(tokio::sync::Notify::new());
-    rdv.model.then(Reply::Waits(Arc::clone(&go)));
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
     rdv.home.extensions.launch("garden", "digest").unwrap();
     until(|| rdv.model.calls() == 1).await;
-    rdv.home.approve(veille(&rdv.feed.origin, "v2", true)).await;
+    let feed = Feed::new("gamma\n").await;
+    rdv.home.approve(veille(&feed.origin, "v2", true)).await;
     go.notify_one();
     until(|| !rdv.item().running).await;
-    assert_eq!(rdv.editions().await, [FIRST]);
-    rdv.feed.set(Some("gamma\n"));
+    assert!(rdv.editions().await.is_empty());
+    assert_eq!(rdv.item().waiting, 1);
     assert_eq!(rdv.run().await, Ok(Outcome::Published));
-    assert!(rdv.editions().await[1].starts_with("v2 "));
+    assert_eq!(
+        rdv.editions().await,
+        ["v2 seen=alpha,beta,gamma picked=alpha trouble=no"]
+    );
+}
+
+// Given a run waiting for its model
+// When the owner removes the extension, keeping its data aside, and installs it again
+// Then the old run writes nothing in the new installation
+#[tokio::test]
+async fn a_run_of_a_removed_installation_writes_nothing() {
+    let rdv = Rdv::new(true).await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 1).await;
+    let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
+    let card = rdv.home.engine.card(&id).unwrap().unwrap();
+    rdv.home.answer(&card, APPROVE).await;
+    rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
+    go.notify_one();
+    until(|| !rdv.item().running).await;
+    assert!(rdv.editions().await.is_empty());
+    let item = rdv.item();
+    assert_eq!(
+        (item.last_at, item.published_at, item.waiting),
+        (None, None, 0)
+    );
 }
 
 // Given a paused rendez-vous
@@ -578,7 +623,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
     assert_eq!(
         card.evidence.rehearsals,
         [
-            "« Veille du matin » essayé une fois : le modèle a répondu et le résultat a été publié dans les données d’essai."
+            "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."
         ]
     );
     let said: Vec<&str> = card.abilities.iter().map(|a| a.text.as_str()).collect();
@@ -589,4 +634,372 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
         "{said:?}"
     );
     assert!(said.contains(&"Le modèle du Coordinateur lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez le fournisseur de ce modèle. Au plus 6 appels par jour."), "{said:?}");
+}
+
+/// The digest whose feed wants a secret: what it reads there is the owner's.
+fn keyed(origin: &str, then: &str) -> Files {
+    let mut files = veille(origin, "v1", true);
+    let toml = files["extension.toml"]
+        .replace(
+            &format!("fetch = [\"{origin}\"]\n"),
+            &format!("fetch = [\"{origin}\", \"{then}\"]\n[reach.headers.\"{origin}\"]\nAuthorization = \"Bearer {{secret:cle}}\"\n"),
+        )
+        .replace(
+            "instruction = \"Pick",
+            "persona = \"budget\"\ninstruction = \"Pick",
+        );
+    files.insert("extension.toml".into(), toml);
+    let program = files[PROGRAM].replace(
+        "def publish(seen, answer, trouble):\n",
+        &format!("def publish(seen, answer, trouble):\n    try:\n        fetch(\"{then}/after\")\n    except OSError:\n        pass\n"),
+    );
+    files.insert(PROGRAM.into(), program);
+    files
+}
+
+fn trial_home() -> (Home, Arc<Model>) {
+    let clock = Arc::new(FakeClock(Mutex::new(instant("2026-03-02T05:00:00Z"))));
+    let home = Home::with_clock(clock as Arc<dyn Clock>);
+    let model = Arc::new(Model::default());
+    home.extensions
+        .set_agents(Arc::clone(&model) as Arc<dyn PersonaAgents>);
+    (home, model)
+}
+
+fn allow(home: &Home, pairs: &[(&str, Option<&str>)]) {
+    let mut state = drafts::Trial::default();
+    for (origin, secret) in pairs {
+        state.allowed.add(origin, *secret);
+    }
+    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+}
+
+async fn attempt(home: &Home, more: Value) -> String {
+    let mut args = json!({"id": "garden", "call": "digest"});
+    args.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    crate::extensions::tools::attempted(&home.extensions, args)
+        .await
+        .unwrap()
+}
+
+// Given a blank trial whose `before` reads a source shown a secret
+// When the run goes on to the model of a persona nobody approved, then to `after`
+// Then neither that model nor a new address receives anything
+#[tokio::test]
+async fn a_private_read_in_a_blank_trial_holds_for_the_rest_of_the_run() {
+    let (home, model) = trial_home();
+    let feed = Feed::new("alpha\n").await;
+    let other = Feed::new("x\n").await;
+    let _key = crate::vault::install_test_key(&home.dirs.config_dir);
+    crate::secrets::set(&home.dirs.config_dir, "cle", "value").unwrap();
+    home.draft(&keyed(&feed.origin, &other.origin));
+    allow(&home, &[(&feed.origin, Some("cle")), (&other.origin, None)]);
+    let said = attempt(&home, json!({"blank": true})).await;
+    assert_eq!(feed.hits.load(Ordering::SeqCst), 1, "{said}");
+    assert_eq!(model.calls(), 0, "{said}");
+    assert_eq!(other.hits.load(Ordering::SeqCst), 0, "{said}");
+}
+
+// Given a draft tried eleven times, its trial data begun again each time
+// When the card is made
+// Then the model was asked ten times in the day, and the card says how many trials and requests
+#[tokio::test]
+async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
+    let (home, model) = trial_home();
+    let feed = Feed::new("alpha\n").await;
+    let mut files = veille(&feed.origin, "v1", true);
+    files.insert(
+        "tests/once.json".into(),
+        r#"{"title": "Une matinée", "steps": [{"call": "page", "expect": {"shows": "Veille"}}]}"#
+            .into(),
+    );
+    home.draft(&files);
+    allow(&home, &[(&feed.origin, None)]);
+    let mut last = String::new();
+    for _ in 0..11 {
+        last = attempt(&home, json!({"reset": true})).await;
+    }
+    assert_eq!(model.calls(), 10);
+    assert!(last.contains("10 appels"), "{last}");
+    let proposed = home
+        .extensions
+        .propose_draft(
+            "garden",
+            "Une veille.",
+            crate::extensions::proposal::By::Owner,
+        )
+        .await
+        .unwrap();
+    let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
+    assert!(
+        card.evidence.rehearsals[0]
+            .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai : "),
+        "{:?}",
+        card.evidence.rehearsals
+    );
+}
+
+// Given a rendez-vous paused while its model is asked
+// When the answer is malformed, or Bosco stops and starts again
+// Then nothing is asked again until he launches it himself
+#[tokio::test]
+async fn a_pause_holds_for_the_retry_and_for_what_a_stop_left() {
+    let rdv = Rdv::new(true).await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), "no"));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 1).await;
+    rdv.home
+        .extensions
+        .pause("garden", "digest", true)
+        .await
+        .unwrap();
+    go.notify_one();
+    until(|| !rdv.item().running).await;
+    // Launched by hand, the pause lets it pass: the retry is its own.
+    assert_eq!(rdv.model.calls(), 2);
+
+    let mut rdv = Rdv::new(true).await;
+    rdv.model.then(Reply::Waits(Arc::clone(&go), "no"));
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let running = tokio::spawn(async move { extensions.meet("garden", "digest").await });
+    until(|| rdv.model.calls() == 1).await;
+    rdv.home
+        .extensions
+        .pause("garden", "digest", true)
+        .await
+        .unwrap();
+    go.notify_one();
+    let _ = running.await.unwrap();
+    assert_eq!(rdv.model.calls(), 1, "no retry under a pause");
+    rdv.again();
+    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
+    assert_eq!(rdv.model.calls(), 1, "nothing taken up under a pause");
+
+    let mut rdv = Rdv::new(true).await;
+    rdv.model.then(Reply::Waits(Arc::default(), GOOD));
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let running = tokio::spawn(async move { extensions.meet("garden", "digest").await });
+    until(|| rdv.model.calls() == 1).await;
+    rdv.home
+        .extensions
+        .pause("garden", "digest", true)
+        .await
+        .unwrap();
+    running.abort();
+    let _ = running.await;
+    rdv.again();
+    Arc::clone(&rdv.home.extensions).take_up_meetings().await;
+    assert_eq!(rdv.model.calls(), 1, "a stop during a request");
+}
+
+// Given the day's requests spent, then the clock moved to the next day and back
+// When it runs again
+// Then the day it comes back to has nothing more to give
+#[tokio::test]
+async fn a_clock_set_back_gives_no_more_requests() {
+    let rdv = Rdv::new(true).await;
+    let line = |n: usize| rdv.feed.set(Some(&format!("line{n}\n")));
+    for n in 0..6 {
+        line(n);
+        let _ = rdv.run().await.unwrap();
+    }
+    rdv.at("2026-03-03T05:00:00Z");
+    line(6);
+    let _ = rdv.run().await.unwrap();
+    assert_eq!(rdv.model.calls(), 7);
+    rdv.at("2026-03-02T05:00:00Z");
+    line(7);
+    let _ = rdv.run().await.unwrap();
+    assert_eq!(rdv.model.calls(), 7);
+}
+
+// Given a collection waiting for the model
+// When the next collection fails, and the one after succeeds
+// Then each run publishes under a number of its own
+#[tokio::test]
+async fn a_failed_collection_takes_its_own_number() {
+    let rdv = Rdv::new(true).await;
+    rdv.model.then(Reply::Fails);
+    let _ = rdv.run().await.unwrap();
+    rdv.feed.set(None);
+    rdv.model.then(Reply::Fails);
+    let _ = rdv.run().await.unwrap();
+    rdv.feed.set(Some("gamma\n"));
+    assert_eq!(rdv.run().await, Ok(Outcome::Published));
+    assert_eq!(
+        rdv.editions().await.last().unwrap(),
+        "v1 seen=alpha,beta,gamma picked=alpha trouble=no"
+    );
+}
+
+// Given a collection the model never answered
+// When a run finds nothing new, and a later one has nothing new and nothing waiting
+// Then the first gives the model what waited, the second asks nobody
+#[tokio::test]
+async fn what_waits_is_asked_again_even_with_nothing_new() {
+    let rdv = Rdv::new(true).await;
+    rdv.model.then(Reply::Fails);
+    let _ = rdv.run().await.unwrap();
+    assert_eq!(rdv.run().await, Ok(Outcome::Published));
+    assert_eq!(rdv.model.calls(), 2);
+    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
+    assert_eq!(rdv.model.calls(), 2);
+}
+
+// Given rendez-vous due at 07:30 in Paris
+// When the owner's zone becomes Tokyo's
+// Then the next one is 07:30 there; the same zone set again keeps one already due
+#[tokio::test]
+async fn a_new_zone_moves_the_next_hour_at_once() {
+    let rdv = Rdv::new(true).await;
+    rdv.home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    assert_eq!(
+        rdv.item().next_at.as_deref(),
+        Some("2026-03-03T07:30:00+09:00")
+    );
+    rdv.at("2026-03-05T08:00:00Z");
+    rdv.home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    assert!(rdv.claimed().await.is_some());
+}
+
+// Given a model that is slow and answers out of the form
+// When it is asked twice
+// Then both requests and the two programs together fit under the lease of the firing
+#[tokio::test]
+async fn a_whole_run_fits_under_its_lease() {
+    let rdv = Rdv::new(true).await;
+    rdv.model.then(Reply::Slow(Duration::from_millis(1_200)));
+    let _ = rdv.run().await.unwrap();
+    let asked = rdv.model.asked.lock().unwrap().clone();
+    let programs = Duration::from_secs(2 * 180);
+    assert!(asked[0].timeout + programs <= crate::delegation::TURN_TIMEOUT);
+    assert!(asked[1].timeout + Duration::from_secs(1) <= asked[0].timeout);
+}
+
+// Given a program that catches the failure of its source and returns nothing
+// When it runs
+// Then the page still names the source, and `after` is told when there is something to publish
+#[tokio::test]
+async fn a_source_that_failed_is_named_whatever_the_program_says() {
+    let rdv = Rdv::new(true).await;
+    let mut files = veille(&rdv.feed.origin, "v1", true);
+    let program = files[PROGRAM].replace(
+        "    for line in fetch",
+        &format!(
+            "    try:\n        fetch(\"{}/news\")\n    except OSError:\n        return None\n    for line in fetch",
+            rdv.feed.origin
+        ),
+    );
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+    rdv.feed.set(None);
+    let outcome = rdv.run().await.unwrap();
+    let site = rdv.feed.origin.trim_start_matches("http://").to_owned();
+    let said = rdv.item().trouble.unwrap_or_default();
+    assert!(
+        said.starts_with("Pas de réponse de ") && said.contains(&site),
+        "{said:?} {outcome:?}"
+    );
+}
+
+// Given a view read again every six hours that counts what was collected
+// When a run collects and stops before publishing
+// Then the next opening shows the new count, not the one it had kept
+#[tokio::test]
+async fn what_is_collected_drops_the_kept_views() {
+    let rdv = Rdv::new(true).await;
+    let mut files = veille(&rdv.feed.origin, "v1", true);
+    let toml =
+        files["extension.toml"].replace("place = \"bar\"\n", "place = \"bar\"\nevery = \"6h\"\n");
+    files.insert("extension.toml".into(), toml);
+    let program = files[PROGRAM].replace(
+        "str(len(rows))",
+        "str(sql(\"SELECT count(*) AS n FROM news\")[0][\"n\"])",
+    );
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+    let summary = async |rdv: &Rdv| {
+        let shown = rdv
+            .home
+            .extensions
+            .view("garden", "page", &Map::new(), false)
+            .await
+            .unwrap();
+        shown.display.unwrap().summary
+    };
+    assert_eq!(summary(&rdv).await, "0");
+    rdv.home.extensions.die(Dies::BeforeAfter);
+    assert!(rdv.run().await.is_err());
+    assert_eq!(summary(&rdv).await, "2");
+}
+
+// Given a digest in service
+// When a new version changes its program only, then renames its rendez-vous
+// Then the card and Telegram say the first, and show the second as removed and added
+#[tokio::test]
+async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous() {
+    const CHANGED: &str = "Le programme que ce rendez-vous lance seul a changé.";
+    let rdv = Rdv::new(true).await;
+    let read = |card: &CardItem| {
+        let seen = rdv.home.extensions.card(&card.id).unwrap().unwrap();
+        let text = crate::telegram::extension_text(&rdv.home.engine, card);
+        (seen, text)
+    };
+    let card = rdv
+        .home
+        .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
+        .await;
+    let (seen, text) = read(&card);
+    let warned = |all: &assistant_api::extension::ExtensionCard| {
+        all.abilities.iter().any(|a| a.text == CHANGED && a.warn)
+    };
+    assert!(warned(&seen), "{:?}", seen.abilities);
+    assert!(text.contains(CHANGED), "{text}");
+    rdv.home.answer(&card, APPROVE).await;
+
+    let mut renamed = veille(&rdv.feed.origin, "v2", true);
+    let toml = renamed["extension.toml"].replace("meetings.digest", "meetings.matin");
+    renamed.insert("extension.toml".into(), toml);
+    let card = rdv.home.propose(Some(renamed), &[APPROVE]).await;
+    let (seen, text) = read(&card);
+    let runs = "lancer seule « Veille du matin » chaque jour à 07:30";
+    assert!(seen.added.iter().any(|a| a == runs), "{:?}", seen.added);
+    assert!(seen.dropped.iter().any(|a| a == runs), "{:?}", seen.dropped);
+    assert!(
+        text.contains("permet en plus de : lancer seule « Veille du matin »"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Elle ne pourra plus : lancer seule « Veille du matin »"),
+        "{text}"
+    );
+    assert!(!warned(&seen));
+}
+
+// Given a digest and the model its persona has today
+// When its card, its Telegram text and its page are read, then the persona's model changes
+// Then each names the model and its provider, and the page the new one without any card
+#[tokio::test]
+async fn the_model_that_reads_is_named_as_configured_now() {
+    let rdv = Rdv::new(true).await;
+    let card = rdv
+        .home
+        .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
+        .await;
+    let said = "Le modèle du Coordinateur, aujourd’hui claude-4 (chez maison), lit alors ce qu’elle a collecté";
+    let seen = rdv.home.extensions.card(&card.id).unwrap().unwrap();
+    assert!(
+        seen.abilities.iter().any(|a| a.text.starts_with(said)),
+        "{:?}",
+        seen.abilities
+    );
+    let text = crate::telegram::extension_text(&rdv.home.engine, &card);
+    assert!(text.contains(said), "{text}");
+    let now = "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).";
+    assert_eq!(rdv.item().model.as_deref(), Some(now));
+    *rdv.model.now.lock().unwrap() = Some("claude-5");
+    assert!(rdv.item().model.unwrap().contains("claude-5"));
 }

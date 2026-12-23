@@ -51,6 +51,26 @@ fn zone_now(tx: &Transaction<'_>) -> rusqlite::Result<String> {
     Ok(super::webhook::pause::owner_zone_name(tx)?.unwrap_or_else(|| "Europe/Paris".to_owned()))
 }
 
+/// Moves the deadlines of the rendez-vous to the hour they name in `zone`, the owner's new one.
+/// One already due is left: it runs once.
+pub(super) fn rezone_meetings(tx: &Transaction<'_>, zone: &str, now: i64) -> rusqlite::Result<()> {
+    let all: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT mm.mission_id, mm.cron FROM mission_meeting mm JOIN mission m ON m.id=mm.mission_id
+             WHERE m.state='active' AND m.next_due > ?1",
+        )?
+        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (mission, cron) in all {
+        let next = next_occurrence(&cron, zone, now).ok_or(rusqlite::Error::InvalidQuery)?;
+        tx.execute(
+            "UPDATE mission SET next_due=?2 WHERE id=?1",
+            params![mission, next],
+        )?;
+    }
+    Ok(())
+}
+
 /// Brings the missions of extension `id` to what `manifest` declares, in the transaction that
 /// records the approval; `None` for a removal. A rendez-vous left as it was keeps its hour, so
 /// that an approval never makes a missed one run; a new hour counts from now.

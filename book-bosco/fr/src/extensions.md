@@ -75,7 +75,7 @@ Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. L
 
 ## Un PDF ou un autre fichier
 
-Bosco ne lit aucun format. Une extension peut lire un PDF ou un tableur, de 10 Mo au plus, en le confiant à un outil d’un serveur MCP qui le lit, déclaré en lecture seule et accordé au Coordinateur. La carte le dit : « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Avant la carte, le Coordinateur vous le demande pour ses essais. Sans un tel outil, Bosco refuse le fichier et dit qu’il en faut un.
+Bosco ne lit aucun format. Une extension peut lire un PDF ou un tableur, de 10 Mo au plus, en le confiant à un outil d’un serveur MCP qui le lit, déclaré en lecture seule et accordé au Coordinateur. La carte le dit : « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Avant la carte, le Coordinateur vous demande, pour ses essais, si vos fichiers et les données que l’extension garde peuvent être confiés à cet outil. Le Coordinateur peut se servir pour cela de tous les fichiers que vous lui avez donnés, quelle que soit la conversation. Sans un tel outil, Bosco refuse le fichier et dit qu’il en faut un.
 
 ## Les rendez-vous : ce qui part tout seul
 
@@ -97,7 +97,7 @@ Pendant qu’il écrit l’extension, les essais appellent un modèle dix fois p
 - Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
 - Elle ne surveille rien au fil de l’eau : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
-- Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessous).
+- Elle ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte : il faut un outil qui le lise (voir ci-dessus).
 - Une fois l’extension retirée, Bosco ne sait ni montrer ni remettre en service les données gardées de côté. Téléchargez-les avant, dans « Ses données ».
 
 ## Écrire la vôtre

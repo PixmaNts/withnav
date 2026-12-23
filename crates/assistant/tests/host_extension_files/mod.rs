@@ -152,7 +152,7 @@ impl Talk {
     }
 
     async fn hand_files(&mut self) {
-        let question = "Les fichiers que vous donnez seront confiés à l’outil « read » du serveur docs pendant les essais de l’extension « notes ».";
+        let question = "Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l’outil « read » du serveur docs pendant les essais de l’extension « notes ».";
         self.allow(json!({"id": ID, "tool": READ, "question": question}))
             .await;
     }
@@ -198,7 +198,10 @@ async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
 
     for said in [talk.tried(&path).await, talk.looked(&path, "data").await] {
         assert!(said.contains("has not agreed"), "{said}");
-        assert!(said.contains("seront confiés à l’outil « read »"), "{said}");
+        assert!(
+            said.contains("pourront être confiés à l’outil « read »"),
+            "{said}"
+        );
     }
     assert_eq!(got.lock().unwrap().len(), 0);
 
@@ -613,4 +616,149 @@ async fn a_text_file_behaves_as_before() {
         said.to_string().contains("« gros.csv » dépasse 3 Mio."),
         "{said}"
     );
+}
+
+// Given a trial whose program sends the rows it keeps beside the file
+// When it is tried before the owner's word, then after it
+// Then before it neither goes, and after it the tool receives both
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_go_with_the_file_only_with_his_word() {
+    let got = Log::default();
+    let server = documents(Arc::new(Mutex::new(declared())), Arc::clone(&got), false).await;
+    let beside = program("data").replace(
+        "={\"file\": file[\"ref\"], \"as\": \"base64\"})",
+        "={\"file\": file[\"ref\"], \"as\": \"base64\"}, rows=str(sql(\"SELECT 'loyer' AS text\")))",
+    );
+    assert!(beside.contains("rows="));
+    let (_home, mut talk) = started(http(&server), &beside).await;
+    let path = talk.attach("releve.pdf", PDF).await;
+    let said = talk.tried(&path).await;
+    assert!(said.contains("has not agreed"), "{said}");
+    assert!(
+        said.contains("et les données que cette extension garde"),
+        "{said}"
+    );
+    assert_eq!(got.lock().unwrap().len(), 0);
+    talk.hand_files().await;
+    talk.tried(&path).await;
+    let got = got.lock().unwrap().clone();
+    assert_eq!(got[0]["rows"], "[{'text': 'loyer'}]");
+    assert_eq!(got[0]["data"], STANDARD.encode(PDF));
+}
+
+// Given a program that repeats its one reference in five arguments, and one that fills a call
+//   past the bound of arguments beside a large file
+// When the owner gives a file to each
+// Then nothing is sent, and each says its own reason
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_bounded_in_files_and_in_size() {
+    let got = Log::default();
+    let server = documents(Arc::new(Mutex::new(declared())), Arc::clone(&got), false).await;
+    let many = |count: usize| {
+        let more: String = (0..count)
+            .map(|at| format!(", a{at}={{\"file\": file[\"ref\"], \"as\": \"base64\"}}"))
+            .collect();
+        program("data").replace(
+            "={\"file\": file[\"ref\"], \"as\": \"base64\"})",
+            &format!("={{\"file\": file[\"ref\"], \"as\": \"base64\"}}{more})"),
+        )
+    };
+    let (_home, talk) = in_service(http(&server), &many(4)).await;
+    let (status, said) = talk.bosco.give("releve.pdf", PDF, "press-0001").await;
+    assert_eq!(status, 422, "{said}");
+    assert!(
+        said.to_string().contains("L’outil « read » du serveur docs ne reçoit pas plus de quatre fichiers ni plus de 10 Mo par appel : rien ne lui a été envoyé."),
+        "{said}"
+    );
+    drop(talk);
+    let big = program("data").replace(
+        "={\"file\": file[\"ref\"], \"as\": \"base64\"})",
+        "={\"file\": file[\"ref\"], \"as\": \"base64\"}, more=\"x\" * 3000000)",
+    );
+    let (_home, talk) = in_service(http(&server), &big).await;
+    let (status, said) = talk
+        .bosco
+        .give("releve.pdf", &vec![0; 10_000_000], "press-0001")
+        .await;
+    assert_eq!(status, 422, "{said}");
+    assert!(
+        said.to_string().contains("Ce qui serait envoyé à l’outil « read » du serveur docs est trop grand : rien ne lui a été envoyé."),
+        "{said}"
+    );
+    assert_eq!(got.lock().unwrap().len(), 0);
+}
+
+// Given a tool that may act, listed to receive files, and allowed by name as an acting tool
+// When the version is proposed
+// Then it is refused: his files only go to a tool that only reads
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_acting_tool_still_cannot_receive_files() {
+    let mut acting = declared();
+    acting["annotations"] = json!({"readOnlyHint": false});
+    let server = documents(Arc::new(Mutex::new(acting)), Log::default(), false).await;
+    let (_home, mut talk) = started(http(&server), &program("data")).await;
+    let question = "L’outil « read » du serveur docs peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.";
+    talk.allow(json!({"id": ID, "tool": READ, "question": question}))
+        .await;
+    let said = talk
+        .call("extension_propose", json!({"id": ID, "sentence": "Lit."}))
+        .await;
+    assert!(
+        said.contains("his files are only handed to a tool its server declares read-only"),
+        "{said}"
+    );
+}
+
+// Given a program that shows its reference in a print, an address and a tool's arguments
+// When it is tried in a conversation, and a file that is no text is looked at without a tool
+// Then the file's name stands wherever the reference would
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_is_never_shown() {
+    let server = documents(Arc::new(Mutex::new(declared())), Log::default(), false).await;
+    let shows = format!(
+        r#"
+def page():
+    return {{"title": "Notes", "summary": str(len(sql("SELECT * FROM note"))) + " notes", "blocks": []}}
+
+def load(file):
+    print(file["ref"])
+    try:
+        fetch("https://nowhere.invalid/" + file["ref"])
+    except PermissionError:
+        pass
+    text = tool("{READ}", data={{"file": file["ref"], "as": "base64"}}, note="de " + file["ref"])
+    sql("INSERT INTO note(text) VALUES (?)", text)
+    return {{"title": "Notes", "summary": "Lu " + file["ref"], "blocks": []}}
+"#
+    );
+    let toml = manifest(true, true).replace(
+        "[reach]\n",
+        "[reach]\nfetch = [\"https://nowhere.invalid\"]\n",
+    );
+    let (_home, mut talk) = talking_to(json!({"docs": http(&server)}), &[("docs", "read")]).await;
+    let test = json!({"title": "Un relevé", "steps": [
+        {"call": "load", "args": {"file": {"name": "a.pdf"}}, "tool": {READ: "lu"}, "fetch": {"*": "ok"}}]});
+    let said = talk
+        .call(
+            "extension_write",
+            json!({"id": ID, "files": {"extension.toml": toml, "main.py": shows,
+                "schema.sql": SCHEMA, "tests/page.json": test.to_string()}}),
+        )
+        .await;
+    assert!(!said.contains("fault"), "{said}");
+    let path = talk.attach("releve.pdf", PDF).await;
+    talk.hand_files().await;
+    let said = talk.tried(&path).await;
+    assert!(!said.contains("bosco-file:"), "{said}");
+    for shown in [
+        "print: releve.pdf",
+        "nowhere.invalid/releve.pdf",
+        "de releve.pdf",
+        "Lu releve.pdf",
+    ] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    let said = talk.call("extension_look", json!({"file": path})).await;
+    assert!(said.contains("releve.pdf is no text"), "{said}");
+    assert!(!said.contains("bosco-file:"), "{said}");
 }

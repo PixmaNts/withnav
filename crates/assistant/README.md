@@ -843,7 +843,8 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   tool, or `"as": "path"` a private copy in `data/extension-handover/`, only for a server Bosco starts as a
   command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
   Coordinator and listed under `files` in `[reach]`, which the card says; a trial hands it a file only once
-  the owner allowed it with `extension_allow`. The reference is good for one call, and the register keeps
+  the owner allowed it with `extension_allow`, which covers the data the extension keeps too. A call hands
+  over at most four files and 10 MB. The reference is good for one call, and the register keeps
   neither it nor the content.
 - **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
   Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.

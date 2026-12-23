@@ -351,7 +351,10 @@ impl Host<'_> {
             ));
         }
         let args = ask.named.clone();
-        let asked = format!("tool {name} {}", short(&Value::Object(args.clone())));
+        // Before it is cut short: half a reference would not be found again.
+        let issued = handover::issued(&self.call.args);
+        let shown = handover::scrub(Value::Object(args.clone()), &issued);
+        let asked = format!("tool {name} {}", short(&shown));
         let words = super::real::tool_words(name);
         let key = json!(["tool", name, args]).to_string();
         self.noted(key, asked, words, |world, until| {
@@ -429,7 +432,14 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
             spoken.result
         }
     };
-    let result = result.map(handover::scrub);
+    // A reference is shown nowhere and kept nowhere: the file's name stands for it.
+    let issued = handover::issued(&call.args);
+    let named = |text: String| handover::named(text, &issued);
+    let trace: Vec<String> = trace.into_iter().map(named).collect();
+    let refused: Vec<String> = refused.into_iter().map(named).collect();
+    let result = result
+        .map(|value| handover::scrub(value, &issued))
+        .map_err(named);
     let mut writes = call.writes.cloned();
     if let Some(Then::Collect { trouble, .. }) =
         writes.as_mut().and_then(|writes| writes.then.as_mut())

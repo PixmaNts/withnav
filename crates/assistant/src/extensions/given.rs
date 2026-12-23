@@ -28,12 +28,8 @@ const WAITING_BYTES: usize = 40_000_000;
 pub(super) struct Given {
     pub value: Value,
     pub held: Option<Held>,
-}
-
-impl Given {
-    fn weight(&self) -> usize {
-        self.held.as_ref().map_or(0, |held| held.bytes.len())
-    }
+    /// Its bytes as received, text or not.
+    pub size: usize,
 }
 
 fn all(dirs: &AssistantDirs) -> BTreeMap<String, String> {
@@ -86,8 +82,7 @@ impl Extensions {
         let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
         while all.len() >= GIVEN
             || !all.is_empty()
-                && all.iter().map(|(_, had)| had.weight()).sum::<usize>() + file.weight()
-                    > WAITING_BYTES
+                && all.iter().map(|(_, had)| had.size).sum::<usize>() + file.size > WAITING_BYTES
         {
             all.remove(0);
         }
@@ -106,6 +101,8 @@ impl Extensions {
     ) -> Result<(Map<String, Value>, Vec<Held>), String> {
         let mut with = with.clone();
         let mut held = Vec::new();
+        // The files of one call, texts included: each is held whole while it runs.
+        let mut size = 0;
         for input in inputs.iter().filter(|input| input.kind == Kind::File) {
             let Some(value) = with.get_mut(&input.name).filter(|value| !value.is_null()) else {
                 continue;
@@ -139,6 +136,10 @@ impl Extensions {
                     "« {} » n’est pas un texte et cette extension n’a aucun outil déclaré pour le lire. Demandez au Coordinateur d’en prévoir un qui lise ce type de fichier.",
                     file.name
                 ));
+            }
+            size += file.size;
+            if size > MAX_BINARY {
+                return Err("Les fichiers d’un même appel dépassent 10 Mo ensemble.".to_owned());
             }
             *value = file.value;
             held.extend(file.held);
@@ -185,15 +186,15 @@ impl Extensions {
 
 /// A file as a program receives it: its name and its text, or for one that is no text its name,
 /// size, type and a new reference.
-fn given(name: &str, body: &[u8]) -> Result<Given, String> {
-    let text = !body.starts_with(b"%PDF") && !body.iter().take(4_096).any(|byte| *byte == 0);
-    if text {
+pub(super) fn given(name: &str, body: &[u8]) -> Result<Given, String> {
+    if let Some(text) = text(body) {
         if body.len() > MAX_GIVEN {
             return Err(format!("« {name} » dépasse 3 Mio."));
         }
         return Ok(Given {
-            value: json!({"name": name, "text": reach::letters(body)}),
+            value: json!({"name": name, "text": text}),
             held: None,
+            size: body.len(),
         });
     }
     if body.len() > MAX_BINARY {
@@ -207,7 +208,24 @@ fn given(name: &str, body: &[u8]) -> Result<Given, String> {
             name: name.to_owned(),
             bytes: Arc::from(body),
         }),
+        size: body.len(),
     })
+}
+
+/// The file read as text, when the whole of it is one: UTF-8, or the Windows-1252 of a French
+/// bank's CSV, with no control character but tabs and line ends. Its first kilobytes alone let a
+/// binary pass for a statement (review of 2026-12-23).
+fn text(body: &[u8]) -> Option<String> {
+    if body.starts_with(b"%PDF") || body.len() > MAX_BINARY {
+        return None;
+    }
+    let text = reach::letters(body);
+    // The last five stand for bytes Windows-1252 leaves undefined.
+    let binary = |c: char| {
+        c.is_ascii_control() && !matches!(c, '\t' | '\r' | '\n')
+            || matches!(c, '\u{81}' | '\u{8d}' | '\u{8f}' | '\u{90}' | '\u{9d}')
+    };
+    (!text.contains(binary)).then_some(text)
 }
 
 /// The type of a file that is no text: from its first bytes when they tell, else from the end of

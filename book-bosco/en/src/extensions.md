@@ -90,14 +90,14 @@ While it is writing the extension, the trials ask a model at most ten times a da
 
 ## A PDF or another file
 
-Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks you for his trials. Without such a tool, Bosco refuses the file and says that one is needed.
+Bosco reads no format. An extension can read a PDF or a spreadsheet, at most 10 MB, by handing it to a tool of an MCP server that reads it, declared read-only and granted to the Coordinator. The card says so, in French: « Confie les fichiers que vous lui donnez à l’outil « … » du serveur … ». Before the card, the Coordinator asks whether, for his trials, your files and the data the extension keeps may be handed to that tool. He can use for this every file you have given him, whatever the conversation. Without such a tool, Bosco refuses the file and says that one is needed.
 
 ## What it does not do yet
 
 - It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
 - It watches nothing as it changes: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
-- It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see below).
+- It does not itself read a PDF or any file that is not text: it takes a tool that reads it (see above).
 - Once the extension is removed, Bosco can neither show nor bring back the data set aside. Download it first, under « Ses données » (its data).
 
 ## Write your own

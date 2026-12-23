@@ -135,13 +135,13 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             _ => (
-                "Ask the owner to let trials reach one address of his home network or present a secret to one address, to let a proposed version include one MCP tool that may act, or to let trials hand his files to one read-only MCP tool. No trial sends an acting call. Give `origin`, with `secret` or not; or `tool` with `question`.",
+                "Ask the owner to let trials reach one address of his home network or present a secret to one address, to let a proposed version include one MCP tool that may act, or to let trials hand his files, and the data the extension keeps, to one read-only MCP tool. No trial sends an acting call. Give `origin`, with `secret` or not; or `tool` with `question`.",
                 json!({
                     "id": id,
                     "origin": {"type": "string", "description": "https://host or http://host:port, without a path."},
                     "secret": {"type": "string", "description": "The name of the secret to present there; leave it out for an address of the home network alone."},
                     "tool": {"type": "string", "description": "server__tool: one that extension_sources lists under may_act, or a read-only one that is to receive his files."},
-                    "question": {"type": "string", "description": "Bosco's own sentence for that tool, copied letter for letter. For a tool that may act: « L’outil « TOOL » du serveur SERVER peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « ID », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons. » For a read-only tool that receives his files: « Les fichiers que vous donnez seront confiés à l’outil « TOOL » du serveur SERVER pendant les essais de l’extension « ID ». »"}
+                    "question": {"type": "string", "description": "Bosco's own sentence for that tool, copied letter for letter. For a tool that may act: « L’outil « TOOL » du serveur SERVER peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « ID », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons. » For a read-only tool that receives his files: « Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l’outil « TOOL » du serveur SERVER pendant les essais de l’extension « ID ». »"}
                 }),
                 json!(["id"]),
             ),
@@ -355,8 +355,9 @@ impl ExtensionTool {
             })?;
             (name.to_owned(), answer)
         } else if let Some(path) = args["file"].as_str() {
-            let file = extensions.given_path(path)?.value;
+            let mut file = extensions.given_path(path)?.value;
             if file.get("text").is_none() {
+                file["ref"] = file["name"].clone();
                 return Err(format!(
                     "{path} is no text: the program receives {file} and a tool reads it. Give `id`, `tool` and the argument that takes it in `args`"
                 ));
@@ -500,7 +501,7 @@ impl ExtensionTool {
                 trial.files.insert(name.to_owned(), declaration.to_owned());
                 drafts::keep_trial(&extensions.dirs, id, &trial)?;
                 return Ok(format!(
-                    "He agreed: the trials of \"{id}\" hand his files to {name}, as its server declares it today."
+                    "He agreed: the trials of \"{id}\" may hand his files and its data to {name}, as its server declares it today."
                 ));
             }
             // He answered the words he read: they must be Bosco's.

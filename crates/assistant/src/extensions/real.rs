@@ -69,6 +69,12 @@ pub(super) async fn granted(
     .await
     .map_err(|refusal| {
         let name = format!("{server}__{original}");
+        if matches!(refusal, UnattendedRefusal::InvalidArguments(_)) {
+            return format!(
+                "Ce qui serait envoyé à {} est trop grand : rien ne lui a été envoyé.",
+                tool_words(&name)
+            );
+        }
         // A tool ticked while Bosco runs is not among its services before the next start, the
         // rule of every conversation: sending him back to the box he has just ticked would
         // send him nowhere (2026-12-23).

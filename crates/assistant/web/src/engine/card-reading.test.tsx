@@ -87,6 +87,11 @@ describe("an approval card", () => {
     expect(mayDo()).toContain("Ses appels à un modèle peuvent être facturés.")
   })
 
+  it("gives a loop's maximum when nothing in its body is counted", () => {
+    show(proposal([{ id: "each", loop: { over: "e.items", as: "item", max: 5, do: [{ id: "remember", seen: { mode: "add", set: "read", key: "item.id" } }] } }]))
+    expect(mayDo()).toContain("Recommence pour chaque élément : au plus 5 éléments.")
+  })
+
   it("names the rights it adds", () => {
     show(proposal([lookup], { rights_delta: { added: ["execute:budget", "mcp:banque/transactions", "native:read"], removed: [] } }))
     expect(open()).toContain("Ajoute : être lancé par Budget, banque/transactions, l’outil natif read")

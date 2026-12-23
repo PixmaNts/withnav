@@ -1143,10 +1143,16 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Wire source fields belong with selection summaries/events, never in provider credentials.
 - A chat model's context window (models.json, else the provider's model list, cached in
   `<data dir>/model-catalog/`): `withnav-provider`'s `catalog.rs` (`resolve_chat`); the session service calls it
-  before building an actor and refuses a model with no window. The result is saved once in
+  before building an actor and refuses a model with no window. The result is saved in
   `sessions.model_resolution` (`session/store.rs`, versioned JSON, no credentials): a resume reads it
-  back instead of resolving again, so a live or resumed conversation keeps its bounds; changed
-  gateway/upstream/API identity is `ServerError::ModelIdentityChanged`, never a silent move.
+  back instead of resolving again, so what the provider's list reported stays for a live or resumed
+  conversation; changed gateway/upstream/API identity is `ServerError::ModelIdentityChanged`, never a
+  silent move. What `models.json` sets for the same model (images, window, input, output and message
+  limits) is read again at a resume, before its budget is judged (`resolve_for_spawn`), and at each turn
+  start (`Service::reread_settings`, called by
+  `refresh_settings` in `bus/runtime/model.rs`; no watcher, no provider call): a held call that goes on
+  keeps its turn's settings, a subagent those of the turn that started it, a smaller window goes
+  through the turn's compaction, one with no room for input ends the turn in error.
   The metacognition resolves through the same function in `navigator/bootstrap.rs`.
   The fetch is single-flight per endpoint, bounded (3 s, 2 MB, 10 000 entries), never follows a
   cross-origin redirect (`ClientCache::get_same_origin`) and keeps stale values on failure; `GET /v1/models`

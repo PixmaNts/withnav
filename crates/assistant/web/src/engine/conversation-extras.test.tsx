@@ -19,8 +19,8 @@ const EVENTS = [
   event(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ].join("")
 
-type Options = { refusal?: () => Response; refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response }
-function host({ model = "mock/sees", tools = ["read"], outside = false, search, refusal, refuseMessages = 0, access = "full", granted, remove, images }: Options = {}) {
+type Options = { refusal?: () => Response; refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response; events?: string }
+function host({ model = "mock/sees", tools = ["read"], outside = false, search, refusal, refuseMessages = 0, access = "full", granted, remove, images, events = EVENTS }: Options = {}) {
   let confirmed = false
   let selected = model
   calls = []
@@ -42,7 +42,7 @@ function host({ model = "mock/sees", tools = ["read"], outside = false, search, 
     if (rest === "models") return reply(200, { default_agent: persona, models: [["mock/sees", true], ["mock/blind", false], ["mock/unknown", undefined]].map(([name, images]) => ({ name, images, gateway: "mock", provider_group: "mock", upstream_id: name, api: "chat", supports_tools: true, context_window: 128000 })) })
     if (rest === "conversations") return method === "POST" ? reply(200, { session_id: "c1", actor_state: "idle" }) : reply(200, { sessions: [row, { ...row, id: "c2", title: "Autre" }] })
     if (rest === "files") return reply(200, { folder: "pieces-jointes", files: 8, bytes: 12_300_000, complete: true })
-    if (rest === "conversations/c1/events") return new Response(EVENTS, { status: 200, headers: { "content-type": "text/event-stream" } })
+    if (rest === "conversations/c1/events") return new Response(events, { status: 200, headers: { "content-type": "text/event-stream" } })
     if (rest === "conversations/c1/messages" && refuseMessages-- > 0) return problem(503, "inbox_full", "the inbox is full")
     if (rest === "conversations/c1/messages" && refusal) return refusal()
     if (/^conversations\/c\d\/messages$/.test(rest)) return reply(200, { accepted: true, actor_state: "running" })
@@ -160,6 +160,57 @@ describe("images in a persona's conversation", () => {
     await drop([PNG()])
     expect(chat().queryByRole("alert")).toBeNull()
     expect(sendButton().disabled).toBe(false)
+  })
+
+  it("says after the answer which pictures the model was not shown, each time the host names them", async () => {
+    const missed = (id: string, name: string, reason: string) => ({ attachment_id: id, name, reason })
+    const answer = (seq: number, turn: string, images?: unknown[]) =>
+      event(seq, "llm.response", { turn_id: turn, step_id: `s${seq}`, message: { text: `Réponse ${seq}` }, ...(images ? { images_not_sent: images } : {}) })
+    const blind = [missed("img1", "chat.png", "model_cannot_see")]
+    host({
+      events: [
+        event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
+        answer(2, "t1", blind),
+        event(3, "turn.end", { turn_id: "t1", outcome: "done" }),
+        // Named again after a resume: it may have been shown just before, which nothing says.
+        event(4, "session.bypass", { enabled: false, by: "system:resume" }),
+        event(5, "turn.start", { turn_id: "t2", task_id: "l" }),
+        answer(6, "t2", [...blind, missed("a", "a.png", "support_unknown"), missed("b", "", "support_unknown"), missed("c", "c.png", "request_limit"), missed("d", "d.png", "unavailable")]),
+        event(7, "turn.end", { turn_id: "t2", outcome: "done" }),
+        event(8, "turn.start", { turn_id: "t3", task_id: "m" }),
+        answer(9, "t3"),
+        // Named again with no resume in between: the model had been shown it meanwhile.
+        answer(10, "t3", blind),
+        event(11, "turn.end", { turn_id: "t3", outcome: "done" }),
+      ].join(""),
+    })
+    await open("conversation/coordinator/c1")
+    await waitFor(() => expect(chat().getByText("Réponse 10")).toBeTruthy())
+    const BLIND = "Le modèle n’a pas vu « chat.png » : d’après ses réglages, il ne lit pas les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de la lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit."
+    const said = [...shadow().querySelectorAll(".transcript > *")].map((e) => (e.className.includes("notice") ? e.textContent : e.textContent!.match(/Réponse \d+/g)!.join(" ")))
+    expect(said).toEqual([
+      "Réponse 2",
+      BLIND,
+      "Réponse 6",
+      BLIND,
+      "Le modèle n’a pas vu « a.png » et une image sans nom : ses réglages ne disent pas s’il lit les images. S’il les lit, cochez « Images » pour lui dans Administration › Modèles : Bosco essaiera de les lui envoyer à votre prochain message. Sinon, choisissez un modèle qui les lit.",
+      "Le modèle n’a pas vu « c.png » : cette conversation porte trop d’images, et les plus récentes passent d’abord. Joignez de nouveau celles dont il a besoin.",
+      "Le modèle n’a pas vu « d.png » : Bosco n’a pas pu la relire. Joignez-la de nouveau.",
+      "Réponse 9 Réponse 10",
+      BLIND,
+    ])
+  })
+
+  it("says in French that a model's new size leaves no room, and where to correct it", async () => {
+    host({
+      events: [
+        event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
+        event(2, "turn.end", { turn_id: "t1", outcome: "error", error: { code: "server", message: "Chat alias 'mock/sees' cannot be used: context window 4096 leaves no room for input: it must hold an output reserve of 4096, a safety margin of 512; choose a model" } }),
+      ].join(""),
+    })
+    await open("conversation/coordinator/c1")
+    await waitFor(() => expect(shadow().querySelector(".turn-error")!.textContent).toBe(
+      "Le contexte de « mock/sees » est trop petit : il ne laisse pas de place à votre message. Corrigez son champ « Contexte » ou « Sortie max » dans Administration › Modèles, ou choisissez un autre modèle."))
   })
 
   it("shows an image of the history from the conversation's own route, and opens it full size", async () => {

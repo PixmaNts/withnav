@@ -19,7 +19,7 @@ The page reloads its data every 30 seconds. The **« Actualiser »** (refresh) b
 
 ## Keep the conversation in view
 
-On a wide screen, click **« Chat à côté »** (chat on the side). The conversation stays open next to the other screens. **« Plein écran »** (full screen) makes it larger.
+On a wide screen, click **« Chat à côté »** (chat on the side). The conversation stays open next to the other screens. **« Plein écran »** (full screen) makes it larger. Drag its edge to change its width; double-click the edge for the usual width. When the chat is wide enough, the button left of its title hides or shows the personas and the conversations.
 
 ## Change the appearance
 

@@ -19,7 +19,7 @@ La page se relit toutes les 30 secondes. Le bouton « Actualiser » le fait to
 
 ## Garder la conversation sous les yeux
 
-Sur un écran large, cliquez sur « Chat à côté ». La conversation reste ouverte à côté des autres écrans. « Plein écran » l’agrandit.
+Sur un écran large, cliquez sur « Chat à côté ». La conversation reste ouverte à côté des autres écrans. « Plein écran » l’agrandit. Faites glisser son bord pour changer sa largeur ; double-cliquez dessus pour retrouver la largeur habituelle. Quand le chat est assez large, le bouton à gauche de son titre masque ou affiche les personas et les conversations.
 
 ## Changer l’apparence
 

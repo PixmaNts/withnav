@@ -69,7 +69,8 @@ La création d’une tâche et la proposition d’un workflow n’offrent jamais
 
 Ajoutez des images ou des fichiers au message, 20 Mo au plus par fichier.
 
-- Une image n’est comprise que par un modèle qui lit les images. Sinon, la page vous le dit.
+- Une image n’est comprise que par un modèle qui lit les images. Sinon, la page vous le dit, avant l’envoi ou sous la réponse.
+- Si votre modèle les lit et que Bosco ne le sait pas, cochez « Images » pour lui dans « Administration », « Modèles », puis écrivez un nouveau message dans la même conversation.
 - Un fichier texte est lu directement.
 - Un PDF ou un tableur est enregistré, mais les personas ne savent pas le lire au départ.
 

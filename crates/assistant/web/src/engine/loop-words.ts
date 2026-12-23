@@ -61,8 +61,9 @@ function loopCounts(body: unknown, max: unknown): { per: string; most: string } 
     return total === 1 ? one : `${total} ${many}`
   })
   const perSentence = per.length > 0 ? `Par élément : ${per.join(", ")}.` : ""
-  const maxSentence = limit !== undefined && totals.length > 0
-    ? `Au plus ${limit} ${limit === 1 ? "élément" : "éléments"}, donc au plus ${joinFr(totals)}.`
+  // A body whose steps are not counted (one that only remembers what it saw) still has its maximum.
+  const maxSentence = limit !== undefined
+    ? `Au plus ${limit} ${limit === 1 ? "élément" : "éléments"}${totals.length > 0 ? `, donc au plus ${joinFr(totals)}` : ""}.`
     : ""
   return { per: perSentence, most: maxSentence }
 }

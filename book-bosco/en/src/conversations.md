@@ -69,7 +69,8 @@ Creating a task and proposing a workflow never offer this last button. To take b
 
 Add images or files to a message, at most 20 MB per file.
 
-- An image is understood only by a model that reads images. Otherwise, the page tells you.
+- An image is understood only by a model that reads images. Otherwise, the page tells you, before you send it or under the answer.
+- If your model reads them and Bosco does not know it, tick **« Images »** (images) for it in **« Administration »** (administration), **« Modèles »** (models), then write a new message in the same conversation.
 - A text file is read directly.
 - A PDF or a spreadsheet is saved, but at the start the personas cannot read it.
 

@@ -369,13 +369,24 @@ async fn doubt_boundary_interrupt_cancels_hold_and_runs_replacement_without_pend
             .await
             .is_err()
     );
-    let events = f
-        .service
-        .history()
-        .replay(f.child, None, u64::MAX)
-        .bounded(file!(), line!())
-        .await
-        .unwrap();
+    // `turn.start` is published without waiting for its write, beside the model's call: read again
+    // until it is stored (one was missing on a loaded GitHub machine, 2026-12-23).
+    let events = async {
+        loop {
+            let events = f
+                .service
+                .history()
+                .replay(f.child, None, u64::MAX)
+                .await
+                .unwrap();
+            if events.iter().filter(|e| e.kind == "turn.start").count() >= 2 {
+                return events;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    .bounded(file!(), line!())
+    .await;
     assert_eq!(
         events
             .iter()

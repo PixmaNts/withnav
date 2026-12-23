@@ -9,6 +9,7 @@ import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
+import { Lanes, Tile } from "./lanes"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
 import { NoticeCard } from "./reminder-views"
@@ -65,8 +66,9 @@ function useOutages(at: Date, onSignedOut: () => void) {
 }
 
 /**
- * Aujourd'hui: the owner's attention first (cards to answer, the owner's own tasks to do), then what is stuck, and
- * beside them what the team holds, what is merely expected and what was finished. Read from the engine only.
+ * Aujourd'hui: the owner's attention first (cards to answer, the owner's own tasks to do), then what is stuck, what
+ * the team holds, what is merely expected and what was finished: one list on a phone, two or three columns on a wide
+ * screen. Read from the engine only.
  */
 export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
   const cards = data.cards.filter((c) => c.state === "pending").sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.expires_at.localeCompare(b.expires_at))
@@ -108,37 +110,38 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const day = data.at.toLocaleDateString("fr-FR", { timeZone: ownerZone(), weekday: "long", day: "numeric", month: "long" })
   const others = waiting.length + team.length
   return (
-    <div className="@container mx-auto grid w-full max-w-6xl gap-7 p-4 @3xl:grid-cols-[minmax(0,1fr)_19rem] @3xl:p-6 @5xl:grid-cols-[minmax(0,1fr)_22rem] @5xl:p-8">
-      <div className="flex min-w-0 flex-col gap-7">
-        <header className="flex flex-col gap-1">
-          <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</p>
-          <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? "Rien ne vous attend." : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
-          <p className="m-0 text-muted-foreground">
-            {[stuck.length > 0 && `${plural(stuck.length, "tâche")} à débloquer`, `${plural(others, "tâche")} avec l’équipe ou en attente`].filter(Boolean).join(" ; ")}.
-          </p>
-        </header>
-        {notice && <OutcomeLine outcome={notice} />}
+    <div className="mx-auto flex w-full max-w-[112rem] flex-col gap-7 p-4 @3xl:p-6 @5xl:p-8">
+      <header className="flex flex-col gap-1">
+        <p className="m-0 text-meta text-muted-foreground first-letter:uppercase">{day} · lu dans le moteur à {data.at.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}</p>
+        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">{count === 0 ? "Rien ne vous attend." : `${plural(count, "chose")} ${count === 1 ? "vous attend" : "vous attendent"}.`}</h1>
+        <p className="m-0 text-muted-foreground">
+          {[stuck.length > 0 && `${plural(stuck.length, "tâche")} à débloquer`, `${plural(others, "tâche")} avec l’équipe ou en attente`].filter(Boolean).join(" ; ")}.
+        </p>
+      </header>
+      {notice && <OutcomeLine outcome={notice} />}
 
-        <section aria-labelledby="e-cards" className="flex flex-col gap-3">
-          <H2 id="e-cards" count={count}>Pour vous</H2>
-          {notices.map((n) => <NoticeCard key={n.id} notice={n} />)}
-          {cards.map((c) => <CardView key={c.id} card={c} onAnswer={answer} />)}
-          {mine.map((t) => <OwnerTask key={t.id} task={t} onFinish={finish} />)}
-          {remindersError && <p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p>}
-          {count === 0 && <p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p>}
+      <Lanes data-section="today-lanes">
+        {/* The title above already says how many things wait: the name of this part is for a screen reader. */}
+        <section aria-labelledby="e-cards" className="contents">
+          <h2 id="e-cards" className="sr-only">Pour vous</h2>
+          {notices.map((n) => <Tile key={n.id}><NoticeCard notice={n} /></Tile>)}
+          {cards.map((c) => <Tile key={c.id}><CardView card={c} onAnswer={answer} /></Tile>)}
+          {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}
+          {remindersError && <Tile><p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p></Tile>}
+          {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}
         </section>
 
         <KeptToday />
 
         {stuck.length > 0 && (
-          <section aria-labelledby="e-stuck" className="flex flex-col gap-2">
+          <Tile><section aria-labelledby="e-stuck" className="flex flex-col gap-2">
             <H2 id="e-stuck" count={stuck.length} aside="quelqu’un doit agir">À débloquer</H2>
             <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{stuck.map((t) => <TaskLine key={t.id} task={t} line={nextMove(t).who} />)}</ul>
-          </section>
+          </section></Tile>
         )}
 
         {(down.length > 0 || outagesError) && (
-          <section aria-labelledby="e-down" data-section="outages" className="flex flex-col gap-2">
+          <Tile><section aria-labelledby="e-down" data-section="outages" className="flex flex-col gap-2">
             {down.length > 0 && <>
               <H2 id="e-down" count={down.length} aside="Bosco réessaie à chaque départ">En panne</H2>
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
@@ -153,18 +156,16 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
               </ul>
             </>}
             {outagesError && <p role="status" className="m-0 text-meta text-muted-foreground">Pannes non relues ({outagesError}) : l’écran montre celles de la dernière lecture réussie.</p>}
-          </section>
+          </section></Tile>
         )}
 
         {suggestions.length > 0 && (
-          <section aria-labelledby="e-sugg" className="flex flex-col gap-2">
+          <Tile><section aria-labelledby="e-sugg" className="flex flex-col gap-2">
             <H2 id="e-sugg" aside="elles expirent d’elles-mêmes">À voir</H2>
             <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{suggestions.map((t) => <TaskLine key={t.id} task={t} line={t.expires_at ? `jusqu’au ${dateFr(t.expires_at)}` : undefined} />)}</ul>
-          </section>
+          </section></Tile>
         )}
-      </div>
-
-      <aside aria-label="Le reste du travail" className="flex min-w-0 flex-col gap-7">
+        <aside aria-label="Le reste du travail" className="contents">
         <Side id="e-team" title="L’équipe s’en occupe" count={team.length} empty="Rien en cours pour un persona.">
           {team.map((t) => <TaskLine key={t.id} task={t} />)}
         </Side>
@@ -174,18 +175,19 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         <Side id="e-done" title="Tâches terminées" empty="Rien de terminé pour l’instant." aside={<button type="button" className="underline-offset-4 hover:underline" data-action="work-done" onClick={() => showWork("done")}>Tout le travail terminé</button>}>
           {done.map((t) => <TaskLine key={t.id} task={t} />)}
         </Side>
-      </aside>
+        </aside>
+      </Lanes>
     </div>
   )
 }
 
 function Side({ id, title, count, aside, empty, children }: { id: string; title: string; count?: number; aside?: ReactNode; empty: string; children: ReactNode[] }) {
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
+    <Tile><section aria-labelledby={id} className="flex flex-col gap-2">
       <H2 id={id} count={count} aside={aside}>{title}</H2>
       {children.length === 0 ? <p className="m-0 text-meta text-muted-foreground">{empty}</p>
         : <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{children}</ul>}
-    </section>
+    </section></Tile>
   )
 }
 

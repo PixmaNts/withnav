@@ -15,6 +15,7 @@ import bridgeStyles from "./conversation.css?inline"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { setLayout, useLayout } from "./layout"
 import { goThread, threadNow, useThread, type Thread } from "./chat-route"
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
@@ -33,6 +34,7 @@ import { Drawings, placed } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
+import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { CHAT_WORDS_FR } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
@@ -188,11 +190,17 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
   const [toolsRevision, setToolsRevision] = useState(0)
+  // The pictures the open conversation's model was not shown, told in the thread.
+  const [unsent, setUnsent] = useState<UnsentReport[]>([])
+  useLayoutEffect(() => setUnsent([]), [id])
   const onEnvelope = useCallback((envelope: Envelope) => {
     const payload = envelope.payload as { name?: unknown } | null
     if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && payload?.name === "mcp_tools")) setToolsRevision((n) => n + 1)
+    const report = unsentIn(envelope)
+    if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
+  const thread = useMemo(() => withUnsentImages(chat.view, unsent), [chat.view, unsent])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
@@ -299,15 +307,23 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
   const context = <Context missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const layout = useLayout()
+  // Hidden to leave the room to the conversation, in the dock and on its own screen apart.
+  const listShown = !(docked ? layout.hideDockList : layout.hideFullList)
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1" data-chat-mode={docked ? "dock" : "full"}>
-      <div className={cn("hidden shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex", docked ? "w-52" : "w-60")}>{threads}</div>
+      {listShown && <div className={cn("hidden shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex", docked ? "w-52" : "w-60")}>{threads}</div>}
       <section aria-label={`Conversation avec ${nameOf(persona)}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex min-h-14 shrink-0 items-center gap-2.5 border-b px-4 py-2 @max-[40rem]:px-2">
           <Button variant="ghost" size="icon" className="@min-[40rem]:hidden" aria-label="Conversations" aria-expanded={sheet === "threads"} onClick={() => setSheet("threads")}>
             <ListIcon aria-hidden />
+          </Button>
+          <Button variant="ghost" size="icon" className="hidden @min-[40rem]:inline-flex" aria-label="Personas et conversations" aria-expanded={listShown} data-action="threads-toggle"
+            title={listShown ? "Masquer les personas et les conversations" : "Afficher les personas et les conversations"}
+            onClick={() => setLayout(docked ? { hideDockList: listShown } : { hideFullList: listShown })}>
+            <SidebarSimpleIcon aria-hidden />
           </Button>
           <PersonaAvatar persona={persona} />
           <div className="min-w-0 flex-1">

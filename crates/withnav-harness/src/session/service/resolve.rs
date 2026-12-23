@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex};
 use ulid::Ulid;
 
 use super::{ResumedSession, SelectedModel, Service};
+use crate::agent::context::ContextLimits;
 use crate::bus::event::ModelIdentity;
 use crate::bus::runtime::SelectedVariant;
-use crate::bus::runtime::{ModelSwitch, ModelSwitcher, ModelTarget};
+use crate::bus::runtime::model::RereadSettings;
+use crate::bus::runtime::{ModelSettings, ModelSwitch, ModelSwitcher, ModelTarget};
 use crate::error::ServerError;
 use crate::provider::auth;
-use crate::provider::catalog::ModelResolution;
+use crate::provider::catalog::{CatalogData, ModelResolution};
 use crate::provider::config::{ResolvedModel, Variant, Variants, effective_variants, load_models};
 
 /// The identity half of a resolution (provider, model, api, endpoint) of a
@@ -366,12 +368,22 @@ impl Service {
                     saved.endpoint = current.endpoint;
                     if let Some(raw) = resumed.and_then(|r| r.meta.model_resolution.as_deref()) {
                         self.history
-                            .fill_resolution_endpoint(session_id, raw, &saved)
+                            .replace_model_resolution(session_id, raw, &saved)
                             .await
                             .map_err(ServerError::History)?;
                     }
                 }
-                (saved, false)
+                // Today's settings of the same model, before the budget is judged: a window saved
+                // while the conversation was open, mixed with an output limit changed since,
+                // refused a conversation that either pair would open (2026-12-23). When today's
+                // leave no room the conversation still opens on what it had, so that another
+                // model can be chosen, and its turns are refused.
+                let fresh =
+                    current_resolution(&resolved, &saved, || self.catalog.cached(&resolved));
+                match settings_limits(alias, &fresh, &resolved) {
+                    Ok(_) if fresh != saved => (fresh, true),
+                    _ => (saved, false),
+                }
             }
             None => {
                 let metadata = crate::provider::catalog::resolve_chat(
@@ -394,6 +406,14 @@ impl Service {
         let mut resolved = resolved;
         resolved.model.context_window = Some(snapshot.bounds.context_window);
         resolved.model.max_input_tokens = snapshot.bounds.max_input_tokens;
+        // Today's output limit may not fit the window the conversation had either: it opens on the
+        // usual reserve for that window, and its turns are refused until the settings leave room.
+        if resumed.is_some() && settings_limits(alias, &snapshot, &resolved).is_err() {
+            resolved.model.max_output_tokens = None;
+            if let Ok(limits) = settings_limits(alias, &snapshot, &resolved) {
+                resolved.model.max_output_tokens = Some(limits.budget.output_reserve);
+            }
+        }
         let recorded = (!snapshot.provenance.images.is_empty())
             .then_some(snapshot.images)
             .flatten();
@@ -572,17 +592,22 @@ impl Service {
         Ok((selected, offer))
     }
 
-    /// First activation of a row from before the column: it gets its
-    /// snapshot now, and keeps it from here on.
-    pub(super) async fn save_legacy_snapshot(
+    /// Saves what the conversation runs on: the first snapshot of a row from before the column,
+    /// or the settings of the same model as changed since.
+    pub(super) async fn save_snapshot(
         &self,
-        session_id: Ulid,
+        id: Ulid,
         snapshot: &ModelResolution,
-    ) -> Result<(), ServerError> {
-        self.history
-            .set_model_resolution(session_id, snapshot)
-            .await
-            .map_err(ServerError::History)
+    ) -> Result<(), String> {
+        let row = self.history.meta(id).await?.ok_or("session missing")?;
+        match row.model_resolution {
+            Some(saved) => {
+                self.history
+                    .replace_model_resolution(id, &saved, snapshot)
+                    .await
+            }
+            None => self.history.set_model_resolution(id, snapshot).await,
+        }
     }
 }
 
@@ -603,10 +628,21 @@ impl Service {
         id: Ulid,
         workspace: PathBuf,
         selected: Arc<Mutex<SelectedModel>>,
+        subagent: bool,
     ) -> ModelSwitcher {
         let current = {
             let selected = selected.clone();
             move || lock(&selected).alias.clone()
+        };
+        let settings = {
+            let (service, selected, workspace) =
+                (self.clone(), selected.clone(), workspace.clone());
+            move || {
+                let (service, selected, workspace) =
+                    (service.clone(), selected.clone(), workspace.clone());
+                Box::pin(async move { service.reread_settings(id, &workspace, &selected).await })
+                    as crate::bus::runtime::BoxFuture<Result<Option<ModelSettings>, ServerError>>
+            }
         };
         let resolver = {
             let (service, selected) = (self.clone(), selected.clone());
@@ -878,8 +914,69 @@ impl Service {
             current_alias: Box::new(current),
             next_revision: Box::new(next_revision),
             resolve: Box::new(resolver),
+            settings: (!subagent).then(|| Box::new(settings) as Box<RereadSettings>),
             commit: Box::new(committer),
         })
+    }
+
+    /// Reads what models.json says now of the model conversation `id` runs on, and installs and
+    /// saves it when it changed. Never asks the provider. When the file cannot be read, or the
+    /// alias now names another model, the conversation goes on with what it has.
+    async fn reread_settings(
+        &self,
+        id: Ulid,
+        workspace: &Path,
+        selected: &Mutex<SelectedModel>,
+    ) -> Result<Option<ModelSettings>, ServerError> {
+        let current = lock(selected).clone();
+        let (Some(running), Some(execution)) = (&current.resolution, &current.execution) else {
+            return Ok(None);
+        };
+        let resolved = match self.resolve_model(workspace, &current.alias) {
+            Ok((resolved, _)) => resolved,
+            Err(error) => {
+                tracing::warn!(session = %id, alias = %current.alias, %error, "the model's settings cannot be read; the conversation keeps those it has");
+                return Ok(None);
+            }
+        };
+        if !running.same_identity(&identity_of(&resolved)) {
+            return Ok(None);
+        }
+        let fresh = current_resolution(&resolved, running, || self.catalog.cached(&resolved));
+        let had = &execution.resolved.model;
+        if fresh == **running
+            && fresh.images == had.images
+            && resolved.model.max_output_tokens == had.max_output_tokens
+            && resolved.model.max_message_tokens == had.max_message_tokens
+        {
+            return Ok(None);
+        }
+        let limits = settings_limits(&current.alias, &fresh, &resolved)?;
+        // Only a later resume reads the row, and its first turn comes back here.
+        if fresh != **running
+            && let Err(error) = self.save_snapshot(id, &fresh).await
+        {
+            tracing::warn!(session = %id, %error, "the model's new settings could not be saved with the conversation");
+        }
+        let mut now = had.clone();
+        now.images = fresh.images;
+        now.context_window = Some(fresh.bounds.context_window);
+        now.max_input_tokens = fresh.bounds.max_input_tokens;
+        now.max_output_tokens = resolved.model.max_output_tokens;
+        now.max_message_tokens = resolved.model.max_message_tokens;
+        let settings = ModelSettings {
+            images: now.images,
+            max_tokens: now.max_output_tokens,
+            max_message_tokens: now.max_message_tokens,
+            budget: limits.budget,
+            window_source: limits.window_source,
+        };
+        let mut execution = super::EffectiveExecution::clone(execution);
+        execution.resolved.model = now;
+        let mut selection = lock(selected);
+        selection.execution = Some(Arc::new(execution));
+        selection.resolution = Some(Arc::new(fresh));
+        Ok(Some(settings))
     }
 
     /// Resolves `alias` as the target of a switch from the conversation that
@@ -966,6 +1063,78 @@ impl Service {
     }
 }
 
+/// The resolution of a conversation that runs on `running`, with what models.json says now. What
+/// the provider's list told when the conversation opened stays: a refresh of that list never
+/// moves a live conversation. `cached`, that list as last read, only fills what models.json used
+/// to give and no longer does, and an image support nobody knew. A window nobody gives any more
+/// stays as it was.
+fn current_resolution(
+    resolved: &ResolvedModel,
+    running: &ModelResolution,
+    cached: impl FnOnce() -> CatalogData,
+) -> ModelResolution {
+    const CONFIGURED: &str = "models.json";
+    let (bounds, from) = (&running.bounds, &running.provenance);
+    let was_configured = |source: &str| source == CONFIGURED;
+    let unset = |limit: Option<u64>| limit.unwrap_or(0) == 0;
+    let images_known = running.images.is_some() && !was_configured(&from.images);
+    let dropped = (was_configured(&from.context_window) && unset(resolved.model.context_window))
+        || (was_configured(&from.max_input_tokens) && unset(resolved.model.max_input_tokens))
+        || (!images_known && resolved.model.images.is_none());
+    let mut limits = if dropped {
+        cached().limits.unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    if !was_configured(&from.max_input_tokens) {
+        limits.max_input_tokens = bounds.max_input_tokens;
+    }
+    if from.context_window == "discovered.context_length" {
+        limits.context_length = Some(bounds.context_window);
+    } else if !was_configured(&from.context_window) {
+        // The provider gave no window, only an input limit that stands for it.
+        limits.context_length = None;
+        limits.max_input_tokens = Some(bounds.context_window);
+    }
+    limits.max_output_tokens = bounds.reported_output;
+    if images_known {
+        limits.vision = running.images;
+    }
+    let mut resolved = resolved.clone();
+    if unset(resolved.model.context_window)
+        && limits.context_length.is_none()
+        && limits.max_input_tokens.is_none()
+    {
+        resolved.model.context_window = Some(bounds.context_window);
+    }
+    let data = CatalogData {
+        limits: Some(limits),
+        stale: false,
+        age_seconds: None,
+        error: None,
+    };
+    let Ok(chat) = crate::provider::catalog::chat_from_data(&resolved, Some(data)) else {
+        return running.clone();
+    };
+    let mut fresh = chat.snapshot;
+    // How reasoning is replayed is settled when a model is chosen, not here.
+    fresh.history_policy = running.history_policy.clone();
+    fresh
+}
+
+/// The limits `resolution` gives with the output limit models.json sets now.
+fn settings_limits(
+    alias: &str,
+    resolution: &ModelResolution,
+    resolved: &ResolvedModel,
+) -> Result<ContextLimits, ServerError> {
+    ContextLimits::from_resolution(alias, None, resolution, resolved.model.max_output_tokens)
+        .map_err(|e| ServerError::ImpossibleBudget {
+            alias: alias.to_string(),
+            reason: e.to_string(),
+        })
+}
+
 /// Whether a resumed conversation's model takes images: an explicit models.json value always
 /// wins (so setting `"images"` repairs any conversation), then the value recorded with the
 /// conversation, then what the catalog reports today. `None`: still unknown.
@@ -991,5 +1160,107 @@ mod image_support_tests {
         // Saved before image support was recorded, or saved as unknown: the catalog decides.
         assert_eq!(image_support(None, None, Some(true)), Some(true));
         assert_eq!(image_support(None, None, None), None);
+    }
+}
+
+#[cfg(test)]
+mod current_resolution_tests {
+    use super::*;
+    use crate::provider::catalog::Limits;
+    use serde_json::{Value, json};
+
+    fn alias(settings: Value) -> ResolvedModel {
+        let mut model = json!({"provider": "p", "model": "m", "api": "chat"});
+        model
+            .as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        let catalog = json!({
+            "providers": {"p": {"base_url": "http://127.0.0.1:9/v1", "api_key_env": "K",
+                                "catalog_format": "omniroute"}},
+            "models": {"p/m": model}
+        });
+        let catalog: crate::provider::config::ModelsConfig =
+            serde_json::from_value(catalog).unwrap();
+        let name = crate::provider::model_name::ModelName::parse("p/m", &catalog).unwrap();
+        catalog.resolve_name(&name).unwrap()
+    }
+
+    fn listed(window: u64, input: Option<u64>, vision: Option<bool>) -> CatalogData {
+        CatalogData {
+            limits: Some(Limits {
+                context_length: Some(window),
+                max_input_tokens: input,
+                vision,
+                ..Default::default()
+            }),
+            stale: false,
+            age_seconds: None,
+            error: None,
+        }
+    }
+
+    fn opened(settings: Value, list: CatalogData) -> ModelResolution {
+        crate::provider::catalog::chat_from_data(&alias(settings), Some(list))
+            .unwrap()
+            .snapshot
+    }
+
+    /// Window, input limit and images of `running` once models.json holds `settings` and the
+    /// provider's list, as last read, holds `list`.
+    fn now(
+        running: &ModelResolution,
+        settings: Value,
+        list: CatalogData,
+    ) -> (u64, Option<u64>, Option<bool>) {
+        let r = current_resolution(&alias(settings), running, || list);
+        (r.bounds.context_window, r.bounds.max_input_tokens, r.images)
+    }
+
+    // Given a conversation opened on the provider's list, or on models.json
+    // When models.json and the list as last read differ from what it opened with
+    // Then models.json wins; what came from the list stays though the list moved; a setting
+    //   removed from models.json falls back to the list, and an unknown image support is learned
+    #[test]
+    fn only_models_json_moves_what_the_provider_reported() {
+        let list = || listed(50_000, Some(40_000), Some(false));
+        let discovered = opened(json!({}), listed(100_000, Some(90_000), Some(true)));
+        assert_eq!(
+            now(&discovered, json!({}), list()),
+            (100_000, Some(90_000), Some(true))
+        );
+        assert_eq!(
+            now(
+                &discovered,
+                json!({"context_window": 8_000, "images": false}),
+                list()
+            ),
+            (8_000, Some(90_000), Some(false))
+        );
+        let configured =
+            json!({"context_window": 8_000, "max_input_tokens": 7_000, "images": true});
+        let configured = opened(configured, list());
+        assert_eq!(
+            now(&configured, json!({}), list()),
+            (50_000, Some(40_000), Some(false))
+        );
+        let unknown = opened(json!({"context_window": 8_000}), listed(1, None, None));
+        assert_eq!(
+            now(
+                &unknown,
+                json!({"context_window": 8_000}),
+                listed(1, None, Some(true))
+            ),
+            (8_000, None, Some(true))
+        );
+        let nothing = CatalogData {
+            limits: None,
+            ..list()
+        };
+        // No list either: the window it had stays, and the rest is applied.
+        assert_eq!(
+            now(&unknown, json!({"images": true}), nothing),
+            (8_000, None, Some(true))
+        );
     }
 }

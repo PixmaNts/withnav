@@ -4348,6 +4348,215 @@ async fn an_image_belongs_to_its_conversation_alone() {
     host.personas.close().await;
 }
 
+impl Host {
+    /// [`Host::new`] with Administration open on its files.
+    async fn administered() -> Self {
+        let host = Self::new().await;
+        host.engine
+            .set_admin_environment(host.personas.admin_environment());
+        host.engine.import_admin_documents().await.unwrap();
+        host
+    }
+
+    /// Saves the catalogue with `edit` applied to its only model, as Administration does.
+    async fn save_model(&self, edit: impl FnOnce(&mut Value)) {
+        let state = json_body(self.read("/api/v1/admin").await).await;
+        let mut model = json!({
+            "provider": "mock", "model": "mock-model", "supports_tools": true, "context_window": 128000
+        });
+        edit(&mut model);
+        let saved = self
+            .owner(
+                "POST",
+                "/api/v1/admin/catalogue",
+                json!({"revision": state["revision"], "catalogue": {
+                    "version": 1,
+                    "providers": {"mock": {
+                        "base_url": format!("{}/v1", self.provider.uri()),
+                        "api_key_env": "BOSCO_TEST_KEY_NEVER_SET"
+                    }},
+                    "models": [model]
+                }}),
+            )
+            .await;
+        let status = saved.status();
+        assert_eq!(status, StatusCode::OK, "{}", json_body(saved).await);
+    }
+
+    /// Uploads a picture to the Coordinator's conversation `id`, sends it, and returns its id
+    /// with the frames of the turn that answered it.
+    async fn show_picture(&self, id: &str) -> (String, Vec<Frame>) {
+        let uploaded = self
+            .upload(
+                &below("coordinator", id, "/attachments?name=chat.png"),
+                png(),
+            )
+            .await;
+        let picture = json_body(uploaded).await["attachment_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let live = self.open_events("coordinator", id, None).await;
+        let sent = self.post_image("coordinator", id, &picture).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let received = std::cell::Cell::new(false);
+        let frames = read_frames(live, |f| {
+            let mine = f.kind() == Some("message.received")
+                && f.data.as_ref().unwrap()["payload"]["images"][0]["attachment_id"]
+                    == picture.as_str();
+            received.set(received.get() || mine);
+            received.get() && f.kind() == Some("turn.end")
+        })
+        .await;
+        (picture, frames)
+    }
+
+    async fn last_request(&self) -> String {
+        let requests = self.provider.received_requests().await.unwrap();
+        String::from_utf8(requests.last().unwrap().body.clone()).unwrap()
+    }
+}
+
+// Given a persona's conversation
+// When the owner writes
+// Then the persona is told never to claim an action was done, and to say in the owner's words what
+//   it cannot do; it is not asked for a line that nothing reads
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_is_asked_for_plain_words_and_no_marker() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    assert_eq!(
+        host.say(&id, "Paie la facture").await.status(),
+        StatusCode::OK
+    );
+    host.frames(&id, None, |f| f.kind() == Some("turn.end"))
+        .await;
+    let request = host.last_request().await;
+    assert!(!request.contains("NEEDS_DECISION"), "{request}");
+    for rule in [
+        "never claim it is done",
+        "in the owner's language",
+        "what the owner can do",
+    ] {
+        assert!(request.contains(rule), "{rule}: {request}");
+    }
+    host.personas.close().await;
+}
+
+// Given a conversation already open on a model that does not declare images, where a picture sent
+//   to it was replaced by a mention
+// When « Images » is ticked and the context window changed in Administration, and a picture is
+//   sent in the same conversation
+// Then its next turn carries the bytes of both pictures, and the page's gauge has the new window
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_setting_reaches_a_conversation_already_open() {
+    let host = Host::administered().await;
+    let id = host.create(json!({})).await;
+    host.show_picture(&id).await;
+    assert!(!host.last_request().await.contains("data:image/png"));
+
+    host.save_model(|model| {
+        model["images"] = json!(true);
+        model["context_window"] = json!(200_000);
+    })
+    .await;
+    host.show_picture(&id).await;
+    let request = host.last_request().await;
+    assert_eq!(request.matches("data:image/png").count(), 2, "{request}");
+    assert!(!request.contains("not sent"), "{request}");
+    let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
+    assert_eq!(context["window"], 200_000);
+
+    // The picture box is cleared, then ticked with the window left empty: the old window stays.
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    host.show_picture(&id).await;
+    host.save_model(|model| {
+        model["images"] = json!(true);
+        model.as_object_mut().unwrap().remove("context_window");
+    })
+    .await;
+    host.show_picture(&id).await;
+    let request = host.last_request().await;
+    assert_eq!(request.matches("data:image/png").count(), 4, "{request}");
+    let context = json_body(host.read(&below("coordinator", &id, "/context")).await).await;
+    assert_eq!(context["window"], 128_000);
+    host.personas.close().await;
+}
+
+// Given a conversation on a model whose image support is unknown
+// When a picture is sent, then words, then « Images » is ticked, cleared, ticked and cleared, with
+//   a picture after each save
+// Then the answer that missed a picture names it once, with why, for the page to say it; the
+//   answer that saw them names none; one that misses them again names them again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_names_the_pictures_its_model_was_not_shown() {
+    let host = Host::administered().await;
+    let id = host.create(json!({})).await;
+    let missed = |frames: &[Frame]| {
+        payloads(frames, "llm.response").last().unwrap()["images_not_sent"].clone()
+    };
+    let entry =
+        |id: &str, reason: &str| json!({"attachment_id": id, "name": "chat.png", "reason": reason});
+
+    let (first, frames) = host.show_picture(&id).await;
+    assert_eq!(missed(&frames), json!([entry(&first, "support_unknown")]));
+    assert_eq!(host.say(&id, "Et alors ?").await.status(), StatusCode::OK);
+    let turns = std::cell::Cell::new(0);
+    let frames = host
+        .frames(&id, None, |f| {
+            turns.set(turns.get() + usize::from(f.kind() == Some("turn.end")));
+            turns.get() == 2
+        })
+        .await;
+    assert_eq!(missed(&frames), Value::Null, "once, not at every answer");
+
+    host.save_model(|model| model["images"] = json!(true)).await;
+    let (second, frames) = host.show_picture(&id).await;
+    assert_eq!(missed(&frames), Value::Null);
+
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    let (third, frames) = host.show_picture(&id).await;
+    assert_eq!(
+        missed(&frames),
+        json!([&first, &second, &third].map(|id| entry(id, "model_cannot_see")))
+    );
+
+    host.save_model(|model| model["images"] = json!(true)).await;
+    let (fourth, _) = host.show_picture(&id).await;
+    host.save_model(|model| model["images"] = json!(false))
+        .await;
+    let (fifth, frames) = host.show_picture(&id).await;
+    assert_eq!(
+        missed(&frames),
+        json!([&first, &second, &third, &fourth, &fifth].map(|id| entry(id, "model_cannot_see")))
+    );
+
+    // Once more after a resume, which the page knows by the event that precedes it.
+    let stopped = host
+        .owner("POST", &below("coordinator", &id, "/stop"), json!({}))
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    assert_eq!(host.create(json!({"resume": id})).await, id);
+    host.show_picture(&id).await;
+    let turns = std::cell::Cell::new(0);
+    let frames = host
+        .frames(&id, None, |f| {
+            turns.set(turns.get() + usize::from(f.kind() == Some("turn.end")));
+            turns.get() == 7
+        })
+        .await;
+    assert_eq!(missed(&frames).as_array().map(Vec::len), Some(6));
+    let at = |kind: &str| frames.iter().rposition(|f| f.kind() == Some(kind)).unwrap();
+    assert_eq!(
+        payloads(&frames, "session.bypass").last().unwrap()["by"],
+        "system:resume"
+    );
+    assert!(at("session.bypass") < at("llm.response"));
+    host.personas.close().await;
+}
+
 // Given a persona's conversation
 // When an upload lacks the owner's cookie, CSRF header or Origin
 // Then it is refused as every other owner write, and nothing is stored

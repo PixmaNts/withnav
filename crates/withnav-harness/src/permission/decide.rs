@@ -24,6 +24,9 @@ use crate::provider::ToolCall;
 
 /// Identical consecutive calls in one turn that count as a loop.
 pub const DOOM_LOOP_THRESHOLD: usize = 3;
+/// The same call this many times in a row counts as a loop whatever it brings back: a clock in
+/// the result must not hide one.
+pub const DOOM_LOOP_CEILING: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -188,25 +191,72 @@ pub struct Decision {
     pub trace: Trace,
 }
 
-/// Counts identical consecutive calls (same tool, identical arguments) in one turn.
+/// Counts identical consecutive calls (same tool, identical arguments) in one turn. For a tool
+/// that says so ([`crate::tools::Tool::repeat_is_progress`]), a call that brings another result
+/// is work in progress and does not count, below [`DOOM_LOOP_CEILING`].
 #[derive(Debug, Default)]
 pub struct DoomTracker {
-    last: Option<(String, Value)>,
+    last: Option<LastCall>,
+}
+
+#[derive(Debug)]
+struct LastCall {
+    id: String,
+    name: String,
+    args: Value,
+    /// Its calls in a row, this one included.
+    total: usize,
+    /// What was last returned for it.
     count: usize,
+    /// The latest result read; the inner `None` is a call that left none.
+    result: Option<Option<String>>,
 }
 
 impl DoomTracker {
-    /// Record the next call of the turn and return how many identical calls end here.
-    pub fn observe(&mut self, call: &ToolCall) -> usize {
-        let same = self
+    /// Records the next call of the turn and returns how many identical calls end here.
+    /// `progresses` is the tool's word on this call; `result_of` gives a settled call's result.
+    pub fn observe(
+        &mut self,
+        call: &ToolCall,
+        progresses: bool,
+        result_of: impl FnOnce(&str) -> Option<String>,
+    ) -> usize {
+        let Some(last) = self
             .last
-            .as_ref()
-            .is_some_and(|(name, args)| *name == call.name && *args == call.args);
-        self.count = if same { self.count + 1 } else { 1 };
-        if !same {
-            self.last = Some((call.name.clone(), call.args.clone()));
-        }
-        self.count
+            .as_mut()
+            .filter(|last| last.name == call.name && last.args == call.args)
+        else {
+            self.last = Some(LastCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                args: call.args.clone(),
+                total: 1,
+                count: 1,
+                result: None,
+            });
+            return 1;
+        };
+        last.total += 1;
+        let result = Some(result_of(&last.id));
+        let moved = last.result.is_some() && last.result != result;
+        last.result = result;
+        last.id = call.id.clone();
+        // Once a loop is seen it stays one until another call: the refusal of a call is a new
+        // result too, and must not let the next one through.
+        let alike = if !progresses || last.total >= DOOM_LOOP_CEILING {
+            last.total
+        } else if moved && last.count < DOOM_LOOP_THRESHOLD {
+            2
+        } else {
+            last.count + 1
+        };
+        // The question says how many times the call was made, those that progressed included.
+        last.count = if alike >= DOOM_LOOP_THRESHOLD {
+            last.total
+        } else {
+            alike
+        };
+        last.count
     }
 
     pub fn new_turn(&mut self) {
@@ -2322,22 +2372,59 @@ mod tests {
     #[test]
     fn the_tracker_counts_identical_calls_and_resets() {
         let mut tracker = DoomTracker::default();
+        // Another result each time: for a tool that says nothing, a repeat stays a repeat.
+        let results = std::cell::Cell::new(0);
+        let result = |_: &str| {
+            results.set(results.get() + 1);
+            Some(results.get().to_string())
+        };
         let a = bash("ls");
         let b = bash("ls -a");
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&a), 2);
-        assert_eq!(tracker.observe(&a), 3);
-        assert_eq!(tracker.observe(&b), 1);
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&file("read", "x")), 1);
+        assert_eq!(tracker.observe(&a, false, result), 1);
+        assert_eq!(tracker.observe(&a, false, result), 2);
+        assert_eq!(tracker.observe(&a, false, result), 3);
+        assert_eq!(tracker.observe(&b, false, result), 1);
+        assert_eq!(tracker.observe(&a, false, result), 1);
+        assert_eq!(tracker.observe(&file("read", "x"), false, result), 1);
         // Same arguments under another tool is a different call.
         let same_args = call("write", a.args.clone());
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&same_args), 1);
-        assert_eq!(tracker.observe(&a), 1);
-        assert_eq!(tracker.observe(&a), 2);
+        assert_eq!(tracker.observe(&a, false, result), 1);
+        assert_eq!(tracker.observe(&same_args, false, result), 1);
+        assert_eq!(tracker.observe(&a, false, result), 1);
+        assert_eq!(tracker.observe(&a, false, result), 2);
         tracker.new_turn();
-        assert_eq!(tracker.observe(&a), 1);
+        assert_eq!(tracker.observe(&a, false, result), 1);
+    }
+
+    #[test]
+    fn a_call_that_brings_something_new_is_no_loop_when_its_tool_says_so() {
+        let a = bash("next-batch");
+        let counts = |results: &[&str]| {
+            let mut tracker = DoomTracker::default();
+            (0..=results.len())
+                .map(|n| tracker.observe(&a, true, |_| Some(results[n - 1].into())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&["1", "2", "3", "4"]), [1, 2, 2, 2, 2]);
+        // It moved, then stopped moving.
+        // The count said to the owner is that of the calls.
+        assert_eq!(counts(&["1", "2", "2"]), [1, 2, 2, 4]);
+        assert_eq!(counts(&["1", "2", "3", "3", "3"]), [1, 2, 2, 2, 5, 6]);
+        assert_eq!(counts(&["1", "1"]), [1, 2, 3]);
+        // The refusal of the looping call is no progress.
+        assert_eq!(counts(&["1", "1", "denied", "denied"]), [1, 2, 3, 4, 5]);
+        let ever_new: Vec<String> = (1..=DOOM_LOOP_CEILING).map(|n| n.to_string()).collect();
+        let ever_new: Vec<&str> = ever_new.iter().map(String::as_str).collect();
+        let counted = counts(&ever_new);
+        assert!(
+            counted[..DOOM_LOOP_CEILING - 1]
+                .iter()
+                .all(|n| *n < DOOM_LOOP_THRESHOLD)
+        );
+        assert_eq!(
+            counted[DOOM_LOOP_CEILING - 1..],
+            [DOOM_LOOP_CEILING, DOOM_LOOP_CEILING + 1]
+        );
     }
 
     #[test]

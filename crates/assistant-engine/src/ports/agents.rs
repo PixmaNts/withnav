@@ -80,6 +80,11 @@ pub trait PersonaAgents: Send + Sync {
     /// Whether the host serves `persona` now.
     fn serves(&self, persona: &str) -> bool;
 
+    /// The model `persona` answers with now, for what the owner reads.
+    fn model(&self, _persona: &str) -> Option<assistant_core::extension::ModelNow> {
+        None
+    }
+
     /// Runs one turn; the answer is finished, not blank and within the request's bounds.
     fn run(&self, request: AgentRequest) -> AgentFuture<'_>;
 

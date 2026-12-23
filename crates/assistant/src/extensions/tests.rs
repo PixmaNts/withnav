@@ -47,10 +47,15 @@ pub(super) struct Home {
 
 impl Home {
     pub(super) fn new() -> Self {
+        Self::with_clock(Arc::new(assistant_engine::ports::clock::SystemClock))
+    }
+
+    pub(super) fn with_clock(clock: Arc<dyn assistant_engine::ports::clock::Clock>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(dir.path()).unwrap();
         dirs.create().unwrap();
-        let engine = Engine::open(dirs.engine_db()).unwrap();
+        let engine = Engine::open_with_clock(dirs.engine_db(), clock).unwrap();
+        engine.set_personas(["coordinator"]);
         let worker = crate::n1::test_worker().worker();
         let extensions = Arc::new(Extensions::new(&dirs, engine.clone(), worker));
         engine.set_extensions(Arc::new(Port(Arc::downgrade(&extensions))));
@@ -154,6 +159,27 @@ async fn the_guides_example_passes_its_own_checks() {
     assert_eq!(checked.faults, Vec::<String>::new());
     assert_eq!(checked.passed, ["Une semaine au jardin"]);
     assert!(checked.shows.iter().any(|show| show.from == "empty"));
+}
+
+// Given the guide's digest, word for word
+// When Bosco checks it
+// Then its rendez-vous runs in its story and the same title is told once
+#[tokio::test]
+async fn the_guides_digest_passes_its_own_checks() {
+    let home = Home::new();
+    let bench = home.extensions.bench().unwrap();
+    let files: Files = [
+        "extension.toml",
+        "main.py",
+        "schema.sql",
+        "tests/twice.json",
+    ]
+    .into_iter()
+    .map(|file| (file.to_owned(), block(&format!("digest: {file}"))))
+    .collect();
+    let checked = check::check(&bench, "digest", &files, None);
+    assert_eq!(checked.faults, Vec::<String>::new());
+    assert_eq!(checked.passed, ["Le même titre n’est dit qu’une fois"]);
 }
 
 // Given the example with a wrong figure in its story, an address outside its reach, a view that
@@ -644,6 +670,7 @@ async fn a_view_names_what_is_new_in_a_bounded_list_of_keys() {
 
 mod changes;
 mod guards;
+mod meetings;
 mod news;
 mod refusals;
 mod trials;

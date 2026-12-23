@@ -1236,3 +1236,47 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
         assert!(aside == old, "{name}");
     }
 }
+
+// Given an extension whose rendez-vous calls a tool that acts, in `before` and in `after`
+// When it is tried in a conversation, approved and launched by the owner
+// Then the tool is never called
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rendez_vous_never_calls_a_tool_that_acts() {
+    let acting = support::SEARCH;
+    let mcp = support::mcp_server_changing(&[acting], None).await;
+    let (_home, mut talk) = talking(&mcp, &[acting]).await;
+    let meeting = "[meetings.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n";
+    let toml = manifest(&[acting], &[], &format!("{RING}{meeting}"));
+    let program = format!(
+        "{ACTING}\ndef gather():\n    return said()\n\ndef publish(seen, answer, trouble):\n    said()\n"
+    );
+    let mocked = json!({format!("searxng__{acting}"): "ok"});
+    talk.write(&toml, &program, "page", mocked).await;
+    let tool = format!("searxng__{acting}");
+    let question = format!(
+        "L’outil « {acting} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons."
+    );
+    talk.allow(json!({"id": "notes", "tool": tool, "question": question}))
+        .await;
+    let said = talk.try_it("digest").await;
+    assert!(said.contains("publié dans les données d’essai"), "{said}");
+    talk.approve().await;
+    let (status, answered) = talk
+        .bosco
+        .post(
+            "/api/v1/extensions/notes/meeting",
+            json!({"name": "digest", "action": "run"}).to_string(),
+        )
+        .await;
+    assert_eq!(status, 204, "{answered}");
+    for _ in 0..300 {
+        let list = talk.bosco.get("/api/v1/extensions").await;
+        let meeting = &list["items"][0]["meetings"][0];
+        if meeting["running"] == false && meeting["published_at"].is_string() {
+            assert_eq!(support::calls(&mcp).await.len(), 0);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the rendez-vous never ended");
+}

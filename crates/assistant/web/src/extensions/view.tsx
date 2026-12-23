@@ -66,7 +66,9 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     see()
     return () => document.removeEventListener("visibilitychange", see)
   }, [news, of.id, view])
-  useEffect(() => { void load() }, [load, of.version])
+  // A rendez-vous that ran changed its data: what is shown is read again.
+  const ran = of.meetings?.map((m) => `${m.running} ${m.last_at} ${m.published_at} ${m.waiting}`).join()
+  useEffect(() => { void load() }, [load, of.version, ran])
   // Left open since the morning, a card still told the walk of 14 h at 17 h (2026-12-23). A view with a rhythm answers
   // from its last reading when that is recent enough.
   useEffect(() => {

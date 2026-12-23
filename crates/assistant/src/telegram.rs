@@ -3013,6 +3013,15 @@ fn of_extension(card: &CardItem) -> bool {
 /// warning, a figure he can compare and what becomes of his data. The rest is on the page. When
 /// one of these does not fit whole, the message names none of them and offers no approval: a right
 /// cut in half would be approved unread (review of 2026-12-23).
+/// The text of an extension's card as Telegram sends it.
+#[cfg(test)]
+pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
+    let zone = engine.owner_zone();
+    format_extension(engine, card, zone)
+        .map(|message| message.text)
+        .unwrap_or_default()
+}
+
 fn format_extension(
     engine: &Engine,
     card: &CardItem,
@@ -3044,14 +3053,23 @@ fn format_extension(
     // Its files no longer read: what it may do is unknown, and so is not approved from here.
     let mut whole = proposed.files.is_none() || manifest.is_some();
     if let Some(manifest) = &manifest {
+        let models = |persona: &str| engine.persona_model(persona);
+        let mut abilities =
+            assistant_core::extension::abilities(manifest, &proposed.tools, &models);
         if let Some(old) = &old {
             let rights = assistant_core::extension::rights;
             let had = rights(old, &proposed.old_tools);
-            let added: Vec<String> = rights(manifest, &proposed.tools)
-                .into_iter()
-                .filter(|right| !had.contains(right))
-                .map(|right| visible(&right))
-                .collect();
+            let has = rights(manifest, &proposed.tools);
+            let (more, less) = assistant_core::extension::changed_meetings(old, manifest);
+            let apart = |all: &[String], from: &[String], also: Vec<String>| -> Vec<String> {
+                all.iter()
+                    .filter(|right| !from.contains(right))
+                    .cloned()
+                    .chain(also)
+                    .map(|right| visible(&right))
+                    .collect()
+            };
+            let added = apart(&has, &had, more);
             if added.is_empty() {
                 text.push_str("\n\nAucun droit ajouté par ce changement.");
             } else {
@@ -3060,9 +3078,26 @@ fn format_extension(
                     added.join(" ; ")
                 ));
             }
+            let dropped = apart(&had, &has, less);
+            if !dropped.is_empty() {
+                text.push_str(&format!("\nElle ne pourra plus : {}.", dropped.join(" ; ")));
+            }
+            abilities.splice(
+                0..0,
+                assistant_core::extension::renamed_meetings(old, manifest),
+            );
+            let files = |files: &Option<assistant_core::extension::Files>| {
+                files.clone().unwrap_or_default()
+            };
+            if let Some(warning) = assistant_core::extension::changed_program(
+                (old, &files(&proposed.old)),
+                (manifest, &files(&proposed.files)),
+            ) {
+                abilities.insert(0, warning);
+            }
         }
         text.push_str("\n\nCe qu’elle peut faire :");
-        for ability in assistant_core::extension::abilities(manifest, &proposed.tools) {
+        for ability in abilities {
             let mark = if ability.warn { "⚠️" } else { "•" };
             text.push_str(&format!("\n{mark} {}", visible(&ability.text)));
         }
@@ -3092,6 +3127,9 @@ fn format_extension(
     }
     if evidence.made_up && evidence.tried {
         text.push_str("\n⚠️ Une partie des données déjà lues a été saisie par le Coordinateur, pas lue dans un fichier.");
+    }
+    for came in &evidence.rehearsals {
+        text.push_str(&format!("\n\n{}", visible(came)));
     }
     for total in &evidence.totals {
         text.push_str(&format!(

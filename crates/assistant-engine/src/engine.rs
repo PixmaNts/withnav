@@ -325,6 +325,16 @@ impl Engine {
         self.owner_zone.get()
     }
 
+    /// The model `persona` answers with now; `None` when the host cannot tell.
+    pub fn persona_model(&self, persona: &str) -> Option<assistant_core::extension::ModelNow> {
+        let agents = self
+            .agents
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        agents?.model(persona)
+    }
+
     /// Change the owner's zone, at once for every clone. It is also kept in `engine.db`, where
     /// the transactions that count a day's runs read it.
     pub async fn set_owner_zone(&self, name: &str) -> Result<(), EngineError> {
@@ -336,8 +346,10 @@ impl Engine {
                 message: assistant_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
             }]));
         };
-        self.store.save_owner_zone(name).await?;
+        let now = missions::millis(self.clock.now());
+        self.store.save_owner_zone(name, now).await?;
         self.owner_zone.set(name);
+        self.missions.notify_one();
         Ok(())
     }
 

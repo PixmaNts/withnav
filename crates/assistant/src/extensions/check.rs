@@ -7,7 +7,9 @@ use std::time::Instant;
 use assistant_api::display::Display;
 use assistant_api::extension::Shown;
 use assistant_core::display::{self, read_view};
-use assistant_core::extension::{Files, Kind, Manifest, PROGRAM, SCHEMA, TESTS, View, arguments};
+use assistant_core::extension::{
+    Files, Kind, Manifest, Meeting, PROGRAM, SCHEMA, TESTS, View, arguments,
+};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 
@@ -162,6 +164,7 @@ impl Version<'_> {
             now,
             writes: write,
             root: self.bench.dir.clone(),
+            until: std::time::Instant::now() + super::call::PATIENCE,
         };
         run(&call, path, world)
     }
@@ -270,6 +273,78 @@ impl Version<'_> {
         }
     }
 
+    /// A rendez-vous in a story: `before`, then `after` with the answer the step wrote for the
+    /// model, unless `before` returned nothing. `expect` is about what `after` returned.
+    fn meeting_step(
+        &self,
+        meeting: &Meeting,
+        step: &Value,
+        expect: &Value,
+        at: usize,
+        path: &Path,
+    ) -> Result<Option<Display>, Vec<String>> {
+        let one = |fault: String| vec![fault];
+        let now = step["now"].as_str().unwrap_or(NOW);
+        let mut world = Recorded {
+            step,
+            missing: Vec::new(),
+        };
+        let mut trace = Vec::new();
+        let mut run = |function: &str, args: Value, side: &str| {
+            let writes = Writes::new(format!("step-{at}-{side}"), function, &args);
+            let done = self.call(function, args, now, Some(&writes), path, &mut world);
+            trace.extend(done.trace);
+            (done.result, done.refused)
+        };
+        let mut result = run(&meeting.before, json!({}), "before");
+        let collected = result.0.clone().ok().filter(|value| !value.is_null());
+        if let Some(collected) = collected {
+            let answer = match (&meeting.model, step.get("answer")) {
+                (Some(model), Some(answer)) => {
+                    Some(model.answer.check("answer", answer).map_err(|why| {
+                        one(format!("the step's answer is not of the form, {why}"))
+                    })?)
+                }
+                (None, Some(_)) => {
+                    return Err(one(
+                        "this rendez-vous has no model step: no answer".to_owned()
+                    ));
+                }
+                (Some(_), None) if step.get("trouble").is_none() => {
+                    return Err(one(
+                        "write what the model says under \"answer\", or \"trouble\" for a model that fails".to_owned(),
+                    ));
+                }
+                (_, None) => None,
+            };
+            let trouble = step.get("trouble").cloned().unwrap_or(Value::Null);
+            let args = json!({"seen": [collected], "answer": answer, "trouble": trouble});
+            result = run(&meeting.after, args, "after");
+        }
+        let missing: Vec<String> = result.1.into_iter().chain(world.missing).collect();
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+        let value = match (result.0, expect["raises"].as_str()) {
+            (Err(why), Some(words)) if why.to_lowercase().contains(&words.to_lowercase()) => {
+                return Ok(None);
+            }
+            (Err(why), _) => return Err(one(with_prints(why, &trace))),
+            (Ok(value), Some(words)) => {
+                return Err(one(format!(
+                    "an error saying \"{words}\" was expected, got {value}"
+                )));
+            }
+            (Ok(value), None) => value,
+        };
+        let faults = compared(expect, &value, None, &trace);
+        if faults.is_empty() {
+            Ok(None)
+        } else {
+            Err(faults)
+        }
+    }
+
     /// One step of a story, and the display it drew.
     fn step(&self, step: &Value, at: usize, path: &Path) -> Result<Option<Display>, Vec<String>> {
         let one = |fault: String| vec![fault];
@@ -286,6 +361,14 @@ impl Version<'_> {
         }
         let expect = step.get("expect").cloned().unwrap_or_else(|| json!({}));
         let name = step["call"].as_str().unwrap_or_default();
+        if let Some(meeting) = self.manifest.meeting(name) {
+            return self.meeting_step(meeting, step, &expect, at, path);
+        }
+        if step.get("answer").is_some() || step.get("trouble").is_some() {
+            return Err(one(
+                "answer and trouble stand for the model: only a step that runs a rendez-vous has them".to_owned(),
+            ));
+        }
         let (inputs, tool) = match (self.manifest.view(name), self.manifest.tool(name)) {
             (Some(view), _) => (&view.input, false),
             (_, Some(tool)) => (&tool.input, true),

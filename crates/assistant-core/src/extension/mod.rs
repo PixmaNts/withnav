@@ -8,6 +8,7 @@
 mod input;
 pub mod look;
 mod manifest;
+mod meeting;
 mod rights;
 mod schema;
 
@@ -17,8 +18,16 @@ use serde::{Deserialize, Serialize};
 
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
-pub use rights::{abilities, rights};
+pub use meeting::{Form, MAX_MEETINGS, Meeting, ModelStep, When};
+pub use rights::{abilities, changed_meetings, changed_program, reader, renamed_meetings, rights};
 pub use schema::steps;
+
+/// The model a persona answers with now, as the owner reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelNow {
+    pub model: String,
+    pub provider: Option<String>,
+}
 
 /// The files of one version, by name.
 pub type Files = BTreeMap<String, String>;

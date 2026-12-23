@@ -27,8 +27,8 @@ Ce qui peut surprendre dans la version 0.12.1, et quoi faire à la place.
 
 ## Extensions
 
-**Une extension ne fait rien toute seule.** Elle ne part pas à une heure donnée, ne surveille rien, et aucun workflow ni autre persona ne peut s’en servir.\
-→ Pour une heure précise, demandez un workflow.
+**Une extension ne surveille rien au fil de l’eau.** Elle ne part seule qu’aux heures de ses rendez-vous, et aucun workflow ni autre persona ne peut s’en servir.\
+→ Pour réagir à un événement, demandez un workflow.
 
 **Une extension ne lit pas les PDF.**\
 → Donnez le CSV du même relevé, ou demandez un bouton qui reçoit le texte collé.

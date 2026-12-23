@@ -27,8 +27,8 @@ What may surprise you in version 0.12.1, and what to do instead.
 
 ## Extensions
 
-**An extension does nothing by itself.** It does not start at a given time, watches nothing, and no workflow or other persona can use it.\
-→ For a precise time, ask for a workflow.
+**An extension watches nothing as it changes.** It runs alone only at the hours of its rendez-vous, and no workflow or other persona can use it.\
+→ To react to an event, ask for a workflow.
 
 **An extension does not read PDFs.**\
 → Give the CSV of the same statement, or ask for a button that takes the pasted text.

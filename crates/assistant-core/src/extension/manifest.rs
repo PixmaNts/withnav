@@ -4,6 +4,7 @@
 use toml::{Table, Value};
 
 use super::input::{Input, Kind};
+use super::meeting::{self, Form, MAX_MEETINGS, Meeting, ModelStep};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -12,6 +13,7 @@ pub struct Manifest {
     pub reach: Reach,
     pub views: Vec<View>,
     pub tools: Vec<Tool>,
+    pub meetings: Vec<Meeting>,
     /// Its `schema.sql` makes tables: it keeps what it is given.
     pub keeps: bool,
     /// How it proposes its pages look in the owner's bar; his own choice wins.
@@ -127,12 +129,17 @@ impl Manifest {
         self.tools.iter().find(|tool| tool.name == name)
     }
 
+    pub fn meeting(&self, name: &str) -> Option<&Meeting> {
+        self.meetings.iter().find(|meeting| meeting.name == name)
+    }
+
     /// The names a call may give, for the message that refuses another.
     pub fn callables(&self) -> String {
         self.views
             .iter()
             .map(|view| view.name.as_str())
             .chain(self.tools.iter().map(|tool| tool.name.as_str()))
+            .chain(self.meetings.iter().map(|meeting| meeting.name.as_str()))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -154,11 +161,7 @@ impl Manifest {
 
 /// What does not exist yet, said as it is: a refusal that only names an unknown key sends the
 /// author looking for the right spelling.
-const NOT_YET: [(&str, &str); 3] = [
-    (
-        "meetings",
-        "a rendez-vous (something that runs alone at an hour, with or without a model) cannot run yet. Give a view a rhythm with every = \"6h\", or make a tool the owner presses, and tell him that nothing runs while he is away",
-    ),
+const NOT_YET: [(&str, &str); 2] = [
     (
         "polls",
         "an extension cannot watch a source and start workflows yet; propose a data source with source_propose for that",
@@ -244,7 +247,7 @@ impl Faults {
             top,
             &known,
             &["id", "title", "api"],
-            &["reach", "views", "tools", "icon", "color"],
+            &["reach", "views", "tools", "meetings", "icon", "color"],
         );
         let icon = self.one_of(table, "icon", "icons", &super::look::ICONS);
         let color = self.one_of(table, "color", "colours", &super::look::COLORS);
@@ -286,15 +289,36 @@ impl Faults {
                 self.tool(&name, &tool)
             })
             .collect();
+        let meetings: Vec<Meeting> = self
+            .section(table, "meetings")
+            .into_iter()
+            .filter_map(|(name, meeting)| {
+                names.push(name.clone());
+                self.meeting(&name, &meeting)
+            })
+            .collect();
+        if meetings.len() > MAX_MEETINGS {
+            self.say(format!(
+                "an extension has at most {MAX_MEETINGS} rendez-vous"
+            ));
+        }
         if !views.iter().any(|view| view.place.is_some()) {
             self.say("an extension needs a view with a place, [views.<name>]: without it the owner sees nothing");
         }
         for (at, name) in names.iter().enumerate() {
             if names[..at].contains(name) {
                 self.say(format!(
-                    "\"{name}\" is used twice: views and tools share one set of names"
+                    "\"{name}\" is used twice: views, tools and rendez-vous share one set of names"
                 ));
             }
+        }
+        // A rendez-vous is not a function itself: its two steps are.
+        let functions = views
+            .iter()
+            .map(|view| &view.name)
+            .chain(tools.iter().map(|tool| &tool.name))
+            .chain(meetings.iter().flat_map(|m| [&m.before, &m.after]));
+        for name in functions {
             let defined = program.lines().any(|line| {
                 line.strip_prefix("def ")
                     .and_then(|rest| rest.split('(').next())
@@ -304,12 +328,20 @@ impl Faults {
                 self.say(format!("main.py has no function \"{name}\""));
             }
         }
+        for name in meetings.iter().flat_map(|m| [&m.before, &m.after]) {
+            if names.contains(name) {
+                self.say(format!(
+                    "\"{name}\" is a step of a rendez-vous: it cannot also be a view or a tool"
+                ));
+            }
+        }
         Manifest {
             id: id.to_owned(),
             title,
             reach,
             views,
             tools,
+            meetings,
             keeps: false,
             icon,
             color,
@@ -463,6 +495,79 @@ impl Faults {
                 .unwrap_or_default(),
             input: self.inputs(&at, table, true),
         }
+    }
+
+    fn meeting(&mut self, name: &str, table: &Table) -> Option<Meeting> {
+        let at = format!("[meetings.{name}]");
+        self.keys(
+            &at,
+            table,
+            &["title", "before", "after"],
+            &["at", "on", "every", "model"],
+        );
+        let title = self.words(&at, table, "title", 60).unwrap_or_default();
+        let mut function = |key: &str| {
+            let value = table.get(key)?;
+            let text = value.as_str().filter(|text| !text.is_empty());
+            if text.is_none() {
+                self.say(format!("{at}: {key} names a function of main.py"));
+            }
+            text.map(str::to_owned)
+        };
+        let (before, after) = (function("before"), function("after"));
+        let when = meeting::when(table)
+            .map_err(|why| self.say(format!("{at}: {why}")))
+            .ok();
+        let model = match table.get("model") {
+            None => None,
+            Some(Value::Table(model)) => Some(self.model(&at, model)?),
+            Some(_) => {
+                self.say(format!("{at}.model must be a table"));
+                None
+            }
+        };
+        Some(Meeting {
+            name: name.to_owned(),
+            title,
+            when: when?,
+            before: before?,
+            after: after?,
+            model,
+        })
+    }
+
+    fn model(&mut self, at: &str, table: &Table) -> Option<ModelStep> {
+        let at = format!("{at}.model");
+        self.keys(&at, table, &["instruction", "answer"], &["persona"]);
+        let instruction = table
+            .get("instruction")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| (1..=4_000).contains(&text.chars().count()));
+        if table.contains_key("instruction") && instruction.is_none() {
+            self.say(format!("{at}: instruction is 1 to 4000 characters"));
+        }
+        let answer = table.get("answer").and_then(Form::object);
+        if table.contains_key("answer") && answer.is_none() {
+            self.say(format!(
+                "{at}: answer is a table of names, each \"string\", \"integer\", \"number\", \"boolean\" (\"?\" at its end: optional), a list of choices, a list [ … ] of one of these, or a table"
+            ));
+        }
+        let persona = match table.get("persona") {
+            None => "coordinator",
+            Some(value) => value
+                .as_str()
+                .filter(|id| super::valid_id(id))
+                .unwrap_or_else(|| {
+                    self.say(format!("{at}: persona is the id of a persona"));
+                    "coordinator"
+                }),
+        };
+        Some(ModelStep {
+            instruction: instruction?.to_owned(),
+            answer: answer?,
+            persona: persona.to_owned(),
+        })
     }
 
     fn reach(&mut self, table: &Table) -> Reach {

@@ -435,6 +435,31 @@ async fn impossible_limits_do_not_close_a_conversation_on_a_small_window() {
     assert_eq!(body(&provider, 1)["max_tokens"], 2_000);
 }
 
+// Given the same conversation, resumed on limits that leave no room
+// When models.json cannot be read any more before its first turn
+// Then the request still carries an output limit that fits the window it had
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_opened_on_impossible_limits_never_sends_without_a_limit() {
+    let provider = spawn_capturing_provider(vec![answer("one"), answer("two")]).await;
+    let env = env(&provider, 128_000);
+    let id = env
+        .state
+        .create_session(&env.ws, None, false)
+        .await
+        .unwrap();
+    limits(&env.models, (20_000, 1_000, 0));
+    turn(&env.state, id, "hello").await;
+    env.state.close_session(id).await.unwrap();
+    limits(&env.models, (128_000, 24_000, 5_000));
+
+    resume(&env, id).await;
+    std::fs::write(&env.models, "{").unwrap();
+    let events = turn(&env.state, id, "hello again").await;
+    assert_eq!(end(&events)["outcome"], "done");
+    let sent = body(&provider, 1)["max_tokens"].as_u64().unwrap();
+    assert!((1..20_000).contains(&sent), "{sent}");
+}
+
 // Given an open conversation on a model whose provider lists nothing
 // When the model's window is removed from models.json and its output limit changed
 // Then the next turn keeps the window it had and takes the new limit

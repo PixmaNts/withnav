@@ -35,11 +35,27 @@
     [1234567.891, "\u20ac", "1\u202f234\u202f567,89\u00a0\u20ac"],
     [999999999999999, null, "999\u202f999\u202f999\u202f999\u202f999"]
   ],
+  "tools": [
+    ["tasks_read", "vos t\u00e2ches"],
+    ["runs_read", "les passages de vos workflows"],
+    ["mcp__budget__month_totals", "month_totals (budget)"],
+    ["fetch", "le web"],
+    ["workflow_call", "workflow_call"]
+  ],
+  "origins": [
+    ["tasks_read", true, true, "valeurs lues par Bosco : vos t\u00e2ches ; noms et unit\u00e9s donn\u00e9s par le mod\u00e8le"],
+    ["tasks_read", true, false, "valeurs lues par Bosco : vos t\u00e2ches ; noms donn\u00e9s par le mod\u00e8le"],
+    ["mcp__budget__totals", false, true, "valeurs et noms lus par Bosco : totals (budget) ; unit\u00e9s donn\u00e9es par le mod\u00e8le"],
+    ["mcp__budget__totals", false, false, "valeurs et noms lus par Bosco : totals (budget)"],
+    [null, true, true, "donn\u00e9 par le mod\u00e8le, non v\u00e9rifi\u00e9 par Bosco"]
+  ],
   "texts": [
     ["Cadence", "Cadence"],
+    ["2026-10", "octobre 2026"],
     ["2026-11", "novembre 2026"],
     ["2026-13", "2026-13"],
     ["1212-12", "1212-12"],
+    ["12-10", "12-10"],
     ["2026-12-01", "1er d\u00e9cembre 2026"],
     ["2026-12-24", "24 d\u00e9cembre 2026"],
     ["2026-12-24T18:05:00Z", "24 d\u00e9cembre 2026 \u00e0 19:05"],

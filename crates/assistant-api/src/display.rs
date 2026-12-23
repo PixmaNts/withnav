@@ -22,6 +22,22 @@ pub struct Display {
     pub press: Vec<Press>,
 }
 
+/// A display as an answer carries it: who wrote it, and for each block who gave its figures.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub display: Display,
+    /// As many as the blocks: the tool whose answer Bosco took the block's values from, or `null`
+    /// for a block the model wrote.
+    pub reads: Vec<Option<String>>,
+    /// The persona that composed it; empty, as `model`, when Bosco read its figures again under
+    /// the names of the data, without a model.
+    pub author: String,
+    /// The model that wrote it, as the owner named it.
+    pub model: String,
+    /// When it was written (RFC 3339).
+    pub at: String,
+}
+
 /// One part of a display. A new kind of block is added here, never as HTML.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

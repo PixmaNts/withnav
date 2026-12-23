@@ -1294,7 +1294,14 @@ impl Inner {
                         },
                     );
                 })?;
-                let mut answer = reply.text;
+                // Telegram shows no drawing: he reads it first, as he would see it on the page.
+                let zone = self.zone().1;
+                let mut answer: String = reply
+                    .drawn
+                    .iter()
+                    .map(|drawn| assistant_core::display::answer_text(drawn, zone, CHUNK) + "\n\n")
+                    .collect();
+                answer.push_str(&reply.text);
                 if let Some(ask) = reply.permission {
                     answer.push_str(&format!(
                         "\n\nWaiting for your approval of {} in the web app; nothing runs until \

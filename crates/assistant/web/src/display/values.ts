@@ -71,7 +71,7 @@ function dayOf(text: string): Date | null {
 const dayFr = (d: Date, timeZone: string) =>
   d.toLocaleDateString("fr-FR", { timeZone, day: "numeric", month: "long", year: "numeric" }).replace(/^1 /, "1er ")
 
-/** `text`, or the day or instant it is when it is nothing else, on the owner's clock. */
+/** `text`, or the month, day or instant it is when it is nothing else, on the owner's clock. */
 export function words(text: string): string {
   const day = dayOf(text)
   if (day) return dayFr(day, "UTC")
@@ -83,6 +83,23 @@ export function words(text: string): string {
       return `${dayFr(d, ownerZone())} à ${d.toLocaleTimeString("fr-FR", { timeZone: ownerZone(), hour: "2-digit", minute: "2-digit" })}`
   }
   return text
+}
+
+const TOOLS: Record<string, string> = {
+  tasks_read: "vos tâches", workflows_read: "vos workflows", runs_read: "les passages de vos workflows", cards_read: "vos cartes",
+  timers_read: "vos rappels", missions_read: "vos missions", read: "vos fichiers", grep: "vos fichiers", glob: "vos fichiers", fetch: "le web",
+}
+/** What a tool reads, for the owner; the tool `totals` of the server `budget` is « totals (budget) ». */
+export function toolName(tool: string): string {
+  const outside = /^mcp__(.+?)__(.+)$/.exec(tool)
+  return TOOLS[tool] ?? (outside ? `${outside[2]} (${outside[1]})` : tool)
+}
+
+/** Who gave a block of an answer, as Telegram says it (`origin` in `words.rs`). `named`: the model chose its names. `unit`: it has a unit, always the model's. */
+export function origin(read: string | null, named: boolean, unit: boolean): string {
+  if (!read) return "donné par le modèle, non vérifié par Bosco"
+  const given = named ? (unit ? " ; noms et unités donnés par le modèle" : " ; noms donnés par le modèle") : unit ? " ; unités données par le modèle" : ""
+  return `${named ? "valeurs lues" : "valeurs et noms lus"} par Bosco : ${toolName(read)}${given}`
 }
 
 /** An author types plain spaces; in French a sign never leaves its number, nor a colon its word. */

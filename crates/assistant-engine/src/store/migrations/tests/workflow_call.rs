@@ -24,8 +24,8 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         ]
     };
     let before = kept(&db);
-    apply(&mut db, &path, &MIGRATIONS[..32]).unwrap();
-    assert_eq!(version(&db), 32);
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 34);
     assert_eq!(kept(&db), before);
     assert!(rows(&db, "SELECT * FROM run_erasure").is_empty());
     assert!(rows(&db, "SELECT * FROM run_end_seen").is_empty());
@@ -50,7 +50,7 @@ fn version_32_adds_empty_retention_records_and_keeps_every_run_and_its_content()
         db.execute("INSERT INTO run_erasure VALUES ('absent', 1)", [])
             .is_err()
     );
-    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-32.db")).unwrap();
+    let backup = Connection::open(sidecar(&path, ".pre-migration-31-to-34.db")).unwrap();
     assert_eq!(version(&backup), 31);
     assert_eq!(kept(&backup), before);
 }

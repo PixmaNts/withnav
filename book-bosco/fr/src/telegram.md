@@ -35,6 +35,7 @@ Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche a
 ## Ce que vous pouvez faire
 
 - Écrire au Coordinateur. Un message part après l’autre : attendez la réponse.
+- Lire une réponse dessinée : elle arrive en texte, avec les mêmes chiffres.
 - Envoyer `/new` pour repartir sur une nouvelle conversation.
 - Répondre à la question d’un workflow avec les boutons.
 - Demander au Coordinateur de créer une tâche et de vous en envoyer le résultat.
@@ -44,6 +45,7 @@ Pour parler aux autres personas, créez un groupe Telegram avec des sujets, ajou
 ## Ce que vous devez faire dans la page
 
 - Approuver un workflow ou une source.
+- Garder une réponse : « garde ça » écrit ici prépare la boîte dans la page.
 - Accorder une autorisation à un persona.
 - Envoyer une photo, un fichier ou un message vocal : sur Telegram, ils sont ignorés sans réponse.
 - Lire une réponse qui prend plus de cinq minutes.

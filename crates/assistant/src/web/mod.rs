@@ -33,6 +33,7 @@ mod conversation_attachments;
 mod conversation_search;
 mod conversations;
 mod devices;
+mod displays;
 mod events;
 mod extensions;
 mod handlers;
@@ -193,6 +194,10 @@ const RIGHTS: &str = "/api/v1/admin/rights";
 const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
 const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
+const DISPLAYS: &str = "/api/v1/displays";
+const DISPLAY_OFFER: &str = "/api/v1/displays/offer";
+const DISPLAY: &str = "/api/v1/displays/{id}";
+const DISPLAY_REFRESH: &str = "/api/v1/displays/{id}/refresh";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
 const CARD_EXTENSION: &str = "/api/v1/cards/{id}/extension";
@@ -244,6 +249,12 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
+    route("GET", DISPLAYS, Class::Read),
+    route("POST", DISPLAYS, Class::Owner),
+    route("GET", DISPLAY_OFFER, Class::Owner),
+    route("PATCH", DISPLAY, Class::Owner),
+    route("DELETE", DISPLAY, Class::Owner),
+    route("POST", DISPLAY_REFRESH, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -690,6 +701,12 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
+        ("GET", DISPLAYS) => get(displays::list),
+        ("POST", DISPLAYS) => post(displays::create),
+        ("GET", DISPLAY_OFFER) => get(displays::offered),
+        ("PATCH", DISPLAY) => patch(displays::change),
+        ("DELETE", DISPLAY) => delete(displays::remove),
+        ("POST", DISPLAY_REFRESH) => post(displays::refresh),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),

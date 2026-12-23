@@ -13,6 +13,7 @@ import { Lanes, Tile } from "./lanes"
 import { useExtensions } from "../extensions/client"
 import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
+import { KeptToday } from "./kept-views"
 import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
@@ -135,6 +136,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         </section>
 
         <TodayViews />
+        <KeptToday />
 
         {stuck.length > 0 && (
           <Tile><section aria-labelledby="e-stuck" className="flex flex-col gap-2">

@@ -11,6 +11,7 @@ import { needsFirstRun } from "./admin/shared"
 import { EngineError, listPendingCards, listTasks, logout, reasonOf, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
+import { refreshKeptList } from "./kept"
 import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
@@ -22,17 +23,16 @@ import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
-import { ExtensionScreen } from "../extensions/screen"
-import { MorePages, MoreTab, isPage, useOwnPages } from "./pages"
+import { IN_BAR, MorePages, MoreTab, OwnPageScreen, useOwnPages } from "./pages"
 import "./shell.css"
 
 export { PairingPrompt } from "./sign-in"
 
 /**
- * The page's screens, in the order of the nav. Mail reading is not served by the engine, so it has no tab here.
+ * The page's own screens, in the order of the nav; the owner's pages (`page`) follow them (pages.tsx). Mail reading is not served by the engine, so it has no tab here.
  */
 type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration" | "page"
-type Item = { id: Exclude<EngineScreen, "page">; label: string; tab: string; icon: typeof SunHorizonIcon }
+type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
   { id: "taches", label: "Travail", tab: "Travail", icon: KanbanIcon },
@@ -70,6 +70,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const [chatWaiting, setChatWaiting] = useState(0)
   const refresh = useCallback(async () => {
     setBusy(true)
+    void refreshKeptList()
     try {
       const [tasks, cards] = await Promise.all([listTasks(), listPendingCards()])
       setLoad({ status: "ready", data: { tasks, cards, at: new Date() }, error: null })
@@ -101,8 +102,9 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     )
     return () => { live = false }
   }, [onSignedOut])
-  const head = useHashHead(), arg = useHashArg(), pages = useOwnPages()
-  const label = ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? pages.find((p) => isPage(p, head, arg))?.label ?? "Page"
+  const at = useHashArg().split("?")[0]
+  const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
+  const label = ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
@@ -218,22 +220,18 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
   )
 }
 
-/** How many of the owner's own pages the top bar holds beside Bosco's six screens. */
-const ON_BAR = 2
 
 function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
   const tabs = variant === "tabs"
-  const pages = useOwnPages(), head = useHashHead(), arg = useHashArg()
-  const here = pages.find((p) => isPage(p, head, arg))
-  // The bar shows the first pages and keeps the others under « Plus »; a phone keeps them all there, Administration too.
-  const shown = tabs ? [] : variant === "bar" && pages.length > ON_BAR ? pages.slice(0, ON_BAR - 1) : pages
-  const folded = tabs && pages.length ? [...pages, { at: "administration", label: "Administration", icon: GearSixIcon }] : pages.slice(shown.length)
-  const items = tabs && pages.length ? ENGINE_ITEMS.filter((it) => it.id !== "administration") : ENGINE_ITEMS
+  const pages = useOwnPages(), at = useHashArg().split("?")[0]
+  // Six tabs fill a phone: the first page moves Administration under « Plus » with it.
+  const more = tabs && pages.length > 0
+  const shown = tabs ? [] : variant === "bar" ? pages.slice(0, IN_BAR) : pages
   const tab = (on: boolean) => cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
   const entry = (on: boolean) => cn(variant === "bar" ? "flex min-h-9 items-center gap-2 rounded-md px-2.5" : "flex min-h-9 items-center gap-2.5 rounded-md px-2", "text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
-      {items.map((it) => {
+      {(more ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
         const on = screen === it.id
         const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
@@ -251,14 +249,19 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
           </li>
         )
       })}
-      {shown.map((p) => (
-        <li key={p.at} className={cn(variant === "bar" && "shrink-0")}>
-          <a href={`#${p.at}`} aria-current={p === here ? "page" : undefined} className={entry(p === here)}><p.icon aria-hidden weight={p === here ? "fill" : "regular"} className="size-4 shrink-0" /><span className={cn("max-w-48 truncate", variant === "side" && "flex-1")}>{p.label}</span></a>
-        </li>
-      ))}
-      {folded.length > 0 && (tabs
-        ? <li className="flex-1"><MoreTab pages={folded} on={!!here || screen === "administration"} className={tab(!!here || screen === "administration")} /></li>
-        : <li className="shrink-0"><MorePages pages={folded} here={folded.find((p) => p === here)} /></li>)}
+      {shown.map((p) => {
+        const on = screen === "page" && p.id === at
+        return (
+          <li key={p.id} className={cn(variant === "bar" && "shrink-0")}>
+            <a href={p.href} aria-current={on ? "page" : undefined} data-own-page={p.id}
+              className={cn("flex min-h-9 items-center rounded-md text-muted-foreground no-underline hover:bg-muted hover:text-foreground", variant === "bar" ? "max-w-44 gap-2 px-2.5" : "gap-2.5 px-2", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")}>
+              <p.icon aria-hidden weight={on ? "fill" : "regular"} className="size-4 shrink-0" /><span className="min-w-0 truncate">{p.label}</span>
+            </a>
+          </li>
+        )
+      })}
+      {variant === "bar" && pages.length > IN_BAR && <li className="shrink-0"><MorePages pages={pages.slice(IN_BAR)} at={screen === "page" ? at : ""} /></li>}
+      {more && <li className="flex-1"><MoreTab pages={pages} on={screen === "page" || screen === "administration"} /></li>}
     </ul>
   )
 }
@@ -365,7 +368,7 @@ function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: 
 }
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
-  if (screen === "page") return <ExtensionScreen />
+  if (screen === "page") return <OwnPageScreen />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />

@@ -3790,6 +3790,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     assert_eq!(
         names,
         [
+            "display-authoring",
             "extension-authoring",
             "persona-authoring",
             "workflow-authoring",
@@ -6100,9 +6101,11 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools, the engine's four reads and four writes and the eight of the extensions.
-const COORDINATOR_OFFERED: [&str; 22] = [
+/// tools, the engine tools, the display tools and the eight extension tools.
+const COORDINATOR_OFFERED: [&str; 24] = [
     "cards_read",
+    "display",
+    "display_keep",
     "edit",
     "extension_allow",
     "extension_look",
@@ -6555,8 +6558,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Every permission rule of the shared store, revoked ones included.
-/// The saved rules, but the host's own for the extension tools.
+/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions and drawings.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6567,6 +6569,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .unwrap()
         .into_iter()
         .filter(|rule| !rule.action.starts_with("extension_"))
+        .filter(|rule| rule.action != "display*")
         .collect()
 }
 
@@ -9862,7 +9865,9 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .collect();
-    assert_eq!(rules.len(), 1, "{listed}");
+    // Newest first; the last one is Bosco's own, for its drawings.
+    assert_eq!(rules.len(), 2, "{listed}");
+    assert_eq!(rules[1]["action"], "display*");
     let rule = rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
@@ -9900,12 +9905,14 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         StatusCode::NOT_FOUND
     );
     let left = host.rights().await;
-    let left = left["rules"].as_array().unwrap();
-    assert!(
-        left.iter()
-            .all(|rule| rule["action"].as_str().unwrap().starts_with("extension_")),
-        "{left:?}"
-    );
+    let left: Vec<&Value> = left["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["action"], "display*");
     let again = host.turn("coordinator", &id, &said).await;
     assert_eq!(
         payloads(&again, "permission.requested").len(),

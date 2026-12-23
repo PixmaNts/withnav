@@ -1,3 +1,4 @@
+import { answerOf, type Answer } from "../display/read"
 import { displayOf, type DisplayData } from "../display/read"
 import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
@@ -1812,7 +1813,7 @@ export const listNotices = async () => (await getList("/api/v1/notices?state=unr
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" = "POST"): Promise<T> {
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-assistant-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
@@ -1975,6 +1976,8 @@ export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIC
  * fired, stopped); how a firing went is its task's state in `last_task`.
  */
 export type EngineMission = {
+  /** The kept answer this mission asks again, instead of running a persona's turn. */
+  display_id?: string
   id: string
   persona: string
   title: string
@@ -1993,11 +1996,77 @@ function missionOf(v: unknown): EngineMission | null {
   return {
     id: v.id, persona: v.persona, title: str(v.title) ?? v.goal.split("\n")[0], goal: v.goal, kind: str(v.kind) ?? "once",
     every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at), state: str(v.state) ?? "active",
-    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last,
+    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last, display_id: str(v.display_id),
   }
 }
 /** Every mission, active, done and stopped, newest first. A read: nothing is scheduled or stopped. */
 export const listMissions = async () => (await getList("/api/v1/missions?state=all", "missions")).map(missionOf).filter((m): m is EngineMission => m !== null)
+
+/** A drawn answer of a conversation: the call that drew it. */
+export type AnswerRef = { persona: string; conversation: string; call: string }
+export type KeepMode = "as_is" | "recomputed" | "asked"
+export type KeepPlace = "today" | "page"
+/** `day` from `sunday` to `saturday`, `at` as `HH:MM`, both on the owner's clock. */
+export type Rhythm = { every: "hour" | "day" | "week"; at?: string; day?: string }
+/** A drawn answer the owner keeps (crates/assistant/src/web/displays.rs). */
+export type KeptDisplay = {
+  id: string; name: string; place: KeepPlace; mode: KeepMode; answer: Answer; read_at: string; created_at: string; source: AnswerRef
+  /** Its stored answer is damaged: it is named, shows nothing, and can be removed. */
+  unreadable: boolean
+  mission?: EngineMission; failure?: { at: string; reason: string }; refreshing: boolean
+}
+/** One way to keep an answer: the name it would get, and what is read again each time. */
+type KeepWay = { possible: boolean; why?: string; name: string; reads: { tool: string; arguments: string; dated: boolean }[] }
+/** How an answer can be kept, before the owner chooses; saying it reads nothing again. */
+export type KeepOffer = {
+  name: string; question: string; best: KeepMode; recomputed: KeepWay; asked: KeepWay; gone: string[]; preview?: Answer
+  /** The most calls to the model one new answer takes. */
+  model_calls: number
+}
+
+const modeOf = (v: unknown): KeepMode => (v === "recomputed" || v === "asked" ? v : "as_is")
+function keptDisplayOf(v: unknown): KeptDisplay | null {
+  if (!isObject(v) || typeof v.id !== "string") return null
+  const answer = answerOf(v.answer)
+  const source = objectValue(v.source) ?? {}, failure = objectValue(v.failure)
+  return {
+    id: v.id, name: str(v.name) ?? "", place: v.place === "page" ? "page" : "today", mode: modeOf(v.mode), read_at: str(v.read_at) ?? "", created_at: str(v.created_at) ?? "",
+    unreadable: v.unreadable === true || !answer, answer: answer ?? { display: { title: "", summary: "", blocks: [] }, reads: [], author: "", model: "", at: "" },
+    source: { persona: str(source.persona) ?? "", conversation: str(source.conversation) ?? "", call: str(source.call) ?? "" },
+    mission: missionOf(v.mission) ?? undefined, refreshing: v.refreshing === true,
+    failure: failure ? { at: str(failure.at) ?? "", reason: str(failure.reason) ?? "" } : undefined,
+  }
+}
+/** Every kept answer, in the order they were kept. */
+export const listKept = async () => (await getList("/api/v1/displays", "displays")).map(keptDisplayOf).filter((k): k is KeptDisplay => k !== null)
+
+const wayOf = (v: unknown): KeepWay => {
+  const way = objectValue(v) ?? {}
+  const reads = Array.isArray(way.reads) ? way.reads.filter(isObject) : []
+  return {
+    possible: way.possible === true, why: str(way.why), name: str(way.name) ?? "",
+    reads: reads.map((r) => ({ tool: str(r.tool) ?? "", arguments: str(r.arguments) ?? "", dated: r.dated === true })),
+  }
+}
+export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null> {
+  const v = await getOne(`/api/v1/displays/offer?${new URLSearchParams(source)}`)
+  if (!v) return null
+  const list = (value: unknown) => (Array.isArray(value) ? value : [])
+  return {
+    name: str(v.name) ?? "", question: str(v.question) ?? "", best: modeOf(v.best), recomputed: wayOf(v.recomputed), asked: wayOf(v.asked),
+    gone: list(v.gone).filter((line): line is string => typeof line === "string"), preview: answerOf(v.preview),
+    model_calls: typeof v.model_calls === "number" ? v.model_calls : 5,
+  }
+}
+/** Keeps an answer; 422 `invalid` names what is refused, 404 when its conversation is gone. */
+export const keepAnswer = (keep: { source: AnswerRef; name: string; place: KeepPlace; mode: KeepMode; question?: string; rhythm?: Rhythm }) => ownerPost("/api/v1/displays", keep, keptDisplayOf)
+const keptPath = (id: string) => `/api/v1/displays/${encodeURIComponent(id)}`
+export const changeKept = (id: string, change: { name?: string; place?: KeepPlace }) => ownerPost(keptPath(id), change, keptDisplayOf, "PATCH")
+/** Starts reading it again; the list then says what came of it. */
+export const refreshKept = (id: string) => ownerPost(`${keptPath(id)}/refresh`, undefined, keptDisplayOf)
+/** Removes it; its question is no longer asked. A 204 has no body. */
+export const removeKept = (id: string) => ownerPost(keptPath(id), undefined, () => true as const, "DELETE")
+
 /** What the owner schedules: a persona's turn on `goal`, timed as a reminder. */
 export type NewMission = { persona: string; goal: string; title?: string; in_minutes?: number; at?: string; every_minutes?: number }
 /** Schedules a mission; 201 with it, 422 `invalid` with each refused field (persona, goal, title, timing, too many active). */

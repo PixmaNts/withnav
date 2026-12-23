@@ -69,6 +69,18 @@ function press(v: unknown): Press | null {
   return isObject(v.task) && typeof v.task.title === "string" ? { task: { title: v.task.title, ...(due ? { due } : {}) }, ...more } : null
 }
 
+/**
+ * A display as an answer carries it: who composed it with which model, and for each block the tool whose answer Bosco
+ * took its figures from, or null when the model wrote them. A block nothing is said of counts as written.
+ */
+export type Answer = { display: DisplayData; reads: (string | null)[]; author: string; model: string; at: string }
+export function answerOf(v: unknown): Answer | undefined {
+  const display = isObject(v) ? displayOf(v.display) : undefined
+  if (!isObject(v) || !display) return undefined
+  const reads = Array.isArray(v.reads) ? v.reads : []
+  return { display, reads: display.blocks.map((_, i) => str(reads[i]) ?? null), author: str(v.author) ?? "", model: str(v.model) ?? "", at: str(v.at) ?? "" }
+}
+
 function block(v: unknown): Block {
   if (!isObject(v)) return { type: "unreadable" }
   const label = str(v.label)

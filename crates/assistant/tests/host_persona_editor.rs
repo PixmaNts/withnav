@@ -989,6 +989,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "web",
             "shell",
             "memory",
+            "displays",
             "tasks",
             "reminders",
             "introspection",
@@ -4893,6 +4894,34 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
             .is_some()
     );
     assert_eq!(bot.requests().await, 0);
+    host.personas.close().await;
+}
+
+// Given a paired owner on Telegram
+// When the Coordinator draws its answer
+// Then he reads who composed it, the drawing as text and who gave its figures, then what the
+//   Coordinator says
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drawn_answer_is_read_as_text_on_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    std::fs::write(
+        host.dirs.config_dir.join("telegram.json"),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    let drawing = json!({"title": "Courses", "summary": "Stables.", "blocks": [{"type": "chart", "kind": "bar", "unit": "€",
+        "x": ["octobre", "novembre"], "series": [{"name": "Courses", "y": [412.3, 398]}]}]});
+    bot.queue(vec![owners(1, &format!("call display {drawing}"))]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0].replace(['\u{a0}', '\u{202f}'], " ");
+    assert_eq!(
+        text,
+        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)\n\ndone"
+    );
     host.personas.close().await;
 }
 

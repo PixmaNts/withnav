@@ -5,20 +5,26 @@
 //! hold and says where, so a model can correct itself. [`of_data`] makes a display of any JSON
 //! value, for a question whose context nobody laid out: data, never read as a display nor drawn as
 //! one, whatever its shape, because a mail can be written in any shape.
+//!
+//! [`fill`] is [`read`] for an author who read something first: a block may name an answer Bosco
+//! holds and where its values are in it, and Bosco takes them itself, so a figure the model could
+//! have mistyped and one it could not are told apart.
 
 mod data;
 mod drawing;
+mod from;
 mod read;
 mod schema;
 mod text;
 mod words;
 
-pub use assistant_api::display::Display;
+pub use assistant_api::display::{Answer, Display};
 pub use data::of_data;
+pub use from::{Filled, Held, Read, fill, values_only};
 pub use read::{read, read_view};
-pub use schema::schema;
-pub use text::{literal_text, text};
-pub use words::{dated, instant, number, visible, words};
+pub use schema::{schema, schema_with_reads};
+pub use text::{answer_text, literal_text, text};
+pub use words::{dated, instant, number, origin, tool_name, visible, words};
 
 /// The bounds of the format, in characters or in entries. The reader and the schema both use them.
 pub mod limits {

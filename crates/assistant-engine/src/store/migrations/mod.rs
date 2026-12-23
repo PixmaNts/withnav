@@ -177,6 +177,10 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 33,
+        sql: include_str!("kept_display.sql"),
+    },
+    Migration {
+        version: 34,
         sql: include_str!("extension.sql"),
     },
 ];

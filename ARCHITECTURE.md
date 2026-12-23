@@ -1035,6 +1035,21 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   one component, `crates/assistant/web/src/display/display.tsx`, wherever it stands. A new field goes
   in all of them. `values.json` holds the figures and dates both sides must write alike. Data of a run is never read as a display: it stays inside the page's `Observed` mark, drawn with `literal`, and Telegram's quotation (`literal_text`).
 
+- A drawn answer: `crates/assistant/src/displays/tool.rs` holds the persona's two tools,
+  `displays/mod.rs` reads a turn back from its conversation's events and says how it can be kept,
+  `displays/reads.rs` is the one place that decides which answers may fill a figure and what may be
+  read again without the owner, and
+  `displays/refresh.rs` reads or asks again. Figures taken from a read go through
+  `assistant-core`'s `display/from.rs`, which computes nothing. The kept ones are `assistant-engine`'s
+  (`engine/displays.rs`, `store/displays.rs`). Whether an MCP tool only reads, and its fingerprint,
+  come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a mission, never a
+  scheduler of its own. Who gave a block is written by `origin`, in `words.rs` and in the page's
+  `values.ts`, on the same cases of `values.json`. On the page, `display/display.tsx`'s `AnswerView`
+  signs an answer,
+  `engine/drawn.tsx` puts it in the thread, `engine/kept-views.tsx` shows a kept one, and
+  `engine/pages.tsx` holds the one list of the owner's own pages the navigation reads: whatever adds
+  a page joins `useOwnPages`.
+
 - A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/card-abilities.tsx`
   (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `card-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.

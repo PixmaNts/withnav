@@ -14,6 +14,7 @@ Dans « Droits (outils) », une case cochée permet au persona d’utiliser un
 | Vous voulez | Groupe | Outil |
 |---|---|---|
 | Lire une page web | « Web » | `fetch` |
+| Dessiner ses réponses | « Réponses dessinées » | le groupe entier |
 | Exécuter des commandes | « Shell » | `bash` |
 | Poser des rappels pour vous | « Rappels » | `timer_create` |
 | Vous préparer des missions | « Missions » | `mission_draft`, Coordinateur seulement |

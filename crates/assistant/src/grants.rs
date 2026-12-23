@@ -577,10 +577,11 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
         || crate::memory_tool::TOOLS.contains(&query.tool)
+        || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
     {
         // A shell or a fetch reaches past the persona's files, a delegation starts another
-        // persona's turn: only in the owner's own conversation. There the harness's permission
+        // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
         // flow decides as it does in nav.
         if presence != Presence::Owner {
             return Some(format!(
@@ -650,7 +651,9 @@ mod tests {
         for persona in crate::personas::CONVERSATIONAL {
             let gate = GrantGate::persona(persona.clone(), roster.clone(), None);
             for name in roster.granted(&persona) {
-                let runs = !FILE_TOOLS.contains(&name.as_str());
+                // Without a folder nobody attends either: a drawing is for the owner's eyes.
+                let runs = !FILE_TOOLS.contains(&name.as_str())
+                    && !crate::displays::tool::TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
                     runs,

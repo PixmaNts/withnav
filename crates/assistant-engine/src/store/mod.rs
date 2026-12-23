@@ -30,6 +30,7 @@ pub(crate) mod cron;
 pub(crate) mod definitions;
 pub(crate) mod demo;
 mod disk;
+pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
 mod extensions;

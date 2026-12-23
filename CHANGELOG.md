@@ -6,6 +6,27 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not
+  answer, with the step and since when, and the HTTP sources that failed three checks in a row, with
+  the reason. `GET /api/v1/outages` serves the same.
+- Bosco, Telegram: an HTTP source that fails three checks in a row is told once, with its reason in
+  words and since when. Its return is not announced.
+
+### Changed
+
+- Bosco: a service that does not answer a workflow's `fetch` (address not found, connection refused or
+  cut, no answer in time, HTTP 429, 502, 503 or 504) no longer counts towards the three failures that
+  stop a workflow, as an MCP server that is not connected already did not. Telegram names it
+  « service extérieur indisponible ». A 401, a 404 or a 500 still counts.
+
+### Fixed
+
+- Bosco: an approval card names the other workflows its change affects: those that call the workflow, or
+  start on the source's event. It said « aucun » without checking; it now says « non vérifié » when the
+  list could not be read.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added

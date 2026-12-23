@@ -784,7 +784,8 @@ check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JS
 "fetched_at"}` in the N1 worker and must return one object of the declared shape (undeclared fields
 dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
 Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
-`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`. The owner stops a source
+`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`; three failed checks in a
+row show on Aujourd'hui and are told once on Telegram. The owner stops a source
 there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
 restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
 its events already started go on without it: after an answer, a called workflow's end or a restart.
@@ -1389,6 +1390,11 @@ episode (`<workflow> : <n> exécution(s) en échec depuis <HH:MM> (<cause>)`, ca
 extérieur indisponible », « délai dépassé », « échec »), a reminder with the new count comes at
 most every 6 hours while it lasts, and the workflow's next success closes it with `<workflow>
 fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
+An HTTP source that is on and fails three checks in a row is told once
+(`<source> : lecture impossible depuis le <JJ/MM> à <HH:MM> (<reason in words>)`), again only after
+a check that succeeded or a new approved version; its return is not announced. Aujourd'hui shows it
+as long as it lasts, with the workflows whose last run met an outside service that did not answer
+(`GET /api/v1/outages`).
 It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
 trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
 (once per stop), when two nightly backups fail in a row or none succeeds for three days (one line,
@@ -1414,9 +1420,10 @@ announced; these lines are found among the last 50 ended board-started tasks, by
 problem or incident line holds ids, causes, counts and times, never message text, note text or
 any data; a
 task line holds the task's title, which a workflow may have built from an event (a note's text),
-and nothing else from the task. The events found at a poll go in one message of at most 10 lines
-(more are counted in a last line); once `max_per_hour` messages went out within the hour, new
-events wait and go together in the next one allowed. Delivery is best effort and at most once: an
+and nothing else from the task. The events found at a poll go in one message of at most 10 alerts
+(more are counted in one more line, `and <n> more: see the web app.`, and not sent again: Aujourd'hui
+lists every workflow and source that is down now); once `max_per_hour` messages went out within the hour, new
+events wait and go together in the next one allowed, but for a source that works again meanwhile. Delivery is best effort and at most once: an
 event is marked announced before the message is sent, so a failed send loses it; what had already
 failed or ended when notifications were first switched on is never announced; an ended task
 beyond its scan window (the last 50 board-started tasks) may be missed.

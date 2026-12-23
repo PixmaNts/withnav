@@ -1,10 +1,10 @@
 import { ownerZone } from "./owner-zone"
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
-import { EngineError, finishTask, finishable, reasonOf, type CardChoice, type EngineCard, type EngineTask } from "./api"
+import { EngineError, finishTask, finishable, listOutages, reasonOf, type CardChoice, type EngineCard, type EngineOutages, type EngineTask } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
@@ -29,6 +29,40 @@ export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[] }) {
 
 type Notice = Outcome | null
 
+/** Why a source's last check failed, by the engine's code (the same words as the Telegram line). */
+const SOURCE_FAILURE: Record<string, string> = {
+  "fetch:timeout": "le serveur n’a pas répondu à temps",
+  "fetch:transport": "le serveur est injoignable",
+  "fetch:address_not_public": "son adresse n’est pas sur Internet",
+  "fetch:not_json": "la réponse n’est pas du JSON",
+  "fetch:body_too_large": "la réponse est trop grosse",
+  request_too_large: "la réponse et le programme de la source sont trop gros ensemble",
+  program_failed: "son programme n’a pas su lire la réponse",
+  payload_invalid: "la réponse n’a pas la forme attendue",
+}
+const sourceFailure = (reason: string) => {
+  const status = /^fetch:status_(\d+)$/.exec(reason)
+  return status ? `le serveur a répondu par une erreur HTTP ${status[1]}` : SOURCE_FAILURE[reason] ?? "la vérification a échoué"
+}
+
+/** The outages of now, read again with each reading of the page (`at`); a failed read keeps the last good one. */
+function useOutages(at: Date, onSignedOut: () => void) {
+  const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], sources: [] }, error: null })
+  useEffect(() => {
+    let live = true
+    listOutages().then(
+      (outages) => { if (live) setState({ outages, error: null }) },
+      (e: unknown) => {
+        if (!live) return
+        if (e instanceof EngineError && e.status === 401) onSignedOut()
+        else setState((last) => ({ ...last, error: describe(e) }))
+      },
+    )
+    return () => { live = false }
+  }, [at, onSignedOut])
+  return state
+}
+
 /**
  * Aujourd'hui: the owner's attention first (cards to answer, the owner's own tasks to do), then what is stuck, and
  * beside them what the team holds, what is merely expected and what was finished. Read from the engine only.
@@ -44,6 +78,12 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
   const { notices, error: remindersError } = useReminders()
   const count = cards.length + mine.length + notices.length
+  const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
+  const down = [
+    ...outages.workflows.map((w) => ({ id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
+      text: `Service extérieur indisponible depuis le ${dateTimeFr(w.since)}${w.step ? ` (étape ${w.step})` : ""}` })),
+    ...outages.sources.map((s) => ({ id: s.source_id, href: "#workflows", text: `Lecture impossible depuis le ${dateTimeFr(s.since)} : ${sourceFailure(s.reason)}` })),
+  ]
   const [notice, setNotice] = useState<Notice>(null)
   const answer = async (card: EngineCard, choice: CardChoice) => {
     const outcome = await answerAndDescribe(card, choice, onSignedOut)
@@ -91,6 +131,25 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
           <section aria-labelledby="e-stuck" className="flex flex-col gap-2">
             <H2 id="e-stuck" count={stuck.length} aside="quelqu’un doit agir">À débloquer</H2>
             <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{stuck.map((t) => <TaskLine key={t.id} task={t} line={nextMove(t).who} />)}</ul>
+          </section>
+        )}
+
+        {(down.length > 0 || outagesError) && (
+          <section aria-labelledby="e-down" data-section="outages" className="flex flex-col gap-2">
+            {down.length > 0 && <>
+              <H2 id="e-down" count={down.length} aside="Bosco réessaie à chaque départ">En panne</H2>
+              <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
+                {down.map((line) => (
+                  <li key={line.id}>
+                    <a href={line.href} className="flex flex-col gap-0.5 px-3.5 py-2.5 text-foreground no-underline hover:bg-foreground/4">
+                      <span className="font-medium [overflow-wrap:anywhere]">{line.id}</span>
+                      <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{line.text}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>}
+            {outagesError && <p role="status" className="m-0 text-meta text-muted-foreground">Pannes non relues ({outagesError}) : l’écran montre celles de la dernière lecture réussie.</p>}
           </section>
         )}
 

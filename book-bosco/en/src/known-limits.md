@@ -7,11 +7,8 @@ What may surprise you in version 0.12.0, and what to do instead.
 **A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end, unless the workflow marked its question as urgent. A workflow set for a precise date must be approved before that date.\
 → Ask for a workflow when you are free to approve it. For a question asked by a workflow, have it plan a harmless next step in case of refusal.
 
-**An unreachable server stops the run.** A workflow cannot go on after a step fails. Three failures in a row put it out of service.\
-→ Do not use it to watch a service that may go down. Split into several workflows what must not stop together. To repair: [after three failures](control-workflows.md#repair-a-workflow-stopped-after-three-failures).
-
-**A broken HTTP source does not warn you.**\
-→ Look at **« Sources HTTP »** (HTTP sources), in **« Workflows »** (workflows), from time to time.
+**An unreachable service stops the run.** A workflow cannot go on after a step fails. [An outage](control-workflows.md#when-an-outside-service-is-down) does not put it out of service: it tries again at its next start.\
+→ Split into several workflows what must not stop together. A workflow that calls another one counts a failure when that one meets an outage.
 
 **A workflow cannot give a task a due date.**\
 → Have the date written in the task, then add the due date yourself with **« Modifier »** (edit). In a conversation, the Coordinator can create a task with a due date.

@@ -696,7 +696,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <WaitsRequest card={card} />
           <AskStepsRequest card={card} />
           {runCap !== null && <p data-run-cap className="m-0">au plus {runCap} exécutions par jour</p>}
-          <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
+          <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers === null ? "non vérifié" : change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>
       ) : ask ? (

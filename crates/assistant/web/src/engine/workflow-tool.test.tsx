@@ -277,6 +277,7 @@ describe("an MCP tool step on the canvas and in a run", () => {
     expect(status(runOf("failed", [], "sent"))).toBe("Appel envoyé, réponse inutilisable : l’étape a échoué")
     expect(status(runOf("failed", [], "refused"))).toBe("Appel refusé avant l’envoi : rien n’est parti")
     expect(status(runOf("failed", [], "failed"))).toBe("Appel échoué : le serveur l’a rejeté ou a répondu en erreur")
+    expect(status({ ...runOf("failed", [], "failed"), failure_cause: "outside_service_unavailable" })).toBe("Service extérieur indisponible : l’étape n’a pas eu de réponse")
     expect(status(runOf("stopped", [], "unknown"))).toContain("Issue inconnue : l’appel a pu agir")
     expect(status(runOf("failed", []))).toBe("Échec à cette étape")
   })

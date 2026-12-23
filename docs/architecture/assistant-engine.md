@@ -173,7 +173,8 @@ conflict, not a new event. For an HTTP source, the first content seen for an id 
 Status: **in service**, on the page.
 
 An HTTP source reports, per check, **checked** or **couldn't check**, with the reason and the last
-success. A failed source is never read as "nothing new". Source health is separate from events.
+success. A failed source is never read as "nothing new". Source health is separate from events. After
+three failed checks in a row the owner is told: on Aujourd'hui as long as it lasts, once on Telegram.
 
 ### 3.4 Text from outside
 
@@ -620,8 +621,10 @@ Status: **in service in part**. Planned: an incident that wakes the Coordinator,
 
 - A run over its allowance ends `timed_out`. A run that no longer moves is marked on the page.
 - A workflow whose runs fail or time out three times in a row becomes **invalid**: it starts nothing
-  more until the owner approves a new version. Cancelled runs, withdrawn rights and an MCP server that
-  cannot be reached do not count.
+  more until the owner approves a new version. Cancelled runs, withdrawn rights and an outside service
+  that does not answer (an MCP server, a `fetch`, a model) do not count.
+- Aujourd'hui shows an enabled workflow as long as its last run ended because an outside service did not
+  answer.
 - The third failure leaves an incident on the board, as an unknown outcome does (6.5). With
   notifications on, Telegram tells the owner, one line
   per problem and not one per run.

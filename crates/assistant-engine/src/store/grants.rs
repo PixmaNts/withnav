@@ -22,6 +22,7 @@ use assistant_core::definitions::{blocks, validator::AGENT_WORKFLOW_TOOL_PREFIX}
 
 use super::effects::tool::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
 use super::{Store, StoreError};
+use crate::source;
 
 /// When the owner withdrew this right, if it is still withdrawn: the revocation of its grant on
 /// the latest version that holds it. `target` is the right's public name ([`ToolTarget::name`]
@@ -238,6 +239,64 @@ fn callers(
         }
     }
     Ok(callers)
+}
+
+/// What the active version of a workflow in service reads of the others: the workflows it calls,
+/// nested or as an agent's tool, and the events that start it.
+pub(crate) struct Reader {
+    pub(crate) id: String,
+    callees: BTreeSet<String>,
+    events: BTreeSet<String>,
+}
+
+impl Reader {
+    /// Whether a new version of the target changes what this workflow does. A workflow that calls
+    /// itself is not another one.
+    pub(crate) fn reads(&self, target_kind: &str, target_id: &str) -> bool {
+        if target_kind == source::TARGET_KIND {
+            self.events
+                .contains(&format!("{target_id}@{}", source::EVENT_KIND_VERSION))
+        } else {
+            self.id != target_id && self.callees.contains(target_id)
+        }
+    }
+}
+
+impl Store {
+    /// Every workflow not retired with what its active version reads, ordered by id. A
+    /// workflow that never had an active version reads nothing. One whose version is missing or
+    /// damaged fails the whole list: without it nobody can say « none ».
+    pub(crate) fn readers(&self) -> Result<Vec<Reader>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT w.id,v.definition,v.content_hash FROM workflow w
+                 LEFT JOIN definition_version v
+                   ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+                 WHERE w.state<>'disabled' AND w.active_version IS NOT NULL ORDER BY w.id",
+            )?
+            .query_map([], |row| {
+                let (text, hash): (Option<String>, Option<String>) = (row.get(1)?, row.get(2)?);
+                let definition = text
+                    .zip(hash)
+                    .and_then(|(text, hash)| super::definitions::intact(&text, &hash))
+                    .ok_or_else(|| {
+                        super::views::invalid(1, "an active version is missing or damaged")
+                    })?;
+                Ok(Reader {
+                    id: row.get(0)?,
+                    callees: callees(&definition),
+                    events: definition["subscribe"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|subscription| subscription["event"].as_str())
+                        .map(str::to_owned)
+                        .collect(),
+                })
+            })?
+            .collect()
+        })
+    }
 }
 
 /// The workflows the steps of `definition` call, nested or as an agent's tool.

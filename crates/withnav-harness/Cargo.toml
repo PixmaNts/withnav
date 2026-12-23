@@ -29,6 +29,8 @@ tokio = { workspace = true, features = [
     "sync",
 ] }
 reqwest = { workspace = true, features = ["rustls", "query", "json", "stream", "gzip", "deflate", "brotli"] }
+# Names the error under a failed request: a malformed answer is not a cut connection.
+hyper = "1"
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

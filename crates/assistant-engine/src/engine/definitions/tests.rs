@@ -383,7 +383,28 @@ fn a_valid_proposal_is_one_version_and_one_bound_card() {
     );
     assert_eq!(change.base_version, None);
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
-    assert!(change.affected_readers.is_empty());
+    assert_eq!(change.affected_readers, Some(vec![]));
+    // Empty because it was looked for: with a workflow that cannot be read, nothing is claimed.
+    let broken = |sql: &str| {
+        home.rt
+            .block_on(home.engine.store.execute_batch_for_test(sql.into()));
+        let card = home.engine.card(&card.id).unwrap().unwrap();
+        card.change.unwrap().affected_readers
+    };
+    assert_eq!(
+        broken(
+            "INSERT INTO definition_version VALUES ('workflow','casse',1,'h','{}');
+             INSERT INTO workflow(id,mode,state,active_version) VALUES ('casse','parallel','enabled',1);"
+        ),
+        None
+    );
+    assert_eq!(
+        broken(
+            "DELETE FROM workflow WHERE id='casse';
+             DELETE FROM definition_version WHERE target_id='casse';"
+        ),
+        Some(vec![])
+    );
     assert!(
         change.sentence.contains("demo.reading@1"),
         "{}",

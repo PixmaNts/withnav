@@ -15,9 +15,9 @@ use time::OffsetDateTime;
 
 use assistant_api::web::{
     CapHit, CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun,
-    KindRef, MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet,
-    StalledRun, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
-    WorkflowQuery,
+    KindRef, MAX_LIMIT, Outages, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery,
+    SeenSet, SourceOutage, StalledRun, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition,
+    WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{
@@ -531,12 +531,12 @@ impl Engine {
             after,
             limit,
         })?;
-        let mut items = Vec::with_capacity(page.items.len());
-        for record in page.items {
-            let mut card = self.with_test_report(definitions::render(record));
-            self.name_withdrawn(&mut card)?;
-            items.push(card);
-        }
+        let mut items: Vec<CardItem> = page
+            .items
+            .into_iter()
+            .map(|record| self.with_test_report(definitions::render(record)))
+            .collect();
+        self.complete(&mut items)?;
         Ok(Page {
             items,
             next_cursor: page.next_cursor,
@@ -549,7 +549,7 @@ impl Engine {
             return Ok(None);
         };
         let mut card = self.with_test_report(definitions::render(record));
-        self.name_withdrawn(&mut card)?;
+        self.complete(std::slice::from_mut(&mut card))?;
         Ok(Some(card))
     }
 
@@ -661,6 +661,20 @@ impl Engine {
     /// expiry then id. A waiting run is never returned.
     pub fn stalled_runs(&self) -> Result<Vec<StalledRun>, EngineError> {
         Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
+    }
+
+    /// What does not answer now: the enabled workflows whose last finished run met an outside
+    /// service that did not answer, and [`Engine::source_outages`].
+    pub fn outages(&self) -> Result<Outages, EngineError> {
+        Ok(Outages {
+            workflows: self.store.workflow_outages()?,
+            sources: self.source_outages()?,
+        })
+    }
+
+    /// The HTTP input sources in service that failed their last three checks or more, by id.
+    pub fn source_outages(&self) -> Result<Vec<SourceOutage>, EngineError> {
+        Ok(self.store.source_outages()?)
     }
 
     /// Workflows whose daily cap stopped something, by workflow then day.

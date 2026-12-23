@@ -46,8 +46,8 @@ pub struct TextAnswer {
     pub is_error: bool,
 }
 
-/// Why a call did not happen or was refused by the server; never an unknown outcome. The first
-/// three sent nothing.
+/// Why a call did not happen, got no answer or was refused by the server; never an unknown
+/// outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolFailure {
     /// The persona may not make this call now: its grant, a permission rule or its tool ceiling
@@ -59,6 +59,8 @@ pub enum ToolFailure {
     /// The tool cannot be reached now: its server is not connected or does not offer it, or
     /// the permission rules cannot be read. Its reason.
     Unavailable(String),
+    /// A native `fetch` asked an outside service, or looked for it, and got no answer. Its reason.
+    NoAnswer(String),
     /// The request itself is not one the host sends (its arguments exceed the bounds). Its
     /// reason.
     Invalid(String),

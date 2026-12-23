@@ -27,7 +27,7 @@ Write to your bot: the Coordinator answers. What you sent it before this first s
 2. Tick **« Notifications activées »** (notifications enabled).
 3. Click **« Enregistrer les réglages »** (save the settings), then restart Bosco.
 
-You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. At most six alerts leave per hour; **« Notifications par heure (1 à 60) »** (notifications per hour) changes that number.
+You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. An [HTTP source](triggers.md#a-public-feed) that fails three checks in a row is told once; its return is not announced. At most six alerts leave per hour; **« Notifications par heure (1 à 60) »** (notifications per hour) changes that number. Beyond it, alerts wait for the next message, except that of a source that works again meanwhile. A message lists ten alerts at most; one more line then says how many are missing (`and 3 more: see the web app.`). **« En panne »** (down), in **« Aujourd’hui »** (today), shows every current outage.
 
 - **Quiet hours**: from 22:00 to 8:00, automatic messages arrive without sound.
 - **Morning summary**: at 8:00, a message lists what is done, blocked or to decide. The very first one only serves as a starting point. **« Pas de résumé du matin »** (no morning summary) turns it off.
@@ -62,6 +62,7 @@ The bot’s short replies about your messages, such as `Not delivered: …`, are
 | `Rien à signaler depuis hier.` | Nothing to report since yesterday. |
 | `désactivé après trois échecs` | A workflow was stopped after three failures. |
 | `exécution(s) en échec depuis` | Some runs have been failing since that time. |
+| `lecture impossible depuis` | An HTTP source has failed three checks or more in a row, for the reason given. |
 | `une exécution n'avance plus depuis` | A run has been stuck since that time. |
 | `plafond de … exécutions par jour atteint` | The daily run limit is reached. Later starts are ignored until midnight. |
 | `Une exécution attend votre choix` | A workflow asks a question. Answer with a button before the time given. |

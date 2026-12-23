@@ -326,7 +326,7 @@ impl Service {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Mutex;
 
@@ -365,7 +365,6 @@ mod tests {
     // When the turn runs a command reading CARGO_MANIFEST_DIR, which the test process holds
     // Then the command sees it: the harness's own `bash` keeps the host's environment
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[cfg(unix)]
     async fn a_bounded_turn_keeps_the_hosts_environment_unless_the_host_brings_its_bash() {
         let provider = MockServer::start().await;
         Mock::given(method("POST"))

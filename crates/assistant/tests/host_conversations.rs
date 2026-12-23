@@ -4786,6 +4786,7 @@ impl Host {
     }
 
     /// An upload whose bytes arrive as `body` gives them.
+    #[cfg(unix)]
     async fn stream(&self, path: &str, body: Body) -> Response {
         let request = Request::post(path)
             .header("cookie", &self.cookie)

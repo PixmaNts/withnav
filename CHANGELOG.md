@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-23
+
 ### Added
 
 - Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not

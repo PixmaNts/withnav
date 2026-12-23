@@ -6,6 +6,26 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- `nav` and Bosco: the images, context window, input, output and message limits you change for a model in
+  `models.json` or in Administration reach a conversation already open on it at its next turn, and a
+  stopped one when it is resumed. Until now it kept those it was opened with. A smaller window compacts
+  the conversation first, or refuses the turn. What the provider's model list reported when the
+  conversation opened still stays.
+
+### Fixed
+
+- Bosco: a picture sent in an open conversation after ticking « Images » for its model was replaced by a
+  mention that only the model read. Bosco now sends it, with the pictures sent before, within the
+  limits of one request.
+- Bosco: when a picture cannot be shown to the model, the conversation says which one and why, under the
+  answer.
+- Bosco: a persona no longer ends an answer with a raw line `NEEDS_DECISION: …`, which nothing had read
+  since the first prototype was removed. It says what it cannot do and what you can do yourself.
+
+## [0.12.1] - 2026-12-23
+
 ### Added
 
 - Bosco, Aujourd'hui: « En panne » lists the workflows whose last run met an outside service that does not
@@ -20,9 +40,9 @@ requests land in `develop`.
 - Bosco, page: the chat beside a screen is as wide as wanted: its edge is dragged, or moved with the arrow
   keys; a double-click gives the usual width back. A button hides or shows the personas and the
   conversations, apart beside a screen and in full. This browser keeps both.
-- Bosco, Aujourd'hui: the cards stand in three columns on a wide screen, two beside the chat or on a laptop,
-  and stay one list on a phone. The first ones to answer make the top of the columns, and a card keeps
-  its column when another opens or arrives.
+- Bosco, Aujourd'hui: on a wide screen the cards stand in two or three columns, by the room there is, sometimes
+  fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
+  columns, and a card keeps its column as long as their number does not change.
 
 - Bosco, extensions: the Coordinator writes a page, a card of Aujourd'hui or both from the owner's request,
   looks at his files and at the web, tries it, and puts it on one card: whether his data could leave, what
@@ -41,6 +61,8 @@ requests land in `develop`.
 
 - Bosco: the change cards and definitions of an HTTP source have the target kind `source`, no longer
   `extension`. A home is upgraded at its first start.
+- Bosco, conversations: the questions about a call that repeats and about one that no rule covers are asked
+  in French; the first also says what each answer does.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
   sentences; the definition, or its differences, the rights as written and the version's digits are
   folded under « Le détail exact ». A modification recalls what the current version does. What the

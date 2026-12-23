@@ -104,7 +104,7 @@ export function PermissionCard({
         {view.path && <span className="mono path">{view.path}</span>}
         {count !== null && <span className="muted">+{count}</span>}
       </div>
-      {perm.reason && <div className="perm-reason">{perm.reason}</div>}
+      {perm.reason && <div className="perm-reason">{words.reason(perm.reason)}</div>}
       <div className="preview">
         {view.lines.map((line, i) => (
           <div key={i} className={line.kind}>

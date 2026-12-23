@@ -36,22 +36,33 @@ it("puts the first tiles at the top and fills the shortest column, the page keep
   expect([...document.querySelectorAll("[data-tile]")].map((t) => t.textContent)).toEqual(["a", "b", "c", "d", "e"])
 })
 
-it("balances again while the first readings arrive, then keeps each tile in its column", async () => {
-  const clock = vi.spyOn(performance, "now").mockReturnValue(0)
-  heights.a = 0
-  const { rerender } = render(<Page names={["a", "b", "c", "d"]} />)
-  heights.a = 400
+it("keeps each tile in its column from the first moment, when one shrinks, grows or arrives", async () => {
+  heights = { a: 400, b: 200, c: 220, d: 250, e: 250 }
+  const { rerender } = render(<Page names={["a", "b", "c", "d", "e"]} />)
+  const before = ["a", "b", "c", "d", "e"].map(lane)
+  expect(before).toEqual([1, 2, 3, 2, 3])
+  // Balanced anew, « e » would stand exactly where « d » was: a click meant for one approves the other.
+  heights.c = 180
   await resize()
-  expect(["a", "b", "c", "d"].map(lane)).toEqual([1, 2, 3, 2])
-  clock.mockReturnValue(2500)
-  await resize()
+  expect(["a", "b", "c", "d", "e"].map(lane)).toEqual(before)
   heights.b = 900
   await resize()
   expect([lane("d"), row("d")]).toEqual([2, 233])
-  rerender(<Page names={["e", "a", "b", "c", "d"]} />)
+  heights.f = 100
+  rerender(<Page names={["f", "a", "b", "c", "d", "e"]} />)
   await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  expect(["a", "b", "c", "d"].map(lane)).toEqual([1, 2, 3, 2])
-  expect(row("e")).toBe(1)
+  expect(["a", "b", "c", "d", "e"].map(lane)).toEqual(before)
+  expect(row("f")).toBe(1)
+})
+
+it("gives a tile its column only once it has something to show", async () => {
+  heights = { a: 400, b: 0, c: 200, d: 100 }
+  render(<Page names={["a", "b", "c", "d"]} />)
+  expect(["a", "c", "d"].map(lane)).toEqual([1, 2, 3])
+  heights.b = 50
+  await resize()
+  expect([lane("c"), lane("d")]).toEqual([2, 3])
+  expect([lane("b"), row("b")]).toEqual([2, 1])
 })
 
 it("goes back to one list on a narrow screen", async () => {

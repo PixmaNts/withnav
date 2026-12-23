@@ -845,11 +845,11 @@ async fn a_review_allowed_call_interrupted_by_a_restart_is_not_run_again() {
     let gate = env.root.join("gate");
     // The call waits for the test's gate file: the process "dies" while it runs, after its
     // `permission.resolved` was stored and before its result is.
-    let command = format!(
-        "while [ ! -e {} ]; do sleep 0.05; done; echo once >> {}",
-        gate.display(),
-        marker.display()
-    );
+    // Slashes: bash reads the backslashes of a bare Windows path as escapes and drops them.
+    let [gate_path, marker_path] =
+        [&gate, &marker].map(|path| path.display().to_string().replace('\\', "/"));
+    let command =
+        format!("while [ ! -e '{gate_path}' ]; do sleep 0.05; done; echo once >> '{marker_path}'");
     let s = session_with(
         &env,
         "on",
@@ -1340,8 +1340,10 @@ async fn a_quote_of_the_proposal_or_the_arguments_waits() {
         wait_events(&s.state, s.id, "permission.requested", 1).await;
         let review = wait_events(&s.state, s.id, "permission.review", 2).await;
         assert_eq!(review[1].payload["state"], "wait", "{which}");
+        // The input holds the arguments as JSON, where a Windows path has its backslashes doubled.
+        let escaped = json!(quote).to_string();
         assert!(
-            reviewer.inputs()[0].contains(&quote),
+            reviewer.inputs()[0].contains(escaped.trim_matches('"')),
             "{which}: the quote is in the input"
         );
         assert!(

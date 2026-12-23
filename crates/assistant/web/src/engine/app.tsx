@@ -20,7 +20,7 @@ import { Brand } from "./mark"
 import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { askSignOut, useAuthenticationOff } from "./no-authentication"
-import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, setLayout, useLayout, useMedia } from "./layout"
+import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
 import { ExtensionScreen } from "../extensions/screen"
 import { MorePages, MoreTab, isPage, useOwnPages } from "./pages"
@@ -290,6 +290,13 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
   )
 }
 
+/** The frame back at the width kept, or at the stylesheet's. */
+const restore = (shell: HTMLElement | null | undefined) => {
+  const { dockW } = readLayout()
+  if (dockW) shell?.style.setProperty("--dock-w", `${dockW}px`)
+  else shell?.style.removeProperty("--dock-w")
+}
+
 /**
  * The dock's edge: dragged, moved with the arrow keys, or double-clicked (Enter) for the usual width. The width follows
  * the pointer in the stylesheet's variable alone and is kept once, when it is let go.
@@ -297,7 +304,7 @@ function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }
 function DockEdge() {
   const { nav, dockW } = useLayout()
   const edge = useRef<HTMLDivElement>(null)
-  const from = useRef<{ x: number; width: number } | null>(null)
+  const from = useRef<{ id: number; x: number; width: number } | null>(null)
   // The chat sits on the right, except when the nav does: pulling its edge away from it widens it.
   const sign = nav === "right" ? 1 : -1
   const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
@@ -311,30 +318,34 @@ function DockEdge() {
     return () => window.removeEventListener("resize", read)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nav, dockW])
+  // Taken off the screen in the middle of a gesture, the edge leaves the frame at the width kept.
+  useLayoutEffect(() => {
+    const shell = frame()
+    return () => { if (from.current) restore(shell) }
+  }, [])
   const keep = (px: number) => setLayout({ dockW: dockWidth(px, room()) })
   const moved = (e: PointerEvent) => from.current!.width + sign * (e.clientX - from.current!.x)
   const drop = (e: PointerEvent, kept: boolean) => {
-    if (!from.current) return
+    if (from.current?.id !== e.pointerId) return
     const width = moved(e), started = from.current
     from.current = null
     delete edge.current!.dataset.dragging
     if (kept && e.clientX !== started.x) return keep(width)
-    if (dockW) frame()?.style.setProperty("--dock-w", `${dockW}px`)
-    else frame()?.style.removeProperty("--dock-w")
+    restore(frame())
   }
   return (
     <div ref={edge} role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Largeur du chat" title="Glissez pour changer la largeur ; double-clic pour la largeur habituelle"
       aria-valuenow={now.width} aria-valuemin={DOCK_MIN_PX} aria-valuemax={now.max} aria-valuetext={`${now.width} pixels`} className="wn-dock-edge" data-action="dock-resize"
       onPointerDown={(e) => {
-        if (e.button !== 0) return
+        if (e.button !== 0 || from.current) return
         e.preventDefault()
         e.currentTarget.focus()
         e.currentTarget.setPointerCapture?.(e.pointerId)
-        from.current = { x: e.clientX, width: pane() }
+        from.current = { id: e.pointerId, x: e.clientX, width: pane() }
         e.currentTarget.dataset.dragging = ""
       }}
-      onPointerMove={(e) => { if (from.current) frame()?.style.setProperty("--dock-w", `${dockWidth(moved(e), room())}px`) }}
-      onPointerUp={(e) => drop(e, true)} onPointerCancel={(e) => drop(e, false)}
+      onPointerMove={(e) => { if (from.current?.id === e.pointerId) frame()?.style.setProperty("--dock-w", `${dockWidth(moved(e), room())}px`) }}
+      onPointerUp={(e) => drop(e, true)} onPointerCancel={(e) => drop(e, false)} onLostPointerCapture={(e) => drop(e, false)}
       onDoubleClick={() => setLayout({ dockW: undefined })}
       onKeyDown={(e) => {
         const step = e.key === "ArrowLeft" ? -24 : e.key === "ArrowRight" ? 24 : 0

@@ -141,6 +141,13 @@ describe("the v4 shell", () => {
     // A gesture taken away by the browser changes nothing.
     point("pointerdown", 900); point("pointermove", 700); point("pointercancel", 700)
     expect([width(), kept().dockW]).toEqual(["700px", 700])
+    // Nor does one that ends without a word, or a second finger.
+    point("pointerdown", 900); point("pointermove", 700); point("lostpointercapture", 700)
+    expect([width(), kept().dockW]).toEqual(["700px", 700])
+    point("pointerdown", 900)
+    fireEvent(edge(), Object.assign(new MouseEvent("pointermove", { bubbles: true, clientX: 500 }), { pointerId: 7 }))
+    expect(width()).toBe("700px")
+    point("pointercancel", 900)
     fireEvent.keyDown(edge(), { key: "ArrowLeft" })
     expect(kept().dockW).toBe(424)
     fireEvent.keyDown(edge(), { key: "Home" })
@@ -159,7 +166,12 @@ describe("the v4 shell", () => {
     vi.restoreAllMocks()
   })
 
-  it("ignores a kept width that is no width", async () => {
+  it("reads a kept width, and ignores one that is no width", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true, dockW: 512, hideDockList: true }))
+    host()
+    await open("taches")
+    expect([shell().style.getPropertyValue("--dock-w"), within(dock()!).queryByRole("navigation", { name: "Conversations" })]).toEqual(["512px", null])
+    cleanup()
     localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true, dockW: "calc(1px)", hideDockList: "yes" }))
     host()
     await open("taches")

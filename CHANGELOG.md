@@ -20,8 +20,8 @@ requests land in `develop`.
 - Bosco, page: the chat beside a screen is as wide as wanted: its edge is dragged, or moved with the arrow
   keys; a double-click gives the usual width back. A button hides or shows the personas and the
   conversations, apart beside a screen and in full. This browser keeps both.
-- Bosco, Aujourd'hui: on a wide screen the cards stand in two or three columns, by the room there is, fewer
-  beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
+- Bosco, Aujourd'hui: on a wide screen the cards stand in two or three columns, by the room there is, sometimes
+  fewer beside the chat; on a narrow one they stay one list. The first ones to answer make the top of the
   columns, and a card keeps its column as long as their number does not change.
 
 ### Changed

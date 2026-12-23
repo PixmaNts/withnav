@@ -1426,7 +1426,21 @@ async fn run_calls(
             actor.state = AgentState::Idle;
             return Calls::Interrupted;
         }
-        let repeats = actor.doom.observe(&call);
+        let progresses = actor
+            .registry
+            .get(&call.name)
+            .is_some_and(|tool| tool.repeat_is_progress(&call.args));
+        let transcript = &actor.transcript;
+        let repeats = actor.doom.observe(&call, progresses, |id| {
+            transcript.iter().rev().find_map(|message| match message {
+                ChatMessage::Tool {
+                    tool_call_id,
+                    content,
+                    ..
+                } if tool_call_id == id => Some(content.clone()),
+                _ => None,
+            })
+        });
         match run_decided(actor, &call, observe, repeats, None).await {
             One::Settled => {}
             One::Ask(request, destination) => {

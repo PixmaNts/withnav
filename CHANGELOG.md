@@ -46,6 +46,8 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco, conversations: the questions about a call that repeats and about one that no rule covers are asked
+  in French; the first also says what each answer does.
 - Bosco: an approval card says what will happen, when it starts and what the workflow may do, in short
   sentences; the definition, or its differences, the rights as written and the version's digits are
   folded under « Le détail exact ». A modification recalls what the current version does. What the

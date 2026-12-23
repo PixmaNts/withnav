@@ -30,8 +30,8 @@ Ce qui peut surprendre dans la version 0.12.1, et quoi faire à la place.
 **Une extension ne surveille rien au fil de l’eau.** Elle ne part seule qu’aux heures de ses rendez-vous, et aucun workflow ni autre persona ne peut s’en servir.\
 → Pour réagir à un événement, demandez un workflow.
 
-**Une extension ne lit pas les PDF.**\
-→ Donnez le CSV du même relevé, ou demandez un bouton qui reçoit le texte collé.
+**Une extension ne lit pas elle-même un PDF ni un autre fichier qui n’est pas du texte.**\
+→ Accordez au Coordinateur un outil MCP en lecture seule qui le lit, puis demandez une extension qui s’en sert, ou donnez le CSV du même relevé.
 
 ## Personas
 

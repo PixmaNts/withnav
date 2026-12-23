@@ -808,6 +808,10 @@ impl McpManager {
 /// of the route (2 MiB), so this check, not the transport, is what refuses an oversized call.
 const MAX_UI_ARGUMENT_BYTES: usize = 1024 * 1024;
 
+/// Largest serialised arguments of a call that hands a tool a file of the host's user: 10 MB in
+/// base64 is 13.4 million bytes, and the other arguments keep their room.
+const MAX_FILE_ARGUMENT_BYTES: usize = 15 * 1024 * 1024;
+
 /// Deepest nesting of objects and arrays in MCP App tool arguments, the arguments object
 /// included.
 const MAX_UI_ARGUMENT_DEPTH: usize = 64;
@@ -827,9 +831,23 @@ pub(crate) fn check_arguments(
     }
 }
 
-fn check_ui_arguments(
+/// [`check_arguments`] for a call whose arguments hold a file the host put there.
+pub(crate) fn check_file_arguments(
     arguments: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), McpUiError> {
+) -> Result<(), &'static str> {
+    check_depth(arguments)
+        .and_then(|()| {
+            tool::json_within(arguments, MAX_FILE_ARGUMENT_BYTES, false)
+                .map(drop)
+                .map_err(|_| McpUiError::InvalidRequest("MCP tool arguments are too large"))
+        })
+        .map_err(|error| match error {
+            McpUiError::InvalidRequest(reason) => reason,
+            _ => "invalid MCP tool arguments",
+        })
+}
+
+fn check_depth(arguments: &serde_json::Map<String, serde_json::Value>) -> Result<(), McpUiError> {
     fn depth_within(value: &serde_json::Value, levels: usize) -> bool {
         match value {
             serde_json::Value::Array(items) => {
@@ -851,6 +869,13 @@ fn check_ui_arguments(
             "MCP tool arguments are nested deeper than 64 levels",
         ));
     }
+    Ok(())
+}
+
+fn check_ui_arguments(
+    arguments: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), McpUiError> {
+    check_depth(arguments)?;
     match tool::json_within(arguments, MAX_UI_ARGUMENT_BYTES, false) {
         Ok(_) => Ok(()),
         Err(tool::JsonLimit::TooLarge) => Err(McpUiError::InvalidRequest(
@@ -1126,6 +1151,21 @@ mod tests {
             ..status
         };
         assert_eq!(server_view(&ready, "stdio").tool_count, 4);
+    }
+
+    // Given arguments that hold a file of 10 MB in base64, and ones past the bound of such a call
+    // When each is checked for a call that hands a file over, and the first for an App's call
+    // Then only the first passes, and only there
+    #[test]
+    fn a_file_has_its_own_bound() {
+        let args = |bytes: usize| {
+            let mut args = serde_json::Map::new();
+            args.insert("data".to_owned(), "a".repeat(bytes).into());
+            args
+        };
+        assert!(check_file_arguments(&args(13_333_336)).is_ok());
+        assert!(check_file_arguments(&args(MAX_FILE_ARGUMENT_BYTES)).is_err());
+        assert!(check_arguments(&args(13_333_336)).is_err());
     }
 
     #[test]

@@ -151,7 +151,8 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
   const images = files.filter(isRasterImage)
   const documents = files.filter((f) => !isRasterImage(f))
   const canRead = !tools || tools.tools.some((t) => t.name === "read")
-  const unreadable = useUnreadable(files, tools?.tools.some((t) => t.name === "extension_look") === true).filter((f) => documents.includes(f))
+  const extensions = tools?.tools.some((t) => t.name === "extension_look") === true
+  const unreadable = useUnreadable(files, extensions).filter((f) => documents.includes(f))
   const definition = useDefinition(persona, (images.length > 0 && !model) || unreadable.length > 0, onUnauthorized)
   const use = useFolderUse(persona, documents.length > 0 && canRead, onUnauthorized)
   const own = definition === undefined ? undefined : definition?.model?.effective ?? null
@@ -229,6 +230,7 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
             ? <>Avec <code>bash</code>, ce persona peut essayer de l’ouvrir avec les programmes installés sur la machine de Bosco ; cette page ne sait pas lesquels le sont.</>
             : <>Ce persona n’a pas d’outil connu pour lire ce type de fichier.</>}
           {other.servers.length > 0 && <> Il a aussi accès à {other.servers.length > 1 ? "des serveurs MCP" : "un serveur MCP"} ({other.servers.join(", ")}) : cette page ne sait pas si l’un d’eux lit ce fichier.</>}
+          {extensions && <> Pour qu’une extension le lise, il faut un outil qui le lise, accordé à {nameOf(persona)}.</>}
         </p>
       </div>,
     )

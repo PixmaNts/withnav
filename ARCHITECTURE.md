@@ -998,7 +998,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   and only grows; versions, cards and approvals are the engine's (`store/extensions.rs`,
   `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
-  `reach.rs` the requests, `given.rs` the owner's files, `check.rs` and `story.rs` the checks and the tests,
+  `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
   `proposal.rs` and `total.rs` a draft's card, `changes.rs` what an answer does to the data, read by
   comparing two files, `approval.rs` what follows an answer, `tools.rs` the
   Coordinator's tools). An approval crosses the two through

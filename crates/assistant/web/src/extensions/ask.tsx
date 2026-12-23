@@ -128,7 +128,7 @@ function Entry({ field, file, setFile }: { field: Field; file?: File; setFile: (
           onDragOver={(e) => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); const dropped = e.dataTransfer.files[0]; if (dropped) setFile(dropped) }}>
           <UploadSimpleIcon aria-hidden className="size-5" />
           {file ? <span className="font-medium text-foreground [overflow-wrap:anywhere]">{file.name}</span> : <span>Déposez un fichier ici, ou touchez pour le choisir</span>}
-          <span className="text-meta">CSV ou texte, 3 Mio au plus</span>
+          <span className="text-meta">CSV ou texte, 3 Mio au plus ; un autre fichier, un PDF par exemple, si un outil le lit, 10 Mo au plus</span>
         </span>
         <input type="file" className="sr-only" onChange={(e) => { const chosen = e.currentTarget.files?.[0]; if (chosen) setFile(chosen) }} />
       </label>

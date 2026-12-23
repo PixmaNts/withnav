@@ -827,7 +827,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", EXTENSION_EXPORT) => get(extensions::export),
         ("GET", EXTENSION_TABLE) => get(extensions::export_table),
         ("POST", EXTENSION_FILES) => {
-            post(extensions::file).layer(DefaultBodyLimit::max(crate::extensions::MAX_GIVEN))
+            // Room past the limit, so that the refusal names the file.
+            let limit = crate::extensions::MAX_BINARY + (1 << 20);
+            post(extensions::file).layer(DefaultBodyLimit::max(limit))
         }
         ("GET", EXTENSION_MEDIA) => get(extensions::media),
         ("GET", "/api/v1/personas") => get(conversations::personas),

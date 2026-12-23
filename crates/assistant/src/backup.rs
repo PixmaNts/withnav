@@ -545,7 +545,7 @@ fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
 
 /// The links under `path`, which a backup does not follow; the same names are passed over as
 /// in the copy. A folder that cannot be read is left to the copy to report.
-fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
+fn links_under(path: &Path, copies: &Path, out: &mut Vec<NotIncluded>) {
     let Ok(entries) = fs::read_dir(path) else {
         return;
     };
@@ -557,13 +557,13 @@ fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if is_skipped(&name) {
+        if is_skipped(&name) || entry.path() == copies {
             continue;
         }
         if file_type.is_symlink() {
             out.push(left_out("link", &entry.path()));
         } else if file_type.is_dir() && !name.ends_with(".instances") {
-            links_under(&entry.path(), out);
+            links_under(&entry.path(), copies, out);
         }
     }
 }
@@ -572,7 +572,11 @@ fn links_under(path: &Path, out: &mut Vec<NotIncluded>) {
 pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     let mut out = outside_roots(dirs);
     for (source, _) in copied_trees(dirs) {
-        links_under(source, &mut out);
+        links_under(
+            source,
+            &dirs.data_dir.join(crate::extensions::HANDOVER),
+            &mut out,
+        );
     }
     out
 }
@@ -709,6 +713,11 @@ impl Writer {
         let file_type = entry
             .file_type()
             .with_context(|| format!("inspect {}", entry.path().display()))?;
+        // Copies of the owner's files made for one call of a tool. This folder alone: an extension
+        // may bear its name, and its data was once left out with it (review of 2026-12-23).
+        if relative == format!("data/{}", crate::extensions::HANDOVER) {
+            return Ok(());
+        }
         // Both tell of this home alone: a restored one has its own mark and no backup yet.
         if [crate::auto_backup::STATE_FILE, crate::restored::MARK_FILE]
             .iter()

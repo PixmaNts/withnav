@@ -69,6 +69,17 @@ pub enum UnattendedRefusal {
     Unavailable,
 }
 
+/// What lets an unattended call run without a written rule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing: only a written `allow` rule.
+    Rules,
+    /// A declared read-only tool the host was granted.
+    Granted,
+    /// The same, handed a file.
+    GrantedFile,
+}
+
 /// The permission flows of a call made outside a turn: none answers, so only the rules decide
 /// and whatever they do not allow goes to a question, which [`Service::call_mcp_unattended`]
 /// refuses and [`Service::call_mcp_from_app`] sends to the client.
@@ -144,7 +155,7 @@ impl Service {
         call: UnattendedCall<'_>,
         cancel: &CancellationToken,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
-        self.call_mcp_with_rules(call, cancel, false).await
+        self.call_mcp_with_rules(call, cancel, Reading::Rules).await
     }
 
     /// Calls a declared read-only tool granted by the host, without prompting.
@@ -153,15 +164,28 @@ impl Service {
         call: UnattendedCall<'_>,
         cancel: &CancellationToken,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
-        self.call_mcp_with_rules(call, cancel, true).await
+        self.call_mcp_with_rules(call, cancel, Reading::Granted)
+            .await
+    }
+
+    /// [`Service::call_mcp_granted_read`] with a file of the host's user among the arguments, so
+    /// with that call's larger bound.
+    pub async fn call_mcp_granted_file(
+        &self,
+        call: UnattendedCall<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<DirectOutcome, UnattendedRefusal> {
+        self.call_mcp_with_rules(call, cancel, Reading::GrantedFile)
+            .await
     }
 
     async fn call_mcp_with_rules(
         &self,
         call: UnattendedCall<'_>,
         cancel: &CancellationToken,
-        granted_read: bool,
+        reading: Reading,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
+        let granted_read = reading != Reading::Rules;
         let tool = self
             .mcp
             .admitted_call(call.server, call.tool, call.wire)
@@ -175,8 +199,12 @@ impl Service {
         }
         let args = Value::Object(call.arguments.clone());
         gate(&host, &call, &args, GatePoint::Admission)?;
-        crate::mcp::check_arguments(&call.arguments)
-            .map_err(UnattendedRefusal::InvalidArguments)?;
+        let check = if reading == Reading::GrantedFile {
+            crate::mcp::check_file_arguments
+        } else {
+            crate::mcp::check_arguments
+        };
+        check(&call.arguments).map_err(UnattendedRefusal::InvalidArguments)?;
         let decided = ToolCall {
             id: format!("unattended:{}", call.requester),
             name: call.wire.to_owned(),

@@ -10,6 +10,7 @@ use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
 
 use super::data::{Data, Mode};
+use super::handover;
 
 /// The requests one call may make outside, and the queries on its own data: a file of ten thousand
 /// lines read one by one, and not a loop without end.
@@ -312,6 +313,17 @@ impl Host<'_> {
             Some(_) => return Err((Raise::Type, SHAPE.to_owned())),
         };
         self.may_ask()?;
+        // The trace alone was cleaned: the address itself left with the reference in it.
+        let issued = handover::issued(&self.call.args);
+        let written = format!("{url}{}", form.as_deref().unwrap_or_default());
+        if issued.iter().any(|(handle, _)| written.contains(handle)) {
+            self.trace.push(format!("fetch {url}\n  → refused"));
+            return Err((
+                Raise::Permission,
+                "nothing was asked: a file's reference goes to a tool, never in an address"
+                    .to_owned(),
+            ));
+        }
         if !self.call.manifest.reach.covers(url) {
             let message = format!(
                 "{url} is outside the reach; fetch, under [reach], holds {:?}",
@@ -338,8 +350,22 @@ impl Host<'_> {
         if !self.call.manifest.reach.read.contains(name) {
             return self.outside_reach(format!("tool {name} is not in read, under [reach]"));
         }
-        let args = ask.named.clone();
-        let asked = format!("tool {name} {}", short(&Value::Object(args.clone())));
+        if handover::whole(&ask.named) {
+            return Err((
+                Raise::Type,
+                "a tool takes a file as {\"file\": file[\"ref\"], \"as\": \"base64\"}, or \"path\" for a server Bosco starts itself, not the file itself".to_owned(),
+            ));
+        }
+        if handover::holds(&ask.named) && !self.call.manifest.reach.files.contains(name) {
+            return self.outside_reach(format!(
+                "tool {name} receives no file: add it to files, under [reach]"
+            ));
+        }
+        let issued = handover::issued(&self.call.args);
+        let args = handover::outgoing(ask.named.clone(), &issued);
+        // Before it is cut short: half a reference would not be found again.
+        let shown = handover::scrub(Value::Object(args.clone()), &issued);
+        let asked = format!("tool {name} {}", short(&shown));
         let words = super::real::tool_words(name);
         let key = json!(["tool", name, args]).to_string();
         self.noted(key, asked, words, |world, until| {
@@ -417,6 +443,14 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
             spoken.result
         }
     };
+    // A reference is shown nowhere and kept nowhere: the file's name stands for it.
+    let issued = handover::issued(&call.args);
+    let named = |text: String| handover::named(text, &issued);
+    let trace: Vec<String> = trace.into_iter().map(named).collect();
+    let refused: Vec<String> = refused.into_iter().map(named).collect();
+    let result = result
+        .map(|value| handover::scrub(value, &issued))
+        .map_err(named);
     let mut writes = call.writes.cloned();
     if let Some(Then::Collect { trouble, .. }) =
         writes.as_mut().and_then(|writes| writes.then.as_mut())

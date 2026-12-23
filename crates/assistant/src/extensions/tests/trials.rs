@@ -303,8 +303,8 @@ async fn a_file_is_only_what_the_owner_gave() {
     let give = |value: Value, from| {
         let with = json!({"file": value});
         home.extensions
-            .given_files(&inputs, with.as_object().unwrap(), from)
-            .map(|with| with["file"]["text"].as_str().unwrap().to_owned())
+            .given_files(&inputs, with.as_object().unwrap(), from, false)
+            .map(|with| with.0["file"]["text"].as_str().unwrap().to_owned())
     };
     let file = give(json!({"path": given}), From::Conversation);
     assert_eq!(file.unwrap(), "nom;jours\nThym;4\n");

@@ -25,6 +25,8 @@ pub struct Reach {
     pub fetch: Vec<String>,
     /// Tools of the declared MCP servers: `server__tool`.
     pub read: Vec<String>,
+    /// The tools of `read` that receive the files the owner gives.
+    pub files: Vec<String>,
     pub headers: Vec<Header>,
 }
 
@@ -560,7 +562,12 @@ impl Faults {
             .filter(|(key, _)| *key != "act")
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        self.keys("[reach]", &known, &[], &["fetch", "read", "headers"]);
+        self.keys(
+            "[reach]",
+            &known,
+            &[],
+            &["fetch", "read", "headers", "files"],
+        );
         let fetch = self.strings("[reach]", table, "fetch");
         for asked in &fetch {
             let host = asked.split_once("://").map_or("", |(_, host)| host);
@@ -584,6 +591,12 @@ impl Faults {
                     "[reach]: read holds tools written \"server__tool\", not \"{tool}\""
                 ));
             }
+        }
+        let files = self.strings("[reach]", table, "files");
+        for tool in files.iter().filter(|tool| !read.contains(tool)) {
+            self.say(format!(
+                "[reach]: files names the tools of read that receive his files; \"{tool}\" is not in read"
+            ));
         }
         let mut headers = Vec::new();
         let written = table.get("headers").and_then(Value::as_table);
@@ -621,6 +634,7 @@ impl Faults {
         Reach {
             fetch,
             read,
+            files,
             headers,
         }
     }

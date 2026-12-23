@@ -450,7 +450,7 @@ impl Extensions {
                     &run.version,
                     function,
                     args,
-                    (Some(writes), None::<From>),
+                    (Some(writes), None::<From>, Vec::new()),
                     run.path.clone(),
                     trial.as_ref(),
                 )

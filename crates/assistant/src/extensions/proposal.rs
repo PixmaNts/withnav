@@ -116,7 +116,8 @@ impl Extensions {
         gone(&path).map_err(left)?;
         let mut trial = drafts::trial(&self.dirs, &draft.id);
         trial.made_up = false;
-        trial.his = self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
+        trial.his =
+            trial.looked || self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
         drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
         if self.running(&draft.id).is_ok() {
             copy(&self.live(&draft.id)?, &path)?;
@@ -169,6 +170,11 @@ impl Extensions {
             if !read_only && !allowed {
                 return Err(format!(
                     "the tool {name} may act outside: its server does not declare it read-only. The owner allows it by name first, with extension_allow in a conversation"
+                ));
+            }
+            if !read_only && draft.manifest.reach.files.contains(name) {
+                return Err(format!(
+                    "the tool {name} may act outside: his files are only handed to a tool its server declares read-only"
                 ));
             }
             let pin = ToolPin {

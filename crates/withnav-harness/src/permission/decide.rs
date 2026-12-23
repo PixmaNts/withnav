@@ -243,12 +243,18 @@ impl DoomTracker {
         last.id = call.id.clone();
         // Once a loop is seen it stays one until another call: the refusal of a call is a new
         // result too, and must not let the next one through.
-        last.count = if !progresses || last.total >= DOOM_LOOP_CEILING {
+        let alike = if !progresses || last.total >= DOOM_LOOP_CEILING {
             last.total
         } else if moved && last.count < DOOM_LOOP_THRESHOLD {
             2
         } else {
             last.count + 1
+        };
+        // The question says how many times the call was made, those that progressed included.
+        last.count = if alike >= DOOM_LOOP_THRESHOLD {
+            last.total
+        } else {
+            alike
         };
         last.count
     }
@@ -2401,7 +2407,9 @@ mod tests {
         };
         assert_eq!(counts(&["1", "2", "3", "4"]), [1, 2, 2, 2, 2]);
         // It moved, then stopped moving.
-        assert_eq!(counts(&["1", "2", "2"]), [1, 2, 2, 3]);
+        // The count said to the owner is that of the calls.
+        assert_eq!(counts(&["1", "2", "2"]), [1, 2, 2, 4]);
+        assert_eq!(counts(&["1", "2", "3", "3", "3"]), [1, 2, 2, 2, 5, 6]);
         assert_eq!(counts(&["1", "1"]), [1, 2, 3]);
         // The refusal of the looping call is no progress.
         assert_eq!(counts(&["1", "1", "denied", "denied"]), [1, 2, 3, 4, 5]);

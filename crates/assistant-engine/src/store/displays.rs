@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 
 use super::missions::{NewMissionRow, insert_mission, mission_of_display};
-use super::views::{instant, instant_text, invalid};
+use super::views::{instant, instant_text};
 use super::{Store, StoreError};
 
 /// A display as it is stored when kept.
@@ -22,6 +22,8 @@ pub(crate) struct NewKeptRow {
     pub recipe: Option<Value>,
     pub source: AnswerRef,
     pub at: i64,
+    /// When its figures were read, which is before it was kept.
+    pub read_at: i64,
 }
 
 /// Why a display was not kept.
@@ -37,6 +39,9 @@ const COLUMNS: &str =
 fn kept(tx: &Transaction<'_>, row: &Row<'_>) -> rusqlite::Result<KeptDisplay> {
     let id: String = row.get(0)?;
     let answer: String = row.get(4)?;
+    // One damaged row used to fail the whole list, and Aujourd'hui with it (23 December 2026): it
+    // is named instead, so that the owner can remove it.
+    let answer: Option<Answer> = serde_json::from_str(&answer).ok();
     let failed: Option<i64> = row.get(10)?;
     let reason: Option<String> = row.get(11)?;
     Ok(KeptDisplay {
@@ -45,7 +50,8 @@ fn kept(tx: &Transaction<'_>, row: &Row<'_>) -> rusqlite::Result<KeptDisplay> {
         name: row.get(1)?,
         place: row.get(2)?,
         mode: row.get(3)?,
-        answer: serde_json::from_str(&answer).map_err(|_| invalid(4, "unreadable answer"))?,
+        unreadable: answer.is_none(),
+        answer: answer.unwrap_or_default(),
         source: AnswerRef {
             persona: row.get(5)?,
             conversation: row.get(6)?,
@@ -96,7 +102,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO kept_display(id,name,place,mode,answer,recipe,persona,conversation,
                                           call,created_at,read_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![
                     row.id,
                     row.name,
@@ -107,7 +113,8 @@ impl Store {
                     row.source.persona,
                     row.source.conversation,
                     row.source.call,
-                    row.at
+                    row.at,
+                    row.read_at
                 ],
             )?;
             by_id(tx, &row.id)?
@@ -128,7 +135,7 @@ impl Store {
         })
     }
 
-    /// A kept display with what makes a new one of it.
+    /// A kept display with what makes a new one of it; none for a copy, or when it is damaged.
     pub(crate) fn kept_display(
         &self,
         id: &str,
@@ -141,11 +148,7 @@ impl Store {
                 tx.query_row("SELECT recipe FROM kept_display WHERE id=?1", [id], |r| {
                     r.get(0)
                 })?;
-            let recipe = recipe
-                .map(|recipe| {
-                    serde_json::from_str(&recipe).map_err(|_| invalid(0, "unreadable recipe"))
-                })
-                .transpose()?;
+            let recipe = recipe.and_then(|recipe| serde_json::from_str(&recipe).ok());
             Ok(Some((display, recipe)))
         })
     }

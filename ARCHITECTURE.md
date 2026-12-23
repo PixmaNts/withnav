@@ -1018,11 +1018,15 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A drawn answer: `crates/assistant/src/displays/tool.rs` holds the persona's two tools,
   `displays/mod.rs` reads a turn back from its conversation's events and says how it can be kept,
-  `displays/reads.rs` is the one place that decides what may be read again without the owner, and
+  `displays/reads.rs` is the one place that decides which answers may fill a figure and what may be
+  read again without the owner, and
   `displays/refresh.rs` reads or asks again. Figures taken from a read go through
   `assistant-core`'s `display/from.rs`, which computes nothing. The kept ones are `assistant-engine`'s
-  (`engine/displays.rs`, `store/displays.rs`); one asked again on a rhythm is a mission, never a
-  scheduler of its own. On the page, `display/display.tsx`'s `AnswerView` signs an answer,
+  (`engine/displays.rs`, `store/displays.rs`). Whether an MCP tool only reads, and its fingerprint,
+  come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a mission, never a
+  scheduler of its own. Who gave a block is written by `origin`, in `words.rs` and in the page's
+  `values.ts`, on the same cases of `values.json`. On the page, `display/display.tsx`'s `AnswerView`
+  signs an answer,
   `engine/drawn.tsx` puts it in the thread, `engine/kept-views.tsx` shows a kept one, and
   `engine/pages.tsx` holds the one list of the owner's own pages the navigation reads: whatever adds
   a page joins `useOwnPages`.

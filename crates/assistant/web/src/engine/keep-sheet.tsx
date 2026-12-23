@@ -53,7 +53,9 @@ function KeepForm({ source, offer, wishes, onClose }: { source: AnswerRef; offer
   const id = useId()
   // An hour he named is a question to ask again; when that is closed, the way that fits stands and the reason shows.
   const [mode, setMode] = useState<KeepMode>(wishes.rhythm && offer.asked.possible ? "asked" : offer.best)
-  const [name, setName] = useState(wishes.name ?? offer.name)
+  // Until he writes one, the name follows the way: the title the model gave judged the figures of that day.
+  const [written, setName] = useState(wishes.name)
+  const name = written ?? (mode === "as_is" ? offer : offer[mode]).name
   const [place, setPlace] = useState<KeepPlace>(wishes.place ?? "today")
   const [question, setQuestion] = useState(offer.question)
   const [every, setEvery] = useState<Rhythm["every"] | "never">(wishes.rhythm?.every ?? "day")
@@ -76,30 +78,30 @@ function KeepForm({ source, offer, wishes, onClose }: { source: AnswerRef; offer
       setBusy(false)
     }
   }
-  const reads = mode === "as_is" ? [] : offer.reads
+  const reads = mode === "as_is" ? [] : offer[mode].reads
   return (
     <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void send() }}>
       <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
         <legend className="mb-1.5 p-0 font-semibold">Comment</legend>
         <Choice name={`${id}-mode`} on={mode === "as_is"} pick={() => setMode("as_is")} title="Telle quelle">Une copie datée. Elle ne changera plus.</Choice>
         <Choice name={`${id}-mode`} on={mode === "recomputed"} pick={() => setMode("recomputed")} title="Recalculée" closed={offer.recomputed.possible ? undefined : offer.recomputed.why ?? "Impossible pour cette réponse."}>
-          Bosco refait les mêmes lectures quand vous appuyez sur « Actualiser ». Aucun modèle : les chiffres seuls restent.
+          Bosco refait ces lectures quand vous appuyez sur « Actualiser ». Aucun modèle : les chiffres seuls restent, sous les noms que leur donnent les données.
         </Choice>
         <Choice name={`${id}-mode`} on={mode === "asked"} pick={() => setMode("asked")} title="Redemandée" closed={offer.asked.possible ? undefined : offer.asked.why ?? "Impossible pour cette réponse."}>
-          Bosco refait les mêmes lectures, puis le modèle répond de nouveau à votre question. Chaque fois coûte un appel au modèle.
+          {`Bosco refait ces lectures, puis le modèle répond de nouveau à votre question : jusqu’à ${offer.model_calls} appels au modèle chaque fois.`}
         </Choice>
       </fieldset>
 
       {mode === "recomputed" && (
         <section aria-label="Ce qui change" className="flex flex-col gap-3">
           <div>
-            <p className="m-0 font-semibold">Disparaît, parce que cela jugeait les chiffres de cette réponse</p>
-            <ul className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">{offer.gone.map((line) => <li key={line} className="[overflow-wrap:anywhere]">{line}</li>)}</ul>
+            <p className="m-0 font-semibold">Disparaît, parce que le modèle l’a écrit pour les chiffres de cette réponse</p>
+            <ul className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">{offer.gone.map((line, i) => <li key={i} className="[overflow-wrap:anywhere]">{line}</li>)}</ul>
           </div>
           {offer.preview && (
             <div className="flex flex-col gap-1.5">
               <p className="m-0 font-semibold">Reste</p>
-              <div className="rounded-xl border bg-card p-3"><AnswerView answer={offer.preview} named="" foot="Avec les noms écrits par le modèle, et des valeurs relues." /></div>
+              <div className="rounded-xl border bg-card p-3"><AnswerView answer={offer.preview} named="" /></div>
             </div>
           )}
         </section>
@@ -132,7 +134,6 @@ function KeepForm({ source, offer, wishes, onClose }: { source: AnswerRef; offer
             {reads.map((r, i) => (
               <li key={i} className="flex flex-col gap-0.5 text-muted-foreground [overflow-wrap:anywhere]">
                 <span><span className="text-foreground">{toolName(r.tool)}</span>{r.arguments && ` · ${r.arguments}`}</span>
-                {!r.only_reads && <Note>Bosco ne sait pas si cet outil ne fait que lire. Ne gardez ainsi que ce que vous accepteriez de voir refait.</Note>}
                 {r.dated && <Note>Ses dates resteront les mêmes à chaque relecture.</Note>}
               </li>
             ))}

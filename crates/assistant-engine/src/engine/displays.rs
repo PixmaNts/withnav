@@ -5,6 +5,7 @@
 use assistant_api::display::Answer;
 use assistant_api::web::{AnswerRef, Diagnostic, KeptDisplay};
 use serde_json::Value;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::missions::{MAX_ACTIVE_MISSIONS, millis};
 use super::{Engine, EngineError};
@@ -112,6 +113,13 @@ impl Engine {
         } else if (keep.mode == "as_is") != keep.recipe.is_none() {
             errors.push(invalid("mode", "only a copy has nothing to read again"));
         }
+        // An answer of the 1st kept on the 23rd still tells the figures of the 1st.
+        let read_at = OffsetDateTime::parse(&keep.answer.at, &Rfc3339)
+            .ok()
+            .and_then(|at| i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok());
+        if read_at.is_none() {
+            errors.push(invalid("answer.at", "an instant, as RFC 3339 writes it"));
+        }
         let id = super::fresh_id("display", self.clock.now());
         let question = keep.question.trim().to_owned();
         if keep.mode == "asked"
@@ -167,6 +175,7 @@ impl Engine {
             recipe: keep.recipe,
             source: keep.source,
             at: now,
+            read_at: read_at.unwrap_or(now),
         };
         let kept = self
             .store

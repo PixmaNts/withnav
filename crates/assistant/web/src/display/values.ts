@@ -94,6 +94,12 @@ export function toolName(tool: string): string {
   return TOOLS[tool] ?? (outside ? `${outside[2]} (${outside[1]})` : tool)
 }
 
+/** Who gave a block of an answer, as Telegram says it (`origin` in `words.rs`). `named`: the model chose its names. */
+export function origin(read: string | null, named: boolean): string {
+  if (!read) return "donné par le modèle, non vérifié par Bosco"
+  return named ? `valeurs lues par Bosco : ${toolName(read)} ; noms et unités donnés par le modèle` : `valeurs et noms lus par Bosco : ${toolName(read)}`
+}
+
 /** An author types plain spaces; in French a sign never leaves its number, nor a colon its word. */
 export const typo = (text: string) =>
   text.replace(/(\d) (?=[\d€%])/g, `$1${HARD}`).replace(/ (?=[:;!?»])/g, HARD).replace(/« /g, `«${HARD}`)

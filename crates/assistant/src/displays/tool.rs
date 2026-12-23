@@ -6,13 +6,14 @@
 //! Neither reaches anything outside the conversation, so no question precedes them: installing
 //! Bosco is the owner's approval ([`allow`]), as for the skills it ships.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use assistant_api::display::Answer;
 use assistant_api::web::{Diagnostic, RhythmRequest};
-use assistant_core::display::{copied, schema_with_reads};
+use assistant_core::display::schema_with_reads;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -23,7 +24,7 @@ use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::session::StartedSession;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
-use super::{Answered, Turn};
+use super::{Answered, Turn, reads};
 use crate::introspection::HostCell;
 use crate::personas::Persona;
 
@@ -32,8 +33,8 @@ pub const DISPLAY_KEEP: &str = "display_keep";
 /// The `displays` group's tools.
 pub const TOOLS: [&str; 2] = [DISPLAY, DISPLAY_KEEP];
 
-const DRAW: &str = "Draw your answer for the owner in the conversation: a chart, a table, a list, a drawing. Draw, without being asked, when the answer compares things, follows something in time, or holds more than three figures; never write a Markdown table. A plain sentence is enough for one fact, a yes or no, or an opinion. Read first: a block takes its figures from what you read for this request with `from`, and Bosco then vouches for them; figures you write yourself are marked as yours. Labels, column and series names say what is measured, never what you think of it. Nothing in it can be pressed. Then end with one or two sentences saying what to conclude, without repeating the figures. A refusal lists every fault with its place: correct them all and draw again.";
-const KEEP: &str = "Prepare the box in which the owner keeps an answer you drew in this conversation, when he asks to keep it (« garde ça », « remets-moi ça tous les matins »). Call it only on his own words. It keeps nothing: he chooses and confirms in the box, which Bosco fills with what fits. Give only what he said: where (`today` for Aujourd’hui, `page` for a page of its own), a name, and when he wants the question asked again. Then tell him in one sentence to check the box.";
+const DRAW: &str = "Draw your answer for the owner in the conversation: a chart, a table, a list, a drawing. Draw, without being asked, when the answer compares things, follows something in time, or holds more than three figures; never write a Markdown table. A plain sentence is enough for one fact, a yes or no, or an opinion. Read first: a block takes its figures from what you read for this request with `from`, and Bosco then vouches for them; what you write yourself is marked as yours. A block that takes figures from a read holds nothing else of yours than names and units: put a goal, a threshold, a state or a remark in a block of its own. Labels, column and series names say what is measured, never what you think of it. Nothing in it can be pressed. Then end with one or two sentences saying what to conclude, without repeating the figures. A refusal lists every fault with its place: correct them all and draw again.";
+const KEEP: &str = "Prepare the box in which the owner keeps an answer you drew in this conversation, when he asks to keep it (« garde ça », « remets-moi ça tous les matins »). Call it only on his own words. It keeps nothing: he chooses and confirms in the box, which Bosco fills with what fits. Give only what he said, in his own words: where (`today` for Aujourd’hui, `page` for a page of its own), a name, and when he wants the question asked again. Then tell him in one sentence to check the box.";
 
 /// Installs both in a session of `persona`; its grants decide whether they are offered.
 pub(crate) fn install(
@@ -135,7 +136,7 @@ struct KeepArgs {
     day: Option<String>,
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .replace_nanosecond(0)
         .ok()
@@ -230,7 +231,10 @@ impl DisplayTool {
             .await
             .map(|summary| summary.model)
             .unwrap_or_default();
-        Ok((Turn::of(&events, None).reads(), model))
+        let turn = Turn::of(&events, None);
+        let tools = turn.done.iter().map(|done| done.tool.as_str());
+        let seals = reads::seals(&core, &self.persona, tools);
+        Ok((turn.reads(&seals), model))
     }
 
     async fn draw(&self, authored: Value) -> ToolResult {
@@ -239,15 +243,6 @@ impl DisplayTool {
             Err(refusal) => return *refusal,
         };
         let mut problems = pictures(&authored);
-        let outside: Vec<(&str, String)> = answered
-            .iter()
-            .filter_map(|read| Some((read.call.tool.as_str(), outside(read)?)))
-            .collect();
-        let outside: Vec<(&str, &str)> = outside
-            .iter()
-            .map(|(tool, text)| (*tool, text.as_str()))
-            .collect();
-        problems.extend(copied(&authored, &outside));
         let filled = match super::read(&authored, &answered) {
             Ok(filled) if problems.is_empty() => filled,
             Ok(_) => return faults(&problems),
@@ -263,7 +258,15 @@ impl DisplayTool {
             model,
             at: now(),
         };
-        let metadata = json!({ "display": answer });
+        // With the answer, so that keeping it later compares the tools with what they were then.
+        let seals: BTreeMap<&str, &str> = answered
+            .iter()
+            .filter_map(|read| Some((read.call.tool.as_str(), read.call.seal.as_deref()?)))
+            .collect();
+        let mut metadata = json!({ "display": answer });
+        if !seals.is_empty() {
+            metadata["seals"] = json!(seals);
+        }
         if let Place::Again { drawn, .. } = &self.place {
             *drawn
                 .lock()
@@ -309,6 +312,14 @@ impl DisplayTool {
             },
             None => None,
         };
+        // The model fills this argument: a name the owner did not say could judge his figures, and
+        // would stand above every new reading of them.
+        let said = Turn::of(events.as_deref().unwrap_or_default(), None).question;
+        let name = args
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .filter(|name| said.to_lowercase().contains(&name.to_lowercase()));
         let Some(call) = events.as_deref().and_then(last_drawn) else {
             return ToolResult::error(
                 "nothing_drawn",
@@ -318,7 +329,7 @@ impl DisplayTool {
         let mut keep = json!({ "call": call });
         for (name, value) in [
             ("place", args.place.map(Value::from)),
-            ("name", args.name.map(Value::from)),
+            ("name", name.map(Value::from)),
             ("rhythm", rhythm.map(|rhythm| json!(rhythm))),
         ] {
             if let Some(value) = value {
@@ -358,32 +369,4 @@ fn pictures(authored: &Value) -> Vec<Diagnostic> {
                 })
         })
         .collect()
-}
-
-/// The words of `read` that came from outside: an outside tool's answer whole, and what the engine
-/// marked as such in its own.
-fn outside(read: &Answered) -> Option<String> {
-    fn quoted(value: &Value, out: &mut String) {
-        match value {
-            Value::Object(map) => {
-                for (name, value) in map {
-                    match value {
-                        Value::String(text) if name == "quoted_outside_text" => {
-                            out.push('\n');
-                            out.push_str(text);
-                        }
-                        _ => quoted(value, out),
-                    }
-                }
-            }
-            Value::Array(entries) => entries.iter().for_each(|entry| quoted(entry, out)),
-            _ => {}
-        }
-    }
-    if read.call.tool.starts_with("mcp__") || read.call.tool == "fetch" {
-        return Some(read.output.clone());
-    }
-    let mut out = String::new();
-    quoted(read.data.as_ref()?, &mut out);
-    (!out.is_empty()).then_some(out)
 }

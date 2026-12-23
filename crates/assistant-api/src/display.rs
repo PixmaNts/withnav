@@ -24,7 +24,8 @@ pub struct Answer {
     /// As many as the blocks: the tool whose answer Bosco took the block's values from, or `null`
     /// for a block the model wrote.
     pub reads: Vec<Option<String>>,
-    /// The persona that composed it.
+    /// The persona that composed it; empty, as `model`, when Bosco read its figures again under
+    /// the names of the data, without a model.
     pub author: String,
     /// The model that wrote it, as the owner named it.
     pub model: String,

@@ -659,18 +659,25 @@ The `displays` group (`display`, `display_keep`) may be granted to any persona; 
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
 `assistant_core::display`. A list, a table or a chart may name, in `from`, an answer read since the
 owner's last message and the path of its values: Bosco takes them itself (`display::fill`) and each
-block says who gave its figures. A fault is returned with its place and nothing is drawn; words
-copied from an outside text are refused unless they stand as a quotation. The drawing is the call's
-own result (`metadata.display`), so the conversation holds it. `display_keep` prepares the box in
+block says who gave it, one origin per block: a goal, a state or a remark of the model beside figures
+read by Bosco is refused. Only the engine's reads, the native reads and the MCP tools whose server
+declares `readOnlyHint: true` can be named: any other call may act, and its answer only repeats what
+the model sent. Words from outside are drawn as a quotation. A fault is returned with its place and
+nothing is drawn. The drawing is the call's
+own result (`metadata.display`, with in `metadata.seals` the fingerprint of each MCP tool read), so
+the conversation holds it. `display_keep` prepares the box in
 which the owner keeps one; only `POST /api/v1/displays` keeps. Both run only in the owner's own
 conversations and without a question, by an allow rule (`display*`) written at the first start; one
 he withdraws in Administration stays withdrawn.
 
-A kept display is read again only through what nobody has to attend: the reads of the engine, the
-native reads and the outside tools a written `allow` rule covers (`displays/reads.rs`). One asked
+A kept display is read again only through those same reads, each under the unattended decision of the
+permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`): a
+written `allow` rule, also for the engine's. An MCP tool is not called again once the fingerprint of
+its server and declaration changed. Asking again also checks `display` itself before any call to the
+model. A recomputed display keeps no word of the model: its names are those of the data. One asked
 again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
 while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
-leaves it, with its date and the reason.
+leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
 
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 

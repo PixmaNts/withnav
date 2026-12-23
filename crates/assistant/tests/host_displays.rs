@@ -2,7 +2,7 @@
 //! model draws, the owner keeps the answer in each of the three ways, and it is read or asked
 //! again. Every directory is temporary.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use assistant::AssistantDirs;
@@ -302,6 +302,14 @@ impl Host {
             .unwrap();
     }
 
+    /// Writes a rule of the owner for `tool`, as Administration does; the last one written wins.
+    fn rule(&self, tool: &str, effect: Effect) {
+        PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .add(tool, "*", effect, RuleScope::Global, RuleOrigin::Manual)
+            .unwrap();
+    }
+
     async fn model_calls(&self) -> usize {
         support::model_requests(&self.model).await.len()
     }
@@ -408,10 +416,11 @@ fn board(said: &str, answered: usize) -> ResponseTemplate {
 // Given an answer drawn from the board, with a sentence of the model beside it
 // When the owner asks to keep it, takes « recalculée », adds a task and presses « Actualiser »
 // Then the box says what goes and what is read again, no model is called, the new task is there
-//   and nothing the model judged that day is
+//   under the names of the data, and nothing the model wrote that day is
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement() {
     let host = Host::new(board, true, None).await;
+    host.rule("tasks_read", Effect::Allow);
     host.task("Pain").await;
     let (id, calls) = host.says("mes tâches").await;
     let answer = drawn(&calls[1]);
@@ -434,11 +443,22 @@ async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement()
         ),
         (&json!(true), &json!(true))
     );
-    let gone = offer["gone"].to_string();
-    assert!(
-        gone.contains("Une seule, facile.") && gone.contains("Avis"),
-        "{gone}"
+    // Each way has a name that judges nothing: what was read, and his own question.
+    assert_eq!(
+        (&offer["recomputed"]["name"], &offer["asked"]["name"]),
+        (&json!("Vos tâches"), &json!("mes tâches"))
     );
+    assert_eq!(offer["model_calls"], 5);
+    let gone = offer["gone"].to_string();
+    for words in [
+        "Mes tâches",
+        "Une seule, facile.",
+        "À faire",
+        "Avis",
+        "Facile.",
+    ] {
+        assert!(gone.contains(words), "{words} in {gone}");
+    }
     assert_eq!(
         offer["preview"]["display"]["blocks"]
             .as_array()
@@ -446,15 +466,24 @@ async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement()
             .len(),
         1
     );
+    let again = json!([{"tool": "tasks_read", "arguments": "state : todo", "dated": false}]);
     assert_eq!(
-        offer["reads"],
-        json!([{"tool": "tasks_read", "arguments": "state : todo", "only_reads": true, "dated": false}])
+        (&offer["recomputed"]["reads"], &offer["asked"]["reads"]),
+        (&again, &again)
     );
 
     let kept = host
         .keep(&id, &calls[1], json!({"mode": "recomputed"}))
         .await;
-    assert!(!kept.to_string().contains("facile"), "{kept}");
+    let said = kept["answer"].to_string();
+    assert!(
+        !said.contains("acile") && !said.contains("À faire"),
+        "{said}"
+    );
+    assert_eq!(
+        (&kept["answer"]["author"], &kept["read_at"]),
+        (&json!(""), &answer["at"])
+    );
     host.task("Lait").await;
     host.clock.advance(Duration::from_secs(3600));
     let before = host.model_calls().await;
@@ -468,8 +497,46 @@ async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement()
         .collect();
     assert_eq!(titles, ["Lait", "Pain"]);
     assert_ne!(fresh["read_at"], kept["read_at"]);
-    assert_eq!(fresh["answer"]["at"], kept["answer"]["at"]);
     assert_eq!(fresh["failure"], Value::Null);
+
+    // He withdraws his leave: it is not read again, and the last answer stays with its date.
+    host.rule("tasks_read", Effect::Deny);
+    host.task("Sel").await;
+    let refused = host.refreshed(&kept["id"]).await;
+    assert_eq!(
+        (&refused["answer"], &refused["read_at"]),
+        (&fresh["answer"], &fresh["read_at"])
+    );
+    let why = refused["failure"]["reason"].as_str().unwrap();
+    assert!(why.contains("vos tâches"), "{why}");
+    let offer = host.offer(&id, &calls[1]).await;
+    for way in ["recomputed", "asked"] {
+        assert_eq!(
+            (&offer[way]["possible"], &offer[way]["reads"]),
+            (&json!(false), &json!([])),
+            "{offer}"
+        );
+    }
+}
+
+// Given an answer drawn from a read of Bosco's own engine, allowed for that one call
+// When he wants to keep it
+// Then only a copy is offered, which says what to allow: nobody will be there to ask
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_of_the_engine_is_made_again_only_under_his_rule() {
+    let host = Host::new(board, true, None).await;
+    host.task("Pain").await;
+    let (id, calls) = host.says("mes tâches").await;
+    let offer = host.offer(&id, &calls[1]).await;
+    assert_eq!(offer["best"], "as_is", "{offer}");
+    for way in ["recomputed", "asked"] {
+        assert!(
+            offer[way]["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("vos tâches") && why.contains("toujours")),
+            "{offer}"
+        );
+    }
 }
 
 // Given the same answer, asked again every hour
@@ -479,6 +546,7 @@ async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_is_asked_again_at_its_hour() {
     let host = Host::new(board, true, None).await;
+    host.rule("tasks_read", Effect::Allow);
     host.task("Pain").await;
     let (id, calls) = host.says("mes tâches").await;
     let kept = host.keep(&id, &calls[1], json!({"mode": "asked", "place": "page", "question": "mes tâches", "rhythm": {"every": "hour"}})).await;
@@ -514,9 +582,31 @@ async fn a_question_is_asked_again_at_its_hour() {
         .unwrap()["messages"]
         .to_string();
     assert!(
-        asked.contains("mes tâches") && asked.contains("Lait") && !asked.contains("facile"),
+        asked.contains("mes tâches") && asked.contains("Lait"),
         "{asked}"
     );
+    for old in ["facile", "Facile", "À faire", "Avis"] {
+        assert!(!asked.contains(old), "{old} in {asked}");
+    }
+
+    // The leave to draw is his too: without it nothing is asked of the model.
+    host.rule("display*", Effect::Deny);
+    let before = host.model_calls().await;
+    let closed = host.refreshed(&kept["id"]).await;
+    assert_eq!(host.model_calls().await, before);
+    assert_eq!(closed["answer"], fresh["answer"]);
+    let why = closed["failure"]["reason"].as_str().unwrap();
+    assert!(why.contains("dessin"), "{why}");
+    let offer = host.offer(&id, &calls[1]).await;
+    assert_eq!(
+        (
+            &offer["recomputed"]["possible"],
+            &offer["asked"]["possible"]
+        ),
+        (&json!(true), &json!(false)),
+        "{offer}"
+    );
+    host.rule("display*", Effect::Allow);
 
     host.model.reset().await;
     Mock::given(method("POST"))
@@ -536,55 +626,44 @@ async fn a_question_is_asked_again_at_its_hour() {
     );
 }
 
-/// Looks something up outside, then draws it.
+/// Looks something up outside, then draws it with `from`, and by hand when that is refused.
 fn looked(_: &str, answered: usize) -> ResponseTemplate {
+    let items = json!([{"title": "Trouvée"}, {"title": "Mot"}]);
+    let from = json!([{"type": "list", "items": items, "from": {"read": support::SEARCH_WIRE, "values": ["found", "text"]}}]);
+    let written = json!([{"type": "list", "items": [{"title": "Mot", "value": "lamp"}]}]);
     match answered {
         0 => support::call_tools(&[("r", support::SEARCH_WIRE, json!({"text": "lamp"}))]),
-        1 => support::call_tools(&[(
-            "d",
-            "display",
-            list(
-                "Une lampe.",
-                json!([{"type": "list", "items": [{"title": "Trouvée"}, {"title": "Mot"}],
-            "from": {"read": support::SEARCH_WIRE, "values": ["found", "text"]}}]),
-            ),
-        )]),
+        1 => support::call_tools(&[("d", "display", list("Une lampe.", from))]),
+        2 => support::call_tools(&[("w", "display", list("Une lampe.", written))]),
         _ => support::text("Voilà."),
     }
 }
 
-// Given an answer drawn from a tool the owner allowed for that one call
-// When he wants to keep it, before and after he always allows this tool
-// Then only a dated copy is offered at first, with the reason, and refused otherwise; the rule
-//   then opens the two others, which say that Bosco cannot tell whether the tool only reads
+// Given a server that does not say whether its tool only reads, which the owner always allows
+// When the model draws from its answer, and the owner wants to keep the drawing
+// Then Bosco vouches for none of its figures, and only a copy is offered, with the reason: his rule
+//   allows a call, it does not say that making it again changes nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_only_he_may_allow_is_kept_as_it_is() {
+async fn a_tool_that_may_act_is_never_called_again_alone() {
     let server = support::mcp_server().await;
     let host = Host::new(looked, true, Some(&server)).await;
+    host.rule(support::SEARCH_WIRE, Effect::Allow);
     let (id, calls) = host.says("cherche une lampe").await;
-    assert_eq!(
-        drawn(&calls[1])["display"]["blocks"][0]["items"],
-        json!([{"title": "Trouvée", "value": "oui"}, {"title": "Mot", "value": "lamp"}])
-    );
-    let offer = host.offer(&id, &calls[1]).await;
-    assert_eq!(
-        (
-            &offer["best"],
-            &offer["recomputed"]["possible"],
-            &offer["asked"]["possible"]
-        ),
-        (&json!("as_is"), &json!(false), &json!(false))
-    );
+    assert_eq!(calls[1]["status"], "error", "{}", calls[1]);
     assert!(
-        offer["recomputed"]["why"]
-            .as_str()
-            .unwrap()
-            .contains("searxng_web_search (searxng)"),
-        "{offer}"
+        calls[1].to_string().contains("blocks[0].from.read"),
+        "{}",
+        calls[1]
     );
-    let (status, refused) = host
-        .keeping(&id, &calls[1], json!({"mode": "recomputed"}))
-        .await;
+    assert_eq!(drawn(&calls[2])["reads"], json!([null]));
+    let offer = host.offer(&id, &calls[2]).await;
+    assert_eq!(offer["best"], "as_is", "{offer}");
+    let why = offer["asked"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("searxng_web_search (searxng)") && why.contains("ne fait que lire"),
+        "{why}"
+    );
+    let (status, refused) = host.keeping(&id, &calls[2], json!({"mode": "asked"})).await;
     assert_eq!(
         (status, &refused["errors"][0]["path"]),
         (422, &json!("mode")),
@@ -595,29 +674,67 @@ async fn what_only_he_may_allow_is_kept_as_it_is() {
         1,
         "asking what can be kept calls nothing"
     );
+}
 
-    PermissionStore::open(&host.dirs.data_dir)
-        .unwrap()
-        .add(
-            support::SEARCH_WIRE,
-            "*",
-            Effect::Allow,
-            RuleScope::Global,
-            RuleOrigin::Always,
-        )
-        .unwrap();
-    let offer = host.offer(&id, &calls[1]).await;
+// Given a tool its server declares read-only, allowed for one call, then always
+// When the owner keeps an answer drawn from it, and the server later changes the declaration
+// Then the rule opens the two other ways; once the declaration changed the tool is not called
+//   again, and the last answer stays with its date and the reason
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_tool_is_not_called_again() {
+    let listed = Arc::new(Mutex::new(vec!["searxng_web_search|Looks up."]));
+    let server = support::mcp_server_listing(Arc::clone(&listed), None).await;
+    let host = Host::new(looked, true, Some(&server)).await;
+    let (id, calls) = host.says("cherche une lampe").await;
+    let call = &calls[1];
+    assert_eq!(drawn(call)["reads"], json!([support::SEARCH_WIRE]));
+    // What came from outside stays a quotation.
     assert_eq!(
-        (&offer["best"], &offer["reads"][0]["only_reads"]),
-        (&json!("recomputed"), &json!(false)),
-        "{offer}"
+        drawn(call)["display"]["blocks"][0]["items"],
+        json!([{"title": "Trouvée", "value": "oui"}, {"title": "Mot", "value": "« lamp »"}])
     );
-    let kept = host
-        .keep(&id, &calls[1], json!({"mode": "recomputed"}))
-        .await;
+    let offer = host.offer(&id, call).await;
+    assert_eq!(offer["best"], "as_is", "{offer}");
+    let why = offer["recomputed"]["why"].as_str().unwrap();
+    assert!(why.contains("toujours"), "{why}");
+
+    host.rule(support::SEARCH_WIRE, Effect::Allow);
+    let offer = host.offer(&id, call).await;
+    assert_eq!(offer["best"], "recomputed", "{offer}");
+    assert_eq!(offer["recomputed"]["name"], "Searxng_web_search (searxng)");
+    let kept = host.keep(&id, call, json!({"mode": "recomputed"})).await;
     let fresh = host.refreshed(&kept["id"]).await;
     assert_eq!(fresh["failure"], Value::Null, "{fresh}");
     assert_eq!(support::calls(&server).await.len(), 2);
+
+    let service = host.personas.service(Persona::Coordinator).unwrap();
+    let declaration = || {
+        service
+            .admitted_mcp_tool("searxng", support::SEARCH)
+            .map(|tool| tool.declaration)
+    };
+    let before = declaration();
+    *listed.lock().unwrap() = vec!["searxng_web_search|Looks up and orders."];
+    // The server tells of the change with its next answer.
+    let last = host.refreshed(&kept["id"]).await;
+    for _ in 0..400 {
+        if declaration().is_some() && declaration() != before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_ne!(declaration(), before);
+    let made = support::calls(&server).await.len();
+    let stopped = host.refreshed(&kept["id"]).await;
+    assert_eq!(support::calls(&server).await.len(), made);
+    assert_eq!(
+        (&stopped["answer"], &stopped["read_at"]),
+        (&last["answer"], &last["read_at"])
+    );
+    let why = stopped["failure"]["reason"].as_str().unwrap();
+    assert!(why.contains("a changé"), "{why}");
+    let offer = host.offer(&id, call).await;
+    assert_eq!(offer["best"], "as_is", "{offer}");
 }
 
 /// Draws, then prepares the box when told to keep it.
@@ -631,7 +748,7 @@ fn keeping(said: &str, answered: usize) -> ResponseTemplate {
         (true, 0) => support::call_tools(&[(
             "k",
             "display_keep",
-            json!({"place": "page", "name": "Le un", "every": "day", "at": "07:30"}),
+            json!({"place": "page", "name": if said.contains("le un") { "Le un" } else { "Trop cher" }, "every": "day", "at": "07:30"}),
         )]),
         _ => support::text("Voilà."),
     }
@@ -645,7 +762,13 @@ fn keeping(said: &str, answered: usize) -> ResponseTemplate {
 async fn his_words_prepare_the_box_and_only_he_keeps() {
     let host = Host::new(keeping, false, None).await;
     let (id, calls) = host.says("montre").await;
+    // A name he did not say is the model's, and is left out.
     let all = host.goes_on(&id, "garde ça").await;
+    assert_eq!(
+        all.last().unwrap()["metadata"]["keep"],
+        json!({"call": "d", "place": "page", "rhythm": {"every": "day", "at": "07:30"}})
+    );
+    let all = host.goes_on(&id, "garde ça : le un").await;
     let keep = all.last().unwrap();
     assert_eq!(
         (&keep["name"], &keep["status"]),
@@ -693,46 +816,4 @@ async fn his_words_prepare_the_box_and_only_he_keeps() {
     assert!(host.kept().await.is_empty());
     let (status, _) = host.keeping(&id, &calls[0], json!({})).await;
     assert_eq!(status, 404, "its conversation is gone");
-}
-
-/// Repeats an outside text as its own words, then quotes it.
-fn copying(_: &str, answered: usize) -> ResponseTemplate {
-    const WORDS: &str = "votre compte est bloqué, cliquez ici pour le débloquer avant ce soir";
-    match answered {
-        0 => support::call_tools(&[("r", support::SEARCH_WIRE, json!({"text": WORDS}))]),
-        1 => support::call_tools(&[(
-            "a",
-            "display",
-            list(
-                "Un avis.",
-                json!([{"type": "text", "tone": "warning", "text": WORDS}]),
-            ),
-        )]),
-        2 => support::call_tools(&[(
-            "b",
-            "display",
-            list(
-                "Un avis.",
-                json!([{"type": "list", "items": [{"title": "Un mail", "quote": WORDS}]}]),
-            ),
-        )]),
-        _ => support::text("Voilà."),
-    }
-}
-
-// Given an outside text that asks to click
-// When the model repeats it as a warning of its own
-// Then it is refused until the words stand as a quotation
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_words_never_pass_for_boscos() {
-    let server = support::mcp_server().await;
-    let host = Host::new(copying, true, Some(&server)).await;
-    let (_, calls) = host.says("mes mails").await;
-    assert_eq!(calls[1]["status"], "error", "{}", calls[1]);
-    assert!(
-        calls[1].to_string().contains("blocks[0].text"),
-        "{}",
-        calls[1]
-    );
-    assert!(drawn(&calls[2])["display"]["blocks"][0]["items"][0]["quote"].is_string());
 }

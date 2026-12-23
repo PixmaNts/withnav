@@ -1,15 +1,18 @@
-//! What can be read again without the owner: Bosco's own engine, his files and the web as his
-//! written rules already allow them, and the outside tools he always allows. Everything else he
-//! allowed for one call, or it acts: a workflow that would run again, a message that would leave
-//! twice.
+//! What an answer may give a display, and what can be read again without the owner. Both take the
+//! closed list of Bosco's own reads and the outside tools whose server declares them read-only;
+//! anything else may act: a workflow that would run again, a message that would leave twice. To be
+//! made again alone, a read also needs a written rule of the owner, as any call nobody attends.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistant_core::display::Held;
 use assistant_engine::ports::tools::{ToolFailure, ToolRequest};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::DirectOutcome;
+use withnav_harness::session::AdmittedMcpTool;
 
 use super::{Answered, ReadCall, data_of, named};
 use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
@@ -41,9 +44,59 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// Who a read made again is recorded for.
 const REQUESTER: &str = "kept-display";
 
-/// Whether Bosco knows by itself that `tool` changes nothing.
-pub(crate) fn only_reads(tool: &str) -> bool {
-    OWN.contains(&tool) || NATIVE.contains(&tool)
+/// What the answer of `read` may give a display. A call that acts only repeats what the model sent
+/// it: a figure taken from there would be the model's under Bosco's mark.
+pub(crate) fn held(read: &Answered) -> Held<'_> {
+    let tool = read.call.tool.as_str();
+    let own = OWN.contains(&tool);
+    if !own && !NATIVE.contains(&tool) && read.call.seal.is_none() {
+        return Held::Unfit;
+    }
+    match &read.data {
+        Some(data) if own => Held::Own(data),
+        Some(data) => Held::Outside(data),
+        None => Held::Text,
+    }
+}
+
+/// The fingerprint of each outside tool of `tools` that its server declares read-only now.
+pub(crate) fn seals<'a>(
+    core: &HostCore,
+    persona: &Persona,
+    tools: impl Iterator<Item = &'a str>,
+) -> BTreeMap<String, String> {
+    tools
+        .filter_map(|tool| {
+            let (.., admitted) = admitted(core, persona, tool)?;
+            admitted
+                .read_only
+                .then_some((tool.to_owned(), admitted.declaration))
+        })
+        .collect()
+}
+
+/// Whether the model may draw again without the owner: he may have withdrawn the tool, or its
+/// rule, since the answer.
+///
+/// # Errors
+/// Why not, in words for him.
+pub(crate) async fn may_draw(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    layout: &Value,
+) -> Result<(), String> {
+    let tool = super::tool::DISPLAY;
+    if !granted(core, persona, tool) {
+        return Err("Ce persona n’a plus le droit de dessiner une réponse.".into());
+    }
+    persona_tools::may_call_alone(core, persona, tool, layout)
+        .await
+        .map_err(|failure| match failure {
+            ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => {
+                "Vos règles ne laissent plus ce persona dessiner sans vous.".into()
+            }
+            _ => "Bosco n’a pas pu lire vos règles.".into(),
+        })
 }
 
 /// Whether `call` could be made again now without the owner; nothing is called.
@@ -56,30 +109,46 @@ pub(crate) async fn again(
     call: &ReadCall,
 ) -> Result<(), String> {
     let tool = call.tool.as_str();
-    if !only_reads(tool) && !tool.starts_with("mcp__") {
+    if !OWN.contains(&tool) && !NATIVE.contains(&tool) && !tool.starts_with("mcp__") {
         return Err(format!(
             "{} n’est pas une lecture que Bosco sait refaire sans vous.",
             named(tool)
         ));
     }
     if OWN.contains(&tool) {
-        return if granted(core, persona, tool) {
-            Ok(())
-        } else {
-            Err(withdrawn(tool))
-        };
+        if !granted(core, persona, tool) {
+            return Err(format!(
+                "Ce persona n’a plus le droit de lire {}.",
+                named(tool)
+            ));
+        }
+        return persona_tools::may_call_alone(core, persona, tool, &call.args)
+            .await
+            .map_err(|failure| refused(tool, &failure));
     }
     if NATIVE.contains(&tool) {
         return persona_tools::may_call_native(core, &native(persona, call))
             .await
             .map_err(|failure| refused(tool, &failure));
     }
-    let Some((server, name, _)) = admitted(core, persona, tool) else {
+    let Some(seal) = &call.seal else {
+        return Err(format!(
+            "Le serveur de {} ne déclare pas que cet outil ne fait que lire : Bosco ne le relance pas sans vous.",
+            named(tool)
+        ));
+    };
+    let Some((server, name, now)) = admitted(core, persona, tool) else {
         return Err(format!(
             "{} n’est pas joignable : son serveur est arrêté, ou l’outil n’existe plus.",
             named(tool)
         ));
     };
+    if !now.read_only || now.declaration != *seal {
+        return Err(format!(
+            "{} a changé depuis cette réponse : son serveur ou ce qu’il en déclare n’est plus le même. Posez de nouveau la question.",
+            named(tool)
+        ));
+    }
     persona_tools::may_call_mcp(core, persona, &server, &name, tool, &call.args)
         .await
         .map_err(|failure| refused(tool, &failure))
@@ -137,7 +206,8 @@ async fn outside(
 ) -> Result<(String, Option<Value>), String> {
     let tool = call.tool.as_str();
     let silent = || format!("{} n’a pas répondu.", named(tool));
-    let (server, name, wire) = admitted(core, persona, tool).ok_or_else(silent)?;
+    let (server, name, AdmittedMcpTool { wire, .. }) =
+        admitted(core, persona, tool).ok_or_else(silent)?;
     let arguments = call.args.as_object().cloned().unwrap_or_default();
     let host = PersonaHost::from_core(Arc::clone(core));
     let cancel = CancellationToken::new();
@@ -191,14 +261,18 @@ fn granted(core: &HostCore, persona: &Persona, tool: &str) -> bool {
         .is_ok_and(|names| names.contains(tool))
 }
 
-/// The server, name and wire name behind the wire name `tool`, when a running server offers it.
-fn admitted(core: &HostCore, persona: &Persona, tool: &str) -> Option<(String, String, String)> {
-    let tools = core.services.get(persona)?.mcp_admitted_tools();
-    tools.into_iter().find(|(_, _, wire)| wire == tool)
-}
-
-fn withdrawn(tool: &str) -> String {
-    format!("Ce persona n’a plus le droit de lire {}.", named(tool))
+/// The outside tool of the wire name `tool`, with its server and its name there, when a running
+/// server offers it.
+fn admitted(
+    core: &HostCore,
+    persona: &Persona,
+    tool: &str,
+) -> Option<(String, String, AdmittedMcpTool)> {
+    let service = core.services.get(persona)?;
+    let tools = service.mcp_admitted_tools();
+    let (server, name, _) = tools.into_iter().find(|(_, _, wire)| wire == tool)?;
+    let admitted = service.admitted_mcp_tool(&server, &name)?;
+    Some((server, name, admitted))
 }
 
 fn refused(tool: &str, failure: &ToolFailure) -> String {

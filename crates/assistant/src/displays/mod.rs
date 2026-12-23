@@ -94,8 +94,8 @@ impl Turn {
     }
 
     /// What was read, named as a display names it: every call but the ones that only serve the
-    /// conversation.
-    pub(crate) fn reads(&self) -> Vec<Answered> {
+    /// conversation. `seals`: [`reads::seals`] of the outside tools among them.
+    pub(crate) fn reads(&self, seals: &BTreeMap<String, String>) -> Vec<Answered> {
         let done: Vec<&Done> = self
             .done
             .iter()
@@ -117,6 +117,7 @@ impl Turn {
                         name,
                         tool: done.tool.clone(),
                         args: done.args.clone(),
+                        seal: seals.get(&done.tool).cloned(),
                     },
                     data: data_of(&done.output, done.metadata.get("mcp_structured")),
                     output: done.output.clone(),
@@ -132,6 +133,10 @@ pub(crate) struct ReadCall {
     pub name: String,
     pub tool: String,
     pub args: Value,
+    /// For an outside tool its server declares read-only: the fingerprint of that server and of
+    /// the declaration, as they were when the answer was drawn. None for any other tool.
+    #[serde(default)]
+    pub seal: Option<String>,
 }
 
 /// A read and its answer.
@@ -170,15 +175,18 @@ pub(crate) fn read(
         .iter()
         .map(|read| Read {
             name: &read.call.name,
-            value: read.data.as_ref(),
+            held: reads::held(read),
         })
         .collect();
     display::fill(authored, &reads)
 }
 
-/// The call `source` names, with the turn that led to it: `None` when there is no such drawn
-/// answer now.
-async fn turn_of(core: &HostCore, source: &AnswerRef) -> Option<(Persona, Turn, Answer)> {
+/// The answer `source` names, with the request that led to it and what was read for it: `None`
+/// when there is no such drawn answer now.
+async fn turn_of(
+    core: &HostCore,
+    source: &AnswerRef,
+) -> Option<(Persona, Turn, Vec<Answered>, Answer)> {
     let persona = core.live.current().persona(&source.persona)?.clone();
     let service = core.services.get(&persona)?;
     let turn = Turn::of(
@@ -190,7 +198,9 @@ async fn turn_of(core: &HostCore, source: &AnswerRef) -> Option<(Persona, Turn, 
         .last()
         .filter(|call| call.id == source.call && call.tool == tool::DISPLAY)?;
     let answer = serde_json::from_value(call.metadata["display"].clone()).ok()?;
-    Some((persona, turn, answer))
+    let seals = serde_json::from_value(call.metadata["seals"].clone()).unwrap_or_default();
+    let answered = turn.reads(&seals);
+    Some((persona, turn, answered, answer))
 }
 
 pub(crate) async fn events(service: &Service, conversation: &str) -> Option<Vec<EventEnvelope>> {
@@ -208,55 +218,53 @@ pub(crate) async fn events(service: &Service, conversation: &str) -> Option<Vec<
     }
 }
 
-fn unable(why: String) -> KeepWay {
-    KeepWay {
-        possible: false,
-        why: Some(why),
-    }
-}
-
 /// How the answer `source` can be kept; `None` when there is none.
 pub(crate) async fn offer(
     core: &Arc<HostCore>,
     source: &AnswerRef,
 ) -> Option<(KeepOffer, Answer, Recipe)> {
-    let (persona, turn, answer) = turn_of(core, source).await?;
-    let answered = turn.reads();
+    let (persona, turn, answered, answer) = turn_of(core, source).await?;
     let layout = turn.done.last()?.args.clone();
     let kept = display::values_only(&layout);
     let mut refusals = BTreeMap::new();
     for read in &answered {
         if let Err(why) = reads::again(core, &persona, &read.call).await {
-            refusals.insert(read.call.name.clone(), why);
+            refusals.insert(read.call.name.as_str(), why);
         }
     }
-    let named = named_reads(&layout);
-    let recomputed = match &kept {
-        None => unable(
-            "Bosco n’a pris lui-même aucun chiffre de cette réponse : le modèle a tout écrit."
-                .into(),
-        ),
-        Some(_) => match named.iter().find_map(|name| refusals.get(name)) {
-            Some(why) => unable(why.clone()),
-            None => KeepWay {
-                possible: true,
-                why: None,
+    let way = |name: String, reads: Vec<&ReadCall>, closed: Option<String>| {
+        let why = closed.or_else(|| {
+            let mut refused = reads.iter().map(|read| refusals.get(read.name.as_str()));
+            refused.find_map(|why| why.cloned())
+        });
+        KeepWay {
+            possible: why.is_none(),
+            name,
+            reads: match why {
+                None => reads.into_iter().map(offered).collect(),
+                Some(_) => vec![],
             },
-        },
+            why,
+        }
     };
-    let asked = match answered
-        .iter()
-        .find_map(|read| refusals.get(&read.call.name))
-    {
-        Some(why) => unable(why.clone()),
-        None if answered.is_empty() => unable(
-            "Rien n’a été lu pour répondre : le modèle n’aurait rien de nouveau à dire.".into(),
-        ),
-        None => KeepWay {
-            possible: true,
-            why: None,
-        },
+    let calls = || answered.iter().map(|read| &read.call);
+    let named = named_reads(&layout);
+    let neutral = kept.as_ref().map(|(layout, _)| &layout["title"]);
+    let neutral = neutral.and_then(Value::as_str).unwrap_or_default();
+    let recomputed = way(
+        neutral.to_owned(),
+        calls().filter(|call| named.contains(&call.name)).collect(),
+        kept.is_none().then(|| {
+            "Bosco n’a pris lui-même aucun chiffre de cette réponse : tout vient du modèle.".into()
+        }),
+    );
+    let question = turn.question.trim();
+    let closed = if answered.is_empty() {
+        Some("Rien n’a été lu pour répondre : le modèle n’aurait rien de nouveau à dire.".into())
+    } else {
+        reads::may_draw(core, &persona, &layout).await.err()
     };
+    let asked = way(title_of(question), calls().collect(), closed);
     // Nothing the model wrote would be lost: its figures alone are the answer. Else its words
     // matter, and only the model can write new ones.
     let whole = answer.reads.iter().all(Option::is_some);
@@ -269,7 +277,7 @@ pub(crate) async fn offer(
         Some((layout, gone)) if recomputed.possible => (
             read(&layout, &answered)
                 .ok()
-                .map(|filled| values(filled, &answer)),
+                .map(|filled| values(filled, answer.at.clone())),
             gone,
         ),
         _ => (None, vec![]),
@@ -277,32 +285,43 @@ pub(crate) async fn offer(
     let recipe = Recipe {
         question: turn.question.clone(),
         layout,
-        reads: answered.iter().map(|read| read.call.clone()).collect(),
+        reads: calls().cloned().collect(),
     };
     let offer = KeepOffer {
         name: answer.display.title.clone(),
-        question: turn.question.trim().to_owned(),
+        question: question.to_owned(),
         best: best.to_owned(),
-        reads: recipe.reads.iter().map(offered).collect(),
         recomputed,
         asked,
+        model_calls: refresh::STEPS,
         gone,
         preview,
     };
     Some((offer, answer, recipe))
 }
 
-/// The answer of figures alone: the words of `written` are gone, its author and date stay, since
-/// the names of the figures are still his.
-pub(crate) fn values(filled: display::Filled, written: &Answer) -> Answer {
+/// The owner's question as a name: its first line, at most as long as a name.
+fn title_of(question: &str) -> String {
+    let line = question.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= display::limits::TITLE {
+        return line.to_owned();
+    }
+    let kept: String = line.chars().take(display::limits::TITLE - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The answer of figures alone, read at `at`: no one composed it, and the owner's name for it
+/// stands above.
+pub(crate) fn values(filled: display::Filled, at: String) -> Answer {
     let mut display = filled.display;
-    // The owner's name for it stands above; a title could judge as well as a sentence.
     display.title.clear();
     display.summary.clear();
     Answer {
         display,
         reads: filled.reads,
-        ..written.clone()
+        author: String::new(),
+        model: String::new(),
+        at,
     }
 }
 
@@ -339,7 +358,6 @@ fn offered(call: &ReadCall) -> OfferedRead {
     OfferedRead {
         tool: call.tool.clone(),
         arguments,
-        only_reads: reads::only_reads(&call.tool),
         dated,
     }
 }
@@ -376,6 +394,7 @@ pub(crate) async fn keep(core: &Arc<HostCore>, request: KeepRequest) -> Result<K
     if let Some(KeepWay {
         possible: false,
         why,
+        ..
     }) = way
     {
         return Err(refused("mode", why.clone().unwrap_or_default()));

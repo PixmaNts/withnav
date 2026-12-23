@@ -30,7 +30,7 @@ Ce qui peut surprendre dans la version 0.12.0, et quoi faire à la place.
 **Les personas ont peu de droits au départ.** Ils ne lisent pas le web et ne lisent pas les PDF. Le Coordinateur ne sait ni ajouter un modèle, ni préparer un persona, ni poser un rappel, même si certains écrans le laissent croire.\
 → [Cochez les droits utiles](personas.md#donner-un-droit). Pour un PDF, joignez son texte.
 
-**Bosco n’additionne pas à votre place.** Il recopie les chiffres d’une lecture ; un total que le modèle calcule est marqué « Écrit par le modèle » et disparaît d’une réponse recalculée.\
+**Bosco n’additionne pas à votre place.** Il recopie les chiffres d’une lecture ; un total que le modèle calcule est marqué « Donné par le modèle, non vérifié par Bosco » et disparaît d’une réponse recalculée.\
 → Demandez un outil ou un workflow qui donne déjà les totaux.
 
 **L’heure d’une réponse redemandée ne se change pas.**\

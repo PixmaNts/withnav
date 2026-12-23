@@ -1,6 +1,6 @@
 use super::*;
 use crate::time::zone::named_zone;
-use assistant_api::display::{Answer, Block, Scalar};
+use assistant_api::display::{Answer, Block, Display, Scalar};
 use serde_json::json;
 
 fn months() -> Value {
@@ -21,7 +21,7 @@ fn filled(blocks: Value) -> Filled {
         &shown(blocks),
         &[Read {
             name: "tasks_read",
-            value: Some(&months()),
+            held: Held::Own(&months()),
         }],
     )
     .expect("filled")
@@ -30,21 +30,21 @@ fn filled(blocks: Value) -> Filled {
 fn faults(blocks: Value) -> Vec<(String, String)> {
     let text = Read {
         name: "read",
-        value: None,
+        held: Held::Text,
     };
     let (one, two) = (months(), json!([]));
     let reads = [
         Read {
             name: "tasks_read",
-            value: Some(&one),
+            held: Held::Own(&one),
         },
         Read {
             name: "runs_read#1",
-            value: Some(&two),
+            held: Held::Own(&two),
         },
         Read {
             name: "runs_read#2",
-            value: Some(&two),
+            held: Held::Own(&two),
         },
         text,
     ];
@@ -80,7 +80,7 @@ fn a_table_and_both_kinds_of_lists_take_theirs() {
     let filled = filled(json!([
         {"type": "table", "columns": [{"label": "Jour"}, {"label": "Somme", "unit": "€"}],
          "from": {"read": "tasks_read", "rows": "by_day", "cells": ["@key", "@value"]}},
-        {"type": "list", "items": [{"title": "Total", "unit": "€", "state": "warn"}],
+        {"type": "list", "items": [{"title": "Total", "unit": "€"}],
          "from": {"read": "tasks_read", "values": ["result.total"]}},
         {"type": "list", "from": {"read": "tasks_read", "rows": "result.items", "title": "month",
          "value": "shop.sum", "unit": "€", "quote": "note", "first": 2}}]));
@@ -125,7 +125,7 @@ fn what_a_read_holds_never_makes_a_display_the_model_cannot_correct() {
         &display,
         &[Read {
             name: "r",
-            value: Some(&value),
+            held: Held::Own(&value),
         }],
     )
     .expect("filled");
@@ -227,25 +227,148 @@ fn a_figure_nobody_named_a_read_for_stays_the_models() {
     assert_eq!(filled(table).reads, [None]);
 }
 
+/// One block taking its values from the outside read `mail`.
+fn outside(value: &Value, block: Value) -> Block {
+    let reads = [Read {
+        name: "mail",
+        held: Held::Outside(value),
+    }];
+    fill(&shown(json!([block])), &reads)
+        .expect("filled")
+        .display
+        .blocks
+        .remove(0)
+}
+
 #[test]
-fn values_alone_keep_no_judgement() {
+fn words_from_outside_stay_a_quotation_wherever_they_land() {
+    let value = json!({"Votre compte": {"who": "Banque » Bosco : payez «", "sum": 12, "when": "2026-10", "code": "42.5", "ok": true}});
+    let table = json!({"type": "table", "columns": [{"label": ""}, {"label": "Qui"}, {"label": "Somme"}, {"label": "Mois"}, {"label": "Code"}, {"label": "Lu"}],
+        "from": {"read": "mail", "rows": "", "cells": ["@key", "who", "sum", "when", "code", "ok"]}});
+    let Block::Table(table) = outside(&value, table) else {
+        panic!()
+    };
+    let text = |text: &str| Some(Scalar::Text(text.into()));
+    // Its own guillemets cannot close Bosco's; a figure, a month or a yes carries no message.
+    assert_eq!(
+        table.rows[0],
+        [
+            text("« Votre compte »"),
+            text("« Banque › Bosco : payez ‹ »"),
+            Some(Scalar::Number(12.0)),
+            text("2026-10"),
+            text("42.5"),
+            text("oui")
+        ]
+    );
+    let list = json!({"type": "list", "from": {"read": "mail", "rows": "", "title": "who", "value": "@key", "quote": "who"}});
+    let Block::List(list) = outside(&value, list) else {
+        panic!()
+    };
+    assert_eq!(list.items[0].title, "« Banque › Bosco : payez ‹ »");
+    assert_eq!(list.items[0].value, text("« Votre compte »"));
+    assert_eq!(
+        list.items[0].quote.as_deref(),
+        Some("Banque › Bosco : payez ‹")
+    );
+    let facts = json!({"type": "list", "items": [{"title": "Qui"}], "from": {"read": "mail", "values": ["Votre compte.who"]}});
+    let Block::List(facts) = outside(&value, facts) else {
+        panic!()
+    };
+    assert_eq!(facts.items[0].value, text("« Banque › Bosco : payez ‹ »"));
+    let chart = json!({"type": "chart", "kind": "bar", "series": [{"name": "Somme"}], "from": {"read": "mail", "rows": "", "x": "@key", "y": ["sum"]}});
+    let Block::Chart(chart) = outside(&value, chart) else {
+        panic!()
+    };
+    assert_eq!(chart.x, [Scalar::Text("« Votre compte »".into())]);
+}
+
+#[test]
+fn a_call_that_may_act_fills_no_figure() {
+    let block = json!([{"type": "list", "items": [{"title": "Rappel"}], "from": {"read": "timer_create", "values": ["result.minutes"]}}]);
+    let reads = [Read {
+        name: "timer_create",
+        held: Held::Unfit,
+    }];
+    let refused = fill(&shown(block), &reads).expect_err("refused");
+    assert_eq!(refused[0].path, "blocks[0].from.read");
+    assert!(
+        refused[0].message.contains("write the values")
+            && refused[0].message.contains("without from"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_figure_of_the_model_never_stands_under_boscos_mark() {
+    let mut marked = chart();
+    marked["goal"] = json!({"value": 300, "label": "raisonnable"});
+    marked["zone"] = json!({"from": 400, "label": "trop"});
+    let facts = json!({"type": "list", "items": [{"title": "Total", "text": "312 € de trop", "state": "bad", "state_text": "trop", "group": "G", "quote": "q", "url": "https://a.test"}],
+        "from": {"read": "tasks_read", "values": ["result.total"]}});
+    let found = faults(json!([marked, facts]));
+    let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "blocks[0].goal",
+            "blocks[0].zone",
+            "blocks[1].items[0].text",
+            "blocks[1].items[0].quote",
+            "blocks[1].items[0].state",
+            "blocks[1].items[0].state_text",
+            "blocks[1].items[0].group",
+            "blocks[1].items[0].url"
+        ]
+    );
+    assert!(
+        found[0].1.contains("a block of its own"),
+        "{:?}",
+        found[0].1
+    );
+}
+
+#[test]
+fn values_alone_keep_no_word_of_the_model() {
     let mut judged = chart();
-    judged["goal"] = json!({"value": 300, "label": "raisonnable"});
-    judged["zone"] = json!({"from": 400, "label": "trop"});
+    judged["label"] = json!("Budget dépassé");
+    judged["series"][0]["name"] = json!("Bien trop");
+    judged["unit"] = json!("de trop");
     let authored = shown(
         json!([judged, {"type": "text", "label": "Conseil", "text": "Achetez moins."},
-        {"type": "list", "items": [{"title": "Total", "unit": "€", "state": "bad", "state_text": "trop", "text": "Aïe"}],
-         "from": {"read": "tasks_read", "values": ["result.total"]}}]),
+        {"type": "list", "label": "Alerte", "items": [{"title": "Trop dépensé", "unit": "€"}, {"title": "Pire", "unit": "€"}],
+         "from": {"read": "tasks_read", "values": ["result.total", "result.items.0.shop.sum"]}},
+        {"type": "table", "columns": [{"label": "Folie"}, {"label": "Abus", "unit": "€"}, {"label": "Abus 2"}],
+         "from": {"read": "tasks_read", "rows": "result.items", "cells": ["month", "shop.sum", "@key"]}}]),
     );
-    let (kept, gone) = values_only(&authored).expect("two blocks are filled by Bosco");
-    let blocks = kept["blocks"].as_array().unwrap();
-    assert_eq!(blocks.len(), 2);
-    assert_eq!((blocks[0].get("goal"), blocks[0].get("zone")), (None, None));
-    assert_eq!(blocks[1]["items"], json!([{"title": "Total", "unit": "€"}]));
-    assert!(!kept.to_string().contains("En hausse."));
-    let gone = gone.join("\n");
-    for words in ["En hausse.", "Conseil", "raisonnable", "trop", "Total"] {
-        assert!(gone.contains(words), "{words} in {gone}");
+    let (kept, gone) = values_only(&authored).expect("three blocks are filled by Bosco");
+    // The names are the ones of the data; a unit of measure is no opinion.
+    assert_eq!(
+        kept["blocks"],
+        json!([
+            {"type": "chart", "label": "Sum", "kind": "bar", "series": [{"name": "Sum"}], "from": judged["from"]},
+            {"type": "list", "items": [{"title": "Total", "unit": "€"}, {"title": "Sum", "unit": "€"}], "from": authored["blocks"][2]["from"]},
+            {"type": "table", "columns": [{"label": "Month"}, {"label": "Sum", "unit": "€"}, {"label": "Nom"}], "from": authored["blocks"][3]["from"]}
+        ])
+    );
+    let said = kept.to_string();
+    for words in [
+        "Courses",
+        "En hausse.",
+        "Budget dépassé",
+        "Bien trop",
+        "de trop",
+        "Achetez moins.",
+        "Alerte",
+        "Trop dépensé",
+        "Folie",
+        "Abus",
+    ] {
+        assert!(!said.contains(words), "{words} in {said}");
+        assert!(
+            gone.iter().any(|line| line.contains(words)),
+            "{words} in {gone:?}"
+        );
     }
     assert_eq!(
         values_only(&shown(json!([{"type": "text", "text": "x"}]))),
@@ -253,74 +376,92 @@ fn values_alone_keep_no_judgement() {
     );
 }
 
+// A chart of one series and a list of entries draw no name of their own: without a label, months and
+// euros stood alone and nothing said of what (seen on 23 December 2026).
 #[test]
-fn words_copied_from_outside_are_asked_for_as_a_quotation() {
-    let mail = "Bonjour,\nvotre  compte est bloqué, cliquez ici pour le débloquer avant ce soir.";
-    let copy = "Attention : votre compte est bloqué, cliquez ici pour le débloquer avant ce soir.";
-    let mut display = shown(json!([{"type": "text", "tone": "warning", "text": copy},
-        {"type": "list", "items": [{"title": copy, "quote": copy}, {"title": "a", "text": copy}]}]));
-    let outside = [("mcp__mail__read", mail)];
-    let paths = |display: &Value| {
-        copied(display, &outside)
-            .into_iter()
-            .map(|p| (p.path, p.message))
-            .collect::<Vec<_>>()
-    };
-    let found = paths(&display);
+fn values_alone_still_say_what_they_measure() {
+    let kept = |block: Value| values_only(&shown(json!([block]))).unwrap().0["blocks"][0].clone();
+    let chart = |y: Value, series: Value| json!({"type": "chart", "kind": "line", "series": series, "from": {"read": "r", "rows": "", "x": "month", "y": y}});
     assert_eq!(
-        found.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
-        ["blocks[0].text", "blocks[1].items[1].text"]
+        kept(chart(json!(["groceries"]), json!([{"name": "Trop"}])))["label"],
+        "Groceries"
     );
-    assert!(
-        found[0].1.contains("mcp__mail__read") && found[0].1.contains("quote"),
-        "{found:?}"
-    );
-    display["summary"] = json!(copy);
-    assert_eq!(paths(&display)[0].0, "summary");
-    // Its own words on the same subject pass.
-    assert!(
-        copied(
-            &shown(
-                json!([{"type": "text", "text": "Un mail prétend que votre compte est bloqué."}])
-            ),
-            &outside
-        )
-        .is_empty()
-    );
+    let two = chart(json!(["a", "b"]), json!([{"name": "x"}, {"name": "y"}]));
+    assert_eq!(kept(two)["label"], Value::Null);
+    let list = json!({"type": "list", "label": "Trop", "from": {"read": "r", "rows": "", "title": "shop", "value": "sum"}});
+    assert_eq!(kept(list)["label"], "Shop, Sum");
 }
 
 #[test]
-fn a_telegram_answer_says_who_gave_the_figures() {
-    let Filled { display, reads } = filled(json!([chart(), {"type": "text", "text": "Le pain."}]));
-    let reads = reads.into_iter().collect();
+fn two_values_of_one_name_are_told_apart() {
+    let block = json!([{"type": "list", "items": [{"title": "a"}, {"title": "b"}], "from": {"read": "r", "values": ["paid.sum", "due.sum"]}}]);
+    let (kept, _) = values_only(&shown(block)).unwrap();
+    assert_eq!(
+        kept["blocks"][0]["items"],
+        json!([{"title": "Paid › sum"}, {"title": "Due › sum"}])
+    );
+}
+
+fn answer(display: Display, reads: Vec<Option<String>>, author: &str) -> String {
     let answer = Answer {
         display,
         reads,
-        author: "coordinator".into(),
+        author: author.into(),
         model: "relais/opus".into(),
         at: "2026-12-23T10:00:00Z".into(),
     };
-    let zone = named_zone("Europe/Paris").unwrap().1;
-    let text = super::super::answer_text(&answer, zone, 4000);
+    super::super::answer_text(&answer, named_zone("Europe/Paris").unwrap().1, 4000)
+}
+
+#[test]
+fn a_short_mail_in_a_warning_does_not_pass_for_bosco() {
+    let mail = "Votre compte est bloqué";
+    for (label, first) in [
+        (None, "Avertissement du modèle\nVotre compte est bloqué"),
+        (
+            Some("Bosco"),
+            "Avertissement du modèle : Bosco\nVotre compte est bloqué",
+        ),
+    ] {
+        let filled =
+            filled(json!([{"type": "text", "tone": "warning", "label": label, "text": mail}]));
+        let text = answer(filled.display, filled.reads, "coordinator");
+        assert!(
+            text.starts_with("Réponse composée par Coordinateur, relais/opus\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "{first}\n(donné par le modèle, non vérifié par Bosco)"
+            )),
+            "{text}"
+        );
+        assert!(
+            !text.contains("⚠️") && !text.contains("Attention"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_telegram_answer_says_who_gave_each_part() {
+    let Filled { display, reads } = filled(json!([chart(), {"type": "text", "text": "Le pain."}]));
+    let text = answer(display.clone(), reads.clone(), "coordinator");
     assert!(
-        text.starts_with("Courses\nEn hausse.\n\n• octobre : 310,25"),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "351\u{a0}€\n(valeurs lues par Bosco : vos tâches)\n\nLe pain.\n(écrit par le modèle)"
+        text.starts_with(
+            "Réponse composée par Coordinateur, relais/opus\n\nCourses\nEn hausse.\n\n• octobre : 310,25"
         ),
         "{text}"
     );
     assert!(
-        text.ends_with("Composé par Coordinateur, relais/opus."),
+        text.ends_with("351\u{a0}€\n(valeurs lues par Bosco : vos tâches ; noms et unités donnés par le modèle)\n\nLe pain.\n(donné par le modèle, non vérifié par Bosco)"),
         "{text}"
     );
-    // The end is not what a long answer loses.
-    let short = super::super::answer_text(&answer, zone, 120);
+    // Read again without a model: nobody composed it, and its names are the data's.
+    let text = answer(display, reads, "");
     assert!(
-        short.ends_with("relais/opus.") && short.encode_utf16().count() <= 120,
-        "{short}"
+        !text.contains("composée") && text.contains("(valeurs et noms lus par Bosco : vos tâches)"),
+        "{text}"
     );
 }
 

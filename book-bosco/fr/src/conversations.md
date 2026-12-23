@@ -21,10 +21,12 @@ Au départ, chacun sait lire et écrire dans son propre dossier. **Aucun ne peut
 
 Demandez avec vos mots, par exemple `montre-moi en image mes dépenses en courses sur les 3 mois`. Le Coordinateur dessine sa réponse dans la conversation : un graphique, un tableau, une liste. Il le fait aussi de lui-même quand la réponse compare plusieurs chiffres.
 
-Sous chaque partie, une ligne dit d’où viennent les chiffres :
+La réponse commence par « Réponse composée par », avec le persona et le modèle. Sous chaque partie, une ligne dit d’où elle vient :
 
-- « Valeurs lues par Bosco » : Bosco les a pris lui-même dans ce qui a été lu.
-- « Écrit par le modèle » : le modèle les a écrits. Vérifiez-les s’ils comptent.
+- « Valeurs lues par Bosco » : Bosco a pris les chiffres lui-même dans ce qui a été lu. Le modèle a seulement choisi les noms et les unités.
+- « Donné par le modèle, non vérifié par Bosco » : les chiffres et les phrases passent par le modèle. Vérifiez-les s’ils comptent.
+
+Un « Avertissement du modèle » n’est jamais un avertissement de Bosco : il peut répéter un mail. Les mots que Bosco prend à l’extérieur sont entre guillemets.
 
 On ne peut rien presser dans une réponse dessinée. Seuls les liens vers des pages s’ouvrent.
 
@@ -36,16 +38,20 @@ On ne peut rien presser dans une réponse dessinée. Seuls les liens vers des pa
 | Façon | Ce qui change ensuite |
 |---|---|
 | « Telle quelle » | Rien. C’est une copie datée. |
-| « Recalculée » | Les chiffres, quand vous cliquez sur « Actualiser ». Aucun modèle n’est appelé. Les phrases du modèle disparaissent : elles jugeaient les anciens chiffres. |
-| « Redemandée » | Toute la réponse. Bosco relit, puis repose votre question au modèle, à l’heure que vous choisissez. Chaque fois est un appel au modèle, peut-être facturé. |
+| « Recalculée » | Les chiffres, quand vous cliquez sur « Actualiser ». Aucun modèle n’est appelé. Tous les mots du modèle disparaissent, titres compris : ils parlaient des anciens chiffres. Les noms deviennent ceux des données, parfois en anglais. |
+| « Redemandée » | Toute la réponse. Bosco relit, puis repose votre question au modèle, à l’heure que vous choisissez. Chaque fois prend jusqu’à cinq appels au modèle, peut-être facturés. |
 
-3. Choisissez « Aujourd’hui » ou « Une page à elle », puis cliquez sur « Garder ».
+3. Lisez le nom proposé et changez-le si vous voulez.
+4. Choisissez « Aujourd’hui » ou « Une page à elle », puis cliquez sur « Garder ».
 
-Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquoi : le plus souvent, un outil demande votre accord à chaque fois. Donnez-lui la règle `Always`, et la façon s’ouvre.
+Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquoi :
 
-« Relu à chaque fois » montre ce que Bosco refera. Lisez-le : pour un outil venu d’un serveur MCP, Bosco ne sait pas s’il ne fait que lire. Des dates écrites dans une lecture restent les mêmes.
+- Une lecture demande votre accord à chaque fois, même celle de vos tâches. Donnez-lui la règle `Always`, et la façon s’ouvre.
+- L’outil vient d’un serveur MCP qui ne déclare pas qu’il ne fait que lire. Bosco ne le relance pas sans vous : seule « Telle quelle » reste.
 
-Si une relecture échoue, l’ancienne réponse reste, avec sa date et la raison. « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
+« Relu à chaque fois » montre ce que Bosco refera pour la façon choisie. Des dates écrites dans une lecture restent les mêmes.
+
+« Lue le » donne la date des chiffres, pas celle du jour où vous avez gardé la réponse. Si une relecture échoue, l’ancienne réponse reste, avec sa date et la raison. C’est aussi le cas quand vous retirez une règle, ou quand un serveur MCP a changé l’outil. « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
 
 ## Répondre à une demande d’autorisation
 

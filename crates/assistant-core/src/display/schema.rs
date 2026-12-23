@@ -194,7 +194,7 @@ pub fn schema_with_reads() -> Value {
         block["properties"]["from"] = about(
             from,
             format!(
-                "Bosco takes the values itself from an answer you read for this request: then leave {freed}{} out. Always prefer it to copying figures.",
+                "Bosco takes the values itself from an answer you read for this request: then leave {freed}{} out, and write nothing else in this block than names and units. Always prefer it to copying figures.",
                 if freed == "x" { " and each y" } else { "" }
             ),
         );

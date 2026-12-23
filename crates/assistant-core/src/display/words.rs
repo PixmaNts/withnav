@@ -106,6 +106,18 @@ pub fn tool_name(tool: &str) -> String {
     known.to_owned()
 }
 
+/// Who gave a block of an answer. `named`: the model chose its names and units.
+pub fn origin(read: Option<&str>, named: bool) -> String {
+    match read.map(tool_name) {
+        // Not « écrit » : a figure may come from an answer Bosco cannot vouch for.
+        None => "donné par le modèle, non vérifié par Bosco".to_owned(),
+        Some(read) if named => {
+            format!("valeurs lues par Bosco : {read} ; noms et unités donnés par le modèle")
+        }
+        Some(read) => format!("valeurs et noms lus par Bosco : {read}"),
+    }
+}
+
 const MONTHS: [&str; 12] = [
     "janvier",
     "février",
@@ -166,6 +178,13 @@ pub fn words(text: &str, zone: &dyn Zone) -> String {
         return instant(local);
     }
     text.to_owned()
+}
+
+/// Whether `text` is a month, a day or an instant and nothing else.
+pub(super) fn is_date(text: &str) -> bool {
+    calendar_day(text).is_some()
+        || (text.len() == 7 && calendar_day(&format!("{text}-01")).is_some())
+        || OffsetDateTime::parse(text, &Rfc3339).is_ok()
 }
 
 /// The day `text` writes as `YYYY-MM-DD`, when it writes nothing else.

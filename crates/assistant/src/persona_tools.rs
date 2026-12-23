@@ -399,7 +399,18 @@ pub(crate) async fn may_call_mcp(
             "the persona is not granted this exact tool now".into(),
         ));
     }
-    match decide_unattended(core, persona, "check", (wire, args, None)).await {
+    may_call_alone(core, persona, wire, args).await
+}
+
+/// Whether a written `allow` rule covers a call of `tool` with `args`, nobody watching. The rules
+/// alone: the caller has checked that `persona` holds the tool. Nothing is called.
+pub(crate) async fn may_call_alone(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    tool: &str,
+    args: &Value,
+) -> Result<(), ToolFailure> {
+    match decide_unattended(core, persona, "check", (tool, args, None)).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
         Err(refusal) => Err(withheld(refusal)),

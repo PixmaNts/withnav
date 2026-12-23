@@ -203,8 +203,12 @@ pub struct KeptDisplay {
     /// question asked again).
     pub mode: String,
     pub answer: crate::display::Answer,
-    /// When its figures were read.
+    /// Its stored answer cannot be read: it is named, shows nothing, and can be removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+    /// When its figures were read: the date of the answer, not of the day it was kept.
     pub read_at: String,
+    /// When the owner kept it.
     pub created_at: String,
     /// The answer it was kept from.
     pub source: AnswerRef,
@@ -230,16 +234,16 @@ pub struct AnswerRef {
 /// How an answer can be kept (`GET /api/v1/displays/offer`), told before the owner chooses.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct KeepOffer {
-    /// The name it would get.
+    /// The name a copy would get: the answer's own title.
     pub name: String,
     /// What he had asked, which he may reword before it is asked again.
     pub question: String,
     /// The way that fits this answer: a [`KeptDisplay::mode`].
     pub best: String,
-    /// What would be read again, in order.
-    pub reads: Vec<OfferedRead>,
     pub recomputed: KeepWay,
     pub asked: KeepWay,
+    /// The most calls to the model one new answer takes.
+    pub model_calls: usize,
     /// What a recomputed display leaves out, in words.
     pub gone: Vec<String>,
     /// What a recomputed display would show, on the figures of the answer.
@@ -253,14 +257,16 @@ pub struct KeepWay {
     /// Why not, in words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The name it would get, which judges no figure: what was read, or the owner's own question.
+    pub name: String,
+    /// What is read again each time, in order; empty when this way is closed.
+    pub reads: Vec<OfferedRead>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OfferedRead {
     pub tool: String,
     pub arguments: String,
-    /// Whether Bosco knows that it only reads; an outside tool's own word is not enough.
-    pub only_reads: bool,
     /// Whether it names a date: the same one each time.
     pub dated: bool,
 }

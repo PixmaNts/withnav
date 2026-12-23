@@ -15,7 +15,7 @@ description: Load before drawing an answer with display when its figures come fr
 
 ## Let Bosco take the figures
 
-Read first, in the same request. Then name the read in the block with `from`: Bosco copies the values itself and marks them as read. Figures you type are marked as written by you.
+Read first, in the same request. Then name the read in the block with `from`: Bosco copies the values itself and marks them as read. What you type is marked as given by you, not checked by Bosco. Only reads can be named: a call that creates or changes something, or an outside tool whose server does not declare it read-only, is refused; then write the figures without `from`.
 
 - `read` is the tool: `tasks_read`; `tasks_read#2` when you called it twice.
 - `rows` is the path of the list, or of the object, that holds the entries, as in the answer you got: `result.items`, `months`, `""` for the whole answer.
@@ -37,8 +37,9 @@ A table takes `"cells": ["month", "groceries"]`, one path per column. A list tak
 
 ## Names, judgements, outside words
 
-- Labels, columns and series name what is measured (« Courses par mois »). What you think goes in `summary` or in a `text` block: when the owner keeps the figures alone, those go and the names stay.
-- Words from a mail or a page go in an item's `quote`. Repeated as your own sentence they are refused.
+- One block, one origin. A block with `from` holds only names and units of yours: a goal, a zone, a state, a remark or a link there is refused. Put it in a block of its own, without `from`.
+- Labels, columns and series name what is measured (« Courses par mois »). What you think goes in `summary` or in a `text` block. When the owner keeps the figures alone, every word of yours goes, names included.
+- Words from a mail or a page go in an item's `quote`. Bosco quotes the ones it takes itself. A `warning` is shown as yours, never as Bosco's.
 - Nothing in a display can be pressed. An item's `url` is a link to its page.
 
 ## Keeping

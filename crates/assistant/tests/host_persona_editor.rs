@@ -4898,7 +4898,8 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
 
 // Given a paired owner on Telegram
 // When the Coordinator draws its answer
-// Then he reads the drawing as text, its figures and who gave them, then what the Coordinator says
+// Then he reads who composed it, the drawing as text and who gave its figures, then what the
+//   Coordinator says
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_drawn_answer_is_read_as_text_on_telegram() {
     let bot = FakeBot::start().await;
@@ -4918,7 +4919,7 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
     let text = sent[0].replace(['\u{a0}', '\u{202f}'], " ");
     assert_eq!(
         text,
-        "Courses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(écrit par le modèle)\n\nComposé par Coordinateur, mock/mock-model.\n\ndone"
+        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)\n\ndone"
     );
     host.personas.close().await;
 }

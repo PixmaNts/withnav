@@ -2006,24 +2006,28 @@ export type KeepPlace = "today" | "page"
 export type Rhythm = { every: "hour" | "day" | "week"; at?: string; day?: string }
 /** A drawn answer the owner keeps (crates/assistant/src/web/displays.rs). */
 export type KeptDisplay = {
-  id: string; name: string; place: KeepPlace; mode: KeepMode; answer: Answer; read_at: string; source: AnswerRef
+  id: string; name: string; place: KeepPlace; mode: KeepMode; answer: Answer; read_at: string; created_at: string; source: AnswerRef
+  /** Its stored answer is damaged: it is named, shows nothing, and can be removed. */
+  unreadable: boolean
   mission?: EngineMission; failure?: { at: string; reason: string }; refreshing: boolean
 }
-type KeepWay = { possible: boolean; why?: string }
+/** One way to keep an answer: the name it would get, and what is read again each time. */
+type KeepWay = { possible: boolean; why?: string; name: string; reads: { tool: string; arguments: string; dated: boolean }[] }
 /** How an answer can be kept, before the owner chooses; saying it reads nothing again. */
 export type KeepOffer = {
   name: string; question: string; best: KeepMode; recomputed: KeepWay; asked: KeepWay; gone: string[]; preview?: Answer
-  reads: { tool: string; arguments: string; only_reads: boolean; dated: boolean }[]
+  /** The most calls to the model one new answer takes. */
+  model_calls: number
 }
 
 const modeOf = (v: unknown): KeepMode => (v === "recomputed" || v === "asked" ? v : "as_is")
 function keptDisplayOf(v: unknown): KeptDisplay | null {
   if (!isObject(v) || typeof v.id !== "string") return null
   const answer = answerOf(v.answer)
-  if (!answer) return null
   const source = objectValue(v.source) ?? {}, failure = objectValue(v.failure)
   return {
-    id: v.id, name: str(v.name) ?? "", place: v.place === "page" ? "page" : "today", mode: modeOf(v.mode), answer, read_at: str(v.read_at) ?? "",
+    id: v.id, name: str(v.name) ?? "", place: v.place === "page" ? "page" : "today", mode: modeOf(v.mode), read_at: str(v.read_at) ?? "", created_at: str(v.created_at) ?? "",
+    unreadable: v.unreadable === true || !answer, answer: answer ?? { display: { title: "", summary: "", blocks: [] }, reads: [], author: "", model: "", at: "" },
     source: { persona: str(source.persona) ?? "", conversation: str(source.conversation) ?? "", call: str(source.call) ?? "" },
     mission: missionOf(v.mission) ?? undefined, refreshing: v.refreshing === true,
     failure: failure ? { at: str(failure.at) ?? "", reason: str(failure.reason) ?? "" } : undefined,
@@ -2032,7 +2036,14 @@ function keptDisplayOf(v: unknown): KeptDisplay | null {
 /** Every kept answer, in the order they were kept. */
 export const listKept = async () => (await getList("/api/v1/displays", "displays")).map(keptDisplayOf).filter((k): k is KeptDisplay => k !== null)
 
-const wayOf = (v: unknown): KeepWay => ({ possible: objectValue(v)?.possible === true, why: str(objectValue(v)?.why) })
+const wayOf = (v: unknown): KeepWay => {
+  const way = objectValue(v) ?? {}
+  const reads = Array.isArray(way.reads) ? way.reads.filter(isObject) : []
+  return {
+    possible: way.possible === true, why: str(way.why), name: str(way.name) ?? "",
+    reads: reads.map((r) => ({ tool: str(r.tool) ?? "", arguments: str(r.arguments) ?? "", dated: r.dated === true })),
+  }
+}
 export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null> {
   const v = await getOne(`/api/v1/displays/offer?${new URLSearchParams(source)}`)
   if (!v) return null
@@ -2040,7 +2051,7 @@ export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null>
   return {
     name: str(v.name) ?? "", question: str(v.question) ?? "", best: modeOf(v.best), recomputed: wayOf(v.recomputed), asked: wayOf(v.asked),
     gone: list(v.gone).filter((line): line is string => typeof line === "string"), preview: answerOf(v.preview),
-    reads: list(v.reads).filter(isObject).map((r) => ({ tool: str(r.tool) ?? "", arguments: str(r.arguments) ?? "", only_reads: r.only_reads === true, dated: r.dated === true })),
+    model_calls: typeof v.model_calls === "number" ? v.model_calls : 5,
   }
 }
 /** Keeps an answer; 422 `invalid` names what is refused, 404 when its conversation is gone. */

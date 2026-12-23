@@ -1,7 +1,7 @@
 //! A display as text, for Telegram and for whoever does not see it: the same data, in the order it
 //! is drawn, cut honestly when it is too long.
 
-use super::words::{number, tool_name, words};
+use super::words::{number, origin, words};
 use crate::time::zone::Zone;
 use assistant_api::display::{Answer, Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
 
@@ -17,28 +17,40 @@ pub fn text(display: &Display, zone: &dyn Zone, max: usize) -> String {
     write(display, zone, max, plain, &[])
 }
 
-/// The same for an answer of a persona: each block says who gave its figures, and the end who
-/// composed it, which a long answer never loses.
+/// The same for an answer: it opens with who composed it, which a long one never loses, and each
+/// block ends with who gave it. An answer without an author was read again without a model.
 pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
-    let author = match answer.author.as_str() {
-        "coordinator" => "Coordinateur",
-        other => other,
+    let named = !answer.author.is_empty();
+    let head = match answer.author.as_str() {
+        "" => String::new(),
+        author => {
+            let author = if author == "coordinator" {
+                "Coordinateur"
+            } else {
+                author
+            };
+            format!("Réponse composée par {author}, {}\n\n", answer.model)
+        }
     };
-    let end = format!("\n\nComposé par {author}, {}.", answer.model);
-    let marks = answer.reads.iter().map(|read| match read {
-        Some(tool) => format!("(valeurs lues par Bosco : {})", tool_name(tool)),
-        None => "(écrit par le modèle)".to_owned(),
-    });
-    let room = max.saturating_sub(size(&end));
-    let mut text = write(
-        &answer.display,
-        zone,
-        room,
-        plain,
-        &marks.collect::<Vec<_>>(),
-    );
-    text.push_str(&end);
-    text
+    let mut display = answer.display.clone();
+    // Bosco's own warnings open with « ⚠️ ». Until 23 December 2026 the model's did too, so a mail
+    // it repeated (« Votre compte est bloqué ») read on the phone as one of them.
+    for block in &mut display.blocks {
+        if let Block::Text(text) = block
+            && text.tone.take().is_some()
+        {
+            let label = text.label.take();
+            let label = label.map_or(String::new(), |label| format!(" : {label}"));
+            text.label = Some(format!("Avertissement du modèle{label}"));
+        }
+    }
+    let marks: Vec<String> = answer
+        .reads
+        .iter()
+        .map(|read| format!("({})", origin(read.as_deref(), named)))
+        .collect();
+    let room = max.saturating_sub(size(&head));
+    head + &write(&display, zone, room, plain, &marks)
 }
 
 /// The same for data nobody laid out ([`super::of_data`]), whose texts are kept letter for letter:

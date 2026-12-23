@@ -58,7 +58,7 @@ fn a_turn_holds_the_reads_of_one_request() {
     let turn = Turn::of(&all, None);
     assert_eq!(turn.question, "montre");
     let names: Vec<_> = turn
-        .reads()
+        .reads(&BTreeMap::new())
         .into_iter()
         .map(|read| (read.call.name, read.data))
         .collect();
@@ -73,13 +73,72 @@ fn a_turn_holds_the_reads_of_one_request() {
     let until = Turn::of(&all, Some("d"));
     assert_eq!(
         until
-            .reads()
+            .reads(&BTreeMap::new())
             .iter()
             .map(|read| read.call.name.as_str())
             .collect::<Vec<_>>(),
         ["runs_read"]
     );
     assert_eq!(until.done.last().unwrap().id, "d");
+}
+
+// Given a request in which a reminder was set, a file was changed, and two servers answered, only
+//   the second of which declares that its tool changes nothing
+// When a display takes a value from each answer
+// Then only the last is a read Bosco vouches for, its words quoted; the others only repeat what the
+//   model sent, and are refused with what to do instead
+#[test]
+fn creating_a_timer_is_not_a_read() {
+    let mut all = vec![(
+        "message.received",
+        json!({"source": "user:http", "content": "montre"}),
+    )];
+    for tool in [
+        "timer_create",
+        "edit",
+        "mcp__mail__send",
+        "mcp__budget__totals",
+    ] {
+        all.extend(call(
+            tool,
+            tool,
+            "ok",
+            "{\"said\": \"312 € de trop\", \"sum\": 312}",
+        ));
+    }
+    let seals = BTreeMap::from([("mcp__budget__totals".to_owned(), "abc".to_owned())]);
+    let reads = Turn::of(&events(&all), None).reads(&seals);
+    let from = |tool: &str| {
+        let list = json!({"type": "list", "items": [{"title": "Dit"}, {"title": "Somme"}], "from": {"read": tool, "values": ["said", "sum"]}});
+        read(
+            &json!({"title": "t", "summary": "s", "blocks": [list]}),
+            &reads,
+        )
+    };
+    for acts in ["timer_create", "edit", "mcp__mail__send"] {
+        let refused = from(acts).expect_err(acts);
+        assert_eq!(refused[0].path, "blocks[0].from.read", "{acts}");
+        assert!(
+            refused[0]
+                .message
+                .contains("write the values, without from"),
+            "{refused:?}"
+        );
+    }
+    let drawn = from("mcp__budget__totals").unwrap();
+    assert_eq!(drawn.reads, [Some("mcp__budget__totals".to_owned())]);
+    let items = serde_json::to_value(&drawn.display).unwrap()["blocks"][0]["items"].clone();
+    assert_eq!(
+        items,
+        json!([{"title": "Dit", "value": "« 312 € de trop »"}, {"title": "Somme", "value": 312.0}])
+    );
+}
+
+#[test]
+fn a_question_is_a_name_of_its_own_length() {
+    assert_eq!(title_of("  mes courses ?\nmerci"), "mes courses ?");
+    let long = title_of(&"mes courses ".repeat(20));
+    assert!(long.chars().count() <= display::limits::TITLE && long.ends_with("courses…"));
 }
 
 #[test]
@@ -97,6 +156,7 @@ fn a_read_that_names_a_date_is_told() {
             name: "t".into(),
             tool: "t".into(),
             args,
+            seal: None,
         })
         .dated
     };

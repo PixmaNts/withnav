@@ -298,3 +298,82 @@ async fn stopping_its_mission_keeps_the_display() {
         "stopped"
     );
 }
+
+// Given an answer read on 1 December
+// When it is kept on 23 December, in each of the three ways
+// Then each says it was read on the 1st and kept on the 23rd, until a real new reading
+#[tokio::test]
+async fn keeping_later_does_not_redate_the_answer() {
+    let (_dir, engine, clock) = engine("2026-12-23T10:00:00Z");
+    for mode in ["as_is", "recomputed", "asked"] {
+        let mut of = keep(mode, None);
+        of.answer.at = "2026-12-01T09:30:00Z".into();
+        let kept = engine.keep_display(of).await.unwrap();
+        assert_eq!(
+            (kept.read_at.as_str(), kept.created_at.as_str()),
+            ("2026-12-01T09:30:00Z", "2026-12-23T10:00:00Z"),
+            "{mode}"
+        );
+        engine
+            .kept_display_failed(&kept.id, "Le modèle n’a pas répondu.")
+            .await
+            .unwrap();
+        let (failed, _) = engine.kept_display(&kept.id).unwrap().unwrap();
+        assert_eq!(failed.read_at, "2026-12-01T09:30:00Z", "{mode}");
+        clock.advance(Duration::from_secs(60));
+        let fresh = engine
+            .refresh_kept_display(&kept.id, answer("Relu."))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(fresh.read_at.starts_with("2026-12-23T10:0"), "{fresh:?}");
+        clock.set_wall(at("2026-12-23T10:00:00Z"));
+    }
+    let mut undated = keep("as_is", None);
+    undated.answer.at = "hier".into();
+    assert_eq!(refused(engine.keep_display(undated).await), ["answer.at"]);
+}
+
+// Given two kept answers, the first of which is damaged in the database, answer and recipe
+// When Bosco starts again and lists them
+// Then the damaged one is named and says so, the other is whole, and it can be renamed, read again
+//   and removed
+#[tokio::test]
+#[allow(clippy::disallowed_types)] // Only outside of the store can a row be damaged.
+async fn a_damaged_answer_is_named_and_takes_nothing_with_it() {
+    let (dir, engine, _) = engine("2026-12-23T10:00:00Z");
+    let damaged = engine
+        .keep_display(keep("recomputed", None))
+        .await
+        .unwrap()
+        .id;
+    let whole = engine.keep_display(keep("as_is", None)).await.unwrap();
+    drop(engine);
+    let path = dir.path().join("engine.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE kept_display SET answer='{\"display\": 1}', recipe='[]' WHERE id=?1",
+            [&damaged],
+        )
+        .unwrap();
+    let engine = Engine::open(&path).unwrap();
+    let listed = engine.kept_displays().unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|k| (k.id.clone(), k.name.as_str(), k.unreadable))
+        .collect();
+    assert!(shown.contains(&(damaged.clone(), "Mes courses", true)));
+    assert!(listed.contains(&whole));
+    let change = ChangeKept {
+        name: Some("Courses".into()),
+        place: None,
+    };
+    let renamed = engine.change_kept_display(&damaged, change).await.unwrap();
+    assert_eq!(renamed.unwrap().name, "Courses");
+    assert!(engine.kept_display(&damaged).unwrap().is_some());
+    let fresh = engine.refresh_kept_display(&damaged, answer("Relu.")).await;
+    assert!(!fresh.unwrap().unwrap().unreadable);
+    assert!(engine.remove_kept_display(&damaged).await.unwrap());
+    assert_eq!(engine.kept_displays().unwrap(), [whole]);
+}

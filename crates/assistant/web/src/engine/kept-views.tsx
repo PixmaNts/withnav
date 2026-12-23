@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { AnswerView } from "../display/display"
+import { words } from "../display/values"
 import { H2 } from "../ui"
 import { EngineError, changeKept, reasonOf, refreshKept, removeKept, type KeptDisplay } from "./api"
 import { threadHref } from "./chat-route"
@@ -11,14 +12,20 @@ import { refreshKeptList, useKept } from "./kept"
 import { nameOf } from "./persona"
 import { atFr, everyFr } from "./reminder-views"
 
-/** What a kept answer is, and of when: the date of its figures is never left to be guessed. */
+/**
+ * What a kept answer is, and of when: the date of its figures is never left to be guessed, and the day he kept it is
+ * another one.
+ */
 function stateFr(k: KeptDisplay): string {
-  if (k.mode === "as_is") return `Copie du ${atFr(k.read_at, new Date(0)).replace(/^le /, "")}`
-  if (k.mode === "recomputed") return `Relu ${atFr(k.read_at)}`
+  const day = (iso: string) => words(iso).split(" à ")[0]
+  const later = k.created_at > k.read_at && day(k.created_at) !== day(k.read_at) ? `, gardée le ${day(k.created_at)}` : ""
+  const read = `lue le ${words(k.read_at)}${later}`
+  if (k.mode === "as_is") return `Copie ${read}`
+  if (k.mode === "recomputed") return `Recalculée sans modèle, ${read}`
   const next = k.mission?.state === "active" && k.mission.every_minutes
     ? `${everyFr(k.mission.every_minutes)}, prochaine fois ${atFr(k.mission.next_due_at)}`
     : k.mission ? "arrêtée dans vos missions" : "quand vous appuyez"
-  return `Redemandée ${atFr(k.read_at)} · ${next}`
+  return `L${read.slice(1)} · redemandée : ${next[0].toLowerCase()}${next.slice(1)}`
 }
 
 /** One kept answer, with what the owner can do of it. The bar is Bosco's: nothing the answer holds can look like it. */
@@ -41,13 +48,12 @@ function KeptAnswer({ kept, page }: { kept: KeptDisplay; page?: boolean }) {
   const { answer } = kept
   const title = answer.display.title === kept.name ? "" : answer.display.title
   const Heading = page ? "h1" : "h3"
-  const by = <span className="font-mono">{answer.model}</span>
   return (
     <article aria-labelledby={id} data-kept={kept.id} className="@container flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground">
       <header className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-0.5">
           <Heading id={id} className={cn("m-0 font-heading font-semibold tracking-tight [overflow-wrap:anywhere]", page ? "text-title" : "text-lead")}>{kept.name}</Heading>
-          <p className="m-0 text-meta text-muted-foreground">{stateFr(kept)}</p>
+          <p className="m-0 text-meta text-muted-foreground">{kept.unreadable ? "Illisible" : stateFr(kept)}</p>
         </div>
         {kept.mode !== "as_is" && (
           <Button size="sm" variant="outline" disabled={busy || kept.refreshing} data-action="kept-refresh" aria-label={kept.refreshing ? `Relecture en cours de ${kept.name}` : `Actualiser ${kept.name}`} onClick={() => void run("Pas actualisée", () => refreshKept(kept.id))}>
@@ -56,8 +62,8 @@ function KeptAnswer({ kept, page }: { kept: KeptDisplay; page?: boolean }) {
         )}
       </header>
       {kept.failure && <p role="status" className="m-0 rounded-md bg-warn/10 px-3 py-2 text-foreground [overflow-wrap:anywhere]">Rien de plus récent {atFr(kept.failure.at)} : {kept.failure.reason} Ce qui suit reste de la lecture précédente.</p>}
-      <AnswerView answer={{ ...answer, display: { ...answer.display, title } }} named={nameOf(answer.author)}
-        foot={kept.mode === "recomputed" ? <>Valeurs relues sans modèle ; noms écrits par {nameOf(answer.author)}, {by}, {atFr(answer.at)}</> : undefined} />
+      {kept.unreadable ? <p role="status" className="m-0">Cette réponse gardée ne peut plus être lue. Vous pouvez la retirer ; la conversation garde la réponse d’origine.</p>
+        : <AnswerView answer={{ ...answer, display: { ...answer.display, title } }} named={nameOf(answer.author)} />}
       {edit === "name" ? (
         <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void run("Pas renommée", () => changeKept(kept.id, { name: name.trim() })) }}>
           <Input aria-label="Nouveau nom" value={name} maxLength={120} autoFocus className="min-w-0 flex-[1_1_12rem]" onChange={(e) => setName(e.currentTarget.value)} />

@@ -505,6 +505,9 @@ fn values_read_as_in_french() {
         let (value, unit, wanted) = (case[0].as_f64().unwrap(), case[1].as_str(), &case[2]);
         assert_eq!(&json!(number(value, unit)), wanted);
     }
+    for case in cases["origins"].as_array().unwrap() {
+        assert_eq!(origin(case[0].as_str(), case[1] == true), case[2]);
+    }
     for case in cases["tools"].as_array().unwrap() {
         assert_eq!(tool_name(case[0].as_str().unwrap()), case[1]);
     }

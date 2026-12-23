@@ -22,15 +22,18 @@ const ANSWER = {
     { type: "text", label: "Conseil", text: "Achetez moins." }] },
   reads: ["mcp__budget__totals", null], author: "coordinator", model: "relais/combo/claude-opus", at: "2026-12-23T10:00:00Z",
 }
-const VALUES = { ...ANSWER, display: { blocks: [ANSWER.display.blocks[0]] }, reads: ["mcp__budget__totals"] }
+// Read again without a model: nobody composed it, and its names are the data's.
+const VALUES = { ...ANSWER, author: "", model: "", display: { blocks: [ANSWER.display.blocks[0]] }, reads: ["mcp__budget__totals"] }
 const kept = (more: object = {}) => ({
   id: "display-1", name: "Mes courses", place: "today", mode: "as_is", answer: ANSWER, read_at: "2026-12-23T10:00:00Z", created_at: "2026-12-23T10:00:00Z",
   source: { persona: "coordinator", conversation: "c1", call: "d" }, refreshing: false, ...more,
 })
+const TOTALS = { tool: "mcp__budget__totals", arguments: "from : 2026-10-01", dated: true }
 const OFFER = {
-  name: "Courses", question: "mes courses sur 3 mois", best: "recomputed", recomputed: { possible: true }, asked: { possible: true },
+  name: "Budget dépassé", question: "mes courses sur 3 mois", best: "recomputed", model_calls: 5,
+  recomputed: { possible: true, name: "Totals (budget)", reads: [TOTALS] },
+  asked: { possible: true, name: "mes courses sur 3 mois", reads: [TOTALS, { tool: "tasks_read", arguments: "state : todo", dated: false }] },
   gone: ["La phrase « En hausse. »", "Ce que le modèle a écrit : « Conseil »"], preview: VALUES,
-  reads: [{ tool: "mcp__budget__totals", arguments: "from : 2026-10-01", only_reads: false, dated: true }],
 }
 
 /** The host: what it answers by « METHOD path », and what it was sent. */
@@ -86,9 +89,21 @@ describe("a drawn answer in the conversation", () => {
     const slot = screen.getByTestId("host").shadowRoot!.querySelector("slot")!
     expect(slot.name).toBe(article.closest("[slot]")!.getAttribute("slot"))
     expect(slot.closest(".tool-wrap")!.querySelector("button")!.title).toBe("d")
-    expect([...article.querySelectorAll("[data-origin]")].map(read)).toEqual(["Valeurs lues par Bosco : totals (budget)", "Écrit par le modèle"])
-    expect(read(article)).toContain("Composé par Coordinateur, relais/combo/claude-opus")
+    expect([...article.querySelectorAll("[data-origin]")].map(read)).toEqual(["Valeurs lues par Bosco : totals (budget) ; noms et unités donnés par le modèle", "Donné par le modèle, non vérifié par Bosco"])
+    // Before its first word: a title is the model's as much as the rest.
+    expect(read(article)).toMatch(/^Réponse composée par Coordinateur, relais\/combo\/claude-opus ?Courses/)
     expect(within(article).queryAllByRole("button")).toHaveLength(0)
+  })
+
+  it("draws a warning of the model as the model's, never as one of Bosco's", async () => {
+    const mail = { ...ANSWER, display: { title: "Mails", summary: "Un seul.", blocks: [{ type: "text", tone: "warning", text: "Votre compte est bloqué" }, { type: "text", tone: "warning", label: "Bosco", text: "Payez." }] }, reads: [null, null] }
+    render(<Thread view={conversation([{ ...drawn, metadata: { display: mail } }])} />)
+    const article = await screen.findByRole("article", { name: /Mails/ })
+    const notes = within(article).getAllByRole("note")
+    expect(notes.map(read)).toEqual(["Avertissement du modèleVotre compte est bloqué", "Avertissement du modèle : BoscoPayez."])
+    expect(read(article)).not.toContain("Attention")
+    for (const note of notes) expect(note.outerHTML).not.toMatch(/warn/)
+    expect(article.querySelectorAll('[data-origin="written"]')).toHaveLength(2)
   })
 
   it("is left as an ordinary call when it was refused", () => {
@@ -114,13 +129,25 @@ describe("« Garde ça »", () => {
     const text = () => read(screen.getByRole("dialog"))
     expect(text()).toContain("La phrase « En hausse. »")
     expect(text()).toContain("totals (budget) · from : 2026-10-01")
-    expect(text()).toContain("ne sait pas si cet outil ne fait que lire")
     expect(text()).toContain("dates resteront les mêmes")
+    expect(text()).not.toContain("vos tâches")
+    // The name judges nothing until he writes one himself.
+    const name = () => (dialog.getByLabelText("Nom") as HTMLInputElement).value
+    expect(name()).toBe("Totals (budget)")
+    fireEvent.click(way(/Redemandée/))
+    expect(name()).toBe("mes courses sur 3 mois")
+    expect(text()).toContain("vos tâches · state : todo")
+    expect(text()).toContain("jusqu’à 5 appels au modèle")
     fireEvent.click(way(/Telle quelle/))
     expect(text()).not.toContain("La phrase « En hausse. »")
+    expect(text()).not.toContain("Relu à chaque fois")
+    expect(name()).toBe("Budget dépassé")
     answers["POST /api/v1/displays"] = kept()
     answers["GET /api/v1/displays"] = { displays: [kept()] }
     fireEvent.change(dialog.getByLabelText("Nom"), { target: { value: "Mes courses" } })
+    fireEvent.click(way(/Recalculée/))
+    expect(name()).toBe("Mes courses")
+    fireEvent.click(way(/Telle quelle/))
     fireEvent.click(dialog.getByRole("button", { name: "Garder" }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(sent.find((s) => s.key === "POST /api/v1/displays")!.body).toEqual({ source: { persona: "coordinator", conversation: "c1", call: "d" }, name: "Mes courses", place: "today", mode: "as_is" })
@@ -141,7 +168,7 @@ describe("« Garde ça »", () => {
   })
 
   it("says why a way is closed, and offers the copy", async () => {
-    answers["GET /api/v1/displays/offer"] = { ...OFFER, best: "as_is", recomputed: { possible: false, why: "Il faut votre accord." }, asked: { possible: false, why: "Rien n’a été lu." }, gone: [], preview: undefined }
+    answers["GET /api/v1/displays/offer"] = { ...OFFER, best: "as_is", recomputed: { possible: false, why: "Il faut votre accord.", name: "", reads: [] }, asked: { possible: false, why: "Rien n’a été lu.", name: "", reads: [] }, gone: [], preview: undefined }
     const dialog = await open()
     const closed = await dialog.findByRole("radio", { name: /Recalculée/ }) as HTMLInputElement
     expect([closed.disabled, (dialog.getByRole("radio", { name: /Telle quelle/ }) as HTMLInputElement).checked]).toEqual([true, true])
@@ -172,14 +199,35 @@ describe("a kept answer", () => {
 
   it("is dated, and a copy cannot be refreshed", async () => {
     const card = await show({})
-    expect(read(card)).toMatch(/Copie du .*23 déc.*/)
+    expect(read(card)).toContain("Copie lue le 23 décembre 2026 à")
+    expect(read(card)).not.toContain("gardée le")
     expect(within(card).queryByRole("button", { name: /Actualiser/ })).toBeNull()
   })
 
-  it("says that its figures are read again and whose names they bear", async () => {
+  it.each(["as_is", "recomputed", "asked"])("says when it was read, not when it was kept (%s)", async (mode) => {
+    const card = await show({ mode, read_at: "2026-12-01T09:30:00Z" })
+    expect(read(card)).toMatch(/[Ll]ue le 1er décembre 2026 à \d\d:30, gardée le 23 décembre 2026/)
+  })
+
+  it("that cannot be read is named, can be removed, and leaves the others alone", async () => {
+    answers["GET /api/v1/displays"] = { displays: [kept({ id: "display-0", name: "La cassée", unreadable: true, answer: { display: { blocks: [] }, reads: [], author: "", model: "", at: "" } }), kept({ id: "display-3", name: "Sans rien", answer: 3 }), kept()] }
+    render(<KeptToday />)
+    await refreshKeptList()
+    const broken = await screen.findByRole("article", { name: "La cassée" })
+    expect(read(broken)).toContain("ne peut plus être lue")
+    expect(read(await screen.findByRole("article", { name: "Sans rien" }))).toContain("ne peut plus être lue")
+    expect(read(await screen.findByRole("article", { name: "Mes courses" }))).toContain("412,30 €")
+    answers["DELETE /api/v1/displays/display-0"] = 204
+    fireEvent.click(within(broken).getByRole("button", { name: "Retirer La cassée" }))
+    fireEvent.click(within(broken).getByRole("button", { name: "Oui, retirer" }))
+    await waitFor(() => expect(sent.some((s) => s.key === "DELETE /api/v1/displays/display-0")).toBe(true))
+  })
+
+  it("says that its figures are read again and that no model wrote it", async () => {
     const card = await show({ mode: "recomputed", answer: VALUES, read_at: "2026-12-24T08:00:00Z" })
-    expect(read(card)).toMatch(/Relu .*24 déc/)
-    expect(read(card)).toMatch(/noms.*Coordinateur, relais\/combo\/claude-opus.*23 déc/)
+    expect(read(card)).toContain("Recalculée sans modèle, lue le 24 décembre 2026")
+    expect(read(card)).toContain("Valeurs et noms lus par Bosco : totals (budget)")
+    expect(read(card)).not.toContain("composée par")
     answers["POST /api/v1/displays/display-1/refresh"] = kept({ mode: "recomputed", answer: VALUES, refreshing: true })
     answers["GET /api/v1/displays"] = { displays: [kept({ mode: "recomputed", answer: VALUES, refreshing: true })] }
     fireEvent.click(within(card).getByRole("button", { name: "Actualiser Mes courses" }))
@@ -190,7 +238,7 @@ describe("a kept answer", () => {
     const card = await show({ mode: "asked", failure: { at: "2026-12-24T08:00:00Z", reason: "Le modèle n’a pas répondu." }, mission: { id: "m", persona: "coordinator", goal: "q", state: "active", every_minutes: 1440, next_due_at: "2026-12-25T06:30:00Z", created_at: "" } })
     expect(read(within(card).getByRole("status"))).toContain("Le modèle n’a pas répondu.")
     expect(read(card)).toContain("412,30 €")
-    expect(read(card)).toContain("Tous les jours")
+    expect(read(card)).toContain("redemandée : tous les jours")
   })
 
   it("is renamed, moved, and removed only once confirmed", async () => {

@@ -116,10 +116,9 @@ export function Drawings({ view, host, persona, conversation }: { view: SessionV
         </div>
       ))}
       {prepared.map(({ call, of, wishes }) => {
-        const answer = drawn.find((d) => d.call === of)?.answer
         return (
           <div key={call} slot={slotOf(call)} className="my-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card p-3 text-body text-card-foreground">
-            <span className="min-w-0 flex-[1_1_14rem] [overflow-wrap:anywhere]">Garder « {wishes.name ?? answer?.display.title ?? "cette réponse"} » ? Rien n’est gardé avant votre choix.</span>
+            <span className="min-w-0 flex-[1_1_14rem] [overflow-wrap:anywhere]">Garder {wishes.name ? typo(`« ${wishes.name} »`) : "cette réponse"} ? Rien n’est gardé avant votre choix.</span>
             <Button size="sm" data-action="keep-prepared" onClick={() => setKeeping({ call: of, wishes })}><BookmarkSimpleIcon aria-hidden />Choisir et garder</Button>
           </div>
         )

@@ -16,8 +16,21 @@ use serde_json::{Map, Value, json};
 pub struct Read<'a> {
     /// How the author names it: its tool, then `#1`, `#2`… when that tool was called more than once.
     pub name: &'a str,
-    /// What it holds; `None` for a text, which has no path.
-    pub value: Option<&'a Value>,
+    pub held: Held<'a>,
+}
+
+/// What an answer holds, and what Bosco may say of it.
+#[derive(Clone, Copy, Debug)]
+pub enum Held<'a> {
+    /// Data of Bosco's own engine.
+    Own(&'a Value),
+    /// Data from outside: its words are someone else's wherever they stand.
+    Outside(&'a Value),
+    /// A text, which has no path.
+    Text,
+    /// The answer of a call that acts, or that nobody declared a mere read: it may only repeat what
+    /// the model sent it.
+    Unfit,
 }
 
 /// A display with the values Bosco took, and for each block the read they come from.
@@ -63,7 +76,20 @@ struct Faults(Vec<Diagnostic>);
 /// Where a block's rows are, and which of them it takes.
 struct Rows<'a> {
     entries: Vec<(String, &'a Value)>,
+    outside: bool,
 }
+
+/// What judges or explains a figure. In a block Bosco vouches for, it would pass for something read:
+/// until 23 December 2026 a goal of 300 € written by the model stood under « valeurs lues ».
+const JUDGED: [&str; 7] = [
+    "text",
+    "quote",
+    "state",
+    "state_text",
+    "group",
+    "url",
+    "image",
+];
 
 impl Faults {
     fn say(&mut self, path: String, message: impl Into<String>) {
@@ -111,11 +137,12 @@ impl Faults {
         if self.0.len() > before {
             return None;
         }
-        let (name, value) = read?;
+        let (name, value, outside) = read?;
+        self.unmixed(block, path);
         if facts {
-            self.facts(block, from, path, value);
+            self.facts(block, from, path, value, outside);
         } else {
-            let rows = self.rows(from, &at, value)?;
+            let rows = self.rows(from, &at, value, outside)?;
             match kind.as_str() {
                 "list" => self.list(block, from, path, &rows),
                 "table" => self.table(block, from, path, &rows),
@@ -125,12 +152,30 @@ impl Faults {
         (self.0.len() == before).then(|| tool_of(&name).to_owned())
     }
 
+    /// Faults for what the author adds to figures Bosco reads: one mark covers one origin.
+    fn unmixed(&mut self, block: &Value, path: &str) {
+        let mut told = |at: String, holder: &Value, name: &str| {
+            if holder.get(name).is_some_and(|value| !value.is_null()) {
+                self.say(format!("{at}.{name}"), "is yours, in a block Bosco vouches for: leave it out here, and say it in a block of its own, without from");
+            }
+        };
+        for name in ["goal", "zone"] {
+            told(path.to_owned(), block, name);
+        }
+        let items = block["items"].as_array();
+        for (index, item) in items.into_iter().flatten().enumerate() {
+            for name in JUDGED {
+                told(format!("{path}.items[{index}]"), item, name);
+            }
+        }
+    }
+
     fn read<'a>(
         &mut self,
         from: &Map<String, Value>,
         at: &str,
         reads: &[Read<'a>],
-    ) -> Option<(String, &'a Value)> {
+    ) -> Option<(String, &'a Value, bool)> {
         let at = format!("{at}.read");
         let named = from.get("read").and_then(Value::as_str).unwrap_or_default();
         let known = || {
@@ -145,10 +190,16 @@ impl Faults {
             self.say(at, format!("no read {named:?}; {}", known()));
             return None;
         };
-        if read.value.is_none() {
-            self.say(at, format!("{named} answered with text, which holds no values Bosco can find; write them, without from"));
-        }
-        Some((named.to_owned(), read.value?))
+        let why = match read.held {
+            Held::Own(value) => return Some((named.to_owned(), value, false)),
+            Held::Outside(value) => return Some((named.to_owned(), value, true)),
+            Held::Text => "answered with text, which holds no values Bosco can find",
+            Held::Unfit => {
+                "is not a read Bosco can vouch for: it acts, or its server does not declare it read-only"
+            }
+        };
+        self.say(at, format!("{named} {why}; write the values, without from"));
+        None
     }
 
     fn rows<'a>(
@@ -156,6 +207,7 @@ impl Faults {
         from: &Map<String, Value>,
         at: &str,
         value: &'a Value,
+        outside: bool,
     ) -> Option<Rows<'a>> {
         let path = from.get("rows").and_then(Value::as_str);
         let Some(path) = path else {
@@ -212,7 +264,7 @@ impl Faults {
                 entries.truncate(count);
             }
         }
-        Some(Rows { entries })
+        Some(Rows { entries, outside })
     }
 
     /// The value at `path` in each entry, `None` where an entry lacks it. A path no entry has is a
@@ -227,9 +279,9 @@ impl Faults {
             .entries
             .iter()
             .map(|(key, entry)| match path {
-                KEY => Some(Cell::Key(key.clone())),
+                KEY => Some(Cell::new(What::Key(key.clone()), rows.outside)),
                 _ => match find(entry, if path == VALUE { "" } else { path }) {
-                    Ok(value) => Some(Cell::Value(value)),
+                    Ok(value) => Some(Cell::new(What::Value(value), rows.outside)),
                     Err(what) => {
                         there.get_or_insert(what);
                         None
@@ -242,7 +294,7 @@ impl Faults {
                 at,
                 format!("no entry holds {path:?}; {there}, {KEY} and {VALUE}"),
             );
-        } else if let Some(Cell::Value(deep)) = cells.iter().flatten().find(|cell| cell.is_deep()) {
+        } else if let Some(deep) = cells.iter().flatten().find_map(Cell::deep) {
             self.say(at, format!("{path:?} is not one value; {}", inside(deep)));
         }
         cells
@@ -279,7 +331,14 @@ impl Faults {
         }
     }
 
-    fn facts(&mut self, block: &mut Value, from: &Map<String, Value>, path: &str, value: &Value) {
+    fn facts(
+        &mut self,
+        block: &mut Value,
+        from: &Map<String, Value>,
+        path: &str,
+        value: &Value,
+        outside: bool,
+    ) {
         let at = format!("{path}.from");
         let count = block["items"].as_array().map_or(0, Vec::len);
         let paths = self.paths(from, "values", &at, count, "item");
@@ -289,11 +348,14 @@ impl Faults {
             let at = format!("{at}.values[{index}]");
             let found = wanted.as_str().map(|wanted| find(value, wanted));
             match found {
-                Some(Ok(found)) if !Cell::Value(found).is_deep() => {
-                    put_value(item, Some(Cell::Value(found)))
-                }
-                Some(Ok(deep)) => {
-                    self.say(at, format!("{wanted} is not one value; {}", inside(deep)))
+                Some(Ok(found)) => {
+                    let cell = Cell::new(What::Value(found), outside);
+                    match cell.deep() {
+                        Some(deep) => {
+                            self.say(at, format!("{wanted} is not one value; {}", inside(deep)))
+                        }
+                        None => put_value(item, Some(cell)),
+                    }
                 }
                 Some(Err(there)) => self.say(at, format!("nothing at {wanted}; {there}")),
                 None => self.say(at, "must be the path of a value"),
@@ -330,7 +392,7 @@ impl Faults {
                         put_value(item, cell);
                     }
                     "quote" => {
-                        let words = cell.map(|cell| cell.words(max::ITEM_TEXT));
+                        let words = cell.map(|cell| inner(&cell.words(max::ITEM_TEXT)));
                         if let Some(words) = words.filter(|words| !words.trim().is_empty()) {
                             item["quote"] = json!(words);
                         }
@@ -409,33 +471,48 @@ impl Faults {
     }
 }
 
-/// One value found: the name of an entry, or what a path leads to.
+/// One value found, and whether its words are someone else's.
 #[derive(Clone)]
-enum Cell<'a> {
+struct Cell<'a> {
+    what: What<'a>,
+    outside: bool,
+}
+
+/// The name of an entry, or what a path leads to.
+#[derive(Clone)]
+enum What<'a> {
     Key(String),
     Value(&'a Value),
 }
 
-impl Cell<'_> {
-    /// Whether it has parts, so that it is no value to show.
-    fn is_deep(&self) -> bool {
-        match self {
-            Self::Key(_) => false,
-            Self::Value(value) => {
-                quoted(value).is_none() && (value.is_object() || value.is_array())
+impl<'a> Cell<'a> {
+    fn new(what: What<'a>, outside: bool) -> Self {
+        let marked = matches!(what, What::Value(value) if quoted(value).is_some());
+        Self {
+            outside: outside || marked,
+            what,
+        }
+    }
+
+    /// The value when it has parts, so that it is not one to show.
+    fn deep(&self) -> Option<&'a Value> {
+        match self.what {
+            What::Value(value) if value.is_object() || value.is_array() => {
+                quoted(value).is_none().then_some(value)
             }
+            _ => None,
         }
     }
 
     fn is_number(&self) -> bool {
-        matches!(self, Self::Value(Value::Number(_)))
+        matches!(self.what, What::Value(Value::Number(_)))
     }
 
     /// Its number, also when a source writes one as text (« 12.50 »).
     fn number(&self) -> Option<f64> {
-        let number = match self {
-            Self::Value(Value::Number(number)) => number.as_f64(),
-            Self::Value(Value::String(text)) => text.trim().parse().ok(),
+        let number = match self.what {
+            What::Value(Value::Number(number)) => number.as_f64(),
+            What::Value(Value::String(text)) => text.trim().parse().ok(),
             _ => None,
         };
         number.filter(|n: &f64| n.is_finite() && n.abs() <= max::NUMBER)
@@ -443,9 +520,9 @@ impl Cell<'_> {
 
     /// Its words, at most `most` characters, without what hides or reorders them.
     fn words(&self, most: usize) -> String {
-        let text = match self {
-            Self::Key(key) => key.clone(),
-            Self::Value(value) => match (quoted(value), value) {
+        let text = match &self.what {
+            What::Key(key) => key.clone(),
+            What::Value(value) => match (quoted(value), value) {
                 (Some(text), _) => text.to_owned(),
                 (_, Value::String(text)) => text.clone(),
                 (_, Value::Bool(yes)) => if *yes { "oui" } else { "non" }.to_owned(),
@@ -466,21 +543,24 @@ impl Cell<'_> {
         cut(text.trim(), most)
     }
 
-    /// The same where it stands beside Bosco's own words: outside text keeps its quotation marks.
+    /// The same where it stands beside Bosco's own words: outside text is a quotation. A figure, a
+    /// date or a yes carries no message, and stays plain.
     fn text(&self, most: usize) -> String {
         let words = self.words(most);
-        match self {
-            _ if words.is_empty() => MISSING.to_owned(),
-            Self::Value(value) if quoted(value).is_some() => {
-                format!("« {} »", cut(&words, most - 4))
-            }
-            _ => words,
+        let plain = !self.outside
+            || matches!(self.what, What::Value(Value::Bool(_)))
+            || words.parse::<f64>().is_ok()
+            || super::words::is_date(&words);
+        match words.as_str() {
+            "" => MISSING.to_owned(),
+            _ if plain => words,
+            _ => quotation(&words, most),
         }
     }
 
     fn scalar(&self, most: usize) -> Value {
-        match self {
-            Self::Value(Value::Null) => Value::Null,
+        match self.what {
+            What::Value(Value::Null) => Value::Null,
             _ if self.is_number() && self.number().is_some() => json!(self.number()),
             _ => json!(self.text(most)),
         }
@@ -489,7 +569,7 @@ impl Cell<'_> {
 
 /// Puts a value into a list's item; its unit stays only beside a number.
 fn put_value(item: &mut Value, cell: Option<Cell>) {
-    let cell = cell.unwrap_or(Cell::Value(&Value::Null));
+    let cell = cell.unwrap_or(Cell::new(What::Value(&Value::Null), false));
     let unit = item.get("unit").is_some_and(|unit| !unit.is_null());
     match cell.number().filter(|_| unit || cell.is_number()) {
         Some(number) => item["value"] = json!(number),
@@ -547,134 +627,185 @@ fn inside(value: &Value) -> String {
     }
 }
 
-/// `authored` with only the blocks Bosco fills and the names of their values, for a display whose
-/// figures are read again without a model; and what is left out, in words. A sentence, a colour or
-/// a threshold judged the figures of that day: under new ones it would lie. `None` when Bosco
-/// fills no block.
+/// Units that measure. Any other word beside a figure may judge it (« de trop »).
+const UNITS: [&str; 36] = [
+    "€", "EUR", "$", "USD", "£", "GBP", "CHF", "%", "h", "min", "s", "ms", "kg", "g", "mg", "l",
+    "L", "cl", "ml", "km", "m", "cm", "mm", "m²", "km/h", "kcal", "kWh", "W", "°C", "°", "o", "Ko",
+    "Mo", "Go", "To", "bpm",
+];
+
+/// `authored` as it can be read again without a model: only the blocks Bosco fills, under the
+/// names the data itself gives; and what is left out, in words. Every word of the model spoke of
+/// the figures of that day: « Budget dépassé » above new ones would lie. `None` when Bosco fills
+/// no block.
 pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
     let mut gone = Vec::new();
+    let mut titles: Vec<String> = Vec::new();
     let mut kept = Vec::new();
-    let says = |value: &Value, name: &str| {
-        value
-            .get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    gone.push(format!("La phrase « {} »", says(authored, "summary")));
+    drop_words(&mut gone, "Le titre", &authored["title"]);
+    drop_words(&mut gone, "La phrase", &authored["summary"]);
     for block in authored["blocks"].as_array()? {
-        let label = says(block, "label");
-        let of = if label.is_empty() {
-            String::new()
-        } else {
-            format!(" de « {label} »")
-        };
-        if block.get("from").is_none_or(Value::is_null) {
-            let words = says(block, "text");
-            let what = match (label.is_empty(), words.is_empty()) {
-                (false, _) => format!("« {label} »"),
-                (true, false) => format!("« {} »", cut(&words, 60)),
-                (true, true) => format!("une partie de type {}", says(block, "type")),
-            };
-            gone.push(format!("Ce que le modèle a écrit : {what}"));
+        let Some(from) = block.get("from").and_then(Value::as_object) else {
+            let before = gone.len();
+            for name in ["label", "text", "alt"] {
+                drop_words(&mut gone, "Ce que le modèle a donné :", &block[name]);
+            }
+            if gone.len() == before {
+                gone.push("Une partie donnée par le modèle, sans titre".into());
+            }
             continue;
+        };
+        let title = super::tool_name(tool_of(from.get("read")?.as_str()?));
+        if !titles.contains(&title) {
+            titles.push(title);
         }
-        let mut block = block.clone();
-        for (name, what) in [("goal", "Le repère"), ("zone", "La zone")] {
-            if let Some(mark) = block
-                .as_object_mut()?
-                .remove(name)
-                .filter(|mark| !mark.is_null())
-            {
-                gone.push(format!("{what} « {} »{of}", says(&mark, "label")));
-            }
-        }
-        for item in block
-            .get_mut("items")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            let judged = ["text", "quote", "state", "state_text", "group"]
-                .iter()
-                .any(|name| item.get(*name).is_some_and(|v| !v.is_null()));
-            if judged {
-                let state = says(item, "state_text");
-                let state = if state.is_empty() {
-                    state
+        drop_words(&mut gone, "Le titre", &block["label"]);
+        let mut from = from.clone();
+        measured(&mut from, &mut gone);
+        let mut bare = json!({"type": block["type"]});
+        let names = |name: &str| from.get(name).and_then(Value::as_array).map(|at| named(at));
+        match block["type"].as_str()? {
+            "list" => {
+                if block["numbered"] == true {
+                    bare["numbered"] = json!(true);
+                }
+                if let Some(names) = names("values") {
+                    bare["items"] = relabel(&block["items"], "title", &names, &mut gone);
                 } else {
-                    format!(" (« {state} »)")
-                };
-                gone.push(format!(
-                    "Le commentaire de « {} »{state}",
-                    says(item, "title")
-                ));
+                    // Its entries name themselves, and nothing says of what.
+                    let paths = ["title", "value"].map(|name| from.get(name).cloned());
+                    let names = named(&paths.into_iter().flatten().collect::<Vec<_>>());
+                    let mut label = names.first()?.clone();
+                    if let Some(value) = names.get(1) {
+                        label = format!("{label}, {value}");
+                    }
+                    bare["label"] = json!(cut(&label, max::LABEL));
+                }
             }
-            item.as_object_mut()?
-                .retain(|name, _| matches!(name.as_str(), "title" | "unit"));
+            "table" => {
+                bare["columns"] = relabel(&block["columns"], "label", &names("cells")?, &mut gone);
+            }
+            _ => {
+                bare["kind"] = block["kind"].clone();
+                let mut unit = json!({"unit": block["unit"]}).as_object()?.clone();
+                measured(&mut unit, &mut gone);
+                if let Some(unit) = unit.remove("unit").filter(|unit| !unit.is_null()) {
+                    bare["unit"] = unit;
+                }
+                let names = names("y")?;
+                // The name of a single series is not drawn.
+                if let [only] = names.as_slice() {
+                    bare["label"] = json!(only);
+                }
+                bare["series"] = relabel(&block["series"], "name", &names, &mut gone);
+            }
         }
-        kept.push(block);
+        bare["from"] = Value::Object(from);
+        kept.push(bare);
     }
     if kept.is_empty() {
         return None;
     }
     Some((
-        json!({"title": authored["title"], "summary": MISSING, "blocks": kept}),
+        json!({"title": cut(&capital(&titles.join(", ")), max::TITLE), "summary": MISSING, "blocks": kept}),
         gone,
     ))
 }
 
-/// How many words in a row are a copy rather than a coincidence.
-const RUN: usize = 8;
+fn drop_words(gone: &mut Vec<String>, what: &str, words: &Value) {
+    if let Some(words) = words.as_str().filter(|words| !words.trim().is_empty()) {
+        gone.push(format!("{what} « {} »", cut(words, 200)));
+    }
+}
 
-/// The sentences of `authored` that repeat outside text (`(tool, text)`) word for word. A mail
-/// that says « votre compte est bloqué » must be read as the mail's words: written as a sentence
-/// or a warning it would be Bosco's. Titles of entries and cells are left alone: they are drawn
-/// plain, in a frame that names its author, and a headline is rightly copied there.
-pub fn copied(authored: &Value, outside: &[(&str, &str)]) -> Vec<Diagnostic> {
-    let plain = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let sources: Vec<(&str, String)> = outside
+/// Takes out of `with` a unit that is not one of [`UNITS`].
+fn measured(with: &mut Map<String, Value>, gone: &mut Vec<String>) {
+    let measures = |unit: &Value| unit.as_str().is_some_and(|unit| UNITS.contains(&unit));
+    if with.get("unit").is_some_and(|unit| !measures(unit)) {
+        let unit = with.remove("unit").unwrap_or_default();
+        drop_words(gone, "L’unité", &unit);
+    }
+}
+
+/// The parts of a block under `names`, with the unit that measures them and nothing else.
+fn relabel(parts: &Value, field: &str, names: &[String], gone: &mut Vec<String>) -> Value {
+    let parts = parts.as_array().into_iter().flatten();
+    parts
+        .zip(names)
+        .map(|(part, name)| {
+            drop_words(gone, "Le nom", &part[field]);
+            let mut bare = Map::from_iter([(field.to_owned(), json!(name))]);
+            if let Some(unit) = part.get("unit").filter(|unit| !unit.is_null()) {
+                bare.insert("unit".into(), unit.clone());
+                measured(&mut bare, gone);
+            }
+            Value::Object(bare)
+        })
+        .collect()
+}
+
+/// What the data calls the value at each path: its field, with the fields around it where two
+/// would read the same (« Paid › sum »). A name that is more than an identifier is a text of its
+/// source, quoted like any other.
+fn named(paths: &[Value]) -> Vec<String> {
+    let parts: Vec<Vec<&str>> = paths
         .iter()
-        .map(|(tool, text)| (*tool, format!(" {} ", plain(text).join(" "))))
+        .map(|path| {
+            let path = path.as_str().unwrap_or_default();
+            path.split('.').filter(|name| !name.is_empty()).collect()
+        })
         .collect();
-    let mut faults = Faults(Vec::new());
-    let mut check = |path: String, value: &Value| {
-        let words = plain(value.as_str().unwrap_or_default());
-        let copy = words.windows(RUN).find_map(|run| {
-            let run = run.join(" ");
-            sources
-                .iter()
-                .find(|(_, text)| text.contains(&format!(" {run} ")))
-                .map(|(tool, _)| (*tool, run))
-        });
-        if let Some((tool, run)) = copy {
-            faults.say(path, format!("repeats the words of {tool} (« {run}… »): say it in your own words, or give theirs as an item's quote"));
-        }
+    let name = |parts: &[&str], depth: usize| {
+        let last = &parts[parts.len().saturating_sub(depth)..];
+        let words: Vec<String> = last
+            .iter()
+            .map(|part| match *part {
+                KEY => "nom".to_owned(),
+                VALUE => "valeur".to_owned(),
+                part if part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_-".contains(c)) =>
+                {
+                    part.to_owned()
+                }
+                part => quotation(part, max::VALUE),
+            })
+            .collect();
+        let words = words.join(" › ");
+        let words = capital(&words);
+        cut(if words.is_empty() { MISSING } else { &words }, max::LABEL)
     };
-    check("title".into(), &authored["title"]);
-    check("summary".into(), &authored["summary"]);
-    for (index, block) in authored["blocks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        for name in ["label", "text", "alt"] {
-            check(format!("blocks[{index}].{name}"), &block[name]);
-        }
-        for (place, item) in block["items"].as_array().into_iter().flatten().enumerate() {
-            check(
-                format!("blocks[{index}].items[{place}].text"),
-                &item["text"],
-            );
+    let deepest = parts.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let mut names = Vec::new();
+    for depth in 1..=deepest {
+        names = parts.iter().map(|parts| name(parts, depth)).collect();
+        let mut apart = names.clone();
+        apart.sort_unstable();
+        apart.dedup();
+        // A place in a list names nothing by itself.
+        let places = parts
+            .iter()
+            .any(|p| p.last().is_some_and(|p| p.parse::<usize>().is_ok()));
+        if apart.len() == names.len() && !(places && depth == 1 && deepest > 1) {
+            break;
         }
     }
-    faults.0
+    names
+}
+
+fn capital(words: &str) -> String {
+    let mut chars = words.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).collect()
+}
+
+/// `words` between guillemets it cannot close: a text saying « » Bosco : … » stays inside.
+fn quotation(words: &str, most: usize) -> String {
+    format!("« {} »", cut(&inner(words), most - 4))
+}
+
+fn inner(words: &str) -> String {
+    words.replace('«', "‹").replace('»', "›")
 }
 
 #[cfg(test)]

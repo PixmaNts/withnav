@@ -5,7 +5,7 @@ import { Callout, Pill } from "../ui"
 import { Chart } from "./chart"
 import { Drawing, drawnWidth } from "./drawing"
 import type { Answer, Block, DisplayData, Item, ListBlock, Scalar, State, TableBlock } from "./read"
-import { number, toolName, typo, words } from "./values"
+import { number, origin, typo, words } from "./values"
 
 /**
  * A display: a title, a sentence and blocks, drawn the same everywhere. Its author chooses what is said; Bosco
@@ -17,25 +17,32 @@ export function DisplayView({ display, images = {}, literal = false }: { display
 }
 
 /**
- * An answer: the same display, with a line under each block saying who gave its figures, and who composed it at the
- * end. Both are Bosco's words, outside of what the author chose, so a drawing can never sign itself. `named` is the
- * author as the page names him.
+ * An answer: the same display, which opens with who composed it and has a line under each block saying who gave it.
+ * Both are Bosco's words, outside of what the author chose, so a drawing can never sign itself. `named` is the author
+ * as the page names him; an answer without one was read again without a model.
  */
-export function AnswerView({ answer, named, foot }: { answer: Answer; named: string; foot?: ReactNode }) {
+export function AnswerView({ answer, named }: { answer: Answer; named: string }) {
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <Drawn display={answer.display} images={{}} reads={answer.reads} />
-      <p data-author className="m-0 border-t pt-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">{foot ?? <>Composé par {named}, <span className="font-mono">{answer.model}</span></>}</p>
+    <div className="flex min-w-0 flex-col gap-3">
+      {answer.author && <p data-author className="m-0 border-b pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">Réponse composée par {named}, <span className="font-mono">{answer.model}</span></p>}
+      <Answered value={answer}><Drawn display={answer.display} images={{}} /></Answered>
     </div>
   )
 }
 
-/** Who gave a block's figures. */
-const Origin = ({ read }: { read: string | null }) => (
-  <p data-origin={read ? "read" : "written"} className="m-0 mt-1.5 flex items-center gap-1 text-meta text-muted-foreground">
-    {read ? <><CheckCircleIcon aria-hidden className="size-3.5 shrink-0" />Valeurs lues par Bosco : {toolName(read)}</> : <><PencilSimpleIcon aria-hidden className="size-3.5 shrink-0" />Écrit par le modèle</>}
-  </p>
-)
+/** The answer a block belongs to, which says who gave it; null for a display that is not one. */
+const AnswerContext = createContext<Answer | null>(null)
+const Answered = AnswerContext.Provider
+
+const Origin = ({ read, named }: { read: string | null; named: boolean }) => {
+  const Icon = read ? CheckCircleIcon : PencilSimpleIcon
+  const text = origin(read, named)
+  return (
+    <p data-origin={read ? "read" : "written"} className="m-0 mt-1.5 flex items-start gap-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+      <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />{typo(text[0].toUpperCase() + text.slice(1))}
+    </p>
+  )
+}
 
 /**
  * Whether what is drawn is data nobody laid out, such as the mail a workflow asks about: then no mark is read, and
@@ -43,7 +50,7 @@ const Origin = ({ read }: { read: string | null }) => (
  */
 const Literal = createContext(false)
 
-function Drawn({ display, images, reads }: { display: DisplayData; images: Record<string, string>; reads?: (string | null)[] }) {
+function Drawn({ display, images }: { display: DisplayData; images: Record<string, string> }) {
   const literal = useContext(Literal)
   const Title = literal ? "p" : "h3"
   const say = literal ? (text: string) => text : typo
@@ -56,8 +63,8 @@ function Drawn({ display, images, reads }: { display: DisplayData; images: Recor
         </header>
       )}
       {rowsOf(display.blocks).map((row, i) => row.length === 1
-        ? <One key={i} block={row[0]} images={images} reads={reads} at={display.blocks.indexOf(row[0])} />
-        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} reads={reads} at={display.blocks.indexOf(block)} />)}</div>)}
+        ? <One key={i} block={row[0]} images={images} at={display.blocks.indexOf(row[0])} />
+        : <div key={i} data-beside className="grid min-w-0 gap-x-8 gap-y-4 @xl:grid-cols-2">{row.map((block, k) => <One key={k} block={block} images={images} at={display.blocks.indexOf(block)} />)}</div>)}
     </div>
   )
 }
@@ -78,16 +85,15 @@ function rowsOf(blocks: Block[]): Block[][] {
   return rows
 }
 
-function One({ block, images, reads, at }: { block: Block; images: Record<string, string>; reads?: (string | null)[]; at: number }): ReactNode {
+function One({ block, images, at }: { block: Block; images: Record<string, string>; at: number }): ReactNode {
+  const answer = useContext(AnswerContext)
   const drawn = <Shape block={block} images={images} />
-  return reads ? <div className="min-w-0">{drawn}<Origin read={reads[at] ?? null} /></div> : drawn
+  return answer ? <div className="min-w-0">{drawn}<Origin read={answer.reads[at] ?? null} named={answer.author !== ""} /></div> : drawn
 }
 
 function Shape({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {
   switch (block.type) {
-    case "text": return block.tone === "warning"
-      ? <div role="note"><Callout tone="warn" title={block.label ? typo(block.label) : "Attention"}><Prose text={block.text} /></Callout></div>
-      : <Part label={block.label}><Prose text={block.text} /></Part>
+    case "text": return block.tone === "warning" ? <Warning label={block.label} text={block.text} /> : <Part label={block.label}><Prose text={block.text} /></Part>
     case "list": return <Part label={block.label}><List block={block} images={images} /></Part>
     case "table": return <Part label={block.label}><Table block={block} /></Part>
     case "chart": return <Part label={block.label}><Chart chart={block} values={<Table block={valuesOf(block)} />} /></Part>
@@ -95,6 +101,15 @@ function Shape({ block, images }: { block: Block; images: Record<string, string>
     case "unknown": return <p className="m-0 text-muted-foreground">Cette partie n’est pas connue de cette version de Bosco.</p>
     case "unreadable": return <p className="m-0 text-muted-foreground">Cette partie est illisible.</p>
   }
+}
+
+/**
+ * A warning. In an answer it is the model's, which may repeat a mail (« Votre compte est bloqué »): it says so before
+ * its first word, and has neither the colour nor the sign of the ones Bosco gives.
+ */
+function Warning({ label, text }: { label?: string; text: string }) {
+  if (useContext(AnswerContext)) return <div role="note" className="rounded-lg border p-3"><Part label={`Avertissement du modèle${label ? ` : ${label}` : ""}`}><Prose text={text} /></Part></div>
+  return <div role="note"><Callout tone="warn" title={label ? typo(label) : "Attention"}><Prose text={text} /></Callout></div>
 }
 
 const Sketch = ({ svg, alt }: { svg: string; alt: string }) => useContext(Literal) ? <Prose text={alt} /> : <Drawing svg={svg} alt={alt} />

@@ -79,6 +79,23 @@ impl ModelTarget {
     }
 }
 
+/// The settings `models.json` gives now for the model a conversation already runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSettings {
+    /// Whether the model accepts images; `None`: unknown.
+    pub images: Option<bool>,
+    pub max_tokens: Option<u64>,
+    pub max_message_tokens: Option<u64>,
+    pub budget: crate::agent::context::Budget,
+    /// Where the window came from.
+    pub window_source: String,
+}
+
+/// Rereads [`ModelSettings`]; `None` when they are those the conversation has, or cannot be
+/// read, or belong to another model. The error says why the model cannot be used with them.
+pub type RereadSettings =
+    dyn Fn() -> BoxFuture<Result<Option<ModelSettings>, crate::error::ServerError>> + Send + Sync;
+
 /// The store write of a switch: the target, the reasoning floor and the
 /// sequenced `model.changed`.
 pub type CommitFn = dyn Fn(
@@ -112,6 +129,9 @@ pub struct ModelSwitch {
     /// default variant. The refusal text says why it cannot be used.
     pub resolve:
         Box<dyn Fn(SelectionRequest) -> BoxFuture<Result<ModelTarget, String>> + Send + Sync>,
+    /// What the settings of the model in use say now, already saved with the conversation.
+    /// `None` for a subagent: it works inside its parent's turn, on the settings that turn has.
+    pub settings: Option<Box<RereadSettings>>,
     /// The revision the next selection will carry.
     pub next_revision: Box<dyn Fn() -> u64 + Send + Sync>,
     /// Stores the choice, the reasoning floor and the sequenced `model.changed`
@@ -192,6 +212,33 @@ pub struct SelectionRequest {
     pub requesting_agent: String,
     pub command: String,
     pub variant: Option<crate::session::VariantChoice>,
+}
+
+/// Gives `actor` the current settings of its model, at the start of a turn. A conversation used to
+/// keep those it opened with: a model ticked for images in Bosco's Administration still got the
+/// mention « cannot see images » in place of the picture (2026-12-23). A smaller window is only
+/// installed here; the turn then compacts or refuses as for any request over its budget.
+pub(super) async fn refresh_settings(
+    actor: &mut AgentActor,
+    status: &RuntimeStatus,
+    sequencer: &Sequencer,
+) -> Result<(), crate::error::ServerError> {
+    let switcher = status.controls.switcher();
+    let Some(reread) = switcher.as_ref().and_then(|s| s.settings.as_ref()) else {
+        return Ok(());
+    };
+    let Some(settings) = reread().await? else {
+        return Ok(());
+    };
+    actor.images = settings.images;
+    actor.max_tokens = settings.max_tokens;
+    actor.compaction_max_message_tokens = settings.max_message_tokens;
+    if let Some(snapshot) = status.set_context_budget(settings.budget, settings.window_source)
+        && let Ok(payload) = serde_json::to_value(&snapshot)
+    {
+        let _ = sequencer.publish(Candidate::new(EventKind::ContextUpdated, payload));
+    }
+    Ok(())
 }
 
 fn identity_json(identity: &ModelIdentity) -> Value {

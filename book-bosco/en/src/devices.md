@@ -15,7 +15,7 @@ A browser must be **paired**, that is, recognised by Bosco, before it can open i
 
 The first-start screen appears. The browser stays signed in for 30 days.
 
-If you read **« Appairage refusé »** (pairing refused), the link has expired or was already used. Do step 1 again. The **« Appairer ce navigateur »** (pair this browser) screen shows a command without `--home`: keep the one in this guide.
+If you read **« Appairage refusé »** (pairing refused), the link has expired or was already used. Do step 1 again.
 
 ## Bosco is on a server
 

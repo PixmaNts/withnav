@@ -15,7 +15,7 @@ Un navigateur doit être **appairé**, c’est-à-dire reconnu par Bosco, avant 
 
 L’écran du premier lancement s’affiche. Le navigateur reste connecté 30 jours.
 
-Si vous lisez « Appairage refusé », le lien a expiré ou a déjà servi. Refaites l’étape 1. L’écran « Appairer ce navigateur » montre une commande sans `--home` : gardez celle de ce guide.
+Si vous lisez « Appairage refusé », le lien a expiré ou a déjà servi. Refaites l’étape 1.
 
 ## Bosco est sur un serveur
 

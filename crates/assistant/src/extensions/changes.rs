@@ -27,6 +27,8 @@ struct Found {
     change: DataChange,
     /// All it is about, for the digest: a card shows some of the rows, and answers for all.
     whole: Vec<String>,
+    /// It says a number of his rows or values.
+    counted: bool,
 }
 
 /// The changes from the data at `before` to the data at `after`.
@@ -168,6 +170,7 @@ impl Pair<'_> {
                     ..DataChange::default()
                 },
                 whole: values,
+                counted: true,
             });
         }
         for column in &self.after.columns {
@@ -254,7 +257,7 @@ impl Pair<'_> {
         let added = count(right.len());
         if added > 0 {
             let many = if added > 1 { "s" } else { "" };
-            out.push(comes(format!(
+            out.push(counts(format!(
                 "« {name} » : {} ajoutée{many}.",
                 lines(added)
             )));
@@ -270,6 +273,7 @@ impl Pair<'_> {
         };
         let first = rows.iter().take(SAMPLE);
         Found {
+            counted: true,
             rank,
             change: DataChange {
                 text: text + &more,
@@ -297,6 +301,15 @@ fn comes(text: String) -> Found {
             ..DataChange::default()
         },
         whole: Vec::new(),
+        counted: false,
+    }
+}
+
+/// [`comes`] for a sentence that says how many.
+fn counts(text: String) -> Found {
+    Found {
+        counted: true,
+        ..comes(text)
     }
 }
 
@@ -367,7 +380,7 @@ pub(super) fn compare(before: &Path, after: &Path, zone: &dyn Zone) -> Result<Co
                 has => format!("avec {}", lines(*has)),
             };
             let title = one_line(name, VALUE);
-            out.push(comes(format!("Nouvelle table « {title} », {held}.")));
+            out.push(counts(format!("Nouvelle table « {title} », {held}.")));
         }
     }
     out.sort_by_key(|found| found.rank);
@@ -385,7 +398,7 @@ impl Compared {
         let kept = "Une copie de vos données d’avant ce changement est gardée.";
         let mut said = Vec::new();
         if !self.0.iter().any(|found| found.change.warn) {
-            said.push("Aucune ligne n’est retirée ni modifiée.".to_owned());
+            said.push("L’installation ne retire ni ne modifie aucune ligne.".to_owned());
         }
         self.effect(
             "Ce que cette version change dans vos données",
@@ -412,17 +425,21 @@ impl Compared {
         use sha2::Digest;
         let last = last.map(|text| comes(text.to_owned()));
         let all: Vec<Found> = first.into_iter().chain(self.0).chain(last).collect();
+        // What he loses and every count of his rows is compared again, not only the losses: a step
+        // that copies his rows into a new table says how many, and a row added since would make
+        // that false (2026-12-23).
+        let held = |found: &&Found| found.change.warn || found.counted;
         let mut digest = sha2::Sha256::new();
-        for found in all.iter().filter(|found| found.change.warn) {
+        for found in all.iter().filter(held) {
             let mut whole: Vec<&String> = found.whole.iter().collect();
             whole.sort();
             digest.update(format!("{:?} {whole:?}\n", found.change.text));
         }
-        // Nothing goes and nothing changes: whatever he adds meanwhile, the card stays true.
-        let warns = all.iter().any(|found| found.change.warn);
+        // None of these: whatever he adds meanwhile, the card stays true.
+        let holds = all.iter().any(|found| held(&found));
         DataEffect {
             title: title.to_owned(),
-            digest: warns.then(|| hex::encode(digest.finalize())),
+            digest: holds.then(|| hex::encode(digest.finalize())),
             changes: all.into_iter().map(|found| found.change).collect(),
         }
     }

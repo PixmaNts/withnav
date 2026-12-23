@@ -14,6 +14,8 @@ use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
 
 use super::call::{Outside, World};
 use super::reach::{self, Door, Failed, site};
+use crate::persona_host::{GrantedMcpTool, PersonaHost};
+use crate::personas::Persona;
 
 /// Where a root timer of the machine Bosco runs on writes its state, for `machine://<name>/state`.
 /// Bosco itself reads no log and no disk of the machine.
@@ -21,6 +23,37 @@ const REPORT: &str = "/run/bosco-host/state.json";
 
 /// The tools of the declared MCP servers that answer now, as `server__tool`.
 pub(super) type Tools = BTreeMap<String, McpTool>;
+
+pub(super) fn not_granted(name: &str) -> String {
+    format!(
+        "Le Coordinateur ne peut pas utiliser {}. Vérifiez ses outils dans Personas › Coordinateur et ses règles dans Administration › Droits.",
+        tool_words(name)
+    )
+}
+
+pub(super) async fn granted_read(
+    host: &PersonaHost,
+    tool: &McpTool,
+    args: Map<String, Value>,
+    cancel: &CancellationToken,
+) -> Result<DirectOutcome, String> {
+    let (server, original, _) = tool.described().ok_or_else(|| not_granted(""))?;
+    let wire = tool.wire();
+    host.call_mcp_with_rules(
+        &Persona::Coordinator,
+        "extension",
+        GrantedMcpTool {
+            server,
+            tool: original,
+            wire,
+        },
+        args,
+        cancel,
+        true,
+    )
+    .await
+    .map_err(|_| not_granted(&format!("{server}__{original}")))
+}
 
 /// What a call may ask of the outside, beside its manifest: what the owner approved, and for a
 /// draft what a trial may do before any approval.
@@ -32,6 +65,7 @@ pub(super) struct Grants {
     pub pins: Pins,
     /// The function is a tool, which a person pressed; a view only shows.
     pub pressed: bool,
+    pub button: String,
     /// `None` for the version in service.
     pub trial: Option<Trial>,
 }
@@ -62,11 +96,11 @@ pub(super) fn tool_words(name: &str) -> String {
     format!("l’outil « {tool} » du serveur {server}")
 }
 
-/// The question the owner answers before a trial uses a tool that may act: Bosco's sentence, that
+/// The question the owner answers before a version can be proposed with an acting tool: Bosco's sentence, that
 /// the Coordinator copies into its request and cannot reword.
 pub(super) fn question(id: &str, name: &str) -> String {
     format!(
-        "{} peut agir ou modifier à l’extérieur. L’extension « {id} » pourra s’en servir : pendant ses essais, et quand vous presserez un de ses boutons si vous l’approuvez.",
+        "{} peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « {id} », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
         tool_words(name).replacen('l', "L", 1)
     )
 }
@@ -75,9 +109,10 @@ impl Grants {
     /// Whether the tool `name`, declared now as `declaration`, may be called.
     pub(super) fn tool(&self, name: &str, read_only: bool, declaration: &str) -> Result<(), No> {
         let words = tool_words(name);
-        if !read_only && !self.pressed {
+        if !read_only && (!self.pressed || self.trial.is_some()) {
             return Err(No::Because(format!(
-                "{words} peut agir à l’extérieur : une page ne s’en sert jamais, seulement un bouton (a view never calls a tool that is not declared read-only)"
+                "L’appel à {words} n’a pas été envoyé. Il ne le sera que si le propriétaire appuie sur le bouton « {} ».",
+                self.button
             )));
         }
         let pin = self.pins.get(name);
@@ -116,6 +151,8 @@ pub(super) struct Real {
     pub grants: Grants,
     /// What the trial could not reach because it holds the owner's data.
     pub withheld: Vec<String>,
+    pub private_read: bool,
+    pub host: Option<PersonaHost>,
 }
 
 impl Real {
@@ -134,7 +171,12 @@ impl Real {
 impl World for Real {
     fn fetch(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
-        let trial = self.grants.trial.clone();
+        let mut trial = self.grants.trial.clone();
+        if self.private_read
+            && let Some(trial) = &mut trial
+        {
+            trial.his = true;
+        }
         if let Some(name) = from.strip_prefix("machine://") {
             if trial.is_some_and(|trial| !trial.his) {
                 return Err((
@@ -165,6 +207,8 @@ impl World for Real {
                 Door::Public(&public)
             }
         };
+        // Set as the request leaves: a refusal or a silence tells something of what was asked too.
+        self.private_read |= !headers.is_empty();
         let answer = self.runtime.block_on(async {
             let asked = reach::get(url, &headers, &door);
             tokio::time::timeout_at(until.into(), asked)
@@ -203,6 +247,16 @@ impl World for Real {
             return Err((Raise::Os, format!("l’outil {name} n’est pas joignable")));
         };
         let (read_only, declaration) = tool.declared();
+        if self.private_read
+            && self.grants.trial.is_some()
+            && !self
+                .grants
+                .pins
+                .get(name)
+                .is_some_and(|pin| pin.declaration == declaration)
+        {
+            return self.withhold(tool_words(name));
+        }
         match self.grants.tool(name, read_only, declaration) {
             Ok(()) => {}
             Err(No::Withheld) => return self.withhold(tool_words(name)),
@@ -211,12 +265,23 @@ impl World for Real {
         let cancel = CancellationToken::new();
         let answer = self.runtime.block_on(async {
             tokio::select! {
-                answer = tool.call_direct(args, &cancel) => answer,
+                answer = async {
+                    // Every trial, approved tools too: a grant or a rule he changed since holds.
+                    if self.grants.trial.is_some() {
+                        let host = self.host.as_ref().ok_or_else(|| not_granted(name))?;
+                        granted_read(host, &tool, args, &cancel).await
+                    } else {
+                        Ok(tool.call_direct(args, &cancel).await)
+                    }
+                } => answer,
                 () = tokio::time::sleep_until(until.into()) => {
-                    DirectOutcome::Unknown(UnknownOutcome::Timeout)
+                    Ok(DirectOutcome::Unknown(UnknownOutcome::Timeout))
                 }
             }
         });
+        let answer = answer.map_err(|why| (Raise::Permission, why))?;
+        // Its error says what it read as well as its answer does.
+        self.private_read = true;
         answered(name, answer)
     }
 }
@@ -354,8 +419,9 @@ mod tests {
         };
         assert_eq!(service(false).tool("maison__meteo", true, "m1"), Ok(()));
         assert_eq!(service(true).tool("maison__lampe", false, "l1"), Ok(()));
+        assert!(trial_cannot_act(&pins));
         let said = why(service(false).tool("maison__lampe", false, "l1"));
-        assert!(said.contains("une page ne s’en sert jamais"), "{said}");
+        assert!(said.contains("n’a pas été envoyé"), "{said}");
         for changed in [
             service(true).tool("maison__lampe", false, "l2"),
             service(true).tool("maison__meteo", true, "m2"),
@@ -379,20 +445,31 @@ mod tests {
         };
         assert_eq!(trial(false, &[]).tool("maison__autre", true, "a"), Ok(()));
         let said = why(trial(false, &[]).tool("maison__porte", false, "p1"));
-        assert!(said.contains("extension_allow"), "{said}");
+        assert!(said.contains("n’a pas été envoyé"), "{said}");
         let agreed = trial(false, &[("maison__porte", "p1")]);
-        assert_eq!(agreed.tool("maison__porte", false, "p1"), Ok(()));
+        assert!(agreed.tool("maison__porte", false, "p1").is_err());
         assert!(agreed.tool("maison__porte", false, "p2").is_err());
         let his = trial(true, &[("maison__porte", "p1")]);
         assert_eq!(his.tool("maison__meteo", true, "m1"), Ok(()));
         assert_eq!(his.tool("maison__autre", true, "a"), Err(No::Withheld));
-        assert_eq!(his.tool("maison__porte", false, "p1"), Err(No::Withheld));
+        assert!(his.tool("maison__porte", false, "p1").is_err());
         let asked = question("jardin", "maison__porte");
         assert!(
             asked.starts_with("L’outil « porte » du serveur maison peut agir")
                 && asked.contains("« jardin »"),
             "{asked}"
         );
+    }
+
+    fn trial_cannot_act(pins: &Pins) -> bool {
+        Grants {
+            pins: pins.clone(),
+            pressed: true,
+            trial: Some(Trial::default()),
+            ..Grants::default()
+        }
+        .tool("maison__lampe", false, "l1")
+        .is_err()
     }
 
     // Given a manifest that presents two secrets to two sites, one of which the owner agreed to

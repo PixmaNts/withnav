@@ -48,7 +48,8 @@ requests land in `develop`.
   looks at his files and at the web, tries it, and puts it on one card: whether his data could leave, what
   he will see, a line whose exact amount he can check, what it may do in Bosco's own sentences, then the
   code. He answers on the page or on Telegram. Before that answer, a trial that holds his data reaches
-  nothing new, and an MCP tool that is not declared read-only needs his word by name.
+  nothing new, and an MCP tool that is not declared read-only needs his word by name to be in a version:
+  it is sent only when he presses one of its buttons, never by a trial, a view or a conversation.
   A change shows its differences and, table by table, what it removes, changes or adds in the data, with
   some of the removed rows; the approval is refused when the data changed so that this is no longer
   exact. The rows a program brings by itself are counted on the card, and a test that checks nothing is

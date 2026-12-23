@@ -597,6 +597,20 @@ impl PersonaHost {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
+        self.call_mcp_with_rules(persona, requester, tool, arguments, cancel, false)
+            .await
+    }
+
+    pub(crate) async fn call_mcp_with_rules(
+        &self,
+        persona: &Persona,
+        requester: &str,
+        tool: GrantedMcpTool<'_>,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        cancel: &tokio_util::sync::CancellationToken,
+        granted_read: bool,
+    ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
+    {
         use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
         let (Some(service), Some(root)) = (self.service(persona), self.core.roots.get(persona))
         else {
@@ -627,7 +641,11 @@ impl PersonaHost {
             wire: tool.wire,
             arguments,
         };
-        service.call_mcp_unattended(call, cancel).await
+        if granted_read {
+            service.call_mcp_granted_read(call, cancel).await
+        } else {
+            service.call_mcp_unattended(call, cancel).await
+        }
     }
 
     /// One turn of `persona` outside any conversation: its own service, agent, model and

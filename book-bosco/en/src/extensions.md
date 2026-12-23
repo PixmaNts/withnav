@@ -17,7 +17,7 @@ Before you approve, it has to ask you, each time:
 
 - to reach a device of your network;
 - to present one of your secrets;
-- to use an MCP tool that may act. The question names the server, the tool and the extension.
+- to put into the extension an MCP tool that may act. The question names the server, the tool and the extension. No trial uses it.
 
 A trial that holds your data reaches only what you already approved. A new address is tried apart, on an empty page.
 
@@ -57,7 +57,7 @@ You may also give the file to the Coordinateur, or ask it a question: it opens t
 
 Tell the Coordinateur what is wrong: “put restaurants apart”. A card shows the difference, and the added rights if there are any.
 
-If the new version touches your data, the card says so table by table: the removed rows first, with the first few of them, then the changed and added rows. **Read the removed rows before you approve.** Nothing is touched before you answer, and a copy of the data as it was is kept.
+If installing the new version touches your data, the card says so table by table: the removed rows first, with the first few of them, then the changed and added rows. **Read the removed rows before you approve.** This describes the installation, not what the extension may do later. Nothing is touched before you answer, and a copy of the data as it was is kept.
 
 If your data changed since the card and it is no longer exact, Bosco refuses the approval and does nothing. Ask for a new card.
 
@@ -74,7 +74,7 @@ An extension that no longer works is suspended, and Aujourd’hui says why. The 
 ## What it does not do yet
 
 - It does not start by itself at a given time. Its page is computed again when you open it.
-- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when a button is pressed.
+- It cannot send or order anything at a web address. Only an MCP tool you allowed by name may act, and only when you press one of its buttons.
 - It watches nothing: it starts no workflow, and neither a workflow nor another persona can use it.
 - It brings no persona and no page written in HTML.
 - It does not read PDF files: give the CSV of the same statement.

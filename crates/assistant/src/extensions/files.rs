@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
+use rusqlite::backup::{Backup, StepResult};
 
 /// Every extension's data and the engine's record of versions, at one moment: a commit holds it
 /// shared for the time of the commit, a backup alone for the time of its copies. It is a lock on
@@ -65,17 +66,42 @@ pub(super) fn erase(path: &Path) {
 }
 
 /// A consistent copy of the file at `from`, or a new empty one when there is none.
+///
+/// Page by page with SQLite's backup: `VACUUM INTO` may renumber the rowids of a table without an
+/// integer key (SQLite's documentation, read 2026-12-23), and a program that kept one would then
+/// point to another row. Only the owner's account reads the copy, and a failure leaves none.
 pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     erase(to);
     if !from.exists() {
         return Ok(());
     }
+    let copied = back_up(from, to);
+    if copied.is_err() {
+        erase(to);
+    }
+    copied
+}
+
+fn back_up(from: &Path, to: &Path) -> Result<(), String> {
     let words = |error: rusqlite::Error| format!("the copy of the data: {error}");
     let source = Connection::open(from).map_err(words)?;
     source.busy_timeout(Duration::from_secs(5)).map_err(words)?;
-    source
-        .execute("VACUUM INTO ?1", [to.to_string_lossy()])
-        .map_err(words)?;
+    let mut new = fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    new.open(to)
+        .map_err(|error| format!("the copy of the data: {error}"))?;
+    let mut copy = Connection::open(to).map_err(words)?;
+    let backup = Backup::new(&source, &mut copy).map_err(words)?;
+    let until = Instant::now() + Duration::from_secs(5);
+    // All pages at once, so all from one moment; a writer in the way is waited for.
+    while backup.step(-1).map_err(words)? != StepResult::Done {
+        if Instant::now() > until {
+            return Err("the copy of the data: it is in use".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 

@@ -28,7 +28,9 @@ impl Site {
                 let read = stream.read(&mut asked).await.unwrap_or(0);
                 let line = String::from_utf8_lossy(&asked[..read]).into_owned();
                 let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
-                let answer = if let Some(to) = path.strip_prefix("/to?") {
+                let answer = if path == "/no" {
+                    "HTTP/1.1 500 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned()
+                } else if let Some(to) = path.strip_prefix("/to?") {
                     format!(
                         "HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                     )
@@ -86,6 +88,83 @@ async fn page(home: &Home, state: &drafts::Trial, blank: bool) -> Done {
 
 fn summary(done: &Done) -> &str {
     done.result.as_ref().unwrap()["summary"].as_str().unwrap()
+}
+
+/// The garden, whose page reads these addresses in turn and says what became of the last; `keyed`
+/// is shown a secret.
+fn chained(origins: &[&str], keyed: Option<&str>, urls: &[&str]) -> Files {
+    let mut files = reading(origins, "");
+    let program = files[PROGRAM].replace(
+        "    try:\n        came = fetch(\"\")\n    except OSError as e:\n        came = str(e)\n",
+        &format!(
+            "    for url in {}:\n        try:\n            came = fetch(url)\n        except OSError as e:\n            came = str(e)\n",
+            json!(urls)
+        ),
+    );
+    files.insert(PROGRAM.into(), program);
+    if let Some(keyed) = keyed {
+        let toml = format!(
+            "{}\n[reach.headers.\"{keyed}\"]\nAuthorization = \"Bearer {{secret:cle}}\"\n",
+            files["extension.toml"]
+        );
+        files.insert("extension.toml".into(), toml);
+    }
+    files
+}
+
+// Given an extension in service that shows a secret to one site, and a draft that reads another too
+// When a blank trial reads the keyed site, straight, through its redirect or with an error for an
+//   answer, then the new one; and when it reads public addresses only, or the new one first
+// Then after the keyed site the new one hears nothing, and otherwise it answers
+#[tokio::test]
+async fn a_secret_read_is_never_followed_by_a_new_address() {
+    let (known, new) = (Site::new().await, Site::new().await);
+    let home = Home::new();
+    let _key = crate::vault::install_test_key(&home.dirs.config_dir);
+    crate::secrets::set(&home.dirs.config_dir, "cle", "s3cret").unwrap();
+    let (old, fresh) = (format!("{}/", known.origin), format!("{}/", new.origin));
+    home.approve(chained(&[&known.origin], Some(&known.origin), &[&old]))
+        .await;
+    let both = [known.origin.as_str(), new.origin.as_str()];
+    let mut state = drafts::Trial::default();
+    for origin in both {
+        state.allowed.add(origin, None);
+    }
+    let keyed = Some(known.origin.as_str());
+
+    let redirect = format!("{old}to?{fresh}");
+    let error = format!("{old}no");
+    for urls in [[&old, &fresh], [&old, &redirect], [&error, &fresh]] {
+        home.draft(&chained(&both, keyed, &[urls[0], urls[1]]));
+        let done = page(&home, &state, true).await;
+        assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
+        assert_eq!(new.hits(), 0, "{urls:?}");
+    }
+    for (keyed, urls) in [(None, [&old, &fresh]), (keyed, [&fresh, &old])] {
+        home.draft(&chained(&both, keyed, &[urls[0], urls[1]]));
+        let done = page(&home, &state, true).await;
+        assert_eq!(summary(&done), "bonjour", "{done:?}");
+    }
+    assert_eq!(new.hits(), 2);
+}
+
+#[tokio::test]
+async fn unreadable_trial_provenance_keeps_private_data_off_new_addresses() {
+    let new = Site::new().await;
+    let home = Home::new();
+    home.approve(reading(&[], "")).await;
+    home.add("Basilic").await;
+    home.draft(&reading(&[&new.origin], &format!("{}/", new.origin)));
+    let draft = home.extensions.draft("garden").unwrap();
+    home.extensions.trial(&draft, true).await.unwrap();
+    let record = drafts::dir(&home.dirs, "garden").join("trial.json");
+    for contents in ["{", "{}"] {
+        std::fs::write(&record, contents).unwrap();
+        let state = drafts::trial(&home.dirs, "garden");
+        let done = page(&home, &state, false).await;
+        assert_eq!(new.hits(), 0);
+        assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
+    }
 }
 
 // Given an extension in service that reads one site and holds the owner's plants, and a draft that

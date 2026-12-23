@@ -1083,6 +1083,11 @@ impl McpTool {
         (self.declared.read_only, &self.declared.digest)
     }
 
+    /// The provider-facing name of this tool.
+    pub fn wire(&self) -> &str {
+        self.name()
+    }
+
     /// Calls this server tool once with `arguments`, outside any conversation, under the
     /// server's call timeout and `cancel`: the same request, deadline and cancellation a
     /// session's call sends. Deciding whether the call may run is the caller's.

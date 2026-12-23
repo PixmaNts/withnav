@@ -6642,6 +6642,23 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     let base = model.uri();
     let declared = Some(support::declaration(&mcp));
     let host = Host::serving(model, &base, &[Persona::Coordinator], declared, None, true).await;
+    // A look reads only what the Coordinator is granted.
+    let editor = host.personas.editor();
+    let coordinator = host
+        .personas
+        .roster()
+        .persona("coordinator")
+        .cloned()
+        .unwrap();
+    let mut edit = editor.view(&coordinator).await.unwrap().as_edit();
+    edit.mcp = vec![assistant::persona_editor::ServerEdit {
+        server: "searxng".into(),
+        whole: Some(false),
+        tools: vec![support::READS.into()],
+    }];
+    editor.save(&coordinator, edit).await.unwrap();
+    drop(editor);
+    let host = host.restart(&[Persona::Coordinator]).await;
     let id = host.create_for("coordinator").await;
     let (reads, acts) = (
         format!("searxng__{}", support::READS),
@@ -6654,7 +6671,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
         single_result(&frames).to_string()
     };
     let said = look(json!({"tool": reads, "args": {"text": "lamp"}})).await;
-    assert!(said.contains(support::READS), "{said}");
+    assert!(said.contains("found"), "{said}");
     let said = look(json!({"tool": acts, "args": {"text": "lamp"}})).await;
     assert!(said.contains("may act outside"), "{said}");
     assert_eq!(support::calls(&mcp).await, [support::READS]);
@@ -6695,7 +6712,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     assert!(said.contains("nothing is allowed"), "{said}");
     assert!(!trial.exists());
     let question = format!(
-        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. L’extension « notes » pourra s’en servir : pendant ses essais, et quand vous presserez un de ses boutons si vous l’approuvez.",
+        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
         support::SEARCH
     );
     let said = ask(&question).await;

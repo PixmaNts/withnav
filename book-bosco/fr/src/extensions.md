@@ -17,7 +17,7 @@ Avant votre accord, il doit vous demander, à chaque fois :
 
 - pour joindre un appareil de votre réseau ;
 - pour présenter un de vos secrets ;
-- pour se servir d’un outil MCP qui peut agir. La question nomme le serveur, l’outil et l’extension.
+- pour mettre dans l’extension un outil MCP qui peut agir. La question nomme le serveur, l’outil et l’extension. Aucun essai ne s’en sert.
 
 Un essai qui contient vos données ne joint que ce que vous avez déjà approuvé. Une adresse nouvelle est essayée à part, sur une page vide.
 
@@ -57,7 +57,7 @@ Vous pouvez aussi donner le fichier au Coordinateur, ou lui poser une question :
 
 Dites au Coordinateur ce qui ne va pas : « mets les restaurants à part ». Une carte montre la différence, et les droits en plus s’il y en a.
 
-Si la nouvelle version touche à vos données, la carte le dit table par table : les lignes retirées d’abord, avec les premières d’entre elles, puis les lignes modifiées et ajoutées. **Lisez les lignes retirées avant d’approuver.** Rien n’est touché avant votre réponse, et une copie des données d’avant est gardée.
+Si l’installation de la nouvelle version touche à vos données, la carte le dit table par table : les lignes retirées d’abord, avec les premières d’entre elles, puis les lignes modifiées et ajoutées. **Lisez les lignes retirées avant d’approuver.** Ce bilan concerne l’installation, pas les actions de l’extension par la suite. Rien n’est touché avant votre réponse, et une copie des données d’avant est gardée.
 
 Si vos données ont changé depuis la carte et qu’elle n’est plus exacte, Bosco refuse l’approbation et ne fait rien. Demandez une nouvelle carte.
 
@@ -74,7 +74,7 @@ Une extension qui ne marche plus est suspendue, et Aujourd’hui dit pourquoi. L
 ## Ce qu’elle ne fait pas encore
 
 - Elle ne part pas toute seule à une heure donnée. Sa page se recalcule quand vous l’ouvrez.
-- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand un bouton est pressé.
+- Elle ne peut rien envoyer ni commander à une adresse web. Seul un outil MCP que vous avez permis par son nom peut agir, et seulement quand vous pressez un de ses boutons.
 - Elle ne surveille rien : elle ne lance aucun workflow, et ni un workflow ni un autre persona ne peut s’en servir.
 - Elle n’apporte ni persona, ni page écrite en HTML.
 - Elle ne lit pas les PDF : donnez le CSV du même relevé.

@@ -399,6 +399,48 @@ async fn a_step_that_fails_on_his_data_changes_nothing() {
     assert!(home.page().await.error.is_none());
 }
 
+// Given a table with no primary key, from which a row was deleted
+// When its data is copied
+// Then every row keeps its rowid: a page that kept one still points to the same row, which
+//   `VACUUM INTO` does not promise (2026-12-23)
+#[test]
+fn a_copy_keeps_the_rows_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("a.sqlite"), dir.path().join("b.sqlite"));
+    let db = rusqlite::Connection::open(&from).unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(text TEXT); INSERT INTO note VALUES ('a'), ('b'), ('c');
+         DELETE FROM note WHERE text = 'b';",
+    )
+    .unwrap();
+    drop(db);
+    let rows = |at: &std::path::Path| -> Vec<(i64, String)> {
+        let db = rusqlite::Connection::open(at).unwrap();
+        db.prepare("SELECT rowid, text FROM note ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    copy(&from, &to).unwrap();
+    assert_eq!(rows(&to), [(1, "a".to_owned()), (3, "c".to_owned())]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&to).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let broken = dir.path().join("broken.sqlite");
+    fs::write(
+        &broken,
+        "not a database, and long enough to be read as a header",
+    )
+    .unwrap();
+    assert!(copy(&broken, &to).is_err());
+    assert!(!to.exists());
+}
+
 // Given an extension whose data file was damaged while Bosco was stopped
 // When Bosco starts
 // Then the start goes on, the extension is suspended with a reason, its page says so, and once the

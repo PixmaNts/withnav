@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 use withnav_harness::permission::rules::RuleFilter;
 use withnav_harness::permission::store::PermissionStore;
 
+#[path = "support/personas.rs"]
+mod support;
+
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
 const TOML: &str = r#"
@@ -399,6 +402,13 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
     let server = mcp(std::sync::Arc::clone(&tools)).await;
     let home = Home::new();
     let declared = json!({"maison": {"type": "http", "url": format!("{}/mcp", server.uri())}});
+    let personas = home.path().join("config/personas");
+    std::fs::create_dir_all(&personas).unwrap();
+    let coordinator = include_str!("../assets/personas/coordinator.md").replace(
+        "tools:\n",
+        "mcp:\n  - server: maison\n    tool: etat\ntools:\n",
+    );
+    std::fs::write(personas.join("coordinator.md"), coordinator).unwrap();
     std::fs::write(
         home.path().join("config/persona-mcp.json"),
         declared.to_string(),
@@ -490,4 +500,490 @@ fn a_backup_waits_for_a_commit() {
     );
     drop(commit);
     assert!(backup.wait().unwrap().success());
+}
+
+// ---- what a trial, a view and a conversation may send outside
+
+/// A Bosco with its model, and one conversation of the Coordinator.
+struct Talk {
+    bosco: Server,
+    model: wiremock::MockServer,
+    id: String,
+    seen: u64,
+}
+
+/// A home whose Coordinator is granted `granted` of the `searxng` server behind `mcp`, served with
+/// a model that calls whatever tool the owner's message names.
+async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
+    let home = Home::new();
+    let model = support::scripted_model().await;
+    let config = home.path().join("config");
+    let write = |name: &str, value: Value| {
+        std::fs::write(config.join(name), value.to_string()).unwrap();
+    };
+    write(
+        "models.json",
+        json!({
+            "providers": {"mock": {"base_url": format!("{}/v1", model.uri()),
+                "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {},
+                "connect_timeout_ms": 2000, "request_timeout_ms": 20000}},
+            "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
+                "reasoning_history": "preserve", "context_window": 128000, "supports_tools": true}}
+        }),
+    );
+    write(
+        "config.json",
+        json!({"default_agent": assistant::profile::AGENT,
+            "agents": {assistant::profile::AGENT: {"model": "mock/mock-model"}}}),
+    );
+    withnav_harness::provider::auth::set_key(&config, "mock", "test-key").unwrap();
+    write("persona-mcp.json", support::declaration(mcp));
+    let personas = config.join("personas");
+    std::fs::create_dir_all(&personas).unwrap();
+    for (file, text, tools) in [
+        (
+            "coordinator.md",
+            include_str!("../assets/personas/coordinator.md"),
+            granted,
+        ),
+        (
+            "budget.md",
+            include_str!("../assets/personas/budget.md"),
+            &["theirs"][..],
+        ),
+    ] {
+        let grants: String = tools
+            .iter()
+            .map(|tool| format!("  - server: searxng\n    tool: {tool}\n"))
+            .collect();
+        let text = text.replacen("tools:\n", &format!("mcp:\n{grants}tools:\n"), 1);
+        std::fs::write(personas.join(file), text).unwrap();
+    }
+    let bosco = home.serve();
+    let (status, made) = bosco
+        .post("/api/v1/personas/coordinator/conversations", "{}")
+        .await;
+    assert_eq!(status, 200, "{made}");
+    let talk = Talk {
+        bosco,
+        model,
+        id: made["session_id"].as_str().unwrap().to_owned(),
+        seen: 0,
+    };
+    (home, talk)
+}
+
+impl Talk {
+    fn path(&self, below: &str) -> String {
+        format!(
+            "/api/v1/personas/coordinator/conversations/{}/{below}",
+            self.id
+        )
+    }
+
+    /// The events since the last turn read, up to the next end of a turn.
+    async fn turn_end(&mut self) -> Vec<Value> {
+        let mut stream = self
+            .bosco
+            .client
+            .get(format!("{}{}", self.bosco.address, self.path("events")))
+            .header("last-event-id", self.seen.to_string())
+            .send()
+            .await
+            .unwrap();
+        let (mut text, mut events) = (Vec::new(), Vec::new());
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(40), stream.chunk())
+                .await
+                .unwrap_or_else(|_| panic!("the turn does not end: {events:?}"))
+                .unwrap()
+                .expect("the stream stays open");
+            text.extend_from_slice(&chunk);
+            while let Some(end) = text.windows(2).position(|pair| pair == b"\n\n") {
+                let frame = String::from_utf8(text.drain(..end + 2).collect()).unwrap();
+                let line = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name));
+                if let Some(id) = line("id: ") {
+                    self.seen = id.parse().unwrap();
+                }
+                let Some(data) = line("data: ") else { continue };
+                let event: Value = serde_json::from_str(data).unwrap_or_default();
+                let ended = event["kind"] == "turn.end";
+                events.push(event);
+                if ended {
+                    return events;
+                }
+            }
+        }
+    }
+
+    async fn send(&mut self, text: &str) -> Vec<Value> {
+        let body = json!({"content": [{"type": "text", "text": text}]});
+        let (status, said) = self
+            .bosco
+            .post(&self.path("messages"), body.to_string())
+            .await;
+        assert_eq!(status, 200, "{said}");
+        self.turn_end().await
+    }
+
+    /// The Coordinator calls `tool`; what the call answered.
+    async fn call(&mut self, tool: &str, args: Value) -> String {
+        let events = self.send(&format!("call {tool} {args}")).await;
+        of(&events, "tool.post_call")[0].to_string()
+    }
+
+    /// [`Talk::call`] of `extension_allow`, which the owner accepts once.
+    async fn allow(&mut self, args: Value) {
+        let events = self.send(&format!("call extension_allow {args}")).await;
+        let asked = of(&events, "permission.requested")[0].clone();
+        let request = asked["request_id"].as_str().unwrap();
+        let answer = json!({"decision": "allow_once", "call_digest": asked["call_digest"],
+            "turn_id": asked["turn_id"]});
+        let (status, said) = self
+            .bosco
+            .post(
+                &self.path(&format!("permissions/{request}")),
+                answer.to_string(),
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let rest = self.turn_end().await;
+        let done = of(&rest, "tool.post_call")[0].to_string();
+        assert!(done.contains("He agreed"), "{done}");
+    }
+
+    async fn write(&mut self, toml: &str, program: &str, call: &str, tool: Value) {
+        let test = json!({"title": "Une page", "steps": [{"call": call, "tool": tool}]});
+        let files = json!({"id": "notes", "files": {
+            "extension.toml": toml, "main.py": program, "schema.sql": SCHEMA,
+            "tests/page.json": test.to_string()}});
+        let said = self.call("extension_write", files).await;
+        assert!(!said.contains("REFUSED"), "{said}");
+    }
+
+    async fn try_it(&mut self, call: &str) -> String {
+        self.call("extension_try", json!({"id": "notes", "call": call}))
+            .await
+    }
+
+    /// The draft is proposed and the owner approves it.
+    async fn approve(&mut self) {
+        let args = json!({"id": "notes", "sentence": "Des notes."});
+        let said = self.call("extension_propose", args).await;
+        let cards = self.bosco.get("/api/v1/cards?state=pending").await;
+        let card = cards["items"][0].clone();
+        let id = card["id"].as_str().unwrap_or_else(|| panic!("{said}"));
+        let answer = json!({"option": "approve", "binding": card["binding"]});
+        let (status, answered) = self
+            .bosco
+            .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
+            .await;
+        assert_eq!((status, &answered["state"]), (200, &json!("approved")));
+    }
+}
+
+fn of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events
+        .iter()
+        .filter(|event| event["kind"] == kind)
+        .map(|event| &event["payload"])
+        .collect()
+}
+
+/// The manifest of an extension that reads `tools` and these origins, with these tables.
+fn manifest(tools: &[&str], fetch: &[&str], more: &str) -> String {
+    let list = |all: Vec<String>| all.join(", ");
+    let tools = list(tools.iter().map(|t| format!("\"searxng__{t}\"")).collect());
+    let fetch = list(fetch.iter().map(|o| format!("\"{o}\"")).collect());
+    format!(
+        "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[reach]\nread = [{tools}]\nfetch = [{fetch}]\n\
+         [views.page]\nplace = \"bar\"\n{more}"
+    )
+}
+
+const RING: &str = "[tools.ring]\nlabel = \"Sonner\"\ndescription = \"Fait sonner.\"\n";
+
+/// A page and a button that both use the acting tool, and say what became of it.
+const ACTING: &str = r#"
+def said():
+    try:
+        tool("searxng__searxng_web_search", text="lamp")
+        return "Envoyé"
+    except (OSError, PermissionError) as e:
+        return str(e)
+
+def page():
+    return {"title": "Notes", "summary": said(), "blocks": [], "do": [{"tool": "ring"}]}
+
+def ring():
+    return said()
+"#;
+
+// Given an extension in service with a page and a button that both use a tool that acts
+// When the page is opened, the Coordinator uses the button and the page in a conversation, a new
+//   draft is tried, and at last the owner presses the button
+// Then the tool is called once, by his press
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_acts_runs_only_on_the_owners_press() {
+    let acting = support::SEARCH;
+    let mcp = support::mcp_server_changing(&[acting], None).await;
+    let (_home, mut talk) = talking(&mcp, &[acting]).await;
+    let toml = manifest(&[acting], &[], RING);
+    let mocked = json!({format!("searxng__{acting}"): "ok"});
+    talk.write(&toml, ACTING, "page", mocked.clone()).await;
+    let question = format!(
+        "L’outil « {acting} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons."
+    );
+    let tool = format!("searxng__{acting}");
+    talk.allow(json!({"id": "notes", "tool": tool, "question": question}))
+        .await;
+    talk.approve().await;
+    let calls = async || support::calls(&mcp).await.len();
+    assert_eq!(calls().await, 0, "the card's evidence");
+
+    let (_, page) = talk
+        .bosco
+        .post(
+            "/api/v1/extensions/notes/view",
+            json!({"view": "page"}).to_string(),
+        )
+        .await;
+    assert!(page.to_string().contains("n’a pas été envoyé"), "{page}");
+    assert_eq!(calls().await, 0, "a view");
+    for name in ["ring", "page"] {
+        let said = talk
+            .call("extension_use", json!({"id": "notes", "call": name}))
+            .await;
+        assert!(said.contains("n’a pas été envoyé"), "{said}");
+        assert_eq!(calls().await, 0, "a conversation: {name}");
+    }
+    let program = format!("{ACTING}\n# again\n");
+    talk.write(&toml, &program, "page", mocked).await;
+    for name in ["ring", "page"] {
+        let said = talk.try_it(name).await;
+        assert!(said.contains("n’a pas été envoyé"), "{said}");
+        assert_eq!(calls().await, 0, "a trial: {name}");
+    }
+
+    let (status, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
+    assert_eq!((status, said), (200, json!({"said": "Envoyé"})));
+    assert_eq!(calls().await, 1);
+}
+
+const READERS: &str = r#"
+def one(name):
+    try:
+        tool("searxng__" + name, text="lamp")
+        return name + " lu"
+    except (OSError, PermissionError) as e:
+        return name + " : " + str(e)
+
+def page():
+    return {"title": "Notes", "summary": "Bilan", "blocks": [{"type": "list", "items": [{"title": one(n)} for n in NAMES]}]}
+"#;
+
+fn refusal(name: &str) -> String {
+    format!(
+        "Le Coordinateur ne peut pas utiliser l’outil « {name} » du serveur searxng. Vérifiez ses outils"
+    )
+}
+
+fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Effect) {
+    use withnav_harness::permission::rules::{RuleOrigin, RuleScope};
+    PermissionStore::open(home.data())
+        .unwrap()
+        .add(
+            &format!("mcp__searxng__{tool}"),
+            "*",
+            effect,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+}
+
+// Given four read-only tools: one granted to the Coordinator, one only to another persona, one
+//   under a `deny` rule and one under an `ask` rule
+// When the Coordinator looks at each, then tries a draft that reads all four
+// Then only the first is called, and each other is refused in plain words; a rule added after an
+//   approval stops the trials of a later draft too
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
+    use withnav_harness::permission::rules::Effect;
+    // The granted one last: after a private read, the same call reaches nothing more.
+    let names = ["theirs", "denied", "asked", "mine"];
+    let mcp =
+        support::mcp_server_changing(&["mine|a", "theirs|b", "denied|c", "asked|d"], None).await;
+    let (home, mut talk) = talking(&mcp, &["mine", "denied", "asked"]).await;
+    rule(&home, "denied", Effect::Deny);
+    rule(&home, "asked", Effect::Ask);
+    let calls = async || support::calls(&mcp).await;
+
+    for name in &names[..3] {
+        let args = json!({"tool": format!("searxng__{name}"), "args": {"text": "lamp"}});
+        let said = talk.call("extension_look", args).await;
+        assert!(said.contains(&refusal(name)), "{said}");
+    }
+    assert_eq!(calls().await, [""; 0]);
+    let args = json!({"tool": "searxng__mine", "args": {"text": "lamp"}});
+    talk.call("extension_look", args).await;
+    assert_eq!(calls().await, ["mine"]);
+
+    let program = READERS.replace("NAMES", &json!(names).to_string());
+    let mocked: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| (format!("searxng__{name}"), json!("ok")))
+        .collect();
+    talk.write(&manifest(&names, &[], ""), &program, "page", mocked.into())
+        .await;
+    let said = talk.try_it("page").await;
+    for name in &names[..3] {
+        assert!(said.contains(&refusal(name)), "{said}");
+    }
+    assert!(said.contains("mine lu"), "{said}");
+    assert_eq!(calls().await, ["mine", "mine"]);
+
+    let toml = manifest(&["mine"], &[], "");
+    let program = READERS.replace("NAMES", r#"["mine"]"#);
+    let mocked = json!({"searxng__mine": "ok"});
+    talk.write(&toml, &program, "page", mocked.clone()).await;
+    talk.approve().await;
+    rule(&home, "mine", Effect::Deny);
+    let program = format!("{program}\n# again\n");
+    talk.write(&toml, &program, "page", mocked).await;
+    let before = calls().await.len();
+    let said = talk.try_it("page").await;
+    assert!(said.contains(&refusal("mine")), "{said}");
+    assert_eq!(calls().await.len(), before);
+}
+
+const PRIVATE_THEN_PUBLIC: &str = r#"
+def private():
+    tool("searxng__mine", text="lamp")
+    return "privé lu"
+
+def public():
+    try:
+        return fetch("SITE/")
+    except (OSError, PermissionError) as e:
+        return str(e)
+
+def shown(parts):
+    return {"title": "Notes", "summary": " / ".join(parts), "blocks": []}
+
+def page():
+    a = private()
+    return shown([a, public()])
+
+def alone():
+    return shown([public()])
+
+def after():
+    a = public()
+    return shown([a, private()])
+"#;
+
+// Given a draft that reads a private tool and an address the owner let its trials reach
+// When a trial reads the address alone, then before the tool, then after it
+// Then the address hears the first two and nothing of the third
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_private_goes_on_to_a_new_address() {
+    let mcp = support::mcp_server_changing(&["mine|a"], None).await;
+    let site = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("bonjour"))
+        .mount(&site)
+        .await;
+    let origin = site.uri();
+    let (_home, mut talk) = talking(&mcp, &["mine"]).await;
+    let views = "[views.alone]\n[views.after]\n";
+    let toml = manifest(&["mine"], &[&origin], views);
+    let program = PRIVATE_THEN_PUBLIC.replace("SITE", &origin);
+    let mocked = json!({"searxng__mine": "ok"});
+    talk.write(&toml, &program, "after", mocked).await;
+    talk.allow(json!({"id": "notes", "origin": origin})).await;
+    let hits = async || site.received_requests().await.unwrap_or_default().len();
+
+    let said = talk.try_it("alone").await;
+    assert!(said.contains("bonjour"), "{said}");
+    assert_eq!(hits().await, 1);
+    let said = talk.try_it("after").await;
+    assert!(said.contains("bonjour / privé lu"), "{said}");
+    assert_eq!(hits().await, 2);
+    let said = talk.try_it("page").await;
+    assert!(said.contains("pas encore approuvé"), "{said}");
+    assert_eq!(hits().await, 2);
+}
+
+/// A button that adds a note and says how many there are, after `uses` of a tool.
+fn counting(uses: &str) -> String {
+    format!(
+        r#"
+def page():
+    return {{"title": "Notes", "summary": "Page", "blocks": [], "do": [{{"tool": "ring"}}]}}
+
+def ring():
+    try:
+        tool("searxng__{uses}", text="lamp")
+    except (OSError, PermissionError) as e:
+        pass
+    sql("INSERT INTO note(text) VALUES ('x')")
+    return f"{{sql('SELECT count(*) AS n FROM note')[0]['n']}} notes"
+"#
+    )
+}
+
+// Given a draft tried once, then replaced by one that uses a tool that acts
+// When the Coordinator tries it four times in one turn with the same arguments, each with a new
+//   result
+// Then the tool is never called and the owner is asked nothing about the repeated call
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_draft_never_acts_and_new_results_raise_no_question() {
+    let acting = support::SEARCH;
+    let mcp = support::mcp_server_changing(&["mine|a", acting], None).await;
+    let (_home, mut talk) = talking(&mcp, &["mine", acting]).await;
+    let mocked = json!({"searxng__mine": "ok"});
+    let toml = manifest(&["mine"], &[], RING);
+    talk.write(&toml, &counting("mine"), "page", mocked).await;
+    talk.try_it("ring").await;
+    assert_eq!(support::calls(&mcp).await, ["mine"]);
+
+    let tool = format!("searxng__{acting}");
+    let question = format!(
+        "L’outil « {acting} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons."
+    );
+    talk.write(
+        &manifest(&[acting], &[], RING),
+        &counting(acting),
+        "page",
+        json!({tool.clone(): "ok"}),
+    )
+    .await;
+    talk.allow(json!({"id": "notes", "tool": tool, "question": question}))
+        .await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("four times"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let asked = messages.iter().rposition(|m| m["role"] == "user").unwrap();
+            let done = messages[asked..]
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count();
+            if done == 4 || !messages[asked].to_string().contains("four times") {
+                return support::text("done");
+            }
+            let id = format!("again-{done}");
+            let args = json!({"id": "notes", "call": "ring"});
+            support::call_tools(&[(&id, "extension_try", args)])
+        })
+        .with_priority(1)
+        .mount(&talk.model)
+        .await;
+    let events = talk.send("try it four times").await;
+    assert!(of(&events, "permission.requested").is_empty(), "{events:?}");
+    let results = of(&events, "tool.post_call");
+    assert_eq!(results.len(), 4, "{results:?}");
+    assert!(results[3].to_string().contains("5 notes"), "{results:?}");
+    assert_eq!(support::calls(&mcp).await, ["mine"]);
 }

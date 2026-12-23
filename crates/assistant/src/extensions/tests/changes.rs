@@ -53,7 +53,7 @@ fn refused(answered: CardAnswered) -> String {
     }
 }
 
-const NOTHING: &str = "Aucune ligne n’est retirée ni modifiée.";
+const NOTHING: &str = "L’installation ne retire ni ne modifie aucune ligne.";
 const KEPT: &str = "Une copie de vos données d’avant ce changement est gardée.";
 
 // Given a first version whose schema writes rows by itself
@@ -319,4 +319,64 @@ async fn a_way_back_does_only_what_its_card_said() {
     home.add("Menthe").await;
     refused(home.answer(&card, APPROVE).await);
     assert_eq!(home.rows(), 2);
+}
+
+// Given a garden with one plant, and a card whose step copies the plants into a new table
+// When a plant is added before the owner approves
+// Then the approval is refused and both plants are still there: the card said one row would be
+//   copied, and two would have been (2026-12-23)
+#[tokio::test]
+async fn a_count_the_card_shows_is_compared_again() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    home.add("Thym").await;
+    let copying = bare("CREATE TABLE archive AS SELECT * FROM plant;");
+    let (shown, card) = proposed(&home, &copying).await;
+    let said = texts(&shown.evidence.data.unwrap()).join(" ");
+    assert!(said.contains("« archive », avec 1 ligne"), "{said}");
+    home.add("Menthe").await;
+    let why = refused(home.answer(&card, APPROVE).await);
+    assert!(why.contains("Vos données ont changé"), "{why}");
+    assert_eq!(home.rows(), 2);
+}
+
+// Given a first version whose schema writes a row, tried with a value the Coordinator typed
+// When it is proposed
+// Then the note to the Coordinator says « without the trial data »: the owner does not start empty,
+//   he starts with the program's rows
+#[tokio::test]
+async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the_program() {
+    let home = Home::new();
+    let mut files = bare("INSERT INTO plant(name, place, every) VALUES ('Exemple', 'salon', 3);");
+    let add =
+        "    sql(\"INSERT INTO plant(name, place, every) VALUES(?, ?, ?)\", name, place, every)\n";
+    let program = files[PROGRAM].replace(
+        "def add(name, every, place):\n    pass\n",
+        &format!("def add(name, every, place):\n{add}"),
+    );
+    files.insert(PROGRAM.into(), program);
+    home.draft(&files);
+    let draft = home.extensions.draft("garden").unwrap();
+    let path = home.extensions.trial(&draft, false).await.unwrap();
+    let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
+    let call = Some(Writes::new("try:1".to_owned(), "add", &args));
+    let mut state = drafts::trial(&home.dirs, "garden");
+    state.made_up = true;
+    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
+    let done = home
+        .extensions
+        .real(&draft, "add", args, call, path, Some(&state))
+        .await;
+    done.result.unwrap();
+    let proposed = home
+        .extensions
+        .propose_draft("garden", "Range vos plantes.", By::Owner)
+        .await
+        .unwrap();
+    assert!(
+        proposed.note.contains("without the trial data"),
+        "{}",
+        proposed.note
+    );
+    assert!(!proposed.note.contains("start empty"), "{}", proposed.note);
 }

@@ -173,8 +173,9 @@ pub struct DataChange {
 pub struct DataEffect {
     pub title: String,
     pub changes: Vec<DataChange>,
-    /// Of every row that goes or changes, those not shown included: an approval that would do
-    /// something else is refused. Absent when nothing goes and nothing changes.
+    /// Of every row that goes or changes, those not shown included, and of every count of his rows
+    /// that the card shows: an approval that would do something else is refused. Absent when the
+    /// card says neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
 }

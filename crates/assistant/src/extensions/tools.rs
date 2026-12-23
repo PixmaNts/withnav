@@ -131,13 +131,13 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             _ => (
-                "Ask the owner to let the trials of a draft reach one address of his home network, present one of his secrets to one address, or use one MCP tool that may act, before he approved the extension. He answers a question that shows exactly these words. Ask only for what extension_look, extension_try or extension_propose refused. Give `origin`, with `secret` or not; or `tool` with `question`.",
+                "Ask the owner to let trials reach one address of his home network or present a secret to one address, or to let a proposed version include one MCP tool that may act. No trial sends an acting call. Give `origin`, with `secret` or not; or `tool` with `question`.",
                 json!({
                     "id": id,
                     "origin": {"type": "string", "description": "https://host or http://host:port, without a path."},
                     "secret": {"type": "string", "description": "The name of the secret to present there; leave it out for an address of the home network alone."},
                     "tool": {"type": "string", "description": "server__tool, one that extension_sources lists under may_act."},
-                    "question": {"type": "string", "description": "Bosco's own sentence for that tool, copied letter for letter: « L’outil « TOOL » du serveur SERVER peut agir ou modifier à l’extérieur. L’extension « ID » pourra s’en servir : pendant ses essais, et quand vous presserez un de ses boutons si vous l’approuvez. »"}
+                    "question": {"type": "string", "description": "Bosco's own sentence for that tool, copied letter for letter: « L’outil « TOOL » du serveur SERVER peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « ID », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons. »"}
                 }),
                 json!(["id"]),
             ),
@@ -147,12 +147,8 @@ impl Tool for ExtensionTool {
 
     /// Reading again, or trying again on the trials' own data, is work in progress. A button that
     /// uses a tool the owner let act is not: it would do its thing outside at each call.
-    fn repeat_is_progress(&self, args: &Value) -> bool {
-        match self.name {
-            SOURCES | LOOK | READ => true,
-            TRY => self.acts_on_nothing(args),
-            _ => false,
-        }
+    fn repeat_is_progress(&self, _: &Value) -> bool {
+        matches!(self.name, LOOK | READ | TRY)
     }
 
     fn call<'a>(
@@ -227,26 +223,6 @@ fn passages(text: &str, find: &str) -> String {
 }
 
 impl ExtensionTool {
-    /// Whether this trial can change nothing outside, whatever its program does.
-    fn acts_on_nothing(&self, args: &Value) -> bool {
-        let name = args["call"].as_str().unwrap_or_default();
-        let Some(draft) = id_of(args)
-            .ok()
-            .and_then(|id| self.extensions.draft(id).ok())
-        else {
-            return false;
-        };
-        if draft.manifest.tool(name).is_none() {
-            return draft.manifest.view(name).is_some();
-        }
-        let trial = drafts::trial(&self.extensions.dirs, &draft.id);
-        let approved = self.extensions.running(&draft.id);
-        let approved = approved.map(|running| running.tools).unwrap_or_default();
-        !draft.manifest.reach.read.iter().any(|tool| {
-            trial.acts.contains_key(tool) || approved.get(tool).is_some_and(|pin| pin.acts)
-        })
-    }
-
     async fn sources(&self, args: &Value) -> Said {
         let extensions = &self.extensions;
         let tools = extensions.tools().await;
@@ -348,9 +324,10 @@ impl ExtensionTool {
                     "{name} may act outside: its server does not declare it read-only, so it is not called to look. An extension uses it from a tool, once the owner allowed it with extension_allow"
                 ));
             }
-            let answer = tool
-                .call_direct(given_args(args), &CancellationToken::new())
-                .await;
+            let host = crate::persona_host::PersonaHost::from_core(extensions.core()?);
+            let answer =
+                real::granted_read(&host, tool, given_args(args), &CancellationToken::new())
+                    .await?;
             let answer = real::answered(name, answer).map_err(|(_, why)| {
                 format!("{why}: its arguments are wrong (extension_sources(server=…) shows them), or it refuses for the moment, as a search engine does after many questions: read a site you know")
             })?;
@@ -680,7 +657,7 @@ impl ExtensionTool {
         }
         if !done.withheld.is_empty() {
             log.push_str(&format!(
-                "\nNOT REACHED: {}. This trial holds the owner's data, and he has not approved that yet: no new address or tool receives it before he does. Try it with blank: true, which has nothing of his; on the card he sees both. Once approved, it works with his data.",
+                "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call; on the card he sees both. Once approved, it works with his data.",
                 done.withheld.join(" | ")
             ));
         }
@@ -909,7 +886,7 @@ mod tests {
         for name in [WRITE, PROPOSE, USE, ALLOW] {
             assert!(!says(name, run("page")), "{name}");
         }
-        assert!(!says(TRY, run("rien")) && !says(TRY, json!({"id": "autre", "call": "page"})));
+        assert!(says(TRY, run("rien")) && says(TRY, json!({"id": "autre", "call": "page"})));
 
         let mut files = garden();
         let toml =
@@ -920,7 +897,7 @@ mod tests {
         let mut trial = drafts::Trial::default();
         trial.acts.insert("maison__lampe".into(), "l1".into());
         drafts::keep_trial(&home.dirs, "garden", &trial).unwrap();
-        assert!(!says(TRY, run("add")));
+        assert!(says(TRY, run("add")));
         assert!(says(TRY, run("page")), "a view never acts");
     }
 }

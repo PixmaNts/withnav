@@ -371,6 +371,19 @@ impl Extensions {
         path: PathBuf,
         trial: Option<&drafts::Trial>,
     ) -> Done {
+        self.run_real(version, function, args, (writes, None), path, trial)
+            .await
+    }
+
+    async fn run_real(
+        self: &Arc<Self>,
+        version: &Running,
+        function: &str,
+        args: Value,
+        (writes, from): (Option<Writes>, Option<From>),
+        path: PathBuf,
+        trial: Option<&drafts::Trial>,
+    ) -> Done {
         let worker = match self.worker() {
             Ok(worker) => worker.to_owned(),
             Err(why) => return Done::failed(why),
@@ -406,7 +419,8 @@ impl Extensions {
         let grants = Grants {
             origins: had.fetch,
             pins: approved.map(|running| running.tools).unwrap_or_default(),
-            pressed: version.manifest.tool(function).is_some(),
+            pressed: from == Some(From::Page),
+            button: function.to_owned(),
             trial: trial.map(|trial| real::Trial {
                 his: trial.his,
                 home: trial.allowed.origins(),
@@ -420,6 +434,8 @@ impl Extensions {
             reach: version.manifest.reach.fetch.clone(),
             grants,
             withheld: Vec::new(),
+            private_read: false,
+            host: self.core().ok().map(PersonaHost::from_core),
         };
         let (version, function, now) = (version.clone(), function.to_owned(), self.now());
         let root = self.root();
@@ -564,7 +580,14 @@ impl Extensions {
         let with = self.given_files(&tool.input, with, from)?;
         let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
         let done = self
-            .real(&version, name, args, Some(writes), self.data(id), None)
+            .run_real(
+                &version,
+                name,
+                args,
+                (Some(writes), Some(from)),
+                self.data(id),
+                None,
+            )
             .await;
         said(self, done.result?, &version.manifest)
     }

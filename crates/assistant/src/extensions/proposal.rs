@@ -357,7 +357,9 @@ impl Extensions {
         };
         let mut note = String::new();
         if first && tried {
-            note.push_str(if evidence.made_up {
+            note.push_str(if evidence.made_up && evidence.data.is_some() {
+                " The trial data holds things you typed, so the card advises him to start without the trial data, with only the rows the program brings: if they are his, say so."
+            } else if evidence.made_up {
                 " The trial data holds things you typed, so the card advises him to start empty: if they are his, say so."
             } else {
                 " He may start with what your trials read: he need not give his files again."

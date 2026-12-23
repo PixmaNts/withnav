@@ -68,7 +68,6 @@ pub(super) struct Trial {
     pub made_up: bool,
     /// It holds the owner's data: a copy of what he has, or what a file he gave left there. Such a
     /// trial reaches only what he already approved.
-    #[serde(default)]
     pub his: bool,
     #[serde(default)]
     pub allowed: Allowed,
@@ -111,17 +110,22 @@ impl Allowed {
 }
 
 pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
-    fs::read(dir(dirs, id).join("trial.json"))
+    let dir = dir(dirs, id);
+    fs::read(dir.join("trial.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| Trial {
+            his: dir.join("trial.sqlite").try_exists().unwrap_or(true),
+            ..Trial::default()
+        })
 }
 
 pub(super) fn keep_trial(dirs: &AssistantDirs, id: &str, trial: &Trial) -> Result<(), String> {
     let dir = dir(dirs, id);
     crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(trial).map_err(|error| error.to_string())?;
-    fs::write(dir.join("trial.json"), bytes).map_err(|error| error.to_string())
+    crate::persona_editor::write_atomically(&dir.join("trial.json"), &bytes)
+        .map_err(|error| error.to_string())
 }
 
 /// Forgets a draft once a version is approved: left there, it would bring back in the next change

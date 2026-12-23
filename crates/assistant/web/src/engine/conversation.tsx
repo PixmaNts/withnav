@@ -200,7 +200,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     if (report) setUnsent((all) => (all.some((r) => r.seq === report.seq) ? all : [...all, report]))
   }, [])
   const chat = useSessionChat(client, id, onCreated, { onEnvelope })
-  const thread = useMemo(() => withUnsentImages(chat.view, unsent), [chat.view, unsent])
+  const thread = useMemo(() => placed(withUnsentImages(chat.view, unsent)), [chat.view, unsent])
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
@@ -287,7 +287,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const connection = chat.stream.status === "reconnecting" ? "Reconnexion…" : chat.stream.status === "error" ? chat.stream.error ?? "Déconnecté" : null
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
-  const thread = useMemo(() => placed(chat.view), [chat.view])
 
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}

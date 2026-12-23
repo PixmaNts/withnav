@@ -34,9 +34,13 @@ export function AnswerView({ answer, named }: { answer: Answer; named: string })
 const AnswerContext = createContext<Answer | null>(null)
 const Answered = AnswerContext.Provider
 
-const Origin = ({ read, named }: { read: string | null; named: boolean }) => {
+/** Whether a unit stands in a block, as Telegram counts it (`has_unit` in `text.rs`). */
+const hasUnit = (b: Block) =>
+  b.type === "chart" ? !!b.unit : b.type === "table" ? b.columns.some((c) => c.unit) : b.type === "list" && b.items.some((it) => it.unit)
+
+const Origin = ({ read, named, unit }: { read: string | null; named: boolean; unit: boolean }) => {
   const Icon = read ? CheckCircleIcon : PencilSimpleIcon
-  const text = origin(read, named)
+  const text = origin(read, named, unit)
   return (
     <p data-origin={read ? "read" : "written"} className="m-0 mt-1.5 flex items-start gap-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">
       <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />{typo(text[0].toUpperCase() + text.slice(1))}
@@ -88,7 +92,7 @@ function rowsOf(blocks: Block[]): Block[][] {
 function One({ block, images, at }: { block: Block; images: Record<string, string>; at: number }): ReactNode {
   const answer = useContext(AnswerContext)
   const drawn = <Shape block={block} images={images} />
-  return answer ? <div className="min-w-0">{drawn}<Origin read={answer.reads[at] ?? null} named={answer.author !== ""} /></div> : drawn
+  return answer ? <div className="min-w-0">{drawn}<Origin read={answer.reads[at] ?? null} named={answer.author !== ""} unit={hasUnit(block)} /></div> : drawn
 }
 
 function Shape({ block, images }: { block: Block; images: Record<string, string> }): ReactNode {

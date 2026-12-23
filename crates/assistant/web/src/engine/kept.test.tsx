@@ -226,7 +226,7 @@ describe("a kept answer", () => {
   it("says that its figures are read again and that no model wrote it", async () => {
     const card = await show({ mode: "recomputed", answer: VALUES, read_at: "2026-12-24T08:00:00Z" })
     expect(read(card)).toContain("Recalculée sans modèle, lue le 24 décembre 2026")
-    expect(read(card)).toContain("Valeurs et noms lus par Bosco : totals (budget)")
+    expect(read(card)).toContain("Valeurs et noms lus par Bosco : totals (budget) ; unités données par le modèle")
     expect(read(card)).not.toContain("composée par")
     answers["POST /api/v1/displays/display-1/refresh"] = kept({ mode: "recomputed", answer: VALUES, refreshing: true })
     answers["GET /api/v1/displays"] = { displays: [kept({ mode: "recomputed", answer: VALUES, refreshing: true })] }

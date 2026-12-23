@@ -47,10 +47,24 @@ pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
     let marks: Vec<String> = answer
         .reads
         .iter()
-        .map(|read| format!("({})", origin(read.as_deref(), named)))
+        .enumerate()
+        .map(|(index, read)| {
+            let unit = display.blocks.get(index).is_some_and(has_unit);
+            format!("({})", origin(read.as_deref(), named, unit))
+        })
         .collect();
     let room = max.saturating_sub(size(&head));
     head + &write(&display, zone, room, plain, &marks)
+}
+
+/// Whether a unit stands in `block`. The page says it the same way (`hasUnit` in `display.tsx`).
+fn has_unit(block: &Block) -> bool {
+    match block {
+        Block::List(list) => list.items.iter().any(|item| item.unit.is_some()),
+        Block::Table(table) => table.columns.iter().any(|column| column.unit.is_some()),
+        Block::Chart(chart) => chart.unit.is_some(),
+        Block::Text(_) | Block::Drawing(_) => false,
+    }
 }
 
 /// The same for data nobody laid out ([`super::of_data`]), whose texts are kept letter for letter:

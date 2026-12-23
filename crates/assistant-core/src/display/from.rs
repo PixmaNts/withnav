@@ -75,7 +75,13 @@ struct Faults(Vec<Diagnostic>);
 
 /// Where a block's rows are, and which of them it takes.
 struct Rows<'a> {
-    entries: Vec<(String, &'a Value)>,
+    entries: Vec<Entry<'a>>,
+}
+
+/// One of them, by its name or its place, and whether it is someone else's.
+struct Entry<'a> {
+    key: String,
+    value: &'a Value,
     outside: bool,
 }
 
@@ -214,7 +220,7 @@ impl Faults {
             self.say(format!("{at}.rows"), "is required: the path of the list or object that holds the entries, \"\" for the whole answer");
             return None;
         };
-        let found = match find(value, path) {
+        let (found, marked) = match find(value, path) {
             Ok(found) => found,
             Err(there) => {
                 self.say(
@@ -224,15 +230,24 @@ impl Faults {
                 return None;
             }
         };
-        let mut entries: Vec<(String, &Value)> = match found {
+        let outside = outside || marked;
+        let mut entries: Vec<Entry> = match found {
             Value::Array(entries) => entries
                 .iter()
                 .enumerate()
-                .map(|(i, entry)| ((i + 1).to_string(), entry))
+                .map(|(i, value)| Entry {
+                    key: (i + 1).to_string(),
+                    value,
+                    outside,
+                })
                 .collect(),
             Value::Object(map) => map
                 .iter()
-                .map(|(key, entry)| (key.clone(), entry))
+                .map(|(key, value)| Entry {
+                    key: key.clone(),
+                    value,
+                    outside: outside || key == QUOTED,
+                })
                 .collect(),
             _ => {
                 self.say(
@@ -264,7 +279,7 @@ impl Faults {
                 entries.truncate(count);
             }
         }
-        Some(Rows { entries, outside })
+        Some(Rows { entries })
     }
 
     /// The value at `path` in each entry, `None` where an entry lacks it. A path no entry has is a
@@ -278,10 +293,12 @@ impl Faults {
         let cells: Vec<_> = rows
             .entries
             .iter()
-            .map(|(key, entry)| match path {
-                KEY => Some(Cell::new(What::Key(key.clone()), rows.outside)),
-                _ => match find(entry, if path == VALUE { "" } else { path }) {
-                    Ok(value) => Some(Cell::new(What::Value(value), rows.outside)),
+            .map(|entry| match path {
+                KEY => Some(Cell::new(What::Key(entry.key.clone()), entry.outside)),
+                _ => match find(entry.value, if path == VALUE { "" } else { path }) {
+                    Ok((value, marked)) => {
+                        Some(Cell::new(What::Value(value), entry.outside || marked))
+                    }
                     Err(what) => {
                         there.get_or_insert(what);
                         None
@@ -348,8 +365,8 @@ impl Faults {
             let at = format!("{at}.values[{index}]");
             let found = wanted.as_str().map(|wanted| find(value, wanted));
             match found {
-                Some(Ok(found)) => {
-                    let cell = Cell::new(What::Value(found), outside);
+                Some(Ok((found, marked))) => {
+                    let cell = Cell::new(What::Value(found), outside || marked);
                     match cell.deep() {
                         Some(deep) => {
                             self.say(at, format!("{wanted} is not one value; {}", inside(deep)))
@@ -598,9 +615,11 @@ fn tool_of(name: &str) -> &str {
     name.split_once('#').map_or(name, |(tool, _)| tool)
 }
 
-/// The value at `path`, or what stands where the path stops.
-fn find<'a>(value: &'a Value, path: &str) -> Result<&'a Value, String> {
+/// The value at `path` and whether the path goes through [`QUOTED`], behind which everything is
+/// someone else's; or what stands where the path stops.
+fn find<'a>(value: &'a Value, path: &str) -> Result<(&'a Value, bool), String> {
     let mut at = value;
+    let mut outside = false;
     for name in path.split('.').filter(|name| !name.is_empty()) {
         let next = match at {
             Value::Object(map) => map.get(name),
@@ -610,9 +629,10 @@ fn find<'a>(value: &'a Value, path: &str) -> Result<&'a Value, String> {
                 .and_then(|index| entries.get(index)),
             _ => None,
         };
+        outside |= at.is_object() && name == QUOTED;
         at = next.ok_or_else(|| inside(at))?;
     }
-    Ok(at)
+    Ok((at, outside))
 }
 
 /// What an author can name inside `value`.
@@ -663,7 +683,12 @@ pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
         let mut from = from.clone();
         measured(&mut from, &mut gone);
         let mut bare = json!({"type": block["type"]});
-        let names = |name: &str| from.get(name).and_then(Value::as_array).map(|at| named(at));
+        let rows = from.get("rows").and_then(Value::as_str).unwrap_or_default();
+        let marked = rows.split('.').any(|name| name == QUOTED);
+        let names = |name: &str| {
+            let paths = from.get(name).and_then(Value::as_array)?;
+            Some(named(paths, marked))
+        };
         match block["type"].as_str()? {
             "list" => {
                 if block["numbered"] == true {
@@ -674,7 +699,7 @@ pub fn values_only(authored: &Value) -> Option<(Value, Vec<String>)> {
                 } else {
                     // Its entries name themselves, and nothing says of what.
                     let paths = ["title", "value"].map(|name| from.get(name).cloned());
-                    let names = named(&paths.into_iter().flatten().collect::<Vec<_>>());
+                    let names = named(&paths.into_iter().flatten().collect::<Vec<_>>(), marked);
                     let mut label = names.first()?.clone();
                     if let Some(value) = names.get(1) {
                         label = format!("{label}, {value}");
@@ -746,25 +771,34 @@ fn relabel(parts: &Value, field: &str, names: &[String], gone: &mut Vec<String>)
 
 /// What the data calls the value at each path: its field, with the fields around it where two
 /// would read the same (« Paid › sum »). A name that is more than an identifier is a text of its
-/// source, quoted like any other.
-fn named(paths: &[Value]) -> Vec<String> {
-    let parts: Vec<Vec<&str>> = paths
+/// source, quoted like any other; so is any name behind [`QUOTED`], which names nothing itself.
+/// `marked`: the paths start behind it.
+fn named(paths: &[Value], marked: bool) -> Vec<String> {
+    let parts: Vec<Vec<(&str, bool)>> = paths
         .iter()
         .map(|path| {
             let path = path.as_str().unwrap_or_default();
-            path.split('.').filter(|name| !name.is_empty()).collect()
+            let mut outside = marked;
+            path.split('.')
+                .filter(|name| !name.is_empty())
+                .filter_map(|name| {
+                    outside |= name == QUOTED;
+                    (name != QUOTED).then_some((name, outside))
+                })
+                .collect()
         })
         .collect();
-    let name = |parts: &[&str], depth: usize| {
+    let name = |parts: &[(&str, bool)], depth: usize| {
         let last = &parts[parts.len().saturating_sub(depth)..];
         let words: Vec<String> = last
             .iter()
-            .map(|part| match *part {
+            .map(|(part, outside)| match *part {
                 KEY => "nom".to_owned(),
                 VALUE => "valeur".to_owned(),
-                part if part
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "_-".contains(c)) =>
+                part if !outside
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_-".contains(c)) =>
                 {
                     part.to_owned()
                 }
@@ -785,7 +819,7 @@ fn named(paths: &[Value]) -> Vec<String> {
         // A place in a list names nothing by itself.
         let places = parts
             .iter()
-            .any(|p| p.last().is_some_and(|p| p.parse::<usize>().is_ok()));
+            .any(|p| p.last().is_some_and(|(p, _)| p.parse::<usize>().is_ok()));
         if apart.len() == names.len() && !(places && depth == 1 && deepest > 1) {
             break;
         }

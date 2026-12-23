@@ -106,15 +106,21 @@ pub fn tool_name(tool: &str) -> String {
     known.to_owned()
 }
 
-/// Who gave a block of an answer. `named`: the model chose its names and units.
-pub fn origin(read: Option<&str>, named: bool) -> String {
+/// Who gave a block of an answer. `named`: the model chose its names; `unit`: it has a unit, which
+/// is always the model's, also in an answer read again without it.
+pub fn origin(read: Option<&str>, named: bool, unit: bool) -> String {
     match read.map(tool_name) {
         // Not « écrit » : a figure may come from an answer Bosco cannot vouch for.
         None => "donné par le modèle, non vérifié par Bosco".to_owned(),
-        Some(read) if named => {
-            format!("valeurs lues par Bosco : {read} ; noms et unités donnés par le modèle")
+        Some(read) => {
+            let (read_by, given) = match (named, unit) {
+                (true, true) => ("valeurs lues", " ; noms et unités donnés par le modèle"),
+                (true, false) => ("valeurs lues", " ; noms donnés par le modèle"),
+                (false, true) => ("valeurs et noms lus", " ; unités données par le modèle"),
+                (false, false) => ("valeurs et noms lus", ""),
+            };
+            format!("{read_by} par Bosco : {read}{given}")
         }
-        Some(read) => format!("valeurs et noms lus par Bosco : {read}"),
     }
 }
 

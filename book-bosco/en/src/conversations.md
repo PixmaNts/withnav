@@ -38,7 +38,7 @@ Nothing in a drawn answer can be pressed. Only links to pages open.
 | Way | What changes afterwards |
 |---|---|
 | **« Telle quelle »** (as it is) | Nothing. It is a dated copy. |
-| **« Recalculée »** (recomputed) | The figures, when you click **« Actualiser »** (refresh). No model is called. All the words of the model disappear, titles included: they were about the old figures. The names become those of the data. |
+| **« Recalculée »** (recomputed) | The figures, when you click **« Actualiser »** (refresh). No model is called. All the words of the model disappear, titles included: they were about the old figures. The names become those of the data. A unit such as € stays, and the line says the model gave it. |
 | **« Redemandée »** (asked again) | The whole answer. Bosco reads again, then puts your question to the model again, at the time you choose. Each time takes up to five calls to the model, which may be billed. |
 
 3. Read the name it proposes, and change it if you want.

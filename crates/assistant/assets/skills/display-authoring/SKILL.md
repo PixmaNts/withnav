@@ -38,7 +38,7 @@ A table takes `"cells": ["month", "groceries"]`, one path per column. A list tak
 ## Names, judgements, outside words
 
 - One block, one origin. A block with `from` holds only names and units of yours: a goal, a zone, a state, a remark or a link there is refused. Put it in a block of its own, without `from`.
-- Labels, columns and series name what is measured (« Courses par mois »). What you think goes in `summary` or in a `text` block. When the owner keeps the figures alone, every word of yours goes, names included.
+- Labels, columns and series name what is measured (« Courses par mois »). What you think goes in `summary` or in a `text` block. When the owner keeps the figures alone, every word of yours goes, names included; only a unit of measure stays, marked as yours.
 - Words from a mail or a page go in an item's `quote`. Bosco quotes the ones it takes itself. A `warning` is shown as yours, never as Bosco's.
 - Nothing in a display can be pressed. An item's `url` is a link to its page.
 

@@ -54,7 +54,7 @@ requests land in `develop`.
   already exists is not granted it by itself: tick it once.
 - Bosco: « Garde ça », under a drawn answer or said in the conversation, keeps it on Aujourd'hui or on a
   page of its own, in one of three ways: as it is, recomputed (the same reads, no model and none of its
-  words; the box says what disappears) or asked again (the same reads, then up to five calls to the
+  words but a unit such as €, said to be its own; the box says what disappears) or asked again (the same reads, then up to five calls to the
   model, every hour, day or week). Bosco proposes the one that fits and says why another is closed. A
   read is made again only under a rule that always allows it; an MCP tool also needs its server to
   declare it read-only, and is no longer called once that server or its declaration changed.

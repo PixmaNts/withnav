@@ -674,8 +674,8 @@ A kept display is read again only through those same reads, each under the unatt
 permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`): a
 written `allow` rule, also for the engine's. An MCP tool is not called again once the fingerprint of
 its server and declaration changed. Asking again also checks `display` itself before any call to the
-model. A recomputed display keeps no word of the model: its names are those of the data. One asked
-again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
+model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
+of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
 while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
 leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
 

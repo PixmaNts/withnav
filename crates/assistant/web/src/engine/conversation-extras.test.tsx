@@ -201,6 +201,24 @@ describe("images in a persona's conversation", () => {
     ])
   })
 
+  it("says it in a conversation that also holds a drawn answer, which stays in the place of its call", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    const display = { display: { title: "Courses", summary: "Stables.", blocks: [{ type: "text", text: "Rien de plus." }] }, reads: [null], author: "coordinator", model: "mock/blind", at: "2026-12-23T10:00:00Z" }
+    host({
+      events: [
+        event(1, "turn.start", { turn_id: "t1", task_id: "k" }),
+        event(2, "tool.pre_call", { turn_id: "t1", tool_call_id: "d", name: "display", args: { title: "Courses" } }),
+        event(3, "tool.post_call", { turn_id: "t1", tool_call_id: "d", status: "ok", output: "Drawn.", metadata: { display } }),
+        event(4, "llm.response", { turn_id: "t1", step_id: "s1", message: { text: "Voilà" }, images_not_sent: [{ attachment_id: "img1", name: "chat.png", reason: "model_cannot_see" }] }),
+        event(5, "turn.end", { turn_id: "t1", outcome: "done" }),
+      ].join(""),
+    })
+    await open("conversation/coordinator/c1")
+    await waitFor(() => expect(chat().getByText(/Le modèle n’a pas vu « chat\.png »/)).toBeTruthy())
+    const drawing = await screen.findByRole("article", { name: "Réponse dessinée : Courses" })
+    await waitFor(() => expect(shadow().querySelector(".tool-wrap slot")?.getAttribute("name")).toBe(drawing.closest("[slot]")!.getAttribute("slot")))
+  })
+
   it("says in French that a model's new size leaves no room, and where to correct it", async () => {
     host({
       events: [

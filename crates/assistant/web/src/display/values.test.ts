@@ -13,8 +13,8 @@ describe("a value of a display", () => {
   it.each(cases.tools as [string, string][])("names %s %s", (tool, wanted) => {
     expect(toolName(tool)).toBe(wanted)
   })
-  it.each(cases.origins as [string | null, boolean, string][])("says who gave what %s holds", (tool, named, wanted) => {
-    expect(origin(tool, named)).toBe(wanted)
+  it.each(cases.origins as [string | null, boolean, boolean, string][])("says who gave what %s holds (names %s, units %s)", (tool, named, unit, wanted) => {
+    expect(origin(tool, named, unit)).toBe(wanted)
   })
   it.each(["\u200b", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\ufeff"])("writes out the hidden character %j", (c) => {
     expect(visible(`a${c}b`)).toBe(`a⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩b`)

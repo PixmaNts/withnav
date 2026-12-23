@@ -283,6 +283,106 @@ fn words_from_outside_stay_a_quotation_wherever_they_land() {
     assert_eq!(chart.x, [Scalar::Text("« Votre compte »".into())]);
 }
 
+/// The engine quotes a field of a task that came from outside, whole: a text, or what it held.
+// Until 23 December 2026 a path through that mark gave the words behind it as Bosco's own.
+#[test]
+fn an_outside_origin_follows_every_path_through_it() {
+    let task = |words: &str| {
+        json!({"title": {"quoted_outside_text": words}, "own": "À moi",
+        "data": {"quoted_outside_text": {"Urgent": words, "sum": 12, "lines": [{"who": words}]}}})
+    };
+    let value = json!({"items": [task("Payez"), task("Vite")]});
+    let own = |block: Value| {
+        let reads = [Read {
+            name: "tasks_read",
+            held: Held::Own(&value),
+        }];
+        let filled = fill(&shown(json!([block])), &reads).expect("filled");
+        serde_json::to_value(&filled.display.blocks[0]).unwrap()
+    };
+    let list = |rows: &str, title: &str, words: &str| {
+        own(json!({"type": "list", "from": {"read": "tasks_read", "rows": rows, "title": title, "value": words}}))
+            ["items"][0]
+            .clone()
+    };
+    for path in [
+        "title",
+        "title.quoted_outside_text",
+        "data.quoted_outside_text.Urgent",
+        "data.quoted_outside_text.lines.0.who",
+    ] {
+        assert_eq!(
+            list("items", path, "own"),
+            json!({"title": "« Payez »", "value": "À moi"}),
+            "{path}"
+        );
+        let facts = json!({"type": "list", "items": [{"title": "Dit"}], "from": {"read": "tasks_read", "values": [format!("items.0.{path}")]}});
+        assert_eq!(own(facts)["items"][0]["value"], "« Payez »", "{path}");
+        let table = json!({"type": "table", "columns": [{"label": "a"}, {"label": "b"}], "from": {"read": "tasks_read", "rows": "items", "cells": [path, "own"]}});
+        assert_eq!(
+            own(table)["rows"][1],
+            json!(["« Vite »", "À moi"]),
+            "{path}"
+        );
+    }
+    // The entries themselves are behind the mark, or the mark is one of them.
+    assert_eq!(
+        list("items.0.data.quoted_outside_text", "@key", "@key")["title"],
+        "« Urgent »"
+    );
+    assert_eq!(
+        list("items.0.data.quoted_outside_text.lines", "who", "who")["value"],
+        "« Payez »"
+    );
+    assert_eq!(
+        list("items.0.title", "@value", "@value")["title"],
+        "« Payez »"
+    );
+    assert_eq!(list("items.0.data", "Urgent", "sum")["title"], "« Payez »");
+    let chart = json!({"type": "chart", "kind": "bar", "series": [{"name": "s"}], "from": {"read": "tasks_read", "rows": "items",
+        "x": "title.quoted_outside_text", "y": ["data.quoted_outside_text.sum"]}});
+    let chart = own(chart);
+    assert_eq!(chart["x"], json!(["« Payez »", "« Vite »"]));
+    assert_eq!(chart["series"][0]["y"], json!([12.0, 12.0]));
+}
+
+// Without a model the fields name the figures: behind the mark, a field is outside text too.
+#[test]
+fn a_name_behind_the_mark_is_quoted_and_the_mark_names_nothing() {
+    let name = |rows: &str, path: &str| {
+        let block = json!({"type": "table", "columns": [{"label": "a"}, {"label": "b"}], "from": {"read": "r", "rows": rows, "cells": [path, "own"]}});
+        values_only(&shown(json!([block]))).unwrap().0["blocks"][0]["columns"][0]["label"].clone()
+    };
+    assert_eq!(name("items", "title.quoted_outside_text"), "Title");
+    assert_eq!(
+        name("items", "data.quoted_outside_text.Urgent"),
+        "« Urgent »"
+    );
+    assert_eq!(
+        name("items.0.data.quoted_outside_text", "Urgent"),
+        "« Urgent »"
+    );
+    assert_eq!(name("items", "own_name"), "Own_name");
+}
+
+#[test]
+fn a_unit_is_said_to_be_the_models_wherever_it_shows() {
+    let says = |block: Value, author: &str| {
+        let filled = filled(json!([block]));
+        answer(filled.display, filled.reads, author)
+    };
+    let facts = |unit: Value| json!({"type": "list", "items": [{"title": "Total", "unit": unit}], "from": {"read": "tasks_read", "values": ["result.total"]}});
+    let table = json!({"type": "table", "columns": [{"label": "Jour"}, {"label": "Somme", "unit": "€"}], "from": {"read": "tasks_read", "rows": "by_day", "cells": ["@key", "@value"]}});
+    for with in [facts(json!("€")), table] {
+        assert!(
+            says(with.clone(), "coordinator").contains("; noms et unités donnés par le modèle)")
+        );
+        assert!(says(with, "").contains("; unités données par le modèle)"));
+    }
+    assert!(says(facts(Value::Null), "coordinator").contains("; noms donnés par le modèle)"));
+    assert!(says(facts(Value::Null), "").ends_with("(valeurs et noms lus par Bosco : vos tâches)"));
+}
+
 #[test]
 fn a_call_that_may_act_fills_no_figure() {
     let block = json!([{"type": "list", "items": [{"title": "Rappel"}], "from": {"read": "timer_create", "values": ["result.minutes"]}}]);
@@ -460,7 +560,10 @@ fn a_telegram_answer_says_who_gave_each_part() {
     // Read again without a model: nobody composed it, and its names are the data's.
     let text = answer(display, reads, "");
     assert!(
-        !text.contains("composée") && text.contains("(valeurs et noms lus par Bosco : vos tâches)"),
+        !text.contains("composée")
+            && text.contains(
+                "(valeurs et noms lus par Bosco : vos tâches ; unités données par le modèle)"
+            ),
         "{text}"
     );
 }

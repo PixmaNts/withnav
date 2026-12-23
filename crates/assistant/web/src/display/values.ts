@@ -94,10 +94,11 @@ export function toolName(tool: string): string {
   return TOOLS[tool] ?? (outside ? `${outside[2]} (${outside[1]})` : tool)
 }
 
-/** Who gave a block of an answer, as Telegram says it (`origin` in `words.rs`). `named`: the model chose its names. */
-export function origin(read: string | null, named: boolean): string {
+/** Who gave a block of an answer, as Telegram says it (`origin` in `words.rs`). `named`: the model chose its names. `unit`: it has a unit, always the model's. */
+export function origin(read: string | null, named: boolean, unit: boolean): string {
   if (!read) return "donné par le modèle, non vérifié par Bosco"
-  return named ? `valeurs lues par Bosco : ${toolName(read)} ; noms et unités donnés par le modèle` : `valeurs et noms lus par Bosco : ${toolName(read)}`
+  const given = named ? (unit ? " ; noms et unités donnés par le modèle" : " ; noms donnés par le modèle") : unit ? " ; unités données par le modèle" : ""
+  return `${named ? "valeurs lues" : "valeurs et noms lus"} par Bosco : ${toolName(read)}${given}`
 }
 
 /** An author types plain spaces; in French a sign never leaves its number, nor a colon its word. */
